@@ -19,7 +19,7 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronR
 import { foldDelegateWaits, foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
-import { Markdown } from "../markdown.tsx";
+import { Markdown, PlainTextWithLinks } from "../markdown.tsx";
 import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -143,7 +143,19 @@ interface TurnActions {
   stopDelegate: (jobId: string) => void;
 }
 
-export function Thread({ state, items, onOpenFile, fileVersions }: { state: ChatState; items: ChatItem[]; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
+export function Thread({
+  state,
+  items,
+  onOpenFile,
+  previewHtml,
+  fileVersions,
+}: {
+  state: ChatState;
+  items: ChatItem[];
+  onOpenFile?: OpenFile;
+  previewHtml?: (file: string) => (() => void) | undefined;
+  fileVersions?: ReadonlyMap<string, string>;
+}) {
   const { status } = state;
   const busy = status === "working" || status === "waiting";
   const folded = useMemo(() => foldedItems(items), [items]);
@@ -382,6 +394,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
             copiedId={hasUserId(copied) ? copied : undefined}
             onOpenFile={stableOpenFile}
             onOpenMedia={stableOpenMedia}
+            previewHtml={previewHtml}
             actions={actions}
           />
         );
@@ -412,6 +425,7 @@ interface TurnProps {
   copiedId: string | undefined;
   onOpenFile?: OpenFile;
   onOpenMedia?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
   actions: TurnActions;
 }
 
@@ -464,6 +478,7 @@ function areTurnPropsEqual(prev: TurnProps, next: TurnProps): boolean {
     prev.copiedId === next.copiedId &&
     prev.onOpenFile === next.onOpenFile &&
     prev.onOpenMedia === next.onOpenMedia &&
+    prev.previewHtml === next.previewHtml &&
     prev.actions === next.actions &&
     sameTurnFileVersions(next.turn, prev.fileVersions, next.fileVersions)
   );
@@ -492,6 +507,7 @@ const Turn = memo(function Turn({
   copiedId,
   onOpenFile,
   onOpenMedia,
+  previewHtml,
   actions,
 }: TurnProps) {
   const editFieldRef = useRef<HTMLTextAreaElement | null>(null);
@@ -664,13 +680,13 @@ const Turn = memo(function Turn({
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
       item[0]?.step?.action === "helper" ? (
-        <HelperGroup key={item[0]!.id} helpers={item} live={live} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
+        <HelperGroup key={item[0]!.id} helpers={item} live={live} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} previewHtml={previewHtml} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
       ) : (
         <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
       )
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
-        <Markdown text={item.text} root={root} onFile={onOpenFile} directives />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} previewHtml={previewHtml} directives />
       </div>
     ) : item.kind === "confirm" ? (
       <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
@@ -682,7 +698,7 @@ const Turn = memo(function Turn({
           <ClipboardList size="xs" aria-hidden="true" />
           {t("proposedPlan.label")}
         </span>
-        <Markdown text={item.text} root={root} onFile={onOpenFile} />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} previewHtml={previewHtml} />
         {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
         {!busy && item.id === activePlanId ? (
           <footer className="proposed-plan-actions">
@@ -832,6 +848,7 @@ const Turn = memo(function Turn({
           other={(each) => entry(each)}
           root={root}
           onFile={onOpenFile}
+          previewHtml={previewHtml}
           onBranch={busy ? undefined : () => actions.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}
         >
           {footer.map((each) => entry(each))}
@@ -901,7 +918,7 @@ function turnUsage(entries: Entry[]): string | undefined {
 
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
 /** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
-function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
+function FinalResponse({ items, latest, usage, other, root, onFile, previewHtml, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; previewHtml?: (file: string) => (() => void) | undefined; onBranch?: () => void; children: ReactNode }) {
   const { copied, copy } = useCopied();
   const text = items.map((item) => (item.kind === "agent" ? stripChatDirectives(item.text) : item.text)).filter(Boolean).join("\n\n");
   const at = items.at(-1)!.at;
@@ -910,7 +927,7 @@ function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, ch
       {items.map((item) =>
         item.kind === "agent" ? (
           <div key={item.id} className="assistant-message">
-            <Markdown text={item.text} root={root} onFile={onFile} directives />
+            <Markdown text={item.text} root={root} onFile={onFile} previewHtml={previewHtml} directives />
           </div>
         ) : (
           other(item)
@@ -1427,6 +1444,7 @@ export function HelperGroup({
   fileVersions,
   onOpenFile,
   onOpenMedia,
+  previewHtml,
   onOpenDelegate,
   onStopDelegate,
 }: {
@@ -1436,6 +1454,7 @@ export function HelperGroup({
   fileVersions?: ReadonlyMap<string, string>;
   onOpenFile?: (file: string) => void;
   onOpenMedia?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
   onOpenDelegate?: (delegate: ChatDelegateRef) => void;
   onStopDelegate?: (jobId: string) => void;
 }) {
@@ -1465,7 +1484,7 @@ export function HelperGroup({
     return (
       <>
         <div className="helper-single">
-          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
+          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} previewHtml={previewHtml} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
         </div>
         {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
       </>
@@ -1512,7 +1531,7 @@ export function HelperGroup({
         {open && (
           <div className="helper-tree">
             {helpers.map((helper) => (
-              <HelperRow key={helper.id} helper={helper} grouped root={root} onOpenFile={onOpenFile} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
+              <HelperRow key={helper.id} helper={helper} grouped root={root} onOpenFile={onOpenFile} previewHtml={previewHtml} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
             ))}
           </div>
         )}
@@ -1528,6 +1547,7 @@ export function HelperRow({
   grouped = false,
   root,
   onOpenFile,
+  previewHtml,
   onOpenDelegate,
   onStopDelegate,
 }: {
@@ -1535,6 +1555,7 @@ export function HelperRow({
   grouped?: boolean;
   root: string;
   onOpenFile?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
   onOpenDelegate?: (delegate: ChatDelegateRef) => void;
   onStopDelegate?: (jobId: string) => void;
 }) {
@@ -1655,7 +1676,7 @@ export function HelperRow({
               >
                 {copied ? <Check size="xs" /> : <Copy size="xs" />}
               </button>
-              <Markdown text={helper.detail} root={root} onFile={onOpenFile} />
+              <Markdown text={helper.detail} root={root} onFile={onOpenFile} previewHtml={previewHtml} />
             </div>
           ) : null}
         </div>
@@ -1848,7 +1869,11 @@ function ToolDetailsDrawer({ action, head, preview, detail, copyable }: { action
       ) : null}
       {head}
       {preview}
-      {detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{detail}</pre> : null}
+      {detail ? (
+        <pre className={action === "command" ? "tool-shell-output" : undefined}>
+          <PlainTextWithLinks text={detail} />
+        </pre>
+      ) : null}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { copyText } from "../clipboard.ts";
 import { isComposing } from "../keys.ts";
 import { ago, isLocal, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Code2, Copy, ExternalLink, FilePlus, FileText, FolderOpen, FolderPlus, Pencil, RotateCcw, Trash2 } from "../icons.ts";
+import { Code2, Copy, ExternalLink, FilePlus, FileText, FolderOpen, FolderPlus, Pencil, Play, RotateCcw, Trash2 } from "../icons.ts";
 import { Button, Dialog, Empty, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
 
 export interface FileTarget {
@@ -43,7 +43,24 @@ const moved = (path: string, from: string, to: string | undefined) => (path === 
 /** The editors on the computer running the engine, looked up once. */
 let editorsFound: Promise<{ id: string; name: string }[]> | undefined;
 
-export function useFileActions(root: string, { selected, onSelect, onChanged, onRenamed }: { selected: string | undefined; onSelect: (path: string | undefined) => void; onChanged: () => void; onRenamed?: (from: string, to: string) => void }) {
+export function useFileActions(
+  root: string,
+  {
+    selected,
+    onSelect,
+    onChanged,
+    onRenamed,
+    onDeleted,
+    previewHtml,
+  }: {
+    selected: string | undefined;
+    onSelect: (path: string | undefined) => void;
+    onChanged: () => void;
+    onRenamed?: (from: string, to: string) => void;
+    onDeleted?: (path: string) => void;
+    previewHtml?: (path: string) => (() => void) | undefined;
+  },
+) {
   const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
@@ -93,6 +110,7 @@ export function useFileActions(root: string, { selected, onSelect, onChanged, on
     try {
       const item = (await client.run("file_delete", { path: target.path })).data as Deleted;
       if (selected) onSelect(moved(selected, target.path, undefined));
+      onDeleted?.(target.path);
       onChanged();
       toast({ title: t("files.deleted", { path: target.path }), action: { label: t("files.undo"), onClick: () => void restore(item) } });
     } catch (cause) {
@@ -129,14 +147,17 @@ export function useFileActions(root: string, { selected, onSelect, onChanged, on
   const menu = (target?: FileTarget, extra?: MenuEntry[]): MenuEntry[] => {
     const at = target ? (target.folder ? target.path : parentOf(target.path)) : "";
     const opens = target ? openItems(target) : [];
+    const preview = target && !target.folder ? previewHtml?.(target.path) : undefined;
+    const previewItems: MenuEntry[] = preview ? [{ label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: preview }] : [];
     const protection = target ? fileProtection(target.path) : false;
     if (target && protection === "own") {
-      return [copyPathItem(target), ...(opens.length ? ["separator" as const, ...opens] : [])];
+      return [...previewItems, ...(previewItems.length ? ["separator" as const] : []), copyPathItem(target), ...(opens.length ? ["separator" as const, ...opens] : [])];
     }
     const canCreate = !target || protection !== "media";
     const canModify = Boolean(target && protection !== "project-file");
-    const items: MenuEntry[] = [];
+    const items: MenuEntry[] = [...previewItems];
     if (canCreate) {
+      if (items.length) items.push("separator");
       items.push(
         { label: t("files.newFile"), icon: <FilePlus size="sm" />, onSelect: () => setNaming({ kind: "file", at }) },
         { label: t("files.newFolder"), icon: <FolderPlus size="sm" />, onSelect: () => setNaming({ kind: "folder", at }) },

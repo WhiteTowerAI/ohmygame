@@ -1725,11 +1725,20 @@ fn game_window_label(url: &Url) -> String {
     }
 }
 
+/// Latest URL shown by each standalone game window (`play-*`), so navigating to another subpage updates the close event.
+static GAME_WINDOW_URLS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+fn game_window_urls<T>(change: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
+    let mut lock = GAME_WINDOW_URLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    change(lock.get_or_insert_with(HashMap::new))
+}
+
 /// A community game or local project preview in a window of its own: one window per game, which comes forward when asked
-/// again; `close` closes it and `reload` reloads it in place without stealing focus. When it closes, the page that opened
-/// it hears so (`omg-game-window` with the game's address) and resumes playing inline. Its page navigates and opens
-/// popups as the game's view's (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a
-/// synchronous command deadlocks (Tauri's docs).
+/// again (navigating if pointed at another subpage on the same preview server); `close` closes it and `reload` reloads
+/// it in place without stealing focus. When it closes, the page that opened it hears so (`omg-game-window` with the
+/// window's current address) and resumes playing inline. Its page navigates and opens popups as the game's view's
+/// (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a synchronous command
+/// deadlocks (Tauri's docs).
 #[tauri::command]
 async fn game_window(webview: tauri::Webview, url: String, title: String, close: bool, reload: Option<bool>, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
     require_page(&webview)?;
@@ -1745,12 +1754,20 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
         if close {
             return window.close().map_err(|cause| cause.to_string());
         }
+        let changed = game_window_urls(|map| map.get(&label).map(String::as_str) != Some(url.as_str())) || window.url().ok().as_ref() != Some(&address);
         if reload == Some(true) {
-            return if window.url().ok().as_ref() == Some(&address) {
-                window.eval("location.reload()").map_err(|cause| cause.to_string())
+            if changed {
+                window.navigate(address).map_err(|cause| cause.to_string())?;
+                game_window_urls(|map| map.insert(label.clone(), url));
             } else {
-                window.navigate(address).map_err(|cause| cause.to_string())
-            };
+                window.eval("location.reload()").map_err(|cause| cause.to_string())?;
+            }
+            return Ok(());
+        }
+        if changed {
+            let _ = window.set_title(&title);
+            window.navigate(address).map_err(|cause| cause.to_string())?;
+            game_window_urls(|map| map.insert(label.clone(), url));
         }
         let _ = window.unminimize();
         return window.set_focus().map_err(|cause| cause.to_string());
@@ -1783,13 +1800,15 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
         let _ = window.set_icon(image);
     }
     game_view::configure_window(&window);
+    game_window_urls(|map| map.insert(label.clone(), url.clone()));
     let page = webview.label().to_owned();
     let closed_label = label.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             clear_crash_history(&closed_label);
+            let latest_url = game_window_urls(|map| map.remove(&closed_label)).unwrap_or_else(|| url.clone());
             if let Some(page) = app.get_webview(&page) {
-                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
+                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": latest_url, "open": false })));
             }
         }
     });

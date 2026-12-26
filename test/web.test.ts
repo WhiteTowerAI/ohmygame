@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { freshId } from "../apps/web/src/fresh-id.ts";
 import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
@@ -16,7 +16,7 @@ import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
-import { parseHttpUrl, parseInline } from "../apps/web/src/markdown-inline.ts";
+import { parseHttpUrl, parseInline, parseLocalUrl, splitPlainTextUrls } from "../apps/web/src/markdown-inline.ts";
 import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
@@ -785,6 +785,48 @@ describe("web UI", () => {
       { kind: "webLink", href: "https://b.test", children: [{ kind: "text", text: "see https://a.test" }] },
     ]);
 
+    // Scheme-less loopback host:port URLs work in prose, explicit Markdown links, autolinks, and plain command output,
+    // without turning non-HTTP schemes, usernames, subdomains, missing/invalid ports, or inline code spans into links.
+    expect(parseLocalUrl("localhost:5173")).toBe("http://localhost:5173");
+    expect(parseLocalUrl("localhost:80")).toBe("http://localhost:80");
+    expect(parseLocalUrl("localhost:80/app")).toBe("http://localhost:80/app");
+    expect(parseLocalUrl("LOCALHOST:4173/demo?x=1#top")).toBe("http://localhost:4173/demo?x=1#top");
+    expect(parseLocalUrl("127.0.0.1:80/play")).toBe("http://127.0.0.1:80/play");
+    expect(parseLocalUrl("127.0.0.1:3000/play")).toBe("http://127.0.0.1:3000/play");
+    expect(parseLocalUrl("[::1]:80/")).toBe("http://[::1]:80/");
+    expect(parseLocalUrl("[::1]:8080/app")).toBe("http://[::1]:8080/app");
+    for (const invalidLocal of ["localhost", "localhost/demo", "localhost:0", "localhost:70000", "localhost:abc", "127.0.0.1", "example.com:8080", "javascript:alert(1)"]) {
+      expect(parseLocalUrl(invalidLocal)).toBeUndefined();
+    }
+    expect(parseInline("打开 localhost:5173/demo，或看 (127.0.0.1:3000/play) 和 [::1]:8080。")).toEqual([
+      { kind: "text", text: "打开 " },
+      { kind: "webLink", href: "http://localhost:5173/demo", children: [{ kind: "text", text: "localhost:5173/demo" }] },
+      { kind: "text", text: "，或看 (" },
+      { kind: "webLink", href: "http://127.0.0.1:3000/play", children: [{ kind: "text", text: "127.0.0.1:3000/play" }] },
+      { kind: "text", text: ") 和 " },
+      { kind: "webLink", href: "http://[::1]:8080", children: [{ kind: "text", text: "[::1]:8080" }] },
+      { kind: "text", text: "。" },
+    ]);
+    expect(parseInline("[demo](localhost:5173/app) and <127.0.0.1:4173>")).toEqual([
+      { kind: "webLink", href: "http://localhost:5173/app", children: [{ kind: "text", text: "demo" }] },
+      { kind: "text", text: " and " },
+      { kind: "webLink", href: "http://127.0.0.1:4173", children: [{ kind: "text", text: "127.0.0.1:4173" }] },
+    ]);
+    for (const untouched of ["ws://localhost:5173", "user@localhost:5173", "foo.localhost:5173", "bar-localhost:5173", "bind:localhost:5173", "localhost"]) {
+      expect(parseInline(untouched)).toEqual([{ kind: "text", text: untouched }]);
+    }
+    expect(parseInline("`localhost:5173`")).toEqual([{ kind: "code", text: "localhost:5173" }]);
+    expect(splitPlainTextUrls("  ➜  Local:   http://localhost:5173/\n  ➜  Alt:     localhost:4173/demo?v=1\nServing (http://127.0.0.1:8000/).")).toEqual([
+      { kind: "text", text: "  ➜  Local:   " },
+      { kind: "webLink", text: "http://localhost:5173/", href: "http://localhost:5173/" },
+      { kind: "text", text: "\n  ➜  Alt:     " },
+      { kind: "webLink", text: "localhost:4173/demo?v=1", href: "http://localhost:4173/demo?v=1" },
+      { kind: "text", text: "\nServing (" },
+      { kind: "webLink", text: "http://127.0.0.1:8000/", href: "http://127.0.0.1:8000/" },
+      { kind: "text", text: ")." },
+    ]);
+    expect(splitPlainTextUrls("plain output without links")).toEqual([{ kind: "text", text: "plain output without links" }]);
+
     // Every incomplete streaming prefix of links, images, and code spans avoids premature active links.
     const hasInteractiveNode = (nodes: ReturnType<typeof parseInline>): boolean =>
       nodes.some((node) => node.kind === "webLink" || node.kind === "link" || node.kind === "image" || ("children" in node && hasInteractiveNode(node.children)));
@@ -828,6 +870,9 @@ describe("web UI", () => {
     parseInline("[x](".repeat(4000) + ")");
     parseInline("https://example.test/a" + ")".repeat(2000));
     parseInline("*a ".repeat(1500));
+    parseInline("1,".repeat(4000));
+    parseInline("l,".repeat(4000));
+    splitPlainTextUrls("1,".repeat(4000));
     expect(performance.now() - startedAt).toBeLessThan(100);
   });
 
@@ -838,6 +883,24 @@ describe("web UI", () => {
     expect(previewErrorFile("/src/Main.js?t=1:12", files)).toBe("src/Main.js");
     expect(previewErrorFile("/dist/bundle.js:1", files)).toBeUndefined();
     expect(previewErrorFile("https://cdn.example/lib.js:1", files)).toBeUndefined();
+
+    // Project HTML subpage resolution respects the active served root and blocks engine/git internals.
+    expect(previewPagePath("demos/boss.html")).toBe("demos/boss.html");
+    expect(previewPagePath("reports/result.HTM")).toBe("reports/result.HTM");
+    expect(previewPagePath("src/main.ts")).toBeUndefined();
+    expect(previewPagePath("../outside.html")).toBeUndefined();
+    expect(previewPagePath(".git/index.html")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/chats/1/files/a.html")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/build/web/index.html")).toBeUndefined();
+    expect(previewPagePath("dist/report.html", "dist")).toBe("report.html");
+    expect(previewPagePath("dist/nested/demo.html", "dist")).toBe("nested/demo.html");
+    expect(previewPagePath("Dist/report.html", "dist")).toBeUndefined();
+    expect(previewPagePath("src/demo.html", "dist")).toBeUndefined();
+    expect(previewPagePath("dist-extra/demo.html", "dist")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/build/web/demo.html", ".ohmygame/build/web")).toBe("demo.html");
+    expect(previewPageUrl("http://localhost:51234/", "demos/my stage/演示.html")).toBe("http://localhost:51234/demos/my%20stage/%E6%BC%94%E7%A4%BA.html");
+    expect(previewPageUrl("http://localhost:51234/", undefined)).toBe("http://localhost:51234/");
+    expect(previewPageUrl(undefined, "demos/boss.html")).toBeUndefined();
 
     // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
     expect(slugOf("我的游戏.zip")).toBe("my-game");
