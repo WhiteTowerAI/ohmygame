@@ -1,10 +1,46 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import path from "node:path";
 import type { CallResult, JobFinishedEvent, JobProgress, JobState } from "@omg/protocol";
 import { EngineError, errorBody } from "./errors.ts";
 import { approxBytes, type EventLog } from "./events.ts";
+import { isWithinPath } from "./relative.ts";
 
 export type ProgressDetail = number | { fraction?: number; prompt?: true };
 export type ProgressReporter = (message: string, detail?: ProgressDetail) => void;
+
+/** Chat that owns a job (`OMG_CHAT` + canonical project root, when known). */
+export interface JobOwner {
+  chat: string;
+  project?: string;
+}
+
+/** Builds a canonical `JobOwner` from a validated chat id and optional caller cwd. */
+export function jobOwner(chat: string | undefined, cwd: string | undefined): JobOwner | undefined {
+  if (!chat) return undefined;
+  let project: string | undefined;
+  if (cwd) {
+    try {
+      project = realpathSync(cwd);
+    } catch {
+      project = path.resolve(cwd);
+    }
+  }
+  return { chat, ...(project ? { project } : {}) };
+}
+
+export interface JobStartOptions {
+  generation?: { chat: string; linked: boolean };
+  owner?: JobOwner;
+}
+
+function ownerMatches(jobOwner: JobOwner | undefined, caller: JobOwner): boolean {
+  if (!jobOwner || jobOwner.chat !== caller.chat) return false;
+  if (jobOwner.project && caller.project) {
+    return isWithinPath(jobOwner.project, caller.project);
+  }
+  return true;
+}
 
 const KEEP_FINISHED_MS = 6 * 60 * 60_000;
 /** Finished jobs kept at most, newest first: each holds its result, and reads like `chat show` return a whole chat. */
@@ -14,6 +50,7 @@ export const MAX_FINISHED_RESULT_BYTES = 32 * 1024 * 1024;
 
 interface Job {
   generation?: { chat: string; linked: boolean };
+  owner?: JobOwner;
   state: JobState;
   resultBytes: number;
   controller: AbortController;
@@ -51,8 +88,20 @@ export class Jobs {
     entry: string,
     work: (signal: AbortSignal, progress: ProgressReporter, id: string) => Promise<CallResult>,
     about: Pick<JobState, "cwd" | "subject"> = {},
-    generation?: Job["generation"],
+    options?: JobStartOptions,
   ): JobState {
+    return this.startHandle(entry, work, about, options).state;
+  }
+
+  /** Starts a job and returns both its mutable `JobState` and a `settled` promise that resolves once finished. */
+  startHandle(
+    entry: string,
+    work: (signal: AbortSignal, progress: ProgressReporter, id: string) => Promise<CallResult>,
+    about: Pick<JobState, "cwd" | "subject"> = {},
+    options?: JobStartOptions,
+  ): { state: JobState; settled: Promise<void> } {
+    const generation = options?.generation;
+    const owner = options?.owner;
     if (this.#refusing) throw new EngineError("unavailable", this.#refusing);
     this.#prune();
     const controller = new AbortController();
@@ -81,7 +130,7 @@ export class Jobs {
       waiters.clear();
       for (const notify of pending) notify();
     };
-    const job: Job = { state, resultBytes: 0, controller, settled, waiters, progressListeners, wake, generation };
+    const job: Job = { state, resultBytes: 0, controller, settled, waiters, progressListeners, wake, generation, ...(owner ? { owner } : {}) };
     this.#jobs.set(state.id, job);
     this.events.publish("job.started", { id: state.id, entry, ...about });
     void (async () => {
@@ -105,7 +154,7 @@ export class Jobs {
       wake();
       this.#prune();
     })();
-    return state;
+    return { state, settled };
   }
 
   /** Drops the stored payload of a finished job after it was already delivered synchronously, keeping its summary. */
@@ -123,19 +172,20 @@ export class Jobs {
     return { state: job.state, settled: job.settled, generation: job.generation };
   }
 
-  get(id: string): JobState {
+  get(id: string, owner?: JobOwner): JobState {
     let job = this.#jobs.get(id);
     if (job?.state.finishedAt && Date.parse(job.state.finishedAt) < this.now() - KEEP_FINISHED_MS) {
       this.#jobs.delete(id);
       job = undefined;
     }
     if (!job) throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours (the last 200), and none survive an engine restart.`, { next: "omg jobs" });
+    if (owner && !ownerMatches(job.owner, owner)) throw new EngineError("unauthorized", "This job belongs to another chat.");
     return job.state;
   }
 
   /** Resolves when the job finishes, `ms` passes, or `options.signal` aborts. Notifies `onProgress` for active/live progress while waiting. */
-  async wait(id: string, ms: number, options?: { onProgress?: (progress: JobProgress) => void; signal?: AbortSignal }): Promise<JobState> {
-    const state = this.get(id);
+  async wait(id: string, ms: number, options?: { onProgress?: (progress: JobProgress) => void; signal?: AbortSignal; owner?: JobOwner }): Promise<JobState> {
+    const state = this.get(id, options?.owner);
     const job = this.#jobs.get(id);
     if (!job || state.status !== "running" || ms <= 0 || options?.signal?.aborted) return state;
     const listener = options?.onProgress;
@@ -160,9 +210,9 @@ export class Jobs {
   }
 
   /** `why`: said to whoever waits for it instead of only that it was cancelled. */
-  cancel(id: string, why?: string): JobState {
+  cancel(id: string, why?: string, owner?: JobOwner): JobState {
+    const state = this.get(id, owner);
     const job = this.#jobs.get(id);
-    const state = this.get(id);
     if (job && state.status === "running") {
       Object.assign(state, { status: "cancelled", finishedAt: new Date(this.now()).toISOString(), ...(why ? { error: { code: "cancelled", message: why, retryable: true } } : {}) });
       try {
@@ -177,9 +227,12 @@ export class Jobs {
     return state;
   }
 
-  list(): JobState[] {
+  list(owner?: JobOwner): JobState[] {
     this.#prune();
-    return [...this.#jobs.values()].map((job) => job.state).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    return [...this.#jobs.values()]
+      .filter((job) => !owner || ownerMatches(job.owner, owner))
+      .map((job) => job.state)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
   get running(): number {

@@ -3423,4 +3423,37 @@ describe("omg mcp", () => {
       await new Promise((resolve) => mcp.child.once("exit", resolve));
     }
   });
+
+  test("chat_delegate and chat_delegates are exposed in default MCP while human-only chat commands stay hidden", async () => {
+    const dir = path.join(home, "delegate-cli-hub");
+    expect(omg("new", dir).code).toBe(0);
+    const inHub = (...args: string[]) => run({ home, cwd: dir }, args);
+
+    // Outside a chat, chat_delegate fails cleanly with guidance; chat_delegates succeeds with compact discovery.
+    const outside = inHub("chat", "delegate", "--project", dir, "--text", "hi");
+    expect(outside.code).toBe(2);
+    expect(outside.stderr).toContain("active chat turn");
+
+    const listed = inHub("chat", "delegates", "--agents", "--json");
+    expect(listed.code, listed.stderr).toBe(0);
+    const parsed = JSON.parse(listed.stdout) as { result: { data: { delegates: unknown[]; availableAgents: { id: string; ready: boolean }[] } } };
+    expect(parsed.result.data.delegates).toEqual([]);
+    expect(Array.isArray(parsed.result.data.availableAgents)).toBe(true);
+
+    // Default MCP exposes chat_delegate and chat_delegates, while keeping chat_send / chat_answer / chat_mode hidden.
+    const mcp = await session({ OMG_HOME: home, OMG_CWD: dir });
+    try {
+      await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "delegate-test", version: "1" } });
+      const tools = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
+      const names = new Set(tools.result.tools.map((tool) => tool.name));
+      expect(names.has("chat_delegate")).toBe(true);
+      expect(names.has("chat_delegates")).toBe(true);
+      expect(names.has("chat_send")).toBe(false);
+      expect(names.has("chat_answer")).toBe(false);
+      expect(names.has("chat_mode")).toBe(false);
+    } finally {
+      mcp.child.stdin!.end();
+      await new Promise((resolve) => mcp.child.once("exit", resolve));
+    }
+  });
 });

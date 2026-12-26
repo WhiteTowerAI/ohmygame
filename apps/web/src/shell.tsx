@@ -269,6 +269,10 @@ function followRenames(): void {
   followingRenames = true;
   onResync(() => void refreshProjects());
   onNewEvents((event) => {
+    if (event.type === "projects.changed") {
+      void refreshProjects();
+      return;
+    }
     if (event.type === "project.changed") {
       const { project: root, files } = event.data as ProjectChangedEvent;
       if (!files.includes("ohmygame.json")) {
@@ -289,13 +293,15 @@ function followRenames(): void {
     renameProjectChoices(from, to);
     const seq = ++projectsSeq;
     loadingProjects = undefined;
-    void listProjects().then((list) => {
-      if (seq !== projectsSeq) return;
-      publishProjects(list);
+    const updateRoute = () => {
       if (decodeURIComponent(location.pathname) !== `/p/${pathName(from)}`) return;
       history.replaceState(null, "", projectPath({ name: pathName(to) }));
       dispatchEvent(new PopStateEvent("popstate"));
-    }, () => {});
+    };
+    void listProjects().then((list) => {
+      if (seq === projectsSeq) publishProjects(list);
+      updateRoute();
+    }, updateRoute);
   });
 }
 

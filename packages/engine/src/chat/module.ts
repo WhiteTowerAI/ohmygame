@@ -370,7 +370,7 @@ function snapshotChatItems(chat: Chat) {
   return [...chat.items.values()].map((item) => {
     if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
     if (item.kind === "tool") {
-      const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
+      const liveProgress = item.status === "running" ? (chat.delegateHelpers.progress.get(item.id) ?? chat.turn?.helpers.progress.get(item.id)) : undefined;
       let next = item;
       if (item.files?.length) {
         const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
@@ -876,6 +876,123 @@ export function chatModule(options: ChatOptions): EngineModule {
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;
           if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
           return { text, data: { chat: chat.summary(), items: turn.items } };
+        },
+      }),
+      defineEntry({
+        name: "chat_delegate",
+        command: ["chat", "delegate"],
+        summary: "Delegate a task to a worker coding agent in another registered project and return its job id immediately",
+        description:
+          "Starts (or continues with --child) a worker chat in a distinct, non-overlapping registered project folder (for example one just made with `omg new`), asks the person for explicit confirmation, and returns immediately with its chat id and job id. Launch multiple workers back-to-back and wait together with `omg job wait` (or MCP `job_wait` with `job_ids`). Workers inherit at most the parent chat's permission mode (capped at auto) and cannot delegate further.",
+        risk: "write",
+        ai: true,
+        scope: "project",
+        experimental: true,
+        input: Type.Object({
+          project: Type.String({ minLength: 1, description: "Target registered project folder (relative, ~/..., or absolute), distinct from this project" }),
+          text: Type.String({ minLength: 1, maxLength: 60_000, description: "Task instructions for the worker agent" }),
+          agent: agentInput,
+          model: modelInput,
+          effort: effortInput,
+          speed: speedInput,
+          child: Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Existing delegated child chat id owned by this chat to continue" })),
+          title: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Short task label shown in the parent timeline" })),
+        }),
+        async run(input, call) {
+          if (!call.chat) {
+            throw new EngineError("invalid_input", "chat_delegate runs from an active chat turn; use `omg chat send` from the terminal.", { next: 'omg chat send "<message>"' });
+          }
+          const root = await project(call.cwd);
+          const started = await chats.delegate(root, call.chat, input, {
+            signal: call.signal,
+            validateTurn: (agent, opts) => checkTurnOptions(agent, opts),
+          });
+          const label = titleOf(started.agent);
+          const text = [
+            `Delegated to ${label} in ${started.projectName} (chat ${started.chat}, job ${started.jobId}).`,
+            `Wait with job_wait {"job_id":"${started.jobId}"} (or pass job_ids for parallel workers), or stop with job_cancel.`,
+          ].join("\n");
+          return { text, data: started };
+        },
+      }),
+      defineEntry({
+        name: "chat_delegates",
+        command: ["chat", "delegates"],
+        summary: "List delegated worker chats owned by this chat, and optionally discover available worker agents and models",
+        description:
+          "Lists every worker chat delegated from this chat with live status, outcome, and job id. Pass --agents (or agents: true) to also list ready coding agents and their models, efforts, and speed tiers in a compact format.",
+        risk: "read",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({
+          agents: Type.Optional(Type.Boolean({ default: false, description: "Include compact ready worker agents and their models/efforts/speeds" })),
+          chat: chatInput,
+        }),
+        async run(input, call) {
+          const root = await project(call.cwd);
+          const targetChatId = call.chat ?? input.chat;
+          const parent = chats.find(root, targetChatId);
+          const delegates = parent ? chats.listDelegates(parent) : [];
+          const lines: string[] = [];
+          if (delegates.length) {
+            for (const each of delegates) {
+              const suffix = [
+                each.outcome ? `outcome=${each.outcome}` : undefined,
+                each.waiting ? `waiting: ${each.waiting}` : undefined,
+                each.jobId ? `job ${each.jobId}` : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              lines.push(`${each.chat}  ${each.agent}  ${each.status.padEnd(7)}  ${each.projectName}  ${each.title}${suffix ? `  (${suffix})` : ""}`);
+            }
+          } else {
+            lines.push("No delegated workers yet.");
+          }
+          let availableAgents:
+            | {
+                id: string;
+                title: string;
+                ready: boolean;
+                models?: { id: string; title: string; default?: boolean; efforts?: string[]; defaultEffort?: string; speeds?: string[]; defaultSpeed?: string }[];
+              }[]
+            | undefined;
+          if (input.agents) {
+            await userPathRead();
+            const hidden = chats.hidden;
+            const visible = chats.agents.filter((name) => !hidden.has(name) && chats.installed(name));
+            availableAgents = await Promise.all(
+              visible.map(async (id) => {
+                const need = await needsOf(id);
+                const ready = !need;
+                const models = ready
+                  ? (await chats.models(id, false, false, call.signal).catch(() => [])).map((m) => ({
+                      id: m.id,
+                      title: m.title,
+                      ...(m.default ? { default: true } : {}),
+                      ...(m.efforts?.length ? { efforts: m.efforts } : {}),
+                      ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+                      ...(m.speeds?.length ? { speeds: m.speeds.map((s) => s.id) } : {}),
+                      ...(m.defaultSpeed ? { defaultSpeed: m.defaultSpeed } : {}),
+                    }))
+                  : undefined;
+                return { id, title: titleOf(id), ready, ...(models?.length ? { models } : {}) };
+              }),
+            );
+            lines.push("");
+            lines.push("Available worker agents:");
+            for (const each of availableAgents) {
+              const modelSummary = each.models?.length
+                ? each.models
+                    .slice(0, 8)
+                    .map((m) => `${m.id}${m.default ? "*" : ""}${m.efforts?.length ? `[${m.efforts.join(",")}]` : ""}`)
+                    .join(", ")
+                : each.ready
+                  ? "(default)"
+                  : "(sign-in or key needed)";
+              lines.push(`  ${each.id} (${each.title}): ${modelSummary}`);
+            }
+          }
+          return { text: lines.join("\n"), data: { delegates, ...(availableAgents ? { availableAgents } : {}) } };
         },
       }),
       defineEntry({

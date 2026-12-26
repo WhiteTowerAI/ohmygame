@@ -8,16 +8,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, UNTITLED_PROJECT, type ChatAnswer, type ChatChangedEvent, type ChatDelegateRef, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
 import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
-import { expandTilde, shownPath } from "../core/relative.ts";
+import { expandTilde, isWithinPath, samePath, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
-import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths.ts";
+import { chosenSkillSync, chosenTitle, PROJECT_FILE, projectFileText } from "../project/paths.ts";
+import { ProjectRegistry } from "../project/registry.ts";
 import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
@@ -35,6 +36,81 @@ import { wordsIn } from "../plugins/manifest.ts";
 export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped by the user before finishing.]";
 /** Coalescing interval for ephemeral `chat.helper` SSE progress updates per helper tool item. */
 const HELPER_PROGRESS_THROTTLE_MS = 250;
+/** Maximum delegation nesting depth: orchestrators may delegate workers (depth 1), workers cannot delegate further. */
+const MAX_DELEGATE_DEPTH = 1;
+/** Maximum concurrent active (admitting, working, or waiting) delegated workers per parent chat. */
+const MAX_ACTIVE_DELEGATES = 8;
+/** Maximum final reply characters returned from a completed delegated worker job. */
+const DELEGATE_REPLY_LIMIT = 8_000;
+/** Recent inner tool steps streamed to a parent chat's delegated helper row. */
+const MAX_DELEGATE_RECENT_STEPS = 5;
+
+const PERMISSION_RANK: Record<ChatPermissionMode, number> = { ask: 0, "accept-edits": 1, auto: 2, bypass: 3 };
+
+function minPermission(a: ChatPermissionMode, b: ChatPermissionMode): ChatPermissionMode {
+  return PERMISSION_RANK[a] <= PERMISSION_RANK[b] ? a : b;
+}
+
+export interface DelegateRequest {
+  project: string;
+  text: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
+  speed?: string;
+  child?: string;
+  title?: string;
+}
+
+export interface DelegateDispatch {
+  chat: string;
+  project: string;
+  projectName: string;
+  agent: string;
+  model?: string;
+  effort?: string;
+  jobId: string;
+  itemId: string;
+  status: "working";
+}
+
+export interface ListedDelegate {
+  chat: string;
+  project: string;
+  projectName: string;
+  agent: string;
+  model?: string;
+  effort?: string;
+  title: string;
+  status: ChatStatus;
+  outcome?: ChatHelperMeta["outcome"];
+  jobId?: string;
+  waiting?: string;
+  updatedAt: string;
+}
+
+interface HelperProgressBucket {
+  progress: Map<string, ChatHelperProgress>;
+  timers: Map<string, NodeJS.Timeout>;
+  lastSent: Map<string, number>;
+  pending: Map<string, ChatHelperProgress | null>;
+}
+
+function createHelperProgressBucket(): HelperProgressBucket {
+  return { progress: new Map(), timers: new Map(), lastSent: new Map(), pending: new Map() };
+}
+
+interface ActiveDelegation {
+  jobId: string;
+  parentProject: string;
+  parentChatId: string;
+  parentItemId: string;
+  childProject: string;
+  childChatId: string;
+  steps: number;
+  recent: { id: string; entry: ChatHelperStep }[];
+  settled: boolean;
+}
 
 export const SKILL_LAB_PANEL = "ohmygame/skill-lab";
 export const SKILL_LAB_BASELINE_PANEL = "ohmygame/skill-lab-baseline";
@@ -140,6 +216,8 @@ export interface Outgoing {
   plan?: boolean;
   /** While busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next. */
   now?: boolean;
+  /** True when this turn was dispatched via `chat_delegate` (disables auto-continue scheduling). */
+  delegated?: boolean;
 }
 
 interface Waiting extends ChatQueued {
@@ -169,6 +247,8 @@ interface Turn {
   mark?: string;
   /** The turn is running in read-only plan mode: never auto-approve spending or publishing. */
   plan?: boolean;
+  /** True when dispatched by `chat_delegate` (suppresses automatic after-limit continuation). */
+  delegated?: boolean;
   /** The agent reported an exhausted usage window during this turn. */
   limitHit?: boolean;
   /** Stop was asked for before the agent had the message: it is stopped as soon as it has it. */
@@ -179,14 +259,8 @@ interface Turn {
   unsaved?: boolean;
   /** Active transient retry notice (held in memory & SSE only, never written to `.jsonl`). */
   retrying?: { id: string; key: string };
-  /** Ephemeral live progress for running helper tool items (held in memory & SSE only, never written to `.jsonl`). */
-  helperProgress: Map<string, ChatHelperProgress>;
-  /** Coalesced publish timers for `chat.helper` SSE events, keyed by tool item id. */
-  helperTimers: Map<string, NodeJS.Timeout>;
-  /** Last SSE publish timestamp (epoch ms) per helper tool item id. */
-  helperLastSent: Map<string, number>;
-  /** Latest queued `chat.helper` payload waiting for the throttle window, keyed by tool item id. */
-  helperPending: Map<string, ChatHelperProgress | null>;
+  /** Ephemeral live progress & coalesced SSE timers for running helper tool items (never written to `.jsonl`). */
+  helpers: HelperProgressBucket;
   /** Number of transient retry events reported by the driver during this turn. */
   retries: number;
   progress(message: string): void;
@@ -248,6 +322,8 @@ export class Chat {
   designTold?: string;
   /** The open canvas board as the agent was last told of it (board id, revision hash, and selected node ids). */
   canvasTold?: CanvasStamp;
+  /** Live ephemeral progress for delegated worker items (persists across parent turn completion until each child settles). */
+  readonly delegateHelpers = createHelperProgressBucket();
   /** Monotonic next numeric item id so torn-JSONL gaps never collide with existing ids. */
   #nextId: number;
 
@@ -270,7 +346,7 @@ export class Chat {
   }
 }
 
-type ChatContext = Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog" | "chatJob"> & Partial<Pick<ModuleContext, "subscribe" | "plugins">>;
+type ChatContext = Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog" | "chatJob" | "job"> & Partial<Pick<ModuleContext, "subscribe" | "plugins">>;
 
 export class Chats {
   readonly #builtIn: Record<string, AgentDriver>;
@@ -279,6 +355,14 @@ export class Chats {
   readonly #stopForceMs: number;
   readonly #context: ChatContext;
   readonly #chats = new Map<string, Chat>();
+  /** Active delegated worker runs keyed by worker `jobId`. */
+  readonly #delegations = new Map<string, ActiveDelegation>();
+  /** Active delegated worker runs keyed by `key(childProject, childChatId)`. */
+  readonly #childDelegations = new Map<string, ActiveDelegation>();
+  /** Target project roots atomically reserved for in-flight or admitting delegations (canonical root → reservation token). */
+  readonly #reservedProjects = new Map<string, { token: string; chatId?: string }>();
+  /** Number of active + admitting delegations per parent chat (`key(parentProject, parentChatId)`). */
+  readonly #parentReservations = new Map<string, number>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
@@ -296,6 +380,8 @@ export class Chats {
   readonly #inFlightSnapshots = new Map<string, Set<Snapshot>>();
   /** Projects where an earlier turn deferred orphan pruning while another turn was in flight. */
   readonly #dirtyObjects = new Set<string>();
+  /** Projects currently undergoing `release()`, blocking new message admissions until release settles. */
+  readonly #releasing = new Set<string>();
   #lastPlugins: string | undefined;
 
   constructor(options: ChatOptions, context: ChatContext) {
@@ -583,12 +669,30 @@ export class Chats {
     const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
     const idKey = key(project, id);
     this.#chats.set(idKey, chat);
-    // Jobs do not survive engine restarts. Never present an interrupted generation as a success.
+    // Jobs do not survive engine restarts. Never present an interrupted generation or delegated worker as a success.
     for (const item of chat.items.values()) {
       if (item.kind === "tool" && item.generation && item.status === "running") {
         const job = this.#generationJob(chat, item.generation);
         if (job) this.#save(chat, this.#trackGeneration(chat, item, job));
         else this.#save(chat, { ...item, status: "failed", detail: "Generation interrupted. The job is no longer available." });
+      } else if (item.kind === "tool" && item.status === "running" && item.step?.action === "helper" && item.step.helper?.delegate) {
+        const delegate = item.step.helper.delegate;
+        if (!delegate.jobId || !this.#ownsDelegation(chat, this.#delegations.get(delegate.jobId), item.id, delegate)) {
+          this.#save(chat, {
+            ...item,
+            status: "failed",
+            detail: "Delegated worker interrupted when the engine restarted.",
+            step: {
+              ...item.step,
+              helper: {
+                ...item.step.helper,
+                mode: "tracked",
+                outcome: "interrupted",
+                finishedAt: item.step.helper.finishedAt ?? now(),
+              },
+            },
+          });
+        }
       }
     }
     this.#evictIdleChats(idKey);
@@ -602,6 +706,7 @@ export class Chats {
       if (this.#chats.size <= MAX_LOADED_CHATS) break;
       if (idKey === keep) continue;
       if (chat.agent || chat.turn || chat.settling || chat.handoff || chat.queue.length || chat.preparing || chat.endingAgents.size) continue;
+      if ((this.#parentReservations.get(idKey) ?? 0) > 0 || chat.delegateHelpers.progress.size > 0) continue;
       this.#chats.delete(idKey);
     }
   }
@@ -662,10 +767,14 @@ export class Chats {
     this.#changed(chat);
   }
 
-  /** Out of the list, its agent closed; or brought back. Not while its agent works. */
+  /** Out of the list, its agent closed; or brought back. Not while its agent works or delegated workers are active. */
   async archive(chat: Chat, archived: boolean): Promise<void> {
     if (!!chat.meta.archived === archived) return;
-    if (archived && chat.turn) throw new EngineError("conflict", "This chat's agent is working; stop it before archiving the chat.", { next: "omg chat stop" });
+    if (archived && (chat.turn || chat.settling || chat.handoff || chat.queue.length || chat.preparing))
+      throw new EngineError("conflict", "This chat's agent is working; stop it before archiving the chat.", { next: "omg chat stop" });
+    if (archived && (this.#parentReservations.get(key(chat.project, chat.meta.id)) ?? 0) > 0) {
+      throw new EngineError("conflict", "This chat has active delegated workers; stop them before archiving the chat.");
+    }
     if (archived) await this.#closeAgent(chat);
     chat.meta.archived = archived ? new Date().toISOString() : null;
     appendMeta(chat.project, chat.meta.id, { archived: chat.meta.archived });
@@ -943,43 +1052,495 @@ export class Chats {
   }
 
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
-  start(project: string, agent = this.defaultAgent, title = "", model?: string, panel?: string, permission?: ChatPermissionMode): Chat {
+  start(
+    project: string,
+    agent = this.defaultAgent,
+    title = "",
+    model?: string,
+    panel?: string,
+    permission?: ChatPermissionMode,
+    parent?: NonNullable<ChatMeta["parent"]>,
+  ): Chat {
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
     const mode = permission ?? this.defaultPermission();
     const auto = mode === "auto" || mode === "bypass";
-    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), permission: mode, ...(auto ? { auto } : {}), ...(panel ? { panel } : {}) });
+    const meta = createChat(project, {
+      id,
+      agent: agent!,
+      title,
+      createdAt: new Date().toISOString(),
+      ...(model ? { model } : {}),
+      permission: mode,
+      ...(auto ? { auto } : {}),
+      ...(panel ? { panel } : {}),
+      ...(parent ? { parent } : {}),
+    });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
+    this.#changed(chat);
     this.#ensureAgent(chat);
     return chat;
+  }
+
+  /** True when `active` is a live delegation owned by `chat` (matching parent project, parent chat, and optional item/child identity). */
+  #ownsDelegation(chat: Chat, active: ActiveDelegation | undefined, itemId?: string, child?: { project: string; chat: string }): active is ActiveDelegation {
+    if (!active) return false;
+    if (active.parentChatId !== chat.meta.id || !samePath(active.parentProject, chat.project)) return false;
+    if (itemId !== undefined && active.parentItemId !== itemId) return false;
+    if (child && (active.childChatId !== child.chat || !samePath(active.childProject, child.project))) return false;
+    return true;
+  }
+
+  /** True when `project` overlaps an in-flight delegation target owned by a different chat. */
+  #reservedForOtherChat(project: string, chatId?: string): boolean {
+    for (const [reservedRoot, reservation] of this.#reservedProjects) {
+      if (isWithinPath(reservedRoot, project) || isWithinPath(project, reservedRoot)) {
+        if (!chatId || !samePath(reservedRoot, project) || reservation.chatId !== chatId) return true;
+      }
+    }
+    return false;
+  }
+
+  /** True when any loaded chat in an overlapping project root is currently active. */
+  #projectHasBusyWork(project: string, ignoreKey?: string): boolean {
+    for (const [idKey, chat] of this.#chats) {
+      if (idKey === ignoreKey) continue;
+      if (!isWithinPath(chat.project, project) && !isWithinPath(project, chat.project)) continue;
+      if (chat.turn || chat.settling || chat.handoff || chat.queue.length || chat.preparing) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Delegates a task from an active parent chat turn to a worker chat in a distinct, non-overlapping registered project.
+   * Owns admission, explicit human confirmation, engine-created parent helper item, live progress bridging, and
+   * independent settlement after the parent turn finishes.
+   */
+  async delegate(
+    parentProject: string,
+    parentChatId: string,
+    input: DelegateRequest,
+    options: {
+      signal: AbortSignal;
+      validateTurn?: (agent: string, opts: { model?: string; effort?: string; speed?: string }) => void;
+    },
+  ): Promise<DelegateDispatch> {
+    const parentKey = key(parentProject, parentChatId);
+    const parent = this.#chats.get(parentKey);
+    if (!parent?.turn) {
+      throw new EngineError("unauthorized", "Delegation must be invoked from an active chat turn.");
+    }
+    const parentTurn = parent.turn;
+    if (parentTurn.plan) {
+      throw new EngineError("invalid_input", "Cannot delegate worker chats during a plan turn.");
+    }
+    if (parent.meta.panel) {
+      throw new EngineError("invalid_input", "Plugin panel and Skill Lab chats cannot delegate worker chats.");
+    }
+    if (parent.meta.parent && parent.meta.parent.depth >= MAX_DELEGATE_DEPTH) {
+      throw new EngineError("unauthorized", "Delegated worker chats cannot delegate further sub-chats.");
+    }
+
+    const rawProject = input.project.trim();
+    if (!rawProject) throw new EngineError("invalid_input", "Specify a registered target project folder for delegation.");
+    const resolvedInput = path.resolve(parentProject, expandTilde(rawProject));
+    const targetRoot = await realpath(resolvedInput).catch(() => {
+      throw new EngineError("not_found", `Target project folder does not exist: ${rawProject}`);
+    });
+    if (!existsSync(path.join(targetRoot, PROJECT_FILE))) {
+      throw new EngineError("invalid_input", `${rawProject} is not an OhMyGame project (missing ${PROJECT_FILE}).`, { next: `omg new ${rawProject}` });
+    }
+    if (!(await ProjectRegistry.for(this.#context.home).has(targetRoot))) {
+      throw new EngineError("invalid_input", `${rawProject} is not a registered OhMyGame project.`, { next: "omg project list" });
+    }
+    if (samePath(targetRoot, parentProject) || isWithinPath(parentProject, targetRoot) || isWithinPath(targetRoot, parentProject)) {
+      throw new EngineError("invalid_input", "Delegate to a distinct, non-overlapping registered project folder so file checkpoints stay isolated.");
+    }
+
+    const workerAgent = input.agent?.trim() || parent.meta.agent;
+    const driver = this.#driver(workerAgent);
+    if (!this.installed(workerAgent)) {
+      throw new EngineError("unavailable", `${driver.title} is not installed on this computer.`);
+    }
+    options.validateTurn?.(workerAgent, { model: input.model, effort: input.effort, speed: input.speed });
+
+    let existingChild: Chat | undefined;
+    if (input.child) {
+      existingChild = this.find(targetRoot, input.child);
+      if (!existingChild) throw new EngineError("not_found", `No chat ${input.child} in ${targetRoot}.`);
+      if (existingChild.meta.parent?.chat !== parent.meta.id || !samePath(existingChild.meta.parent.project, parentProject)) {
+        throw new EngineError("unauthorized", `Chat ${input.child} does not belong to this parent chat.`);
+      }
+      if (existingChild.meta.agent !== workerAgent) {
+        throw new EngineError("invalid_input", `Delegated child ${input.child} runs ${existingChild.meta.agent}, not ${workerAgent}.`);
+      }
+      if (existingChild.turn || existingChild.settling || existingChild.handoff || existingChild.queue.length || existingChild.preparing) {
+        throw new EngineError("conflict", `Delegated child ${input.child} is still busy; wait for it or stop it first.`);
+      }
+    }
+
+    // Atomic reservation BEFORE async human confirmation so concurrent calls cannot oversubscribe capacity or target roots.
+    const currentCount = this.#parentReservations.get(parentKey) ?? 0;
+    if (currentCount >= MAX_ACTIVE_DELEGATES) {
+      throw new EngineError("conflict", `At most ${MAX_ACTIVE_DELEGATES} active delegated workers are allowed per chat; wait for one to finish first.`);
+    }
+    if (this.#reservedForOtherChat(targetRoot) || this.#projectHasBusyWork(targetRoot, existingChild ? key(targetRoot, existingChild.meta.id) : undefined)) {
+      throw new EngineError("conflict", `${path.basename(targetRoot)} already has an active agent or pending delegation.`);
+    }
+
+    const token = randomBytes(8).toString("hex");
+    this.#parentReservations.set(parentKey, currentCount + 1);
+    this.#reservedProjects.set(targetRoot, { token, ...(existingChild ? { chatId: existingChild.meta.id } : {}) });
+
+    const releaseReservation = () => {
+      const held = this.#reservedProjects.get(targetRoot);
+      if (held?.token === token) this.#reservedProjects.delete(targetRoot);
+      const count = (this.#parentReservations.get(parentKey) ?? 1) - 1;
+      if (count <= 0) this.#parentReservations.delete(parentKey);
+      else this.#parentReservations.set(parentKey, count);
+      this.#evictIdleChats();
+    };
+
+    try {
+      const [parentTitle, childTitle] = await Promise.all([
+        chosenTitle(parentProject).catch(() => undefined),
+        chosenTitle(targetRoot).catch(() => undefined),
+      ]);
+      const parentProjectName = parentTitle && parentTitle !== UNTITLED_PROJECT ? parentTitle : path.basename(parentProject);
+      const childProjectName = childTitle && childTitle !== UNTITLED_PROJECT ? childTitle : path.basename(targetRoot);
+      const taskTitle = oneLine(input.title?.trim() || input.text, TITLE_LENGTH);
+
+      // Permission ceiling: never exceed parent, and cap bypass to auto unless explicitly changed by the human in the child chat.
+      const parentMode = permissionOf(parent.meta);
+      const workerMode: ChatPermissionMode = parentMode === "bypass" ? "auto" : parentMode;
+
+      const confirmLines = [
+        `Target project: ${childProjectName} (${targetRoot})`,
+        `Worker: ${driver.title}${input.model ? ` · ${input.model}` : ""}${input.effort ? ` · effort ${input.effort}` : ""}`,
+        `Permission ceiling: ${workerMode}`,
+        existingChild ? `Continuing worker chat: ${existingChild.meta.id}` : "Starting a new worker chat",
+        "",
+        oneLine(input.text, 280),
+      ];
+      const approved = await this.ask(
+        parent,
+        {
+          title: `Delegate to ${driver.title} in ${childProjectName}: ${taskTitle}`,
+          detail: confirmLines.join("\n"),
+          always: false,
+          explicit: true,
+          step: { action: "helper", target: taskTitle, helper: { mode: "tracked", role: workerAgent } },
+        },
+        options.signal,
+      );
+      if (approved !== "yes") {
+        throw new EngineError("cancelled", "Delegation declined.");
+      }
+
+      // Revalidate parent turn after human approval.
+      if (parent.turn !== parentTurn || parentTurn.stopWanted || parent.closing || options.signal.aborted) {
+        throw new EngineError("cancelled", "Parent turn ended before delegation could start.");
+      }
+
+      const child =
+        existingChild ??
+        this.start(targetRoot, workerAgent, taskTitle, input.model, undefined, workerMode, {
+          project: parentProject,
+          chat: parent.meta.id,
+          agent: parent.meta.agent,
+          projectName: parentProjectName,
+          depth: (parent.meta.parent?.depth ?? 0) + 1,
+        });
+      if (existingChild) {
+        const clamped = minPermission(permissionOf(existingChild.meta), workerMode);
+        if (clamped !== permissionOf(existingChild.meta)) this.setMode(existingChild, clamped);
+      }
+      this.#reservedProjects.set(targetRoot, { token, chatId: child.meta.id });
+
+      const helperItemId = parent.takeId();
+      const childKey = key(targetRoot, child.meta.id);
+      let active!: ActiveDelegation;
+
+      const handle = this.#context.job(
+        "chat_delegate",
+        { cwd: targetRoot, subject: `${driver.title} · ${childProjectName}: ${taskTitle}`.slice(0, 200) },
+        async (workerSignal, workerProgress) => {
+          const turn = await this.prepareAndSend(
+            child,
+            async () => ({
+              text: input.text,
+              ...(input.model ? { model: input.model } : {}),
+              ...(input.effort ? { effort: input.effort } : {}),
+              ...(input.speed ? { speed: input.speed } : {}),
+              delegated: true,
+            }),
+            (message) => workerProgress(message),
+            workerSignal,
+          );
+          const stopped = workerSignal.aborted || turn.items.some((item) => item.kind === "note" && item.about === "stopped");
+          if (stopped) {
+            throw new EngineError("cancelled", `Delegated worker ${child.meta.id} (${driver.title} in ${childProjectName}) was stopped.`);
+          }
+          if (turn.error) {
+            throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${child.meta.id}` });
+          }
+          const reply = [...turn.items]
+            .reverse()
+            .find((item): item is Extract<ChatItem, { kind: "agent" }> => item.kind === "agent" && Boolean(item.text.trim()))
+            ?.text.trim();
+          const changesItem = [...turn.items].reverse().find((item): item is Extract<ChatItem, { kind: "changes" }> => item.kind === "changes");
+          const changedFiles = changesItem?.files.map((file) => file.path) ?? [];
+          const clippedReply = reply && reply.length > DELEGATE_REPLY_LIMIT ? `${reply.slice(0, DELEGATE_REPLY_LIMIT)}\n… (truncated; inspect chat ${child.meta.id} for full transcript)` : reply;
+          const summaryLines = [
+            `Worker ${driver.title} finished in ${childProjectName} (chat ${child.meta.id}).`,
+            ...(changedFiles.length ? [`Changed ${changesItem?.count ?? changedFiles.length} file${(changesItem?.count ?? changedFiles.length) === 1 ? "" : "s"}: ${changedFiles.slice(0, 12).join(", ")}${changedFiles.length > 12 ? ", …" : ""}`] : []),
+            ...(clippedReply ? ["", clippedReply] : []),
+          ];
+          return {
+            text: summaryLines.join("\n"),
+            data: {
+              chat: child.meta.id,
+              project: targetRoot,
+              projectName: childProjectName,
+              agent: child.meta.agent,
+              ...(child.meta.model ? { model: child.meta.model } : {}),
+              status: child.status,
+              outcome: "completed",
+              ...(clippedReply ? { reply: clippedReply } : {}),
+              changedFiles,
+            },
+          };
+        },
+        { owner: { chat: parent.meta.id, project: parentProject } },
+      );
+
+      const resolvedModel = input.model ?? child.meta.model ?? undefined;
+      const resolvedEffort = input.effort ?? child.meta.effort ?? undefined;
+      const delegateRef: ChatDelegateRef = {
+        project: targetRoot,
+        chat: child.meta.id,
+        agent: workerAgent,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+        jobId: handle.state.id,
+        projectName: childProjectName,
+      };
+      active = {
+        jobId: handle.state.id,
+        parentProject,
+        parentChatId: parent.meta.id,
+        parentItemId: helperItemId,
+        childProject: targetRoot,
+        childChatId: child.meta.id,
+        steps: 0,
+        recent: [],
+        settled: false,
+      };
+      this.#delegations.set(handle.state.id, active);
+      this.#childDelegations.set(childKey, active);
+
+      // Persist the authoritative engine-owned helper item on the parent chat BEFORE returning.
+      this.#clearRetrying(parent);
+      this.#flush(parent);
+      const helperItem: ToolChatItem = {
+        id: helperItemId,
+        at: now(),
+        kind: "tool",
+        title: `${driver.title} · ${childProjectName}: ${taskTitle}`,
+        status: "running",
+        step: {
+          action: "helper",
+          target: taskTitle,
+          helper: {
+            mode: "tracked",
+            role: workerAgent,
+            delegate: delegateRef,
+          },
+        },
+      };
+      this.#save(parent, helperItem);
+      this.#publishHelperBucket(parent, parent.delegateHelpers, helperItemId, {
+        state: "starting",
+        lastActivityAt: now(),
+      }, true);
+
+      void handle.settled.finally(() => {
+        active.settled = true;
+        this.#delegations.delete(handle.state.id);
+        if (this.#childDelegations.get(childKey) === active) this.#childDelegations.delete(childKey);
+        this.#settleDelegation(active, handle.state);
+        releaseReservation();
+      });
+
+      return {
+        chat: child.meta.id,
+        project: targetRoot,
+        projectName: childProjectName,
+        agent: workerAgent,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+        jobId: handle.state.id,
+        itemId: helperItemId,
+        status: "working",
+      };
+    } catch (cause) {
+      releaseReservation();
+      throw cause;
+    }
+  }
+
+  /** Lists outgoing delegated workers from durable parent helper records, enriched with live status. */
+  listDelegates(parent: Chat): ListedDelegate[] {
+    const byChild = new Map<string, ListedDelegate>();
+    for (const item of parent.items.values()) {
+      if (item.kind !== "tool" || item.step?.action !== "helper" || !item.step.helper?.delegate) continue;
+      const d = item.step.helper.delegate;
+      const liveChild = this.#chats.get(key(d.project, d.chat));
+      const candidate = d.jobId ? this.#delegations.get(d.jobId) : undefined;
+      const active = this.#ownsDelegation(parent, candidate, item.id, d) ? candidate : undefined;
+      const progress = parent.delegateHelpers.progress.get(item.id);
+      const status: ChatStatus = liveChild?.status ?? (active ? "working" : "off");
+      byChild.set(key(d.project, d.chat), {
+        chat: d.chat,
+        project: d.project,
+        projectName: d.projectName ?? path.basename(d.project),
+        agent: d.agent,
+        ...(d.model ? { model: d.model } : {}),
+        ...(d.effort ? { effort: d.effort } : {}),
+        title: item.step.target ?? item.title,
+        status,
+        ...(item.step.helper.outcome ? { outcome: item.step.helper.outcome } : {}),
+        ...(d.jobId && active ? { jobId: d.jobId } : {}),
+        ...(status === "waiting" && progress?.activityTitle ? { waiting: progress.activityTitle } : {}),
+        updatedAt: liveChild?.updatedAt ?? item.step.helper.finishedAt ?? item.at,
+      });
+    }
+    return [...byChild.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /** Bridges a delegated child chat's status/step update into the parent chat's ephemeral `chat.helper` progress. */
+  #syncDelegateProgress(child: Chat, latestItem?: ChatItem): void {
+    const active = this.#childDelegations.get(key(child.project, child.meta.id));
+    if (!active || active.settled) return;
+    const parent = this.#chats.get(key(active.parentProject, active.parentChatId));
+    if (!parent || parent.closing) return;
+    if (latestItem?.kind === "tool") {
+      const entry: ChatHelperStep = {
+        title: latestItem.title,
+        status: latestItem.status,
+        ...(latestItem.step ? { step: latestItem.step } : {}),
+      };
+      const existingIdx = active.recent.findIndex((each) => each.id === latestItem.id);
+      if (existingIdx >= 0) {
+        active.recent[existingIdx] = { id: latestItem.id, entry };
+      } else {
+        active.steps += 1;
+        active.recent.push({ id: latestItem.id, entry });
+        if (active.recent.length > MAX_DELEGATE_RECENT_STEPS) active.recent.shift();
+      }
+    }
+    const waitingPrompt =
+      child.status === "waiting"
+        ? [...child.items.values()]
+            .reverse()
+            .find((item) => (item.kind === "confirm" && !item.answer) || (item.kind === "questions" && !item.answers && !item.skipped))
+        : undefined;
+    const waitingTitle =
+      waitingPrompt?.kind === "confirm"
+        ? waitingPrompt.title
+        : waitingPrompt?.kind === "questions"
+          ? waitingPrompt.questions[0]?.question
+          : undefined;
+    const latestTool = [...active.recent].reverse().find((each) => each.entry.status === "running")?.entry ?? active.recent.at(-1)?.entry;
+    const progress: ChatHelperProgress = {
+      state: child.status === "waiting" ? "waiting" : "running",
+      ...(child.status === "waiting"
+        ? { activityTitle: waitingTitle ? oneLine(waitingTitle, 100) : "Needs input" }
+        : latestTool?.step
+          ? { activity: latestTool.step, activityTitle: oneLine(latestTool.title, 100) }
+          : latestTool
+            ? { activityTitle: oneLine(latestTool.title, 100) }
+            : {}),
+      ...(active.steps > 0 ? { steps: active.steps } : {}),
+      ...(active.recent.length ? { recent: active.recent.map((each) => ({ ...each.entry })) } : {}),
+      lastActivityAt: now(),
+    };
+    this.#publishHelperBucket(parent, parent.delegateHelpers, active.parentItemId, progress, child.status === "waiting");
+  }
+
+  /** Settles a delegated worker's parent helper item once the worker job and its checkpoints finish. */
+  #settleDelegation(active: ActiveDelegation, state: JobState): void {
+    const parent = this.#chats.get(key(active.parentProject, active.parentChatId));
+    if (!parent || parent.closing) return;
+    // Clear any pending throttled progress timer BEFORE publishing terminal state so stale live updates never follow settlement.
+    this.#publishHelperBucket(parent, parent.delegateHelpers, active.parentItemId, null, true);
+    const existing = parent.items.get(active.parentItemId);
+    if (existing?.kind !== "tool" || existing.step?.action !== "helper" || !existing.step.helper?.delegate) return;
+    const outcome: ChatHelperMeta["outcome"] =
+      state.status === "succeeded" ? "completed" : state.status === "cancelled" ? "interrupted" : "failed";
+    const status: "done" | "failed" = state.status === "succeeded" ? "done" : "failed";
+    const detail =
+      state.status === "succeeded"
+        ? shortened(state.result?.text ?? "")
+        : shortened(state.error?.message ?? (state.status === "cancelled" ? "Delegated worker stopped." : "Delegated worker failed."));
+    const finished: ToolChatItem = {
+      ...existing,
+      status,
+      ...(detail ? { detail } : {}),
+      step: {
+        ...existing.step,
+        helper: {
+          ...existing.step.helper,
+          mode: "tracked",
+          outcome,
+          ...(active.steps > 0 ? { steps: active.steps } : {}),
+          finishedAt: state.finishedAt ?? now(),
+        },
+      },
+    };
+    this.#save(parent, finished);
   }
 
   /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
   /** While the agent is busy, the message waits in the chat's queue and goes when the turns before it end. */
   /** Gets a message ready (pictures saved, context read) and sends it; stopped meanwhile, the turn it starts stops at once. */
   async prepareAndSend(chat: Chat, prepare: () => Promise<Outgoing>, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    if (this.#releasing.has(chat.project)) {
+      throw new EngineError("conflict", `${path.basename(chat.project)} is currently being moved or removed; try again once it finishes.`);
+    }
     chat.preparing++;
     const before = chat.placed;
     let placed!: () => void;
     chat.placed = new Promise((resolve) => (placed = resolve));
+    let released = false;
+    const markPlaced = () => {
+      if (released) return;
+      released = true;
+      placed();
+      if (--chat.preparing === 0) chat.stopPrepared = false;
+    };
     let message: Outgoing;
     try {
       message = await prepare();
       await before;
     } catch (cause) {
-      placed();
-      if (--chat.preparing === 0) chat.stopPrepared = false;
+      markPlaced();
       throw cause;
     }
-    chat.preparing--;
-    const sent = this.send(chat, message, progress, signal, placed);
+    const sent = this.send(chat, message, progress, signal, markPlaced);
     // In place once queued or its turn begun; also when it ends first (an error before either).
-    void sent.then(placed, placed);
+    void sent.then(markPlaced, markPlaced);
     return sent;
   }
 
   async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<TurnResult> {
+    if (this.#releasing.has(chat.project)) {
+      throw new EngineError("conflict", `${path.basename(chat.project)} is currently being moved or removed; try again once it finishes.`);
+    }
+    if (!message.delegated && this.#reservedForOtherChat(chat.project, chat.meta.id)) {
+      throw new EngineError("conflict", `${path.basename(chat.project)} is currently reserved by an active delegated worker; wait for it or stop it first.`);
+    }
     // A message to an archived chat brings it back.
     if (chat.meta.archived) await this.archive(chat, false);
     if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
@@ -1067,10 +1628,7 @@ export class Chats {
         pendingFiles: [],
         fileHashes: new Map(),
         mediaItems: new Set(),
-        helperProgress: new Map(),
-        helperTimers: new Map(),
-        helperLastSent: new Map(),
-        helperPending: new Map(),
+        helpers: createHelperProgressBucket(),
         retries: 0,
         progress,
         done: (error) => {
@@ -1114,6 +1672,7 @@ export class Chats {
     if (chat.turn) {
       chat.turn.user = user.id;
       chat.turn.plan = Boolean(message.plan);
+      chat.turn.delegated = Boolean(message.delegated);
     }
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message;
@@ -1544,9 +2103,9 @@ export class Chats {
 
   /** Throws unless the chat is free and no agent is working in its project: going back changes the project's files. */
   #mustBeFree(chat: Chat): void {
-    if (chat.turn || chat.settling || chat.handoff || chat.queue.length)
+    if (chat.turn || chat.settling || chat.handoff || chat.queue.length || chat.preparing)
       throw new EngineError("conflict", "The agent is working in this chat; wait for it, or stop it first.", { next: `omg chat stop --chat ${chat.meta.id}` });
-    const working = [...this.#chats.values()].find((other) => other.project === chat.project && (other.turn || other.settling));
+    const working = [...this.#chats.values()].find((other) => other.project === chat.project && (other.turn || other.settling || other.handoff || other.queue.length || other.preparing));
     if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
   }
 
@@ -1567,6 +2126,9 @@ export class Chats {
     const folded = foldedItems(chat.items.values());
     const item = chat.items.get(id);
     if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
+    if (this.#reservedForOtherChat(chat.project, chat.meta.id)) {
+      throw new EngineError("conflict", `${path.basename(chat.project)} is currently reserved by an active delegated worker; wait for it or stop it first.`);
+    }
     this.#mustBeFree(chat);
     const switching = Boolean(overrides.agent && overrides.agent !== chat.meta.agent);
     if (switching) this.#driver(overrides.agent);
@@ -1644,8 +2206,28 @@ export class Chats {
       ...from,
     });
     // Numbered again from 1: a chat numbers what it adds after what it has.
+    // Strip live delegation ownership/running state so a branched chat never controls or duplicates the original's workers.
     const ids = new Map(kept.map((each, index) => [each.id, String(index + 1)]));
-    const items = kept.map((each) => ({ ...each, id: ids.get(each.id)! }) as ChatItem);
+    const items = kept.map((each) => {
+      const copied = { ...each, id: ids.get(each.id)! } as ChatItem;
+      if (copied.kind === "tool" && copied.step?.action === "helper" && copied.step.helper?.delegate) {
+        const { jobId: _droppedJob, ...delegateRest } = copied.step.helper.delegate;
+        const wasRunning = copied.status === "running";
+        return {
+          ...copied,
+          ...(wasRunning ? { status: "done" as const } : {}),
+          step: {
+            ...copied.step,
+            helper: {
+              ...copied.step.helper,
+              ...(wasRunning && !copied.step.helper.outcome ? { outcome: "unknown" as const } : {}),
+              delegate: delegateRest,
+            },
+          },
+        };
+      }
+      return copied;
+    });
     for (const each of items) appendItem(chat.project, meta.id, each);
     const turns = new Map<string, TurnPoint>();
     for (const [item, point] of chat.turns) {
@@ -1656,6 +2238,7 @@ export class Chats {
     }
     const branched = new Chat(chat.project, meta, items, meta.createdAt, turns);
     this.#chats.set(key(chat.project, meta.id), branched);
+    this.#changed(branched);
     return branched;
   }
 
@@ -1870,6 +2453,11 @@ export class Chats {
   async close(): Promise<void> {
     this.#unwatch();
     this.#awake.set(false);
+    for (const chat of this.#chats.values()) {
+      for (const timer of chat.delegateHelpers.timers.values()) clearTimeout(timer);
+      chat.delegateHelpers.timers.clear();
+      chat.delegateHelpers.pending.clear();
+    }
     await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
   }
 
@@ -1951,10 +2539,15 @@ export class Chats {
     return withFiles(draft, draftFiles);
   }
 
-  /** Non-empty when a chat in `project` is actively running and blocks folder rename/forget. */
+  /** Non-empty when a chat in `project` is actively running or owns/is reserved by active delegated workers. */
   busyReason(project: string): string | undefined {
+    if (this.#reservedForOtherChat(project)) return "a delegated worker is using it; stop the worker first";
     const held = [...this.#chats.values()].filter((chat) => chat.project === project);
-    return held.some((chat) => chat.turn || chat.handoff || chat.queue.length) ? "an agent is working in it; stop its chat first" : undefined;
+    if (held.some((chat) => chat.turn || chat.settling || chat.handoff || chat.queue.length || chat.preparing)) return "an agent is working in it; stop its chat first";
+    if (held.some((chat) => (this.#parentReservations.get(key(chat.project, chat.meta.id)) ?? 0) > 0)) {
+      return "one of its chats has active delegated workers; stop them first";
+    }
+    return undefined;
   }
 
   /**
@@ -1964,16 +2557,23 @@ export class Chats {
   async release(project: string): Promise<string | undefined> {
     const busy = this.busyReason(project);
     if (busy) return busy;
-    const held = [...this.#chats.values()].filter((chat) => chat.project === project);
-    await Promise.allSettled(held.map((chat) => this.#closeAgent(chat)));
-    for (const chat of held) this.#chats.delete(key(project, chat.meta.id));
-    for (const cachedKey of this.#commands.keys()) {
-      if (cachedKey.startsWith(`${project}\0`)) this.#commands.delete(cachedKey);
+    this.#releasing.add(project);
+    try {
+      const held = [...this.#chats.values()].filter((chat) => chat.project === project);
+      await Promise.allSettled(held.map((chat) => this.#closeAgent(chat)));
+      const busyAfter = this.busyReason(project);
+      if (busyAfter) return busyAfter;
+      for (const chat of held) this.#chats.delete(key(project, chat.meta.id));
+      for (const cachedKey of this.#commands.keys()) {
+        if (cachedKey.startsWith(`${project}\0`)) this.#commands.delete(cachedKey);
+      }
+      forgetProjectHashes(project);
+      forgetProjectChats(project);
+      this.#dirtyObjects.delete(project);
+      return undefined;
+    } finally {
+      this.#releasing.delete(project);
     }
-    forgetProjectHashes(project);
-    forgetProjectChats(project);
-    this.#dirtyObjects.delete(project);
-    return undefined;
   }
 
   #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
@@ -2144,7 +2744,7 @@ export class Chats {
         if (!late && status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
         const started = !late ? chat.turn?.toolStarted.get(id) : undefined;
         if (!late && status !== "running") chat.turn?.toolStarted.delete(id);
-        const liveHelper = !late ? chat.turn?.helperProgress.get(id) : undefined;
+        const liveHelper = !late ? chat.turn?.helpers.progress.get(id) : undefined;
         if (!late && status !== "running" && liveHelper) this.#publishHelperProgress(chat, id, null, true);
         const cleanDetail = detail ? stripEncodedMedia(detail) : undefined;
         const receipt = status !== "running" && cleanDetail && generationReceipt(step, cleanDetail);
@@ -2159,7 +2759,9 @@ export class Chats {
         const viewed = !late && !job && status === "done" ? readImageFiles(chat.project, step) : [];
         const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
         const persistedDetail = cleanDetail ? shortened(cleanDetail) : existing?.kind === "tool" ? existing.detail : undefined;
-        const resolvedStep = this.#enrichHelperStep(step, existing?.kind === "tool" ? existing.step : undefined, status, liveHelper?.steps);
+        const delegateWait = status !== "running" && cleanDetail ? delegateReceipt(step, cleanDetail, (jobId) => this.#ownsDelegation(chat, this.#delegations.get(jobId))) : undefined;
+        const enrichedStep = this.#enrichHelperStep(step, existing?.kind === "tool" ? existing.step : undefined, status, liveHelper?.steps);
+        const resolvedStep = delegateWait && enrichedStep ? { ...enrichedStep, waitForJobs: [delegateWait] } : enrichedStep;
         const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(persistedDetail ? { detail: persistedDetail } : {}), ...(resolvedStep ? { step: resolvedStep } : {}), ...(merged.length ? { files: merged } : {}) };
         const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
         const shouldReconcile = !late && (Boolean(tool.files?.length) || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0));
@@ -2192,7 +2794,7 @@ export class Chats {
         const id = ours(item);
         const existing = chat.items.get(id);
         if (progress === null) {
-          if (chat.turn.helperProgress.has(id) || chat.turn.helperPending.has(id)) {
+          if (chat.turn.helpers.progress.has(id) || chat.turn.helpers.pending.has(id)) {
             this.#publishHelperProgress(chat, id, null, true);
           }
           return;
@@ -2249,8 +2851,8 @@ export class Chats {
         // Let go before the turn ends, so a queued message starts the agent again with the new settings.
         if (chat.restart) this.#letGo(chat);
         else this.#status(chat, "idle");
-        // Cut short by the limit, not a turn that finished as a window filled up.
-        if (limitResets !== undefined && !outcome.stopped && this.#context.config.get("chat.autoContinue").value !== "off") this.onLimit?.(chat, limitResets);
+        // Cut short by the limit, not a turn that finished as a window filled up. Never auto-continue delegated worker turns.
+        if (limitResets !== undefined && !outcome.stopped && !chat.turn?.delegated && this.#context.config.get("chat.autoContinue").value !== "off") this.onLimit?.(chat, limitResets);
         chat.turn?.done(reportedError);
         if (chat.agent) this.#idleLater(chat);
       },
@@ -2438,13 +3040,13 @@ export class Chats {
     return generationResult(chat.project, item, state);
   }
 
-  /** Agent tools end with the turn. A generation with a job id settles independently. */
+  /** Agent tools end with the turn. Generations and delegated workers with engine-owned jobs settle independently. */
   #finishRunningTools(chat: Chat, status: "done" | "failed", stopped = false): void {
     const scope = chat.turn ? [...chat.turn.items.values()] : [...chat.items.values()];
     for (const item of scope) {
-      if (item.kind === "tool" && item.status === "running" && !item.generation) {
-        const observedSteps = chat.turn?.helperProgress.get(item.id)?.steps;
-        if (chat.turn?.helperProgress.has(item.id) || chat.turn?.helperPending.has(item.id)) {
+      if (item.kind === "tool" && item.status === "running" && !item.generation && !(item.step?.action === "helper" && item.step.helper?.delegate)) {
+        const observedSteps = chat.turn?.helpers.progress.get(item.id)?.steps;
+        if (chat.turn?.helpers.progress.has(item.id) || chat.turn?.helpers.pending.has(item.id)) {
           this.#publishHelperProgress(chat, item.id, null, true);
         }
         if (item.step?.action === "helper") {
@@ -2485,6 +3087,7 @@ export class Chats {
     const nextMeta = step?.action === "helper" ? step.helper : undefined;
     const mode: ChatHelperMeta["mode"] = nextMeta?.mode ?? prevMeta?.mode ?? (base.name === "start" ? "launch" : "tracked");
     const role = nextMeta?.role ?? prevMeta?.role;
+    const delegate = nextMeta?.delegate ?? prevMeta?.delegate;
     const steps = nextMeta?.steps ?? (observedSteps && observedSteps > 0 ? observedSteps : prevMeta?.steps);
     const outcome =
       nextMeta?.outcome ??
@@ -2503,61 +3106,74 @@ export class Chats {
         ...(outcome ? { outcome } : {}),
         ...(steps ? { steps } : {}),
         ...(finishedAt ? { finishedAt } : {}),
+        ...(delegate ? { delegate } : {}),
       },
     };
   }
 
-  /** Publishes coalesced ephemeral `chat.helper` progress updates without writing to `.jsonl`. */
+  /** Publishes coalesced ephemeral `chat.helper` progress updates for a turn-scoped helper without writing to `.jsonl`. */
   #publishHelperProgress(chat: Chat, id: string, progress: ChatHelperProgress | null, immediate = false): void {
     const turn = chat.turn;
     if (!turn) return;
+    this.#publishHelperBucket(chat, turn.helpers, id, progress, immediate, () => chat.turn === turn);
+  }
+
+  /** Shared coalesced publisher for both turn-scoped native helpers and cross-turn delegated workers. */
+  #publishHelperBucket(
+    chat: Chat,
+    bucket: HelperProgressBucket,
+    id: string,
+    progress: ChatHelperProgress | null,
+    immediate = false,
+    stillValid?: () => boolean,
+  ): void {
     if (progress === null) {
-      const timer = turn.helperTimers.get(id);
+      const timer = bucket.timers.get(id);
       if (timer) clearTimeout(timer);
-      turn.helperTimers.delete(id);
-      turn.helperPending.delete(id);
-      turn.helperLastSent.delete(id);
-      turn.helperProgress.delete(id);
+      bucket.timers.delete(id);
+      bucket.pending.delete(id);
+      bucket.lastSent.delete(id);
+      bucket.progress.delete(id);
       this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: null } satisfies ChatHelperEvent);
       return;
     }
-    turn.helperProgress.set(id, progress);
+    bucket.progress.set(id, progress);
     const ts = Date.now();
-    const last = turn.helperLastSent.get(id) ?? 0;
+    const last = bucket.lastSent.get(id) ?? 0;
     const remaining = HELPER_PROGRESS_THROTTLE_MS - (ts - last);
     if (immediate || last === 0 || remaining <= 0) {
-      const timer = turn.helperTimers.get(id);
+      const timer = bucket.timers.get(id);
       if (timer) clearTimeout(timer);
-      turn.helperTimers.delete(id);
-      turn.helperPending.delete(id);
-      turn.helperLastSent.set(id, ts);
+      bucket.timers.delete(id);
+      bucket.pending.delete(id);
+      bucket.lastSent.set(id, ts);
       this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress } satisfies ChatHelperEvent);
       return;
     }
-    turn.helperPending.set(id, progress);
-    if (!turn.helperTimers.has(id)) {
+    bucket.pending.set(id, progress);
+    if (!bucket.timers.has(id)) {
       const timer = setTimeout(() => {
-        turn.helperTimers.delete(id);
-        const queued = turn.helperPending.get(id);
-        turn.helperPending.delete(id);
-        if (queued === undefined || chat.turn !== turn) return;
-        turn.helperLastSent.set(id, Date.now());
+        bucket.timers.delete(id);
+        const queued = bucket.pending.get(id);
+        bucket.pending.delete(id);
+        if (queued === undefined || (stillValid && !stillValid())) return;
+        bucket.lastSent.set(id, Date.now());
         this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: queued } satisfies ChatHelperEvent);
       }, remaining);
       timer.unref();
-      turn.helperTimers.set(id, timer);
+      bucket.timers.set(id, timer);
     }
   }
 
   #clearAllHelperProgress(chat: Chat): void {
     const turn = chat.turn;
     if (!turn) return;
-    for (const timer of turn.helperTimers.values()) clearTimeout(timer);
-    turn.helperTimers.clear();
-    turn.helperPending.clear();
-    turn.helperLastSent.clear();
-    const ids = [...turn.helperProgress.keys()];
-    turn.helperProgress.clear();
+    for (const timer of turn.helpers.timers.values()) clearTimeout(timer);
+    turn.helpers.timers.clear();
+    turn.helpers.pending.clear();
+    turn.helpers.lastSent.clear();
+    const ids = [...turn.helpers.progress.keys()];
+    turn.helpers.progress.clear();
     for (const id of ids) {
       this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: null } satisfies ChatHelperEvent);
     }
@@ -2645,6 +3261,9 @@ export class Chats {
       return;
     }
     this.#publishItem(chat, this.#remember(chat, item));
+    if (chat.meta.parent && (item.kind === "tool" || item.kind === "confirm" || item.kind === "questions")) {
+      this.#syncDelegateProgress(chat, item);
+    }
   }
 
   #publishItem(chat: Chat, item: ChatItem): void {
@@ -2657,6 +3276,9 @@ export class Chats {
     chat.status = status;
     this.#awake.set([...this.#chats.values()].some((each) => each.status === "working"));
     this.#context.publish("chat.status", { chat: chat.meta.id, project: chat.project, status } satisfies ChatStatusEvent);
+    if (chat.meta.parent && (status === "working" || status === "waiting")) {
+      this.#syncDelegateProgress(chat);
+    }
     if (ended) this.#context.publish("chat.finished", { chat: chat.meta.id, project: chat.project } satisfies ChatFinishedEvent);
   }
 }
@@ -2795,6 +3417,18 @@ function generationResult(project: string, item: ToolChatItem, state: JobState):
   return withFiles({ ...item, generation: { ...generation, error }, status: "failed", detail: shortened(state.error?.message ?? "Generation cancelled.") }, []);
 }
 
+/** Matches a driver's raw `chat_delegate` call to its engine-owned delegated worker job id for UI consolidation. */
+function delegateReceipt(step: ChatStep | undefined, detail: string, owns: (jobId: string) => boolean): string | undefined {
+  const isDelegate =
+    (step?.action === "mcp" && (!step.server || step.server === "ohmygame") && step.name === "chat_delegate") ||
+    (step?.action === "command" && /^omg\s+chat\s+delegate\b/.test(step.target ?? ""));
+  if (!isDelegate) return undefined;
+  const ids = new Set(Array.from(detail.matchAll(/(?:\bjob |jobId["']?\s*[:=]\s*["']?|job_id["']?\s*[:=]\s*["']?)([\da-f-]{36})\b/gi), (match) => match[1]!));
+  if (ids.size !== 1) return undefined;
+  const id = [...ids][0]!;
+  return owns(id) ? id : undefined;
+}
+
 /** Only use the job id for correlation. The job itself, never the agent's output, supplies its status and error. */
 function generationReceipt(step: ChatStep | undefined, detail: string) {
   const media = step?.action === "command" && /^omg\s+gen\s+(\w+)\b/.exec(step.target ?? "")?.[1];
@@ -2918,10 +3552,11 @@ function queuedOf({ id, text, images, files, folders, at }: ChatQueued): ChatQue
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, effort, speed, title, createdAt, archived, panel } = meta;
+  const { id, agent, model, effort, speed, title, createdAt, archived, panel, parent } = meta;
   const permission = permissionOf(meta);
   const auto = permission === "auto" || permission === "bypass";
-  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(speed ? { speed } : {}), title, createdAt, updatedAt, status: "off", permission, ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
+  const parentRef = parent ? { project: parent.project, chat: parent.chat, ...(parent.agent ? { agent: parent.agent } : {}), ...(parent.projectName ? { projectName: parent.projectName } : {}) } : undefined;
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(speed ? { speed } : {}), title, createdAt, updatedAt, status: "off", permission, ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}), ...(parentRef ? { parent: parentRef } : {}) };
 }
 
 /**

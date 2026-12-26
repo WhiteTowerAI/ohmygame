@@ -6,6 +6,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
 import { ago } from "../engine.ts";
+import { pathName } from "../paths.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Archive, Check, ChevronLeft, Copy, Download, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
@@ -234,6 +235,11 @@ export function ChatHistory({ state }: { state: ChatState }) {
                       >
                         <span className="conversation-option-title">{titleOf(chat)}</span>
                         <span className="conversation-option-meta">
+                          {chat.parent ? (
+                            <span className="conversation-option-parent">
+                              {t("chat.delegatedFrom", { project: chat.parent.projectName || pathName(chat.parent.project) })}
+                            </span>
+                          ) : null}
                           {chat.status === "working" || chat.status === "waiting" ? (
                             <span className={`conversation-option-live${chat.status === "waiting" ? " is-waiting" : ""}`}>
                               <span className={`conversation-status-dot${chat.status === "waiting" ? " is-waiting" : ""}`} aria-hidden="true" />

@@ -137,6 +137,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
   const moveToTrash = options.trash ?? trashFolder;
   return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish, plugins }) => {
     const registry = ProjectRegistry.for(home);
+    const stopRegistry = registry.onChange((event) => publish("projects.changed", event));
     const examplesSource = () => config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL;
     const watching = new ProjectWatch((data: ProjectChangedEvent) => publish("project.changed", data), log);
     onRelease((root) => {
@@ -1032,6 +1033,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     // A project made just before the engine stops is still written down.
     return {
       stop: async () => {
+        stopRegistry();
         clearInterval(uploadSweep);
         for (const ticket of exportTickets.keys()) dropExportTicket(ticket);
         watching.close();
