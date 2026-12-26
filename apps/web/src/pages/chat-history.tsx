@@ -11,6 +11,8 @@ import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Archive, Check, ChevronLeft, Copy, Download, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
 import { Alert, Button, Checkbox, CodeBlock, Collapsible, Dialog, Empty, Field, IconButton, Loading, Popover, RadioGroup, Select, useToast } from "../ui/index.ts";
+import { alertChatKey, selectProjectChatNotice } from "../run-alert-state.ts";
+import { useProjectAlerts } from "../run-alerts.ts";
 import type { ChatExportData, ChatExportScope, ChatInstructions, ChatState } from "./chat.tsx";
 
 /** Below this many chats the list fits at a glance and needs no search. */
@@ -36,6 +38,7 @@ export function currentExportTarget(state: ChatState): ChatExportTarget | undefi
 
 export function ChatHistory({ state }: { state: ChatState }) {
   const chats = state.chats ?? [];
+  const alerts = useProjectAlerts();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<string>();
   const [title, setTitle] = useState("");
@@ -102,11 +105,28 @@ export function ChatHistory({ state }: { state: ChatState }) {
 
   const needle = query.trim().toLowerCase();
   const shown = chats.filter((chat) => !needle || titleOf(chat).toLowerCase().includes(needle));
+  const bgStatus = selectProjectChatNotice({
+    project: state.root,
+    chatVisible: true,
+    currentChatId: state.current,
+    chats,
+    unreadChats: alerts.unreadChats,
+  })?.kind;
 
   return (
     <>
-      <IconButton ref={trigger} size="sm" label={t("chat.history")} disabled={!state.chats} className={open ? "is-active" : undefined} aria-expanded={open} aria-haspopup="dialog" onClick={() => (open ? close() : setOpen(true))}>
+      <IconButton
+        ref={trigger}
+        size="sm"
+        label={t("chat.history")}
+        disabled={!state.chats}
+        className={`conversation-history-trigger${open ? " is-active" : ""}`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => (open ? close() : setOpen(true))}
+      >
         <History size="sm" />
+        {bgStatus ? <span className={`conversation-history-dot is-${bgStatus}`} aria-hidden="true" /> : null}
       </IconButton>
       <Popover open={open} onClose={close} anchor={trigger} placement="bottom-end" className="conversation-popover" label={t("chat.history")}>
         <div id="chat-history-popover">
@@ -244,6 +264,11 @@ export function ChatHistory({ state }: { state: ChatState }) {
                             <span className={`conversation-option-live${chat.status === "waiting" ? " is-waiting" : ""}`}>
                               <span className={`conversation-status-dot${chat.status === "waiting" ? " is-waiting" : ""}`} aria-hidden="true" />
                               {t(chat.status === "waiting" ? "chat.waitingOnYou" : "chat.historyRunning")}
+                            </span>
+                          ) : alerts.unreadChats.has(alertChatKey(state.root, chat.id)) ? (
+                            <span className="conversation-option-live">
+                              <span className="conversation-status-dot is-unread" aria-hidden="true" />
+                              {ago(chat.updatedAt)}
                             </span>
                           ) : (
                             ago(chat.updatedAt)

@@ -736,6 +736,33 @@ describe("chats", () => {
     expect((await client.run("chat_undo", { chat: chat1, item: edit.id })).text).toBe("Put back 1 file: a.txt");
     expect(existsSync(path.join(project, "a.txt"))).toBe(false);
 
+    // Plan turns overlapping a sibling builder chat skip checkpointing in either start order so sibling edits never contaminate plan undo.
+    const builderTurn = await sendLater("slow please", { chat: chat1 });
+    for (let tries = 0; tries < 200 && !(await replying()); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    writeFileSync(path.join(project, "player.ts"), "export const hp = 100;\n");
+    const planResult = (await client.run("chat_send", { chat: chat2, text: "plan next level", plan: true })).data as Turn;
+    expect(planResult.items.some((item) => item.kind === "changes")).toBe(false);
+    await client.run("chat_stop", { chat: chat1 });
+    await finished(builderTurn);
+    const builderItems = ((await client.run("chat_show", { chat: chat1 })).data as { items: ChatItem[] }).items;
+    const builderChanges = builderItems.findLast((item) => item.kind === "changes") as (ChatItem & { kind: "changes" }) | undefined;
+    expect(builderChanges?.files.map((file) => file.path)).toContain("player.ts");
+    await client.run("chat_undo", { chat: chat1, item: builderChanges!.id });
+    expect(existsSync(path.join(project, "player.ts"))).toBe(false);
+
+    // Reverse order: plan turn starts first, then sibling chat mutates a file while the plan turn is still active.
+    const slowPlan = await sendLater("slow plan", { chat: chat2, plan: true });
+    const planReplying = async () => ((await client.run("chat_show", { chat: chat2 })).data as { items: ChatItem[] }).items.at(-1)?.kind === "agent";
+    for (let tries = 0; tries < 200 && !(await planReplying()); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const siblingWrite = (await send("write enemy.ts boss", { chat: chat1 })).items.at(-1) as ChatItem & { kind: "changes" };
+    expect(siblingWrite.kind).toBe("changes");
+    await client.run("chat_stop", { chat: chat2 });
+    await finished(slowPlan);
+    const planItems = ((await client.run("chat_show", { chat: chat2 })).data as { items: ChatItem[] }).items;
+    expect(planItems.some((item) => item.kind === "changes")).toBe(false);
+    await client.run("chat_undo", { chat: chat1, item: siblingWrite.id });
+    expect(existsSync(path.join(project, "enemy.ts"))).toBe(false);
+
     // Unreadable checkpoints from a newer version prevent pruning any objects.
     writeFileSync(path.join(project, ".ohmygame", "checkpoints", "future01.json"), JSON.stringify({ version: 99, createdAt: new Date().toISOString() }));
     writeFileSync(path.join(project, "kept-for-future.bin"), "keep-me");

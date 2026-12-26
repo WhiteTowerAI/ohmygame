@@ -201,7 +201,18 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     return done();
   }
   if (modes.get(threadId)?.mode === "plan") {
-    const item = { type: "plan", id: `plan_${++items}`, text: `# Plan\n\n1. Read ${text}\n2. Change it (${modes.get(threadId)!.model})` };
+    let suffix = "";
+    if (text.includes("try file edit")) {
+      const answer = await ask("item/fileChange/requestApproval", {
+        threadId,
+        turnId,
+        itemId: `fc_${++items}`,
+        grantRoot: cwd,
+        reason: "Attempt file edit in plan mode",
+      });
+      suffix = ` (fileChange=${String(answer.decision)})`;
+    }
+    const item = { type: "plan", id: `plan_${++items}`, text: `# Plan\n\n1. Read ${text}\n2. Change it (${modes.get(threadId)!.model})${suffix}` };
     notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
     notify("item/completed", { threadId, turnId, item });
     say(threadId, turnId, "Planned.");

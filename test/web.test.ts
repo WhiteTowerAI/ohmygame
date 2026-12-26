@@ -5015,7 +5015,7 @@ test("command-search ranks multi-token and fuzzy queries, merges highlight range
 });
 
 test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, survives idle off, and preserves seenWaiting on resync", async () => {
-  const { alertChatKey, createRunAlertTracker, sameAlertPath } = await import("../apps/web/src/run-alert-state.ts");
+  const { alertChatKey, createRunAlertTracker, sameAlertPath, selectProjectChatNotice } = await import("../apps/web/src/run-alert-state.ts");
   const routeOf = (root: string) => `/p/${encodeURIComponent(pathName(root))}`;
 
   expect(sameAlertPath("/p/My%20Game/", "/p/My Game")).toBe(true);
@@ -5156,6 +5156,108 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   dual.hydrate([], [], "/", 120);
   dual.onStatus({ chat: "88f3ca84", project: projB, status: "working" }, { historical: true, eventId: 80, lookingAt: "/" });
   expect(dual.working.size).toBe(0);
+
+  // 5. Same-project multi-chat isolation: viewing chat B on the project route must not swallow chat A's waiting/finished alerts,
+  // and viewing null (Chat panel hidden or New Chat) clears neither chat.
+  const multi = createRunAlertTracker(routeOf);
+  const mp = "/work/frontier-fps";
+  const mpRoute = routeOf(mp);
+  multi.onStatus({ chat: "a", project: mp, status: "working" }, { eventId: 200, lookingAt: mpRoute, viewingChat: "b" });
+  multi.onStatus({ chat: "b", project: mp, status: "working" }, { eventId: 201, lookingAt: mpRoute, viewingChat: "b" });
+  // Chat B finishes while viewed -> observed directly, broadcasts chat-scoped read for "b" only.
+  const bDone = multi.onStatus({ chat: "b", project: mp, status: "idle" }, { eventId: 202, lookingAt: mpRoute, viewingChat: "b" });
+  expect(bDone.kind).toBeUndefined();
+  expect(bDone.readBroadcast).toEqual({ where: mpRoute, chat: "b", id: 202 });
+  // Chat A asks a question in the background while user is looking at chat B -> alerts and increments badge.
+  const aAsk = multi.onStatus({ chat: "a", project: mp, status: "waiting" }, { eventId: 203, lookingAt: mpRoute, viewingChat: "b" });
+  expect(aAsk.kind).toBe("question");
+  expect(multi.badgeCount()).toBe(1);
+  // Clearing "b" or null (hidden Chat panel) must leave chat A's unseen waiting alert intact.
+  expect(multi.clearPath(mpRoute, 203, "b")).toBe(false);
+  expect(multi.clearPath(mpRoute, undefined, null)).toBe(false);
+  expect(multi.badgeCount()).toBe(1);
+  // Switching to chat A marks chat A's waiting prompt seen.
+  expect(multi.clearPath(mpRoute, undefined, "a")).toBe(true);
+  expect(multi.badgeCount()).toBe(0);
+  // Chat A resumes and finishes while Chat panel is hidden (`viewingChat: null`) -> becomes unread and alerts.
+  multi.onStatus({ chat: "a", project: mp, status: "working" }, { eventId: 204, lookingAt: mpRoute, viewingChat: null });
+  const aDone = multi.onStatus({ chat: "a", project: mp, status: "idle" }, { eventId: 205, lookingAt: mpRoute, viewingChat: null });
+  expect(aDone.kind).toBe("finished");
+  expect(multi.unread.has(alertChatKey(mp, "a"))).toBe(true);
+  expect(multi.badgeCount()).toBe(1);
+  // Switching to chat A clears its unread completion.
+  expect(multi.clearPath(mpRoute, undefined, "a")).toBe(true);
+  expect(multi.unread.has(alertChatKey(mp, "a"))).toBe(false);
+  expect(multi.badgeCount()).toBe(0);
+
+  // 6. Project header chat pill prioritizes waiting > working > unread for background chats, and hides when only the visible chat is active.
+  const unreadSet = new Set([alertChatKey(mp, "c")]);
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "a",
+      currentStatus: "working",
+      chats: [{ id: "a", title: "Main", status: "working" }],
+      unreadChats: new Set(),
+    }),
+  ).toBeUndefined();
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "working" },
+        { id: "d", title: "Needs OK", status: "waiting" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "waiting", chatId: "d", title: "Needs OK", count: 1, background: true });
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "working" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "working", chatId: "a", title: "Main", count: 1, background: true });
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "unread", chatId: "c", title: "Done", count: 1, background: true });
+  // When the Chat panel is hidden and the current chat is idle, a waiting sibling still surfaces with its exact chatId.
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: false,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "waiting" },
+      ],
+      unreadChats: new Set(),
+    }),
+  ).toEqual({ kind: "waiting", chatId: "a", title: "Main", count: 1, background: true });
 });
 
 test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {

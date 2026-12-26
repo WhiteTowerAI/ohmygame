@@ -841,6 +841,11 @@ describe.each(AGENTS)("$title", (agent) => {
     // Out of plan mode again, and into it again.
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
     expect((await client.run("chat_send", { text: "now the enemies", plan: true })).text).toContain("1. Read now the enemies");
+    if (agent.name === "codex") {
+      const blockedEdit = (await client.run("chat_send", { text: "try file edit", plan: true })).data as Turn;
+      expect(blockedEdit.items.some((item) => item.kind === "confirm")).toBe(false);
+      expect(blockedEdit.items.find((item) => item.kind === "plan")).toMatchObject({ text: expect.stringContaining("(fileChange=decline)") });
+    }
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
     // Its to-do list is one item a turn, as it last said it (TodoWrite, turn/plan/updated), not a step.
     const todo = await client.run("chat_send", { text: "make a to-do" });
