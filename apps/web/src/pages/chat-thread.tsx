@@ -15,7 +15,7 @@ import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Bot, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
 import { foldDelegateWaits, foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
@@ -664,7 +664,7 @@ const Turn = memo(function Turn({
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
       item[0]?.step?.action === "helper" ? (
-        <HelperGroup key={item[0]!.id} helpers={item} live={live} latest={latest} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
+        <HelperGroup key={item[0]!.id} helpers={item} live={live} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
       ) : (
         <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
       )
@@ -730,7 +730,9 @@ const Turn = memo(function Turn({
   const since = turn.user?.at ?? firstAt(turn.entries[0]);
   // The turn running: what it does so far, under how long it has worked.
   if (active) {
-    const lastIsTools = Array.isArray(turn.entries.at(-1));
+    const lastEntry = turn.entries.at(-1);
+    const lastIsTools = Array.isArray(lastEntry);
+    const lastIsSteps = lastIsTools && lastEntry[0]?.step?.action !== "helper";
     return (
       <article className="agent-turn">
         {turn.user && userMessage(turn.user)}
@@ -742,9 +744,9 @@ const Turn = memo(function Turn({
               <div className="active-work-items">
                 {turn.entries.map((each, eachIndex) => {
                   const isFrontier = !waiting && lastIsTools && eachIndex === turn.entries.length - 1;
-                  return entry(each, true, isFrontier, isFrontier && quiet);
+                  return entry(each, true, isFrontier, isFrontier && lastIsSteps && quiet);
                 })}
-                {quiet && !lastIsTools && (
+                {quiet && !lastIsSteps && (
                   <div className="thinking-activity" role="status">
                     <Shimmer text={t("chat.thinking")} />
                   </div>
@@ -1418,10 +1420,9 @@ function WaitingDelegateBanner({ delegates, onOpen }: { delegates: Tool[]; onOpe
 }
 
 /** Inline subagent ("helper") cluster: single aligned 13px header icon with a borderless native tree on expand. */
-function HelperGroup({
+export function HelperGroup({
   helpers,
   live = false,
-  latest = false,
   root,
   fileVersions,
   onOpenFile,
@@ -1431,7 +1432,6 @@ function HelperGroup({
 }: {
   helpers: Tool[];
   live?: boolean;
-  latest?: boolean;
   root: string;
   fileVersions?: ReadonlyMap<string, string>;
   onOpenFile?: (file: string) => void;
@@ -1447,12 +1447,13 @@ function HelperGroup({
     .map((step) => step.step?.helper?.delegate?.jobId)
     .filter((jobId): jobId is string => Boolean(jobId));
   const anyRunning = running.length > 0;
+  const runningAllLaunch = anyRunning && running.every(isLaunchHelper);
   const userToggled = useRef(false);
-  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || (latest && anyRunning) || activeDelegateJobs.length > 0));
+  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || anyRunning));
   useEffect(() => {
     if (userToggled.current || allLaunch || helpers.length <= 1) return;
-    if (live) setOpen(latest && anyRunning);
-  }, [allLaunch, helpers.length, live, latest, anyRunning]);
+    if (live) setOpen(anyRunning);
+  }, [allLaunch, helpers.length, live, anyRunning]);
   const { files: made, times: madeTimes } = collectStepFiles(helpers);
   const toggle = () => {
     userToggled.current = true;
@@ -1473,11 +1474,11 @@ function HelperGroup({
 
   // Multiple helpers: single aligned 13px icon + concise label + borderless native tree (launch-only stays collapsed with Rocket).
   const headerLabel = anyRunning
-    ? allLaunch
-      ? t("steps.helpersStarting", { count: running.length })
+    ? runningAllLaunch
+      ? t(running.length === 1 ? "steps.helpersStartingOne" : "steps.helpersStarting", { count: running.length })
       : t(running.length === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: running.length })
     : stepsSummary(helpers);
-  const GroupIcon = allLaunch ? Rocket : running.length === 1 ? Bot : UsersGroupRounded;
+  const GroupIcon = (anyRunning ? runningAllLaunch : allLaunch) ? Rocket : UsersGroupRounded;
 
   return (
     <>
@@ -1511,7 +1512,7 @@ function HelperGroup({
         {open && (
           <div className="helper-tree">
             {helpers.map((helper) => (
-              <HelperRow key={helper.id} helper={helper} root={root} onOpenFile={onOpenFile} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
+              <HelperRow key={helper.id} helper={helper} grouped root={root} onOpenFile={onOpenFile} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
             ))}
           </div>
         )}
@@ -1522,14 +1523,16 @@ function HelperGroup({
 }
 
 /** One borderless helper row: 13px monochrome semantic icon, concise task title, quiet sub-line activity while running, and expandable details. */
-function HelperRow({
+export function HelperRow({
   helper,
+  grouped = false,
   root,
   onOpenFile,
   onOpenDelegate,
   onStopDelegate,
 }: {
   helper: Tool;
+  grouped?: boolean;
   root: string;
   onOpenFile?: (file: string) => void;
   onOpenDelegate?: (delegate: ChatDelegateRef) => void;
@@ -1540,11 +1543,13 @@ function HelperRow({
   const step = helper.step;
   const delegate = step?.helper?.delegate;
   const launchOnly = isLaunchHelper(helper);
+  const outcome = step?.helper?.outcome;
   const Icon = helperIcon(step);
   const running = helper.status === "running";
   const waiting = running && helper.helperProgress?.state === "waiting";
+  const confirmedDone = helper.status === "done" && !launchOnly && outcome !== "unknown";
   const target = step?.target?.trim();
-  const title = launchOnly ? stepLine(helper).label : target || stepLine(helper).label;
+  const title = launchOnly && !grouped ? stepLine(helper).label : target || stepLine(helper).label;
   const activity = !launchOnly && running ? helperActivityLabel(helper) : undefined;
   const recent = launchOnly ? [] : (helper.helperProgress?.recent ?? []);
   const delegateMeta = delegate
@@ -1552,11 +1557,14 @@ function HelperRow({
     : undefined;
   const subline = running
     ? [delegate ? [delegate.projectName, delegate.agent].filter(Boolean).join(" · ") : undefined, activity].filter(Boolean).join(" · ") || undefined
-    : !launchOnly && helper.status === "done" && step?.helper?.outcome === "unknown"
+    : !launchOnly && helper.status === "done" && outcome === "unknown"
       ? [delegateMeta, t("steps.target.helperBackground.without")].filter(Boolean).join(" · ")
-      : delegateMeta;
+      : helper.status === "failed" && outcome === "interrupted" && Boolean(target)
+        ? [delegateMeta, t("steps.target.helperStopped.without")].filter(Boolean).join(" · ")
+        : delegateMeta;
   const hasBody = recent.length > 0 || Boolean(helper.detail);
   const stateClass = helper.status === "failed" ? "is-failed" : waiting ? "is-waiting" : running ? "is-running" : "is-done";
+  const statusMark = helper.status === "failed" ? <X size="xs" /> : waiting ? <span className="helper-waiting-dot" aria-hidden="true" /> : running ? <Spinner size="xs" /> : confirmedDone ? <Check size="xs" /> : null;
 
   const content = (
     <span className="helper-row-inner">
@@ -1564,9 +1572,11 @@ function HelperRow({
         <Icon size={13} className="helper-row-icon" aria-hidden="true" />
         <span className="helper-row-title" title={title}>{title}</span>
         {hasBody ? <ChevronRight size="xs" className={`helper-row-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" /> : null}
-        <span className="helper-row-status" aria-label={waiting ? "waiting" : helper.status}>
-          {helper.status === "failed" ? <X size="xs" /> : waiting ? <span className="helper-waiting-dot" aria-hidden="true" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
-        </span>
+        {statusMark ? (
+          <span className="helper-row-status" aria-label={waiting ? "waiting" : helper.status}>
+            {statusMark}
+          </span>
+        ) : null}
       </span>
       {subline ? (
         <span className="helper-row-activity" title={subline}>

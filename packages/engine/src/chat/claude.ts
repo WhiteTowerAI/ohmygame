@@ -894,7 +894,7 @@ class ClaudeSession {
             const helper = this.#helpers.get(block.tool_use_id);
             const detail = resultText(block.content) || undefined;
             if (helper) {
-              if (helper.isBackground && !block.is_error) {
+              if ((helper.isBackground || helper.taskTracked) && !block.is_error) {
                 // Background launch returned a launch receipt: if `task_started` already bound a live lifecycle, keep it
                 // running until `task_notification`; otherwise settle honestly as `launch` without claiming completion.
                 if (helper.taskTracked) continue;
@@ -1037,11 +1037,10 @@ class ClaudeSession {
     }
     if (!changed) return;
     const running = [...helper.activeTools.values()].at(-1);
-    const tail = running ?? helper.recent.at(-1);
     this.#sink.helperProgress?.(parentId, {
       state: "running",
-      ...(tail?.step ? { activity: tail.step } : {}),
-      ...(tail?.title ? { activityTitle: tail.title } : {}),
+      ...(running?.step ? { activity: running.step } : {}),
+      ...(running?.title ? { activityTitle: running.title } : {}),
       steps: helper.steps,
       recent: helper.recent.map((entry) => ({ ...entry })),
       lastActivityAt: new Date().toISOString(),
@@ -1071,10 +1070,11 @@ class ClaudeSession {
     if (message.subtype === "task_progress" || message.subtype === "task_updated") {
       const toolUses = count(message.usage?.tool_uses);
       if (toolUses > helper.steps) helper.steps = toolUses;
+      const active = [...helper.activeTools.values()].at(-1);
       const lastTool = typeof message.last_tool_name === "string" && message.last_tool_name.trim() ? message.last_tool_name.trim() : undefined;
       const desc = typeof message.description === "string" && message.description.trim() ? message.description.trim().slice(0, 160) : undefined;
-      const activityStep = lastTool ? toolStep(lastTool, {}, this.#cwd) : undefined;
-      const activityTitle = lastTool ? describeTool(lastTool, {}, this.#cwd) : desc;
+      const activityStep = active?.step ?? (lastTool ? toolStep(lastTool, {}, this.#cwd) : undefined);
+      const activityTitle = active?.title ?? desc;
       this.#sink.helperProgress?.(toolId, {
         state: "running",
         ...(activityStep ? { activity: activityStep } : {}),

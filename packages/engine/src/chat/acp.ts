@@ -809,7 +809,8 @@ class AcpSession {
         // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
         if (isTodoTool(details)) return;
         const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
-        const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
+        const cancelled = update.status === "cancelled" || update.status === "canceled";
+        const status = update.status === "completed" ? "done" : update.status === "failed" || update.status === "error" || cancelled ? "failed" : "running";
         // Ignore a late running tick for an already-settled tool call.
         if (finishedKnown && status === "running") return;
         if (status === "done" && this.#planning && details.path && /\.md$/i.test(details.path) && (described.step.action === "write" || described.step.action === "edit")) {
@@ -827,7 +828,7 @@ class AcpSession {
           if (described.step.action === "helper" && described.step.helper?.mode === "tracked") {
             const liveText = oneLine(nonEmpty(update.title) ?? outputOf(update.content));
             this.#sink.helperProgress?.(id, {
-              state: "running",
+              state: update.status === "pending" ? "starting" : "running",
               ...(liveText ? { activityTitle: liveText } : {}),
               lastActivityAt: new Date().toISOString(),
             });
@@ -842,7 +843,7 @@ class AcpSession {
         if (!known) this.#segment++;
         const finalStep: ChatStep =
           described.step.action === "helper" && described.step.helper?.mode === "tracked"
-            ? { ...described.step, helper: { ...described.step.helper, outcome: status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
+            ? { ...described.step, helper: { ...described.step.helper, outcome: cancelled ? "interrupted" : status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
             : described.step;
         this.#sink.tool(id, described.title, status, outputOf(update.content), finalStep);
         return;
@@ -989,13 +990,18 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
   if (rawAction === "other" && (normalizedTool === "subagent" || normalizedTool === "run_subagent" || normalizedTool === "task" || normalizedTool === "agent")) {
     const role = oneLine(inputString(call.rawInput, ["subagent_type", "role", "Role", "agent", "type"]));
     const target = oneLine(inputString(call.rawInput, ["description", "prompt", "task"])) ?? role;
-    if (role || target) {
+    const isAsync =
+      call.rawInput?.run_in_background === true ||
+      call.rawInput?.background === true ||
+      call.rawInput?.async === true;
+    if (role || target || normalizedTool === "subagent" || normalizedTool === "run_subagent") {
       return {
-        title: target ? `Asked a helper: ${target}` : "Asked a helper",
+        title: target ? `${isAsync ? "Started a helper" : "Asked a helper"}: ${target}` : isAsync ? "Started a helper" : "Asked a helper",
         step: {
           action: "helper",
+          ...(isAsync ? { name: "start" } : {}),
           ...(target ? { target } : {}),
-          helper: { mode: "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
+          helper: { mode: isAsync ? "launch" : "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
         },
       };
     }

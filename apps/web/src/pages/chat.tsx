@@ -22,6 +22,7 @@ import { ChatHistory } from "./chat-history.tsx";
 import { CHAT_SCROLL_REPIN_GAP, gapFromBottom, initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, type ChatScrollMetrics } from "./chat-scroll.ts";
 import { lastModel, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { Event, isEditableTarget, Thread, Question, Questions, waitsForAnswer } from "./chat-thread.tsx";
+import { isLaunchHelperStep } from "./steps.ts";
 import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
 import { chatDraftKey, deleteChatDraft, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
@@ -254,10 +255,8 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       this.#removed.delete(item.id);
       this.#touched.set(item.id, this.#epoch);
     }
-    const existing = item.kind === "tool" && item.status === "running" && !item.helperProgress ? this.#raw.find((each) => each.id === item.id) : undefined;
-    const preserved = existing?.kind === "tool" && existing.helperProgress ? { ...item, helperProgress: existing.helperProgress } : item;
-    const nextRaw = upsert(this.#raw, preserved);
-    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, preserved) : this.#standIn;
+    const nextRaw = upsert(this.#raw, item);
+    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, item) : this.#standIn;
     if (nextRaw === this.#raw && nextStandIn === this.#standIn) return;
     this.#raw = nextRaw;
     this.#standIn = nextStandIn;
@@ -542,7 +541,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
           itemsStore.mergeFromServer(data.items, since);
           if (statusEpoch.current === s0) {
-            if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
+            if (data.chat.status === "idle" || data.chat.status === "off") {
+              itemsStore.clearRetryingNotes();
+              itemsStore.clearHelperProgress();
+            }
             setStatus(data.chat.status);
           }
           if (queuedEpoch.current === q0) setQueued(data.chat.queued ?? []);
@@ -583,7 +585,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         // Events seen while reading may carry newer items or streaming text; server snapshot wins for older entries.
         itemsStore.mergeFromServer(data.items, since);
         if (statusEpoch.current === s0) {
-          if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
+          if (data.chat.status === "idle" || data.chat.status === "off") {
+            itemsStore.clearRetryingNotes();
+            itemsStore.clearHelperProgress();
+          }
           setStatus(data.chat.status);
           if (data.chat.status === "working" || data.chat.status === "waiting") clearStarting();
         }
@@ -1595,8 +1600,19 @@ function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) 
 }
 
 function mergeOne(before: ChatItem, incoming: ChatItem): ChatItem {
-  // Never let a stale `running` client event overwrite a terminal tool state from the server snapshot.
-  if (before.kind === "tool" && incoming.kind === "tool" && before.status !== "running" && incoming.status === "running") return before;
+  // Never let a stale `running` client event overwrite a terminal tool state from the server snapshot,
+  // except when a launch-only background helper upgrades into a tracked lifecycle (`task_started`).
+  const upgradingLaunchHelper =
+    before.kind === "tool" &&
+    incoming.kind === "tool" &&
+    isLaunchHelperStep(before.step) &&
+    incoming.step?.action === "helper" &&
+    incoming.step.helper?.mode === "tracked";
+  if (before.kind === "tool" && incoming.kind === "tool" && before.status !== "running" && incoming.status === "running" && !upgradingLaunchHelper) return before;
+  // Preserve overlaid live helper progress when a running tool item update arrives without ephemeral progress.
+  if (before.kind === "tool" && incoming.kind === "tool" && incoming.status === "running" && before.helperProgress && !incoming.helperProgress) {
+    return { ...incoming, helperProgress: before.helperProgress };
+  }
   // Never regress an answered confirmation or question back to unanswered.
   if (before.kind === "confirm" && incoming.kind === "confirm" && before.answer !== undefined && incoming.answer === undefined) return before;
   if (before.kind === "questions" && incoming.kind === "questions" && (before.answers !== undefined || before.skipped) && incoming.answers === undefined && !incoming.skipped) return before;

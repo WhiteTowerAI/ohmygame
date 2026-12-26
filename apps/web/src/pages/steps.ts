@@ -182,7 +182,8 @@ function targetedPath(key: string, target: string | undefined): { label: string;
   };
 }
 
-function isLaunchHelperStep(step?: ChatStep): boolean {
+/** True when a step only represents an async helper launch (e.g. ACP `invoke_subagent`) rather than tracked execution. */
+export function isLaunchHelperStep(step?: ChatStep): boolean {
   if (!step || step.action !== "helper") return false;
   return step.helper ? step.helper.mode === "launch" : step.name === "start";
 }
@@ -364,7 +365,10 @@ function categoryOf(tool: Tool): string {
   if (step.action === "web_search") return "web";
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
-  if (step.action === "helper") return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
+  if (step.action === "helper") {
+    if (step.helper?.outcome === "unknown") return "tool:helper_background";
+    return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
+  }
   if (step.action === "mcp") return `tool:${mcpDisplayName(step, false)}`;
   const name = words(step.name ?? "");
   if (name) return `tool:${name}`;
@@ -390,6 +394,9 @@ function phrase(category: string, tools: Tool[]): string {
   }
   if (category === "tool:helper_started") {
     return tools.length > 1 ? t("steps.summary.helpersStarted", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
+  }
+  if (category === "tool:helper_background") {
+    return tools.length > 1 ? t("steps.summary.helpersBackground", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
   }
   if (category === "tool:helper") {
     return tools.length > 1 ? t("steps.summary.helpersDone", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);

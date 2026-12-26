@@ -25,7 +25,7 @@ export function foldDelegateWaits(items: ChatItem[]): ChatItem[] {
       out.push(...slice);
     } else {
       for (const item of slice) {
-        if (item.kind === "tool" && item.step?.action !== "helper" && !item.generation) {
+        if (item.kind === "tool" && item.step?.action !== "helper" && !item.generation && item.status !== "failed") {
           const ids = item.step?.waitForJobs;
           if (ids?.length && ids.every((id) => delegateJobs.has(id))) continue;
         }

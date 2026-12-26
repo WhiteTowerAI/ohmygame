@@ -329,7 +329,11 @@ function formatIsoTime(iso: string): string {
 
 function renderToolMarkdown(item: ChatItem & { kind: "tool" }): string {
   const clock = localClock(item.at);
-  const mark = item.status === "failed" ? "✗" : item.status === "running" ? "…" : "✓";
+  const unconfirmedHelper =
+    item.status === "done" &&
+    item.step?.action === "helper" &&
+    (item.step.helper?.mode === "launch" || item.step.name === "start" || item.step.helper?.outcome === "unknown");
+  const mark = item.status === "failed" ? "✗" : item.status === "running" ? "…" : unconfirmedHelper ? "•" : "✓";
   const prefix = clock ? `[${clock}] ` : "";
   const metaParts: string[] = [];
   if (item.step?.action === "helper" && item.step.helper) {

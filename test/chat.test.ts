@@ -2837,6 +2837,29 @@ describe("chats", () => {
     expect(h2).toMatchObject({ status: "failed", detail: "shader compile error" });
     const finalShow = await client.run("chat_show", { chat: liveEvent.chat });
     expect(finalShow.text).toContain("still running in background");
+    // Exported Markdown must never stamp `✓` on unresolved (`unknown`) or launch-only helpers.
+    const exported = await client.run("chat_export", { chat: liveEvent.chat, format: "markdown" });
+    expect(exported.text).toContain("• **Asked a helper: Audit audio**");
+    expect(exported.text).not.toContain("✓ **Asked a helper: Audit audio**");
+
+    // Reopening a chat whose persisted transcript had a running native helper settles it as interrupted after restart.
+    await engine.close();
+    const crashedId = "crsh0001";
+    const t0 = "2026-12-26T00:00:00.000Z";
+    mkdirSync(path.join(project, ".ohmygame", "chats"), { recursive: true });
+    writeFileSync(
+      path.join(project, ".ohmygame", "chats", `${crashedId}.jsonl`),
+      [
+        JSON.stringify({ meta: { version: 1, id: crashedId, agent: "helperDriver", title: "Crash", createdAt: t0 } }),
+        JSON.stringify({ item: { id: "1", at: t0, kind: "user", text: "go" } }),
+        JSON.stringify({ item: { id: "2", at: t0, kind: "tool", title: "Asked a helper: Stuck", status: "running", step: { action: "helper", target: "Stuck", helper: { mode: "tracked" } } } }),
+      ].join("\n") + "\n",
+    );
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { helperDriver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    const recovered = await client.run("chat_show", { chat: crashedId });
+    const stuck = (recovered.data as { items: ChatItem[] }).items.find((each): each is ChatItem & { kind: "tool" } => each.kind === "tool" && each.id === "2");
+    expect(stuck).toMatchObject({ status: "failed", step: { helper: { mode: "tracked", outcome: "interrupted" } } });
   });
 
   test("chat_export formats redacted Markdown and structured JSON with failures, folded turns, usage, and local-only file output", async () => {
