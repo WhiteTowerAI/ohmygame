@@ -35,7 +35,8 @@
   scrollbar-width: none;
 }
 .sidebar::-webkit-scrollbar,
-.sidebar-project-list::-webkit-scrollbar {
+.sidebar-project-list::-webkit-scrollbar,
+.page-aside::-webkit-scrollbar {
   display: none;
 }
 
@@ -297,7 +298,7 @@
   gap: var(--space-3);
 }
 
-.is-sidebar-collapsed .sidebar-brand span,
+.is-sidebar-collapsed .sidebar-brand:not(.sidebar-studio-back) span,
 .is-sidebar-collapsed .sidebar-item-label {
   display: none;
 }
@@ -463,7 +464,9 @@
   gap: 1px;
   min-height: 0;
   padding: var(--space-6) 0 var(--space-4);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 .desktop-macos .page-aside {
   padding-top: 42px;
@@ -1606,9 +1609,9 @@
 .model-picker-list {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 .model-picker-group + .model-picker-group {
   margin-top: var(--space-1);
@@ -1969,6 +1972,9 @@
   overflow-wrap: anywhere;
 }
 .sidebar-page:has(> .sidebar-page-inner > .plugins-page.is-split) {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-inline-end: 36px;
   padding-bottom: 0;
 }
 .sidebar-page-inner:has(> .plugins-page.is-split),
@@ -2420,7 +2426,8 @@
 .skill-files-tree {
   margin: 0;
   padding: var(--space-2) 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: scroll;
   border-inline-end: 1px solid var(--color-border);
   list-style: none;
 }
@@ -2466,8 +2473,9 @@
   flex-direction: column;
   gap: var(--space-3);
   min-width: 0;
-  padding: var(--space-3) var(--space-4);
-  overflow: auto;
+  padding: var(--space-3) calc(var(--space-4) - var(--scrollbar-size, 0px)) var(--space-3) var(--space-4);
+  overflow-x: auto;
+  overflow-y: scroll;
 }
 .skill-files-head {
   display: flex;
@@ -2765,11 +2773,10 @@ button.skills-open-row:hover::before,
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
-  padding: var(--space-6);
+  overflow-y: scroll;
+  padding: var(--space-6) calc(var(--space-6) - var(--scrollbar-size, 0px)) var(--space-6) var(--space-6);
   outline: none;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
   /* A long path or address in a description wraps rather than running under the side column. */
   overflow-wrap: anywhere;
 }
@@ -2869,17 +2876,17 @@ button.skills-open-row:hover::before,
   position: relative;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: scroll;
   color: var(--color-text);
   font-size: var(--text-md);
-  scrollbar-gutter: stable;
 }
 .settings-body {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
   max-width: 800px;
-  padding: var(--space-6) 40px 80px;
+  padding: var(--space-6) calc(40px - var(--scrollbar-size, 0px)) 80px 40px;
 }
 .desktop-macos .settings-body {
   padding-top: 42px;
@@ -4153,16 +4160,16 @@ button.skills-open-row:hover::before,
 .home-page {
   min-width: 0;
   min-height: 0;
-  overflow: auto;
-  scrollbar-gutter: stable both-edges;
+  overflow-x: auto;
+  overflow-y: scroll;
 }
 .home-body {
   display: flex;
   flex-direction: column;
-  gap: 36px;
+  gap: 28px;
   max-width: calc(var(--page-width-wide) + 2 * 40px);
   margin: 0 auto;
-  padding: var(--space-6) clamp(16px, 4vw, 40px) 80px;
+  padding: var(--space-6) max(12px, calc(clamp(16px, 4vw, 40px) - var(--scrollbar-size, 0px))) 80px clamp(16px, 4vw, 40px);
 }
 .home-section {
   container: project-shelf / inline-size;
@@ -4235,6 +4242,7 @@ button.skills-open-row:hover::before,
   text-rendering: optimizeLegibility;
   /* Component values shared across these styles. Colours, type, radii and
      shadows come from ui/tokens.css. */
+  --scrollbar-size: 0px;
   --scrollbar-thumb: rgb(255 255 255 / 8%);
   --scrollbar-thumb-hover: rgb(255 255 255 / 14%);
   --search-border: rgb(255 255 255 / 8%);
@@ -4290,8 +4298,16 @@ button.skills-open-row:hover::before,
 }
 /* Use the thin 8px pill ::-webkit-scrollbar uniformly across desktop Blink and WebKit (both
    browsers and desktop shells) while keeping native 0px overlay scrollbars on touch devices;
-   standard scrollbar-width/color would override ::-webkit-scrollbar, so scope them to Firefox. */
+   standard scrollbar-width/color would override ::-webkit-scrollbar, so scope them to Firefox.
+   Track width is exposed as --scrollbar-size so overflow-y: scroll containers can compensate
+   padding-inline-end symmetrically with zero layout shift on WebKit (where scrollbar-gutter:
+   stable reserves 0px under macOS overlay preferences even with ::-webkit-scrollbar active). */
 @media (hover: hover) {
+  @supports selector(::-webkit-scrollbar) {
+    :root {
+      --scrollbar-size: 8px;
+    }
+  }
   *::-webkit-scrollbar {
     width: 8px;
     height: 8px;
@@ -4302,8 +4318,12 @@ button.skills-open-row:hover::before,
   *::-webkit-scrollbar-thumb {
     border: 2px solid transparent;
     border-radius: var(--radius-pill);
-    background-color: var(--scrollbar-thumb);
+    background-color: transparent;
     background-clip: padding-box;
+  }
+  *:hover::-webkit-scrollbar-thumb,
+  .agent-pane:hover > .agent-body::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
   }
   *::-webkit-scrollbar-thumb:hover {
     background-color: var(--scrollbar-thumb-hover);
@@ -4311,27 +4331,14 @@ button.skills-open-row:hover::before,
   *::-webkit-scrollbar-corner {
     background: transparent;
   }
-  .scroll-on-hover::-webkit-scrollbar-thumb {
-    background-color: transparent;
-  }
-  .scroll-on-hover:hover::-webkit-scrollbar-thumb,
-  .agent-pane:hover > .agent-body.scroll-on-hover::-webkit-scrollbar-thumb {
-    background-color: var(--scrollbar-thumb);
-  }
-  .scroll-on-hover::-webkit-scrollbar-thumb:hover {
-    background-color: var(--scrollbar-thumb-hover);
-  }
 }
 @supports not selector(::-webkit-scrollbar) {
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
-  }
-  .scroll-on-hover {
     scrollbar-color: transparent transparent;
   }
-  .scroll-on-hover:hover,
-  .agent-pane:hover > .agent-body.scroll-on-hover {
+  *:hover,
+  .agent-pane:hover > .agent-body {
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }
@@ -4618,9 +4625,9 @@ body {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
-  padding: 0 36px 48px;
-  scrollbar-gutter: stable both-edges;
+  overflow-x: auto;
+  overflow-y: scroll;
+  padding: 0 calc(36px - var(--scrollbar-size, 0px)) 48px 36px;
 }
 .sidebar-page-inner {
   display: flex;
@@ -5928,9 +5935,8 @@ button {
   flex-direction: column;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   scroll-padding-bottom: calc(var(--chat-input-height, 0px) + 24px);
-  scrollbar-gutter: stable;
 }
 .conversation-popover {
   width: 260px;
@@ -5956,9 +5962,8 @@ button {
   max-height: min(320px, 48dvh);
   flex-direction: column;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 .conversation-row {
   position: relative;
@@ -8341,9 +8346,8 @@ summary.work-summary:hover {
   flex-direction: column;
   padding: var(--space-1);
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 .composer-context-menu-section {
   padding: 6px 8px 4px;
@@ -9021,7 +9025,8 @@ summary.work-summary:hover {
 .git-changes-list {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: scroll;
   padding: 3px 6px;
 }
 .git-change-row {
@@ -9258,7 +9263,10 @@ summary.work-summary:hover {
   }
 
   .sidebar-page {
-    padding: 0 18px 30px;
+    padding: 0 calc(18px - var(--scrollbar-size, 0px)) 30px 18px;
+  }
+  .sidebar-page:has(> .sidebar-page-inner > .plugins-page.is-split) {
+    padding-inline-end: 18px;
   }
   .sidebar-page-header {
     padding: 30px 0 16px;

@@ -267,7 +267,7 @@ export function PluginBuilder({
   ];
 
   return (
-    <div className="plugin-builder scroll-on-hover">
+    <div className="plugin-builder">
       <div className="plugin-page">
         <header className="plugin-head">
           <PluginTile slug={plugin.name} name={title} icon={plugin.icon} size="lg" />

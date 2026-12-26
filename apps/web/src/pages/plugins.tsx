@@ -1148,7 +1148,7 @@ export function Plugins({ selected }: { selected?: string }) {
         data-compact={narrow || undefined}
         style={{ "--plugins-dir-width": `${dirWidth}px` } as CSSProperties}
       >
-        <aside className="plugins-dir scroll-on-hover" aria-label={t("plugins.installedTab")} hidden={narrow && !!open}>
+        <aside className="plugins-dir" aria-label={t("plugins.installedTab")} hidden={narrow && !!open}>
           {updateList.length > 0 ? (
             <section className="plugins-dir-group" aria-label={t("plugins.groupUpdates")}>
               <div className="plugins-dir-group-head">
@@ -1186,10 +1186,6 @@ export function Plugins({ selected }: { selected?: string }) {
                   <span>{t("plugins.installedBuiltIn")}</span>
                   <span className="plugins-dir-count">{builtInList.length}</span>
                 </button>
-                <Button size="sm" variant="ghost" onClick={() => navigate("/settings/providers")}>
-                  {t("plugins.installedSettingsLink")}
-                  <ChevronRight size="xs" aria-hidden="true" />
-                </Button>
               </div>
               {showBuiltIns ? (
                 <ul id={builtInListId} className="plugins-dir-list">
@@ -1234,7 +1230,7 @@ export function Plugins({ selected }: { selected?: string }) {
             </div>
           ) : null}
           {open ? (
-            <div className="plugins-reader-scroll scroll-on-hover">
+            <div className="plugins-reader-scroll">
               <PluginPage
                 key={open.name}
                 plugin={open}
@@ -1466,7 +1462,7 @@ export function Plugins({ selected }: { selected?: string }) {
 
   return (
     <>
-      <section className={`plugins-page${split ? " page-wide is-split" : ""}`}>
+      <section className={`plugins-page page-wide${split ? " is-split" : ""}`}>
         <PageHeader
           title={t("plugins.title")}
           lead={
@@ -2885,7 +2881,7 @@ export function ModalPanel({
         ) : (
           <div className="discover-dialog-controls">{navControls}</div>
         )}
-        <div className="discover-dialog-body scroll-on-hover" tabIndex={-1} data-modal-initial-focus>
+        <div className="discover-dialog-body" tabIndex={-1} data-modal-initial-focus>
           {children}
         </div>
       </div>

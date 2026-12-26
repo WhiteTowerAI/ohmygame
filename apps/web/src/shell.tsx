@@ -371,7 +371,7 @@ export function PageFrame({
   const sheetContent = bare ? (
     children
   ) : (
-    <main ref={pageScroll} className="sidebar-page scroll-on-hover">
+    <main ref={pageScroll} className="sidebar-page">
       <div className="sidebar-page-inner">{children}</div>
     </main>
   );

@@ -650,7 +650,7 @@ export function Skills() {
         style={{ "--skills-dir-width": `${dirWidth}px` } as CSSProperties}
         data-compact={narrow || undefined}
       >
-        <aside className="skills-dir scroll-on-hover" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
+        <aside className="skills-dir" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
           {local && hasUpdates ? (
             <div className="skills-updates-strip" role="status">
               <span className="skills-updates-label">
@@ -754,7 +754,7 @@ export function Skills() {
             </div>
           ) : null}
           {open?.kind === "pack" ? (
-            <div className="skills-reader-scroll scroll-on-hover">
+            <div className="skills-reader-scroll">
               <InstalledCollectionPage
                 key={`pack:${open.pack.root ?? open.pack.scope}/${open.pack.collection.id}`}
                 pack={open.pack}
@@ -777,7 +777,7 @@ export function Skills() {
               />
             </div>
           ) : open?.kind === "skill" ? (
-            <div className="skills-reader-scroll scroll-on-hover">
+            <div className="skills-reader-scroll">
               <SkillPage
                 key={`${open.root ?? open.skill.scope}/${open.skill.plugin ?? ""}/${open.skill.name}`}
                 skill={open.skill}
@@ -914,10 +914,10 @@ export function Skills() {
 
   const searchPlaceholder =
     tab === "installed" ? t("skills.searchInstalled") : tab === "mine" ? t("skills.searchMine") : t("skills.search");
-  const split = tab === "installed" && !!listed && (globalEntries.length > 0 || projects.length > 0 || bundled.length > 0);
+  const split = tab === "installed" && ((!listed && !failed) || Boolean(listed && (globalEntries.length > 0 || projects.length > 0 || bundled.length > 0)));
   return (
     <>
-      <section className={`skills-page plugins-page${split ? " page-wide is-split" : ""}`}>
+      <section className={`skills-page plugins-page page-wide${split ? " is-split" : ""}`}>
         <PageHeader
           title={t("skills.title")}
           lead={

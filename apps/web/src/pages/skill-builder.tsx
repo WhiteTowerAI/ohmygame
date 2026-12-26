@@ -406,7 +406,7 @@ export function SkillBuilder({
   const totalTokens = selected.estimatedTokens + selected.bodyTokens;
 
   return (
-    <div className="plugin-builder skill-builder scroll-on-hover">
+    <div className="plugin-builder skill-builder">
       <div className="plugin-page">
         {studio.skills.length > 1 ? (
           <div className="skill-builder-switcher" role="tablist" aria-label={t("skillBuilder.collectionSkills")}>

@@ -46,10 +46,10 @@
   flex: 1;
   height: 100%;
   min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-4);
+  overflow-x: hidden;
+  overflow-y: scroll;
+  padding: var(--space-4) calc(var(--space-4) - var(--scrollbar-size, 0px)) var(--space-4) var(--space-4);
   font-size: var(--text-sm);
-  scrollbar-gutter: stable;
 }
 
 .playtest-head {
@@ -257,9 +257,9 @@
 
 /* The code panel's virtualized tree scrolls its own fixed-height rows. */
 .file-tree {
-  overflow-y: auto;
+  overflow-x: auto;
+  overflow-y: scroll;
   padding-bottom: var(--space-2);
-  scrollbar-gutter: stable;
   outline: none;
 }
 
@@ -1258,7 +1258,7 @@ input.canvas-node-rename.canvas-group-name {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 16px 20px;
+  gap: 16px 24px;
 }
 
 .home-dock-divider {
@@ -1360,7 +1360,7 @@ input.canvas-node-rename.canvas-group-name {
 
 .home-dock-label {
   display: -webkit-box;
-  max-width: 72px;
+  width: 78px;
   overflow: hidden;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
@@ -1433,7 +1433,7 @@ input.canvas-node-rename.canvas-group-name {
 .home-store-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 44px;
+  column-gap: 36px;
   row-gap: 4px;
 }
 
@@ -1569,16 +1569,9 @@ input.canvas-node-rename.canvas-group-name {
   white-space: nowrap;
 }
 
-.home-pack-pill {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
+.home-store-pack-count {
+  color: var(--color-text-tertiary);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .home-store-desc {
@@ -1719,8 +1712,9 @@ input.canvas-node-rename.canvas-group-name {
   flex-direction: column;
   gap: var(--space-4);
   min-height: 0;
-  overflow: auto;
-  padding: 20px;
+  overflow-x: hidden;
+  overflow-y: scroll;
+  padding: 20px calc(20px - var(--scrollbar-size, 0px)) 20px 20px;
 }
 
 .home-news-drawer-foot {
@@ -1855,9 +1849,9 @@ input.canvas-node-rename.canvas-group-name {
 /* A plugin or skill Studio panel: OhMyGame's native .plugin-page layout on the panel's surface. */
 .plugin-builder {
   height: 100%;
-  overflow: auto;
-  scrollbar-gutter: stable;
-  padding: var(--space-6);
+  overflow-x: auto;
+  overflow-y: scroll;
+  padding: var(--space-6) calc(var(--space-6) - var(--scrollbar-size, 0px)) var(--space-6) var(--space-6);
   background: var(--color-surface);
   container-type: inline-size;
   overscroll-behavior: contain;
@@ -2627,7 +2621,7 @@ input.canvas-node-rename.canvas-group-name {
 /* Installed: modern 2-pane split (resizable directory rail + shared detail/settings workspace, aligned with Skills) */
 .plugins-installed-split {
   display: grid;
-  grid-template-columns: var(--plugins-dir-width, 336px) 13px minmax(0, 1fr);
+  grid-template-columns: min(var(--plugins-dir-width, 336px), max(180px, 45%)) 13px minmax(0, 1fr);
   gap: 0;
   flex: 1;
   min-height: 0;
@@ -2649,12 +2643,20 @@ input.canvas-node-rename.canvas-group-name {
   gap: 18px;
   min-width: 0;
   min-height: 0;
-  padding-inline-end: 6px;
+  padding-inline-end: 10px;
   padding-bottom: var(--space-6);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+  scrollbar-width: none;
+}
+
+.plugins-dir::-webkit-scrollbar {
+  display: none;
+}
+
+.plugins-installed-split[data-compact] .plugins-dir {
+  padding-inline-end: 0;
 }
 
 .plugins-dir[hidden],
@@ -2894,14 +2896,13 @@ input.canvas-node-rename.canvas-group-name {
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
-  padding: 2px var(--space-2) 32px 0;
+  overflow-y: scroll;
+  padding: 2px calc(var(--space-3) - var(--scrollbar-size, 0px)) 32px 0;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 .plugins-installed-split[data-compact] .plugins-reader-scroll {
-  padding: 2px 2px 32px;
+  padding: 2px calc(var(--space-2) - var(--scrollbar-size, 0px)) 32px 2px;
 }
 
 .plugins-reader-scroll > .plugin-page {
@@ -5916,7 +5917,7 @@ a.project-row-open {
 .design-doc-outline-item:hover,
 .design-doc-outline-item.is-current { background: var(--color-hover); color: var(--color-text); }
 .design-doc-outline-item:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.design-doc-page { position: relative; flex: 1; min-width: 0; padding: var(--space-6) var(--space-6) 32px; overflow: auto; scrollbar-gutter: stable; }
+.design-doc-page { position: relative; flex: 1; min-width: 0; padding: var(--space-6) calc(var(--space-6) - var(--scrollbar-size, 0px)) 32px var(--space-6); overflow-x: auto; overflow-y: scroll; }
 .design-doc-page[hidden] { display: none; }
 .design-doc-source {
   flex: 1;
@@ -5992,7 +5993,7 @@ a.project-row-open {
 /* A plugin's Try it picker dialog (plugins.tsx); .plugin-prompt-list/.plugin-prompt come from ohmygame.css. */
 .plugin-try-body { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .plugin-try-words { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-raised); color: var(--color-text-secondary); font-size: var(--text-sm); line-height: 1.5; }
-.plugin-try-projects { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; overscroll-behavior: contain; }
+.plugin-try-projects { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow-x: hidden; overflow-y: scroll; overscroll-behavior: contain; }
 .plugin-try-project {
   display: flex;
   align-items: center;
@@ -6900,7 +6901,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 /* Installed I-1: modern 2-pane split (resizable directory rail + calm single-column reader pane) */
 .skills-installed-split {
   display: grid;
-  grid-template-columns: var(--skills-dir-width, 336px) 13px minmax(0, 1fr);
+  grid-template-columns: min(var(--skills-dir-width, 336px), max(180px, 45%)) 13px minmax(0, 1fr);
   gap: 0;
   flex: 1;
   min-height: 0;
@@ -6924,10 +6925,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   min-width: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding-inline-end: 6px;
+  padding-inline-end: 10px;
   padding-bottom: var(--space-6);
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+  scrollbar-width: none;
+}
+
+.skills-dir::-webkit-scrollbar {
+  display: none;
+}
+
+.skills-installed-split[data-compact] .skills-dir {
+  padding-inline-end: 0;
 }
 
 .skills-split-resizer {
@@ -7170,10 +7179,9 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   min-height: 0;
   min-width: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding-inline-end: var(--space-2);
+  padding-inline-end: calc(var(--space-3) - var(--scrollbar-size, 0px));
 }
 
 .skills-reader-article {
@@ -7889,7 +7897,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: flex;
   flex-direction: column;
   max-height: 200px;
-  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-y: scroll;
   overscroll-behavior: contain;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -8094,8 +8103,9 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .provider-wizard-list {
   display: flex;
   flex-direction: column;
-  max-height: min(360px, 46vh);
-  overflow-y: auto;
+  max-height: min(360px, 46dvh);
+  overflow-x: hidden;
+  overflow-y: scroll;
   overscroll-behavior: contain;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -9306,9 +9316,9 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   width: 100%;
   min-height: 0;
   margin-top: auto;
-  padding: 4px 20px;
-  overflow-y: auto;
-  scrollbar-gutter: stable both-edges;
+  padding: 4px calc(20px - var(--scrollbar-size, 0px)) 4px 20px;
+  overflow-x: hidden;
+  overflow-y: scroll;
   scroll-padding-block: var(--space-2);
 }
 
@@ -9730,8 +9740,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   }
 
   .onboarding-content {
-    padding-inline: var(--space-3);
-    scrollbar-gutter: auto;
+    padding-inline: var(--space-3) calc(var(--space-3) - var(--scrollbar-size, 0px));
   }
 
   .onboarding-row {
@@ -10530,7 +10539,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: flex;
   flex-direction: column;
   max-height: 220px;
-  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-y: scroll;
   overscroll-behavior: contain;
 }
 
@@ -11527,8 +11537,76 @@ textarea.skill-builder-textarea {
   gap: var(--space-2);
 }
 
+/* Studio (Plugin / Skill) left-rail top tile: same 32px footprint as BrandLogo, morphing to ← on hover to return to Mine. */
+.sidebar-studio-back-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  transition:
+    background var(--duration-fast),
+    border-color var(--duration-fast),
+    transform var(--duration-fast) var(--ease-pk);
+}
+
+[data-appearance="light"] .sidebar-studio-back-tile {
+  background: var(--color-surface);
+}
+
+.desktop-windows .sidebar-studio-back-tile {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.sidebar-studio-back:is(:hover, :focus-visible) .sidebar-studio-back-tile {
+  border-color: color-mix(in srgb, var(--color-text-tertiary) 55%, var(--color-border-strong));
+  background: var(--color-hover);
+}
+
+.sidebar-studio-back:active .sidebar-studio-back-tile {
+  transform: scale(0.96);
+}
+
+.sidebar-studio-back-glyph {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+
+.sidebar-studio-back-glyph.is-arrow {
+  opacity: 0;
+  transform: translateX(3px);
+}
+
+.sidebar-studio-back:is(:hover, :focus-visible) .sidebar-studio-back-glyph.is-context {
+  opacity: 0;
+  transform: translateX(-3px);
+}
+
+.sidebar-studio-back:is(:hover, :focus-visible) .sidebar-studio-back-glyph.is-arrow {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-studio-back:active .sidebar-studio-back-tile,
+  .sidebar-studio-back-glyph,
+  .sidebar-studio-back:is(:hover, :focus-visible) .sidebar-studio-back-glyph {
+    transform: none;
+  }
+}
+
 /* Faulty published games: sidebar & My Games dots, bottom-right notice card, and My Games-only card styling. */
-.sidebar-item-label {
+:where(.sidebar-item-label:has(> .sidebar-item-label-text)) {
   display: inline-flex;
   align-items: center;
   gap: 6px;

@@ -283,10 +283,10 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   flex-direction: column;
   gap: var(--space-3);
   min-height: 0;
-  padding: var(--space-2) var(--dialog-inset) var(--space-4);
-  overflow: auto;
+  padding: var(--space-2) calc(var(--dialog-inset) - var(--scrollbar-size, 0px)) var(--space-4) var(--dialog-inset);
+  overflow-x: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 .ui-dialog-footer {
@@ -331,10 +331,10 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   flex-direction: column;
   gap: var(--space-3);
   min-height: 0;
-  padding: var(--space-2) var(--dialog-inset) var(--dialog-inset);
-  overflow: auto;
+  padding: var(--space-2) calc(var(--dialog-inset) - var(--scrollbar-size, 0px)) var(--dialog-inset) var(--dialog-inset);
+  overflow-x: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 /* toast */
@@ -529,10 +529,10 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
 }
 
 .ui-command-list {
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding: var(--space-1) var(--space-2) var(--space-2);
+  padding: var(--space-1) calc(var(--space-2) - var(--scrollbar-size, 0px)) var(--space-2) var(--space-2);
 }
 
 .ui-command-heading {

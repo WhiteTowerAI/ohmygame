@@ -113,7 +113,7 @@ export function Home() {
   };
 
   return (
-    <main className="home-page scroll-on-hover">
+    <main className="home-page">
       <div className="home-body">
         <Missing />
         {!projects && projectsError ? (
@@ -574,9 +574,16 @@ function FeaturedSkills() {
                 <span className="home-store-body">
                   <span className="home-store-title-line">
                     <strong className="home-store-name">{item.title}</strong>
-                    {item.count !== undefined ? <span className="home-pack-pill">{t("skillDiscover.count", { count: item.count })}</span> : null}
                   </span>
-                  <span className="home-store-desc">{item.description}</span>
+                  <span className="home-store-desc">
+                    {item.count !== undefined ? (
+                      <>
+                        <span className="home-store-pack-count">{t("skillDiscover.count", { count: item.count })}</span>
+                        <span aria-hidden="true"> · </span>
+                      </>
+                    ) : null}
+                    {item.description}
+                  </span>
                 </span>
               </button>
               <button
@@ -767,7 +774,7 @@ function HomeNewsDrawer({ releases, onClose }: { releases: readonly ReleaseNoteE
             <X size="sm" />
           </button>
         </header>
-        <div className="home-news-drawer-body scroll-on-hover">
+        <div className="home-news-drawer-body">
           {empty ? <p className="home-news-empty">{t("home.newsEmpty")}</p> : null}
           {releases.map((release) => (
             <article key={release.version} className="home-news-entry">
