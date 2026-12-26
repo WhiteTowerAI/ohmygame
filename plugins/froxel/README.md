@@ -16,6 +16,25 @@ the library values. Choose GLB, VOX or PNG and click **Add to project**.
 Use **Copy path** to reference the new asset from the game. Browsing and
 changing parameters only create temporary previews.
 
+## Scene placement
+
+In the stock Three.js and Canvas 2D starter games, **Place in scene** updates
+`game.js` and saves a new GLB or transparent sprite respectively. It places a
+static prop in the next free spot around the center, up to eight. In Three.js
+the longest side is scaled to 2.4 units and the bottom rests on the ground.
+The props have no collisions. The format buttons only affect **Add to project**.
+
+**Undo last** removes one placement and keeps the asset. Undoing every
+placement restores the starter script. The plugin checks the starter and
+generated code before each edit. Custom games and changed scripts retain
+asset export only. From a project directory:
+
+```sh
+omg froxel scene
+omg froxel place --model "Lily Pad" --params '{"radius":12}'
+omg froxel undo
+```
+
 ## Command line
 
 From a game project, run:

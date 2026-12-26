@@ -1,7 +1,7 @@
 {
   "name": "froxel",
   "displayName": "Froxel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": {
     "en": "Create editable voxel models from the Froxel library, preview them and export GLB assets.",
     "zh-CN": "使用 Froxel 模型库创建可编辑的体素模型，预览并导出 GLB 文件。"

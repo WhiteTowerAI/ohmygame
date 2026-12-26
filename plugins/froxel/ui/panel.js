@@ -25,10 +25,24 @@ catch {
   $("resetView").hidden = true;
 }
 $("resetView").onclick = () => scene.reset();
+let target;
+function syncButtons() {
+  $("add").disabled=saving||!ready;
+  $("place").disabled=saving||!ready||!target?.kind||target.full;
+  $("undo").disabled=saving||!target?.count;
+}
+async function refreshScene() {
+  target=(await call("scene")).data;
+  $("placement").hidden=!target.kind;
+  $("info").textContent=(target.kind==="three"?"3D · GLB":"2D · PNG")+" · "+target.count+"/8 props · Updates game.js";
+  syncButtons();
+}
+$("place").onclick=()=>save("place");
+$("undo").onclick=()=>save("undo");
 function update() {
   revision++;
   ready=false;
-  $("add").disabled=true;
+  syncButtons();
   $("copy").hidden=true;
   $("stage").classList.add("loading");
   statusText("Building preview…");
@@ -47,7 +61,7 @@ async function render() {
     if(id!==revision) return;
     ready=true;
     $("stage").classList.remove("loading");
-    $("add").disabled=saving;
+    syncButtons();
     statusText("");
     parent.postMessage({omg:"state",summary:model.name,state:{model:model.name,params}},"*");
   } catch(e) { if(id===revision) statusText(e.message); }
@@ -87,16 +101,20 @@ for (const button of $("format").children) {
     for(const el of $("format").children) el.setAttribute("aria-pressed",String(el===button));
   };
 }
-$("add").onclick=async()=>{
+$("add").onclick=()=>save("save");
+async function save(action){
   const id=revision;
   saving=true;
-  $("add").disabled=true;
+  syncButtons();
   $("copy").hidden=true;
   statusText("Saving…");
   try {
-    const {text}=await call("save",{model:model.name,params,format:$("format").querySelector("[aria-pressed=true]").textContent.toLowerCase()});
+    const input={model:model.name,params};
+    if(action==="save") input.format=$("format").querySelector("[aria-pressed=true]").textContent.toLowerCase();
+    const {text}=await call(action,action==="undo"?{}:input);
+    if(action!=="save") await refreshScene();
     if(id!==revision) return;
-    statusText(text);
+    statusText(action==="undo"?"Removed from scene. Kept "+text:action==="place"?"Placed "+text:text);
     $("copy").hidden=false;
     $("copy").textContent="Copy path";
     $("copy").onclick=async()=>{
@@ -104,10 +122,11 @@ $("add").onclick=async()=>{
       catch(e){statusText(e.message);}
     };
   } catch(e) { if(id===revision) statusText(e.message); }
-  finally { saving=false; $("add").disabled=!ready; }
+  finally { saving=false; syncButtons(); }
 };
 async function start() {
   statusText("Connecting to Froxel…");
+  await refreshScene();
   const {models}=JSON.parse((await call("library")).text);
   if(!models.length) throw new Error("No library models found.");
   const cards=models.map(item=>{

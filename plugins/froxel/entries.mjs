@@ -1,3 +1,4 @@
+import { inspect, sceneInfo, undo } from "./scene.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -78,10 +79,11 @@ function studio(save) {
         };
         const vox = join(dir, "model.vox");
         await run("insert_library", "--json", JSON.stringify({ name: model, params: Object.keys(params).length ? params : undefined }), "--out", vox);
-        const ext = format === "thumb" ? "png" : format;
+        const ext = format === "thumb" || format === "sprite" ? "png" : format;
         const output = join(dir, "model." + ext);
         if (ext !== "vox") {
-          const options = format === "thumb" ? ["--json", '{"width":128,"height":128}'] : [];
+          const options = format === "thumb" ? ["--json", '{"width":128,"height":128}']
+            : format === "sprite" ? ["--json", '{"background":"#00000000","width":512,"height":512,"yaw":-35}'] : [];
           await run(ext === "glb" ? "export_mesh" : "preview", "--input", vox, "--path", output, ...options);
         }
         const bytes = await readFile(output);
@@ -96,7 +98,22 @@ function studio(save) {
   };
 }
 
+const place = {
+  name: "place", scope: "project", risk: "write",
+  summary: "Place a Froxel prop in a starter game. Writes an asset and updates game.js.",
+  input: schema({ model: {type:"string", minLength:1}, params: {type:"object", additionalProperties:{type:["number","boolean"]}} }),
+  async run({ model, params }, host) {
+    const target = await inspect(host);
+    if (!target) throw new Error("Placement requires a stock Three.js or Canvas starter. Use Add to project for custom games.");
+    if (target.full) throw new Error("All eight prop positions are occupied. Undo a placement first.");
+    const result = await studio(true).run({model, params, format: target.kind === "three" ? "glb" : "sprite"}, host);
+    await target.commit([...target.files, result.text]);
+    return result;
+  },
+};
+
 export default [
+  sceneInfo, place, undo,
   studio(false), studio(true),
   library,
   asset("create", "Create an editable VOX from a Froxel library model.", "insert_library", "vox"),

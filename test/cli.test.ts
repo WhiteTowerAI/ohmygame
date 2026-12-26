@@ -1069,6 +1069,29 @@ describe("with the engine", () => {
       expect(readdirSync(path.join(cwd, "assets/froxel"))).toHaveLength(3);
       const saved = bytes(call("save", ...lily, "--format", "glb"));
       expect(saved.toString("base64") === draft.result.data.bytes).toBe(true);
+      expect(omg("new", "voxel-3d", "--template", "three").code).toBe(0);
+      for (const [game, ext] of [[cwd, ".png"], [path.join(home, "voxel-3d"), ".glb"]] as const) {
+        const script = path.join(game, "game.js");
+        const original = readFileSync(script, "utf8");
+        const scene = (...args: string[]) => run({ home, cwd: game }, ["froxel", ...args, "--json"]);
+        const place = () => scene("place", ...lily);
+        const first = JSON.parse(place().stdout).result.text;
+        expect(first.endsWith(ext)).toBe(true);
+        expect(existsSync(path.join(game, first))).toBe(true);
+        const one = readFileSync(script, "utf8");
+        expect(one).toContain(first);
+        const second = JSON.parse(place().stdout).result.text;
+        expect(second).not.toBe(first);
+        expect(readFileSync(script, "utf8")).toContain(second);
+        expect(scene("undo").code).toBe(0);
+        expect(readFileSync(script, "utf8")).toBe(one);
+        expect(scene("undo").code).toBe(0);
+        expect(readFileSync(script, "utf8")).toBe(original);
+        const custom = original + "// local edit";
+        writeFileSync(script, custom);
+        expect(place().code).not.toBe(0);
+        expect(readFileSync(script, "utf8")).toBe(custom);
+      }
     } finally {
       omg("plugin", "remove", "froxel", "--yes");
     }
@@ -1082,6 +1105,15 @@ describe("with the engine", () => {
     expect(listed.available.map(plugin => plugin.name)).toEqual(["froxel"]);
     expect(omg("plugin", "add", "froxel", "--yes").code).toBe(0);
     expect(omg("froxel", "--help").stdout).toContain("preview");
+    for (const template of ["canvas", "three"]) {
+      const name = "froxel-starter-" + template;
+      expect(omg("new", name, "--template", template).code).toBe(0);
+      const cwd = path.join(home, name);
+      const inspect = () => run({ home, cwd }, ["froxel", "scene"]).stdout;
+      expect(inspect()).toBe(template);
+      writeFileSync(path.join(cwd, "game.js"), "// custom");
+      expect(inspect()).toBe("unsupported");
+    }
     expect(omg("plugin", "remove", "froxel", "--yes").code).toBe(0);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
