@@ -51,7 +51,7 @@ const CRASH_WINDOW: Duration = Duration::from_secs(30);
 
 #[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CrashAction {
+pub(crate) enum CrashAction {
     Reload,
     StopLoop,
 }
@@ -88,9 +88,14 @@ static CRASH_TRACKER: Mutex<Option<CrashTracker>> = Mutex::new(None);
 static RECOVERY_PROMPTS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-fn record_webview_crash(label: &str) -> CrashAction {
+pub(crate) fn record_webview_crash(label: &str) -> CrashAction {
     let mut guard = CRASH_TRACKER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.get_or_insert_with(|| CrashTracker::new(CRASH_RELOAD_LIMIT, CRASH_WINDOW)).record_at(label, Instant::now())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn app_handle() -> Option<&'static AppHandle> {
+    APP_HANDLE.get()
 }
 
 pub(crate) fn clear_crash_history(label: &str) {
@@ -210,19 +215,15 @@ fn show_crash_recovery_prompt(app: AppHandle, label: String, reason: String, bro
 }
 
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-fn handle_webview_crash(app: &AppHandle, label: &str, reason: &str, browser_exited: bool) {
+fn handle_webview_crash(app: &AppHandle, label: &str, expected_generation: Option<u64>, reason: &str, browser_exited: bool) {
     eprintln!("WebView '{label}' content process terminated ({reason}).");
-    let action = record_webview_crash(label);
 
     if label.starts_with(game_view::GAME) {
-        let should_reload = matches!(action, CrashAction::Reload) && !browser_exited;
-        if !should_reload {
-            eprintln!("Game WebView '{label}' stopping automatic reload ({reason}); removing view.");
-        }
-        game_view::handle_process_terminated(app, label, should_reload, reason);
+        game_view::handle_process_terminated(app, label, expected_generation, browser_exited, reason);
         return;
     }
 
+    let action = record_webview_crash(label);
     let is_page = is_page_label(label);
     #[cfg(target_os = "macos")]
     if let Some(view) = app.get_webview(label) {
@@ -256,10 +257,10 @@ fn handle_webview_crash(app: &AppHandle, label: &str, reason: &str, browser_exit
 
 /// Queues WebView crash recovery on the main thread after native WebKit/WebView2 delegate callbacks return.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-fn schedule_webview_recovery(app: AppHandle, label: String, reason: &'static str, browser_exited: bool) {
+fn schedule_webview_recovery(app: AppHandle, label: String, expected_generation: Option<u64>, reason: &'static str, browser_exited: bool) {
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || handle_webview_crash(&handle, &label, reason, browser_exited));
+        let _ = app.run_on_main_thread(move || handle_webview_crash(&handle, &label, expected_generation, reason, browser_exited));
     });
 }
 
@@ -299,11 +300,26 @@ fn install_windows_process_failed(view: tauri::Webview) {
                     return Ok(());
                 }
             };
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED {
+                eprintln!("WebView '{handler_label}' reported iframe render process exit ({reason}).");
+                if is_page_label(&handler_label) {
+                    let handle = app.clone();
+                    let target = handler_label.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(page) = handle.get_webview(&target) {
+                            let detail = serde_json::json!({ "reason": reason });
+                            let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-frame-crashed', {{ detail: {detail} }}))"));
+                        }
+                    });
+                }
+                return Ok(());
+            }
             if !should_recover {
                 eprintln!("WebView '{handler_label}' reported non-fatal process failure ({reason}).");
                 return Ok(());
             }
-            schedule_webview_recovery(app.clone(), handler_label.clone(), reason, browser_exited);
+            let expected_generation = handler_label.starts_with(game_view::GAME).then(|| game_view::current_generation(&handler_label)).flatten();
+            schedule_webview_recovery(app.clone(), handler_label.clone(), expected_generation, reason, browser_exited);
             Ok(())
         }));
         let mut token = 0;
@@ -1983,6 +1999,7 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
             }
         }
         WindowEvent::Focused(true) => {
+            game_view::sync_window_views(&tracked.as_ref().window());
             ensure_engine_on_focus(tracked.app_handle());
             if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
                 let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
@@ -2166,6 +2183,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                         let tracked = window.clone();
                         window.on_window_event(move |event| match event {
                             WindowEvent::Focused(true) => {
+                                game_view::sync_window_views(&tracked.as_ref().window());
                                 ensure_engine_on_focus(tracked.app_handle());
                                 if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
                                     let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
@@ -2781,9 +2799,12 @@ fn main() {
         .on_permission_request(|webview, kind| decide_permission(webview.label(), require_page(&webview).is_ok(), kind));
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
+        let label = webview.label().to_owned();
+        let expected_generation = label.starts_with(game_view::GAME).then(|| game_view::current_generation(&label)).flatten();
         schedule_webview_recovery(
             webview.app_handle().clone(),
-            webview.label().to_owned(),
+            label,
+            expected_generation,
             "web-content-process-terminated",
             false,
         );

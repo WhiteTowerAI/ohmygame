@@ -5,13 +5,13 @@ import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX } from "../game-frame.ts";
-import { nativeGame, useNativeGame } from "../native-game.tsx";
+import { nativeGame, NativeGameFallback, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Globe2, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
-import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, ContextMenu, Empty, IconButton, Loading, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
@@ -52,6 +52,8 @@ export function GamePanel({
   onFix,
   frame,
   picking,
+  visible = true,
+  graphicsLost = false,
   away = false,
   onPlayHere,
   onShowWindow,
@@ -72,6 +74,8 @@ export function GamePanel({
   onFix: (what: "start" | "crash", error: string) => void;
   frame: RefObject<HTMLIFrameElement | null>;
   picking: boolean;
+  visible?: boolean;
+  graphicsLost?: boolean;
   away?: boolean;
   onPlayHere?: () => void;
   onShowWindow?: () => void;
@@ -153,13 +157,22 @@ export function GamePanel({
         <div className="viewer-stage viewer-stage-fit">
           {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
           <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
-            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} />)}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} onRetry={onRetry} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} visible={visible} onRetry={onRetry} />)}
           </div>
         </div>
         {picking ? (
           <span className="preview-pick-hint" role="status">
             {t("game.pickHint")}
           </span>
+        ) : null}
+        {graphicsLost ? (
+          <div className="game-error" role="alert">
+            <DangerCircle size="sm" aria-hidden="true" />
+            <span className="game-error-text">{t("game.graphicsLost")}</span>
+            <Button size="sm" onClick={onRetry}>
+              {t("game.reload")}
+            </Button>
+          </div>
         ) : null}
         {crashes.length ? (
           <GameError
@@ -300,22 +313,95 @@ function GameError({
   );
 }
 
-/** Browser game preview iframe: hides the unstyled document until `load` so project switches and reloads never flash white. */
-function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string }) {
-  const loadKey = `${url}#${reload}`;
+const FRAME_CRASH_WINDOW_MS = 30_000;
+const FRAME_CRASH_LIMIT = 3;
+const NATIVE_LOAD_SPINNER_DELAY_MS = 1200;
+
+/** Browser & Windows game preview iframe: defers remounts while hidden so 3D games never boot at 0×0, hides unstyled loads until ready, and recovers from WebView2 iframe crashes. */
+function IframeGamePreview({
+  frame,
+  url,
+  reload,
+  title,
+  visible,
+  onRetry,
+}: {
+  frame: RefObject<HTMLIFrameElement | null>;
+  url: string;
+  reload: number;
+  title: string;
+  visible: boolean;
+  onRetry: () => void;
+}) {
+  const [applied, setApplied] = useState(() => ({ url, reload }));
+  const [frameBump, setFrameBump] = useState(0);
+  const [frameCrashed, setFrameCrashed] = useState(false);
+  const pendingRecover = useRef(false);
+  const crashTimes = useRef<number[]>([]);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+
+  useEffect(() => {
+    if (!visible) return;
+    if (applied.url !== url || applied.reload !== reload) {
+      setApplied({ url, reload });
+      setFrameCrashed(false);
+      pendingRecover.current = false;
+      crashTimes.current = [];
+    } else if (pendingRecover.current) {
+      pendingRecover.current = false;
+      setFrameBump((count) => count + 1);
+    }
+  }, [visible, url, reload, applied]);
+
+  useEffect(() => {
+    const onFrameCrashed = () => {
+      if (!visibleRef.current) {
+        pendingRecover.current = true;
+        return;
+      }
+      const now = Date.now();
+      crashTimes.current = crashTimes.current.filter((at) => now - at <= FRAME_CRASH_WINDOW_MS);
+      crashTimes.current.push(now);
+      if (crashTimes.current.length <= FRAME_CRASH_LIMIT) {
+        setFrameBump((count) => count + 1);
+      } else {
+        setFrameCrashed(true);
+      }
+    };
+    window.addEventListener("omg-frame-crashed", onFrameCrashed);
+    return () => window.removeEventListener("omg-frame-crashed", onFrameCrashed);
+  }, []);
+
+  const loadKey = `${applied.url}#${applied.reload}#${frameBump}`;
   const [loadedKey, setLoadedKey] = useState<string>();
   const ready = loadedKey === loadKey;
   useEffect(() => {
-    if (ready) return;
+    if (ready || frameCrashed) return;
     const timer = setTimeout(() => setLoadedKey(loadKey), 1500);
     return () => clearTimeout(timer);
-  }, [loadKey, ready]);
+  }, [loadKey, ready, frameCrashed]);
+
+  if (frameCrashed) {
+    return (
+      <div className="preview-frame" role="region" aria-label={title}>
+        <NativeGameFallback
+          status="crashed"
+          onRetry={() => {
+            crashTimes.current = [];
+            setFrameCrashed(false);
+            onRetry();
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <iframe
       ref={frame}
       key={loadKey}
       className={`preview-frame${ready ? "" : " is-loading"}`}
-      src={url}
+      src={applied.url}
       title={title}
       sandbox={GAME_IFRAME_SANDBOX}
       allow={GAME_IFRAME_ALLOW}
@@ -325,13 +411,48 @@ function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTM
   );
 }
 
-/** The game in the desktop shell: its own view over this box (native-game.tsx), a still of it while a menu covers it. */
-function NativeGamePreview({ url, reload, title }: { url: string; reload: number; title: string }) {
+/** The game in the desktop shell: its own view over this box (native-game.tsx), a still while a menu covers it, and inline recovery if loading fails or crashes repeatedly. */
+function NativeGamePreview({ url, reload, title, onRetry }: { url: string; reload: number; title: string; onRetry: () => void }) {
   const box = useRef<HTMLDivElement>(null);
-  const still = useNativeGame(box, url, reload);
+  const { still, status, error } = useNativeGame(box, url, reload);
+  const [showSpinner, setShowSpinner] = useState(false);
+  const recoveredUrl = useRef<string | undefined>(undefined);
+  const onRetryRef = useRef(onRetry);
+  onRetryRef.current = onRetry;
+
+  // Attempt one automatic preview re-acquisition when navigation fails (e.g. an evicted or restarted preview port).
+  useEffect(() => {
+    if (status === "ready") {
+      recoveredUrl.current = undefined;
+      return;
+    }
+    if (status !== "failed") return;
+    if (recoveredUrl.current === url) return;
+    recoveredUrl.current = url;
+    onRetryRef.current();
+  }, [status, url]);
+
+  useEffect(() => {
+    if (status !== "loading") {
+      setShowSpinner(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowSpinner(true), NATIVE_LOAD_SPINNER_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [status, url, reload]);
+
   return (
     <div ref={box} className="preview-frame" data-native-game-preview="" role="region" aria-label={title}>
       {still ? <img className="preview-frame-still" src={still} alt="" /> : null}
+      {status === "loading" && showSpinner && !still ? <Loading /> : null}
+      <NativeGameFallback
+        status={status}
+        error={error}
+        onRetry={() => {
+          recoveredUrl.current = url;
+          onRetry();
+        }}
+      />
     </div>
   );
 }

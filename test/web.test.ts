@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -5650,3 +5650,114 @@ test("followAppearance syncs shell state synchronously via inShell() and only pe
     vi.unstubAllGlobals();
   }
 });
+
+test("useNativeGame reconciles focus, retries failed placement, skips capture on tab hide, and surfaces crash/failure recovery", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-native-game-"));
+  const webRoot = path.join(import.meta.dirname, "../apps/web");
+  const entry = path.join(home, "native-game-entry.ts");
+  const reactPath = path.join(webRoot, "node_modules/react/index.js");
+  const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+  const nativeGamePath = path.join(webRoot, "src/native-game.tsx");
+  writeFileSync(
+    entry,
+    `
+import { createElement as h, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { useNativeGame } from ${JSON.stringify(nativeGamePath)};
+
+function Harness() {
+  const box = useRef(null);
+  const [hidden, setHidden] = useState(false);
+  const [reload, setReload] = useState(0);
+  const { status, error } = useNativeGame(box, "http://localhost:54321/", reload);
+  window.__ctrl = { setHidden, bumpReload: () => setReload((n) => n + 1) };
+  return h(
+    "div",
+    { id: "panel", hidden, style: { width: "400px", height: "300px" } },
+    h("div", { ref: box, id: "box", "data-status": status, "data-error": error ?? "", style: { width: "100%", height: "100%" } }),
+  );
+}
+
+createRoot(document.getElementById("root")!).render(h(Harness));
+`,
+  );
+  execFileSync(
+    "bun",
+    ["build", entry, "--target=browser", "--format=esm", "--outdir", path.join(home, "app")],
+    { cwd: webRoot, stdio: "pipe" },
+  );
+  writeFileSync(
+    path.join(home, "app/index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><style>[hidden]{display:none!important}</style></head><body style="margin:0">
+      <div id="root"></div>
+      <script>
+        window.__calls = [];
+        window.__failNextPlace = false;
+        window.__TAURI_INTERNALS__ = {
+          invoke: async (command, args) => {
+            window.__calls.push({ command, args });
+            if (command === "game_place" && window.__failNextPlace) {
+              window.__failNextPlace = false;
+              throw new Error("temporary failure");
+            }
+          },
+        };
+      </script>
+      <script type="module" src="/native-game-entry.js"></script>
+    </body></html>`,
+  );
+  const server = createHttpServer((req, res) => {
+    const file = (req.url ?? "/") === "/" ? "index.html" : (req.url ?? "/").replace(/^\/+/, "");
+    const target = path.join(home, "app", file);
+    if (!existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8" });
+    res.end(readFileSync(target));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+    await page.evaluate(`window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: "http://localhost:54321/" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'ready'");
+
+    // Switching tabs (`hidden` -> 0x0) immediately sends `visible: false` without calling `game_capture`.
+    await page.evaluate("window.__calls.length = 0; window.__ctrl.setHidden(true);");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === false)");
+    expect(await page.evaluate("window.__calls.some((c) => c.command === 'game_capture')")).toBe(false);
+
+    // Background process termination (`deferred: true`) clears cache without entering terminal crashed state.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-crashed", { detail: { url: "http://localhost:54321/", reloading: false, deferred: true, reason: "terminated" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'loading'");
+
+    // Showing the tab again retries cleanly after a rejected `game_place` on `omg-window-focus`.
+    await page.evaluate("window.__calls.length = 0; window.__failNextPlace = true; window.__ctrl.setHidden(false);");
+    await page.waitForFunction("window.__calls.filter((c) => c.command === 'game_place' && c.args.visible === true).length === 1");
+    await page.evaluate(`window.dispatchEvent(new Event("omg-window-focus"))`);
+    await page.waitForFunction("window.__calls.filter((c) => c.command === 'game_place' && c.args.visible === true).length === 2");
+
+    // Foreground navigation failure pauses and exposes status="failed"; bumping reload resumes placement.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-failed", { detail: { url: "http://localhost:54321/", error: "Could not connect" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'failed'");
+    expect(await page.evaluate("document.getElementById('box')?.dataset.error")).toBe("Could not connect");
+    await page.evaluate("window.__ctrl.bumpReload()");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.reload === 1 && c.args.visible === true)");
+    expect(await page.evaluate("document.getElementById('box')?.dataset.status")).toBe("loading");
+
+    // Terminal foreground crash-loop pauses with status="crashed" until reload increments.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-crashed", { detail: { url: "http://localhost:54321/", reloading: false, deferred: false, reason: "oom" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'crashed'");
+    await page.evaluate("window.__ctrl.bumpReload()");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.reload === 2 && c.args.visible === true)");
+  } finally {
+    await browser.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);

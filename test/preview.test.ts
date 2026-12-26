@@ -2545,8 +2545,10 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
         <iframe id="game" src="${previewUrl}" width="320" height="260" sandbox="${GAME_IFRAME_SANDBOX}" referrerPolicy="origin"></iframe>
         <script>
           window.__picked = [];
+          window.__webgl = [];
           window.addEventListener("message", (e) => {
             if (e.data && e.data.ohmygame === "picked") window.__picked.push(e.data.pick);
+            if (e.data && (e.data.ohmygame === "webgl-lost" || e.data.ohmygame === "webgl-restored")) window.__webgl.push(e.data.ohmygame);
           });
         </script>
       </body></html>`);
@@ -2583,6 +2585,18 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await frame.locator("#c").click();
       await page.waitForFunction("window.__picked.length === 1");
       expect(await page.evaluate("document.activeElement?.id")).toBe("chat");
+
+      // Capture-phase WebGL context loss/restoration events forward to the host without calling preventDefault().
+      const lostPrevented = await page.frames()[1]!.evaluate(`(() => {
+        const event = new Event("webglcontextlost", { bubbles: false, cancelable: true });
+        document.getElementById("c").dispatchEvent(event);
+        return event.defaultPrevented;
+      })()`);
+      expect(lostPrevented).toBe(false);
+      await page.waitForFunction("window.__webgl.length === 1");
+      await page.frames()[1]!.evaluate(`document.getElementById("c").dispatchEvent(new Event("webglcontextrestored", { bubbles: false }))`);
+      await page.waitForFunction("window.__webgl.length === 2");
+      expect(await page.evaluate("window.__webgl")).toEqual(["webgl-lost", "webgl-restored"]);
     } finally {
       await closeBrowser(browser);
       await new Promise<void>((resolve) => hostServer.close(() => resolve()));
