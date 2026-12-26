@@ -1,0 +1,10 @@
+{
+    "name": "cocos-game",
+    "type": "2d",
+    "version": "4.0.0",
+    "uuid": "e93f5c12-f672-4c6e-95ab-0f566579382b",
+    "creator": {
+        "version": "4.0.0",
+        "dependencies": {}
+    }
+}

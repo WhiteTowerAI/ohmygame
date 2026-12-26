@@ -2734,6 +2734,87 @@ describe("the Cocos Creator plugin", () => {
   });
 });
 
+describe("the Cocos CLI plugin", () => {
+  let log: string;
+  let project: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  const seedCli = () => {
+    const data = path.join(home, "plugin-data", "cocos");
+    mkdirSync(path.join(data, "cli", "dist", "entry"), { recursive: true });
+    mkdirSync(path.join(data, "cli", "node_modules", "commander"), { recursive: true });
+    writeFileSync(path.join(data, "cli", "package.json"), JSON.stringify({ name: "@cocos/cocos-cli", version: "0.2.0-beta.5" }));
+    cpSync(path.resolve("test/fixtures/fake-cocos-cli.mjs"), path.join(data, "cli", "dist", "entry", "cli.js"));
+  };
+  beforeEach(() => {
+    log = path.join(home, "cocos-cli.log");
+    process.env.FAKE_COCOS_LOG = log;
+    project = path.join(home, "CliGame");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+  });
+  afterEach(() => {
+    delete process.env.FAKE_COCOS_LOG;
+  });
+  const install = async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    await client().run("plugin_add", { source: path.resolve("plugins/cocos") }, { yes: true });
+    seedCli();
+  };
+
+  test("creates a 4.x project, builds the web preview, and refuses Creator 3.x", async () => {
+    await install();
+    const created = await client(project).run("cocos_create", { type: "2d" });
+    expect(created.text).toBe("Created a 2d Cocos project and added assets/main.scene.");
+    expect(JSON.parse(readFileSync(path.join(project, "package.json"), "utf8")).creator.version).toBe("4.0.0");
+    expect(existsSync(path.join(project, "assets/main.scene"))).toBe(true);
+
+    expect((await client(project).run("cocos_export", {})).text).toBe("Built the web version into .ohmygame/build/web/.");
+    expect(readFileSync(path.join(project, ".ohmygame/build/web/index.html"), "utf8")).toContain("web-mobile");
+    expect(calls().some((line) => line.includes("build --project") && line.includes("--platform web-mobile"))).toBe(true);
+
+    const served = (await client(project).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served.url)).text()).toContain("web-mobile");
+
+    const creator = path.join(home, "CreatorGame");
+    mkdirSync(path.join(creator, "settings/v2/packages"), { recursive: true });
+    writeFileSync(path.join(creator, "package.json"), JSON.stringify({ name: "creator", creator: { version: "3.8.6" } }));
+    writeFileSync(path.join(creator, "settings/v2/packages/project.json"), "{}");
+    writeFileSync(path.join(creator, "ohmygame.json"), "{}");
+    expect((await client(creator).run("cocos_status", {})).text).toContain("Use omg cocos-creator.");
+    await expect(client(creator).run("cocos_build", {})).rejects.toMatchObject({
+      body: { message: "This project uses Cocos 3.8.6 (package.json creator.version), while the cocos plugin is for Cocos 4.x CLI projects. Use omg cocos-creator." },
+    });
+  });
+
+  test("packs OpenPaaS as the ohmygame client", async () => {
+    await install();
+    await client(project).run("cocos_create", { type: "2d" });
+    expect((await client(project).run("cocos_pack", {})).text).toBe("Packed OpenPaaS: build/openpaas/dist/game.sp.");
+    expect(calls()).toEqual(expect.arrayContaining([expect.stringMatching(/^ohmygame build --project .* --platform openpaas$/), expect.stringMatching(/^ohmygame make --platform openpaas --dest /)]));
+  });
+
+  test("prepare downloads the pinned CLI from the public npm tarball", async () => {
+    const module = (await import(path.resolve("plugins/cocos/entries.mjs"))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };
+    const fetched: string[] = [];
+    const data = path.join(home, "plugin-data", "cocos-prepare");
+    mkdirSync(data, { recursive: true });
+    const host = {
+      data,
+      progress() {},
+      run: async (_program: string, args: string[]) => (args[0] === "-p" ? { exitCode: 0, stdout: "24.21.0", stderr: "", output: "24.21.0\n" } : { exitCode: 0, stdout: "", stderr: "", output: "" }),
+      fetch: async (url: string) => {
+        fetched.push(url);
+        return { ok: false, status: 404 };
+      },
+    };
+    await expect(module.default.find((entry) => entry.name === "prepare")!.run({}, host)).rejects.toThrow("Couldn't download Cocos CLI 0.2.0-beta.5 from npm (404).");
+    expect(fetched).toEqual(["https://registry.npmjs.org/@cocos/cocos-cli/-/cocos-cli-0.2.0-beta.5.tgz"]);
+
+    host.fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode("not the cli").buffer });
+    await expect(module.default.find((entry) => entry.name === "prepare")!.run({}, host)).rejects.toThrow("The Cocos CLI download didn't match the pinned checksum.");
+  });
+});
+
 describe("the Unreal plugin", () => {
   let log: string;
   let project: string;
