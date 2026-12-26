@@ -47,6 +47,8 @@ export interface ChatMeta {
   allowed?: string[];
   /** A plugin page's own chat (`<plugin>/<page>`): only that page lists it (`chat_list --panel`), and it names no project. */
   panel?: string;
+  /** Parent chat that delegated this worker chat (`chat_delegate`), persisted so ownership & attribution survive restarts. */
+  parent?: { project: string; chat: string; agent?: string; projectName?: string; depth: number } | null;
   /** When the person archived it; null once brought back. */
   archived?: string | null;
   /**

@@ -205,7 +205,7 @@ describe("jobs", () => {
     const bounded = new Jobs(new EventLog(), () => now, 8 * 1024);
     const oldRead = bounded.start("chat_show", async () => ({ text: "a".repeat(3_000) }));
     now += 100;
-    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { chat: "c1", linked: false });
+    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { generation: { chat: "c1", linked: false } });
     now += 100;
     const newerRead = bounded.start("canvas_board", async () => ({ text: "b".repeat(2_500) }));
     await Promise.all([bounded.wait(oldRead.id, 1_000), bounded.wait(gen.id, 1_000), bounded.wait(newerRead.id, 1_000)]);

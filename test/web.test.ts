@@ -20,7 +20,7 @@ import { parseHttpUrl, parseInline } from "../apps/web/src/markdown-inline.ts";
 import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
-import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { foldDelegateWaits, foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
 import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, resetChatDraftsForTest, writeChatDraft } from "../apps/web/src/pages/chat-drafts.ts";
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
@@ -2512,6 +2512,44 @@ test("generation steps fold only waits for known jobs and keep the error and com
     const tools = [tool, wait(target)];
     expect(foldGenerationWaits(tools)).toEqual(tools);
   }
+});
+
+test("foldDelegateWaits folds only waits belonging exclusively to delegated workers in the same turn", () => {
+  const jobA = "11111111-1111-4111-8111-111111111111";
+  const jobB = "22222222-2222-4222-8222-222222222222";
+  const genJob = "33333333-3333-4333-8333-333333333333";
+  const user: ChatItem = { kind: "user", id: "1", at: "", text: "run parallel workers" };
+  const helperA: ChatItem = {
+    kind: "tool", id: "2", at: "", status: "running", title: "Worker A",
+    step: { action: "helper", target: "Prototype A", helper: { mode: "tracked", role: "codex", delegate: { project: "/tmp/a", chat: "aaaa1111", agent: "codex", jobId: jobA } } },
+  };
+  const helperB: ChatItem = {
+    kind: "tool", id: "3", at: "", status: "running", title: "Worker B",
+    step: { action: "helper", target: "Prototype B", helper: { mode: "tracked", role: "codex", delegate: { project: "/tmp/b", chat: "bbbb2222", agent: "codex", jobId: jobB } } },
+  };
+  const rawLaunch: ChatItem = {
+    kind: "tool", id: "4", at: "", status: "done", title: "Used OhMyGame: chat_delegate",
+    step: { action: "mcp", server: "ohmygame", name: "chat_delegate", waitForJobs: [jobA] },
+  };
+  const batchWait: ChatItem = {
+    kind: "tool", id: "5", at: "", status: "done", title: "Wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA, jobB] }),
+  };
+  const mixedWait: ChatItem = {
+    kind: "tool", id: "6", at: "", status: "done", title: "Mixed wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA, genJob] }),
+  };
+  const compoundCmd: ChatItem = {
+    kind: "tool", id: "7", at: "", status: "done", title: "Compound",
+    step: shellStep(`omg job wait ${jobA} && ls`),
+  };
+  const nextUser: ChatItem = { kind: "user", id: "8", at: "", text: "next turn" };
+  const nextTurnWait: ChatItem = {
+    kind: "tool", id: "9", at: "", status: "done", title: "Later wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA] }),
+  };
+  const folded = foldDelegateWaits([user, helperA, helperB, rawLaunch, batchWait, mixedWait, compoundCmd, nextUser, nextTurnWait]);
+  expect(folded.map((item) => item.id)).toEqual(["1", "2", "3", "6", "7", "8", "9"]);
 });
 
 test("focus modality stays off until real keyboard navigation and clears on pointer input", () => {

@@ -134,6 +134,17 @@ they do, `omg <plugin>` for a plugin's commands, `omg panels` to read open
 plugin panels, `omg plugin fork <name>` to customize one, and `omg new --kind plugin`
 for a Plugin Studio workspace with the `ohmygame-plugin` authoring Skill.
 
+## Parallel worker chats
+
+To orchestrate work across separate game projects (for example prototypes made
+with `omg new`), use `omg chat delegates --agents` (`chat_delegates` with
+`agents: true`) to see ready agents and models, then `omg chat delegate`
+(`chat_delegate`) for each target project. Each call asks the person once and
+returns a `jobId` immediately; launch workers back-to-back and wait together
+with `omg job wait <id> …` (or MCP `job_wait` with `job_ids`), or pass
+`--child <chatId>` to continue an existing worker. Target projects must be
+distinct, non-overlapping registered projects.
+
 ## Long work, results and errors
 
 - Commands wait up to 45 seconds by default (longer in an OhMyGame chat: up to

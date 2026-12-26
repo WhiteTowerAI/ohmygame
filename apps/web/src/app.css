@@ -4696,6 +4696,139 @@ button.project-name > svg {
   color: var(--color-danger);
 }
 
+.work-summary-helpers-running {
+  color: var(--color-text-secondary);
+}
+
+.work-summary-helpers-waiting,
+.helper-group-waiting {
+  color: var(--color-warning);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.helper-group-row,
+.helper-row-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.helper-group-row > .helper-group-head,
+.helper-row-wrap > .helper-row-trigger,
+.helper-row-wrap > .helper-row-static {
+  flex: 1;
+  min-width: 0;
+}
+
+.helper-row.is-waiting > .helper-row-wrap > .helper-row-trigger,
+.helper-row.is-waiting > .helper-row-wrap > .helper-row-static {
+  color: var(--color-text);
+}
+
+.helper-row.is-waiting .helper-row-activity {
+  color: var(--color-warning);
+}
+
+.helper-row-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.helper-row-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.helper-row-action:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.helper-row-action.is-waiting {
+  border-color: color-mix(in srgb, var(--color-warning) 45%, transparent);
+  color: var(--color-warning);
+}
+
+.helper-row-action.is-danger:hover {
+  border-color: color-mix(in srgb, var(--color-danger) 45%, transparent);
+  color: var(--color-danger);
+}
+
+.helper-waiting-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-warning);
+  flex: none;
+}
+
+.helper-waiting-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.helper-waiting-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-warning) 40%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-warning) 8%, transparent);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.helper-waiting-strip:hover {
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+}
+
+.helper-waiting-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helper-waiting-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-warning);
+  font-weight: 500;
+}
+
+.conversation-option-parent {
+  color: var(--color-text-tertiary);
+  margin-right: 6px;
+}
+
 /* A phone has no hover: the queue's actions stay shown. */
 @media (hover: none) {
   .message-queue-actions {

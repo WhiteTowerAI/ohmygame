@@ -109,10 +109,12 @@ describe("chats", () => {
       const data = event.data as { item?: ChatItem | string; text?: string; status?: string };
       if (event.type === "chat.delta") return `delta:${data.text}`;
       if (event.type === "chat.status") return `status:${data.status}`;
+      if (event.type === "chat.changed") return "changed";
       const item = data.item as ChatItem;
       return `item:${texts([item])[0]}`;
     });
     expect(shapes).toEqual([
+      "changed", // the chat was created
       "status:idle", // the agent started
       "item:user:hello there",
       "status:working",
@@ -365,6 +367,7 @@ describe("chats", () => {
     expect(existsSync(path.join(project, ".ohmygame", "chats", chat.id))).toBe(false);
     const changes = (await eventsUntil((event) => event.type === "chat.changed" && !!(event.data as { deleted?: true }).deleted)).filter((event) => event.type === "chat.changed").map((event) => event.data);
     expect(changes).toEqual([
+      { chat: chat.id, project, summary: expect.objectContaining({ id: chat.id, title: "" }) },
       { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting" }) },
       { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting", archivedAt: expect.any(String) }) },
       { chat: chat.id, project, deleted: true },
@@ -3032,5 +3035,292 @@ describe("chats", () => {
     expect(written.text).toContain(outFile);
     expect(readFileSync(outFile, "utf8")).toBe(mdData.content);
     await expect(client.run("chat_export", { chat: seededId, file: outFile })).rejects.toMatchObject({ body: { code: "conflict" } });
+  });
+
+  test("chat_delegate enforces distinct roots, explicit confirmation, permission ceiling, job ownership, live progress, cancellation, branching, and restart recovery", async () => {
+    const workerControls = new Map<
+      string,
+      {
+        sink: Parameters<AgentDriver["start"]>[1];
+        finish: (text?: string, error?: string) => void;
+        askConfirm: (title: string) => Promise<string>;
+      }
+    >();
+    let parentFinish: (() => void) | undefined;
+    let workerSeq = 0;
+
+    const masterDriver: AgentDriver = {
+      title: "Master",
+      plans: true,
+      models: async () => [{ id: "master-1", title: "Master 1", default: true }],
+      start(_options, sink) {
+        return {
+          send() {
+            parentFinish = () => sink.ended({});
+          },
+          stop() {
+            sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
+    const workerDriver: AgentDriver = {
+      title: "Worker",
+      models: async () => [{ id: "worker-pro", title: "Worker Pro", default: true, efforts: ["low", "high", "persistent"], defaultEffort: "high" }],
+      start(options, sink) {
+        const key = `${options.cwd}#${++workerSeq}`;
+        return {
+          send(message) {
+            workerControls.set(key, {
+              sink,
+              finish: (reply = `Done: ${message.text}`, error?: string) => {
+                if (!error) {
+                  sink.tool("t1", "Edited game.js", "done", "updated", { action: "edit", target: "game.js" });
+                  sink.text("a1", reply);
+                }
+                sink.ended(error ? { error } : {});
+              },
+              askConfirm: (title: string) => sink.confirm({ title, always: false, explicit: true }),
+            });
+            sink.tool("t1", "Editing game.js", "running", undefined, { action: "edit", target: "game.js" });
+          },
+          stop() {
+            sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
+    await engine.close();
+    const home = path.join(temp, "delegate-home");
+    engine = await startEngine({
+      home,
+      modules: [projectModule(), chatModule({ drivers: { master: masterDriver, worker: workerDriver }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const seenProjectsChanged: { added?: string[]; removed?: string[] }[] = [];
+    const seenHelperEvents: { chat: string; item: string; progress: { state: string; activityTitle?: string } | null }[] = [];
+    const sseAbort = new AbortController();
+    const sseLoop = (async () => {
+      try {
+        for await (const event of client.events({ signal: sseAbort.signal })) {
+          if (event.type === "projects.changed") seenProjectsChanged.push(event.data as { added?: string[]; removed?: string[] });
+          if (event.type === "chat.helper") seenHelperEvents.push(event.data as { chat: string; item: string; progress: { state: string; activityTitle?: string } | null });
+        }
+      } catch {
+        // Expected on abort.
+      }
+    })();
+
+    try {
+      const childA = path.join(temp, "worker-a");
+    const childB = path.join(temp, "worker-b");
+    const nested = path.join(project, "nested-child");
+    const unregistered = path.join(temp, "unregistered-child");
+    mkdirSync(unregistered, { recursive: true });
+    writeFileSync(path.join(unregistered, "ohmygame.json"), "{}\n");
+
+    await client.run("project_init", {});
+    await client.run("project_new", { folder: childA });
+    await client.run("project_new", { folder: childB });
+    await client.run("project_new", { folder: nested });
+    await vi.waitFor(() => expect(seenProjectsChanged.some((e) => e.added?.includes(realpathSync(childA)))).toBe(true));
+
+    const callAs = (entry: string, body: unknown, opts: { chat?: string; cwd?: string } = {}) =>
+      fetch(`${engine.url}/v1/call/${entry}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${engine.token}`,
+          "content-type": "application/json",
+          [CWD_HEADER]: encodeURIComponent(opts.cwd ?? project),
+          ...(opts.chat ? { [CHAT_HEADER]: opts.chat } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Headerless chat_delegate is rejected cleanly.
+    const noChat = await callAs("chat_delegate", { project: childA, agent: "worker", text: "build" });
+    expect(noChat.status).toBe(400);
+
+    // Malformed X-OMG-Chat header is rejected consistently.
+    const badHeader = await callAs("chat_delegates", {}, { chat: "BAD_UPPER!" });
+    expect(badHeader.status).toBe(400);
+
+    // Start parent in bypass mode to verify explicit confirmation AND worker permission capping at auto.
+    const parentId = ((await client.run("chat_start", { agent: "master", mode: "bypass" })).data as ChatSummary).id;
+    const otherChatId = ((await client.run("chat_start", { agent: "master", mode: "auto" })).data as ChatSummary).id;
+
+    // Plan turn rejects delegation.
+    const planTurn = client.run("chat_send", { chat: parentId, text: "plan only", plan: true });
+    await vi.waitFor(() => expect(parentFinish).toBeDefined());
+    const inPlan = await callAs("chat_delegate", { project: childA, agent: "worker", text: "build" }, { chat: parentId });
+    expect(inPlan.status).toBe(400);
+    parentFinish!();
+    parentFinish = undefined;
+    await planTurn;
+
+    // Start a real active parent turn.
+    const activeTurn = client.run("chat_send", { chat: parentId, text: "orchestrate" });
+    await vi.waitFor(() => expect(parentFinish).toBeDefined());
+
+    // Reject same project, nested project, and unregistered folder.
+    expect((await callAs("chat_delegate", { project, agent: "worker", text: "same" }, { chat: parentId })).status).toBe(400);
+    expect((await callAs("chat_delegate", { project: nested, agent: "worker", text: "nested" }, { chat: parentId })).status).toBe(400);
+    expect((await callAs("chat_delegate", { project: unregistered, agent: "worker", text: "unreg" }, { chat: parentId })).status).toBe(400);
+
+    // Delegation MUST ask explicit human confirmation even when parent is in bypass.
+    const declinedPromise = callAs("chat_delegate", { project: childA, agent: "worker", text: "first try" }, { chat: parentId });
+    let confirmId: string | undefined;
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "no" });
+    const declinedRes = await declinedPromise;
+    expect(declinedRes.status).toBe(409);
+
+    // Approve delegation into childA (reservation must have been released after decline).
+    const launchPromise = callAs(
+      "chat_delegate",
+      { project: childA, agent: "worker", model: "worker-pro", effort: "persistent", text: "Build prototype A", title: "Prototype A" },
+      { chat: parentId },
+    );
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "yes" });
+    const launched = (await (await launchPromise).json()) as { ok: true; result: { data: { chat: string; project: string; jobId: string; itemId: string } } };
+    expect(launched.ok).toBe(true);
+    const { chat: childChatId, jobId, itemId } = launched.result.data;
+
+    // Worker chat inherits auto (capped from parent bypass) and records parent attribution.
+    const childClient = new EngineClient({ url: engine.url, token: engine.token, cwd: childA });
+    const childSummary = ((await childClient.run("chat_show", { chat: childChatId })).data as { chat: ChatSummary }).chat;
+    expect(childSummary.permission).toBe("auto");
+    expect(childSummary.parent).toMatchObject({ chat: parentId, project: realpathSync(project), agent: "master" });
+
+    // Depth-2 delegation from worker is rejected.
+    const depth2 = await callAs("chat_delegate", { project: childB, agent: "worker", text: "sub-worker" }, { chat: childChatId, cwd: childA });
+    expect(depth2.status).toBe(401);
+
+    // Job ownership isolation: otherChat cannot read, list, or cancel parent's delegated job; parent can.
+    const otherGet = await fetch(`${engine.url}/v1/jobs/${jobId}`, {
+      headers: { authorization: `Bearer ${engine.token}`, [CHAT_HEADER]: otherChatId, [CWD_HEADER]: encodeURIComponent(project) },
+    });
+    expect(otherGet.status).toBe(401);
+    const otherList = await (await callAs("jobs_list", {}, { chat: otherChatId })).json() as { result: { data: { jobs: { id: string }[] } } };
+    expect(otherList.result.data.jobs.some((j) => j.id === jobId)).toBe(false);
+    const parentList = await (await callAs("jobs_list", {}, { chat: parentId })).json() as { result: { data: { jobs: { id: string }[] } } };
+    expect(parentList.result.data.jobs.some((j) => j.id === jobId)).toBe(true);
+
+    // Parent turn can finish while delegated worker continues running independently!
+    parentFinish!();
+    parentFinish = undefined;
+    await activeTurn;
+
+    const afterParentEnd = ((await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] }).items;
+    const helperAfterEnd = afterParentEnd.find((i) => i.id === itemId);
+    expect(helperAfterEnd).toMatchObject({
+      kind: "tool",
+      status: "running",
+      step: { action: "helper", helper: { mode: "tracked", delegate: { chat: childChatId, jobId, agent: "worker" } } },
+    });
+
+      // Branching while worker is running strips live jobId and running status.
+      const { chat: branched } = (await client.run("chat_branch", { chat: parentId })).data as { chat: ChatSummary };
+      const branchedItems = ((await client.run("chat_show", { chat: branched.id })).data as { items: ChatItem[] }).items;
+      const copiedHelper = branchedItems.find((i) => i.kind === "tool" && i.step?.action === "helper" && i.step.helper?.delegate);
+      expect(copiedHelper).toMatchObject({ kind: "tool", status: "done", step: { helper: { outcome: "unknown" } } });
+      expect(copiedHelper?.kind === "tool" && copiedHelper.step?.helper?.delegate?.jobId).toBeUndefined();
+
+    // Child asks confirmation → parent receives live `waiting` helper progress!
+    await vi.waitFor(() => expect(workerControls.size).toBe(1));
+    const workerA = [...workerControls.values()][0]!;
+    const childConfirmPromise = workerA.askConfirm("Allow external tool?");
+    await vi.waitFor(() => expect(seenHelperEvents.some((e) => e.chat === parentId && e.item === itemId && e.progress?.state === "waiting")).toBe(true));
+
+    // Answer child confirmation as human in child chat, then finish worker.
+    const childItems = ((await childClient.run("chat_show", { chat: childChatId })).data as { items: ChatItem[] }).items;
+    const childConfirm = childItems.find((i) => i.kind === "confirm" && !i.answer)!;
+    await childClient.run("chat_answer", { chat: childChatId, question: childConfirm.id, answer: "yes" });
+    expect(await childConfirmPromise).toBe("yes");
+    workerA.finish("Prototype A ready");
+
+    // Parent helper item settles independently to done/completed with reply detail.
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const settled = shown.items.find((i) => i.id === itemId);
+      expect(settled).toMatchObject({
+        kind: "tool",
+        status: "done",
+        step: { helper: { outcome: "completed" } },
+      });
+      expect(settled?.kind === "tool" ? settled.detail : "").toContain("Prototype A ready");
+    });
+
+    // chat_delegates returns durable records + compact availableAgents discovery.
+    const listed = (await client.run("chat_delegates", { chat: parentId, agents: true })).data as {
+      delegates: { chat: string; outcome?: string }[];
+      availableAgents?: { id: string; ready: boolean; models?: { id: string; efforts?: string[] }[] }[];
+    };
+    expect(listed.delegates).toEqual([expect.objectContaining({ chat: childChatId, outcome: "completed" })]);
+    expect(listed.availableAgents).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "worker", ready: true, models: [expect.objectContaining({ id: "worker-pro", efforts: ["low", "high", "persistent"] })] })]),
+    );
+
+    // Test cancelling a delegated worker by exact jobId settles as interrupted and releases target root.
+    const turn2 = client.run("chat_send", { chat: parentId, text: "launch B" });
+    await vi.waitFor(() => expect(parentFinish).toBeDefined());
+    const launchB = callAs("chat_delegate", { project: childB, agent: "worker", text: "Build prototype B" }, { chat: parentId });
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "yes" });
+    const startedB = (await (await launchB).json()) as { result: { data: { jobId: string; itemId: string } } };
+    await client.cancel(startedB.result.data.jobId);
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const itemB = shown.items.find((i) => i.id === startedB.result.data.itemId);
+      expect(itemB).toMatchObject({ kind: "tool", status: "failed", step: { helper: { outcome: "interrupted" } } });
+    });
+    parentFinish!();
+    await turn2;
+
+    // Restart reconciliation: a persisted running delegated item with no live job settles to interrupted on load.
+    const restartChat = path.join(project, ".ohmygame", "chats", "deadbeef.jsonl");
+    writeFileSync(
+      restartChat,
+      [
+        JSON.stringify({ meta: { version: 1, id: "deadbeef", agent: "master", title: "Restarted", createdAt: new Date().toISOString() } }),
+        JSON.stringify({
+          item: {
+            id: "1",
+            at: new Date().toISOString(),
+            kind: "tool",
+            title: "Worker · child",
+            status: "running",
+            step: { action: "helper", target: "In flight", helper: { mode: "tracked", role: "worker", delegate: { project: childA, chat: childChatId, agent: "worker", jobId: "00000000-0000-4000-8000-000000000099" } } },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+      const reloaded = ((await client.run("chat_show", { chat: "deadbeef" })).data as { items: ChatItem[] }).items;
+      expect(reloaded[0]).toMatchObject({ kind: "tool", status: "failed", step: { helper: { outcome: "interrupted" } } });
+    } finally {
+      sseAbort.abort();
+      await sseLoop;
+    }
   });
 });

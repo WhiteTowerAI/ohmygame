@@ -233,6 +233,52 @@ function seedChat(game: string): void {
     { item: { id: "10", at: at(6), kind: "user", text: "Keep how the boss fires", folders: ["art/boss"], skill: true } },
     { item: { id: "11", at: at(6), kind: "agent", text: "Saved it as **boss-patterns**." } },
     { item: { id: "12", at: at(6), kind: "skill", name: "boss-patterns", description: "How meteor-run's bosses fire their spreads", updated: false } },
+    // A turn that delegated two parallel worker chats in sibling projects.
+    { item: { id: "13", at: at(4), kind: "user", text: "Delegate the boss arena and audio polish to Codex in sibling prototypes" } },
+    {
+      item: {
+        id: "14",
+        at: at(4),
+        kind: "tool",
+        title: "Codex · Tower Defense: Build boss arena prototype",
+        status: "done",
+        detail: "Worker Codex finished in Tower Defense (chat d1e2f3a4).\nChanged 3 files: src/arena.ts, src/boss.ts, index.html",
+        step: {
+          action: "helper",
+          target: "Build boss arena prototype",
+          helper: {
+            mode: "tracked",
+            role: "codex",
+            outcome: "completed",
+            steps: 12,
+            finishedAt: at(2),
+            delegate: { project: path.join(path.dirname(game), "tower-defense"), chat: "d1e2f3a4", agent: "codex", model: "gpt-6.3-astra", projectName: "Tower Defense" },
+          },
+        },
+      },
+    },
+    {
+      item: {
+        id: "15",
+        at: at(3),
+        kind: "tool",
+        title: "Codex · Synth Lab: Synthesize spread-fire SFX",
+        status: "done",
+        detail: "Worker Codex finished in Synth Lab (chat b4c5d6e7).\nSynthesized 4 Web Audio cues with zero clipping.",
+        step: {
+          action: "helper",
+          target: "Synthesize spread-fire SFX",
+          helper: {
+            mode: "tracked",
+            role: "codex",
+            outcome: "completed",
+            steps: 7,
+            finishedAt: at(1),
+            delegate: { project: path.join(path.dirname(game), "synth-lab"), chat: "b4c5d6e7", agent: "codex", model: "gpt-6.3-astra", projectName: "Synth Lab" },
+          },
+        },
+      },
+    },
   ];
   mkdirSync(path.join(game, ".agents/skills/boss-patterns"), { recursive: true });
   writeFileSync(path.join(game, ".agents/skills/boss-patterns/SKILL.md"), "---\nname: boss-patterns\ndescription: How meteor-run's bosses fire their spreads\n---\n\nA five-bullet spread every two seconds, 15° apart.\n");

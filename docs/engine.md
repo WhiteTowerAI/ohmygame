@@ -171,8 +171,12 @@ When a generation tool returns a job ID, its chat item can include `generation` 
 
 Chats with coding agents: `omg chat send "<message>"` talks
 to the project's latest chat; `omg chat list`, `omg chat show`, `omg chat export`,
-`stop` and `answer` do the rest. The engine runs the agent and puts what it says and
-does on the event stream (`chat.status`, `chat.item`, `chat.delta`); when it
+`stop` and `answer` do the rest. Within an active chat turn, `omg chat delegate`
+(and MCP `chat_delegate`) dispatches a worker chat in a distinct registered
+project after explicit human confirmation, returning its chat and job IDs
+immediately for parallel waiting with `job_wait`; `omg chat delegates` lists
+outgoing workers and optional compact ready-agent/model discovery. The engine runs the agent and puts what it says and
+does on the event stream (`chat.status`, `chat.item`, `chat.delta`, `chat.helper`, `chat.changed`, `projects.changed`); when it
 needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out
 of git, previews and shares. `omg chat models` lists an agent's models (asked

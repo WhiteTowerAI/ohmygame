@@ -3,7 +3,7 @@
 import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatAnswer, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
+import type { ChatAnswer, ChatDelegateRef, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
@@ -16,7 +16,7 @@ import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Bot, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
-import { foldGenerationWaits } from "./generation-steps.ts";
+import { foldDelegateWaits, foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
@@ -31,7 +31,8 @@ import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx"
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
 export function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
-  const turns = turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
+  const visible = foldDelegateWaits(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item)));
+  const turns = turnsOf(group(visible));
   for (const turn of turns) {
     if (!turn.rewound) continue;
     const fromId = Number(turn.rewound.from);
@@ -138,6 +139,8 @@ interface TurnActions {
   carryOutPlan: () => void;
   scheduleLimit: () => void;
   compact: () => void;
+  openDelegate: (delegate: ChatDelegateRef) => void;
+  stopDelegate: (jobId: string) => void;
 }
 
 export function Thread({ state, items, onOpenFile, fileVersions }: { state: ChatState; items: ChatItem[]; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
@@ -282,6 +285,8 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     },
     scheduleLimit: () => void state.schedule("limit").catch(state.fail),
     compact: () => void state.send("/compact").catch(() => {}),
+    openDelegate: (delegate: ChatDelegateRef) => void state.openDelegate(delegate),
+    stopDelegate: (jobId: string) => void state.stopDelegate(jobId),
   };
   const actions = useMemo<TurnActions>(
     () => ({
@@ -298,6 +303,8 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       carryOutPlan: () => actionsRef.current.carryOutPlan(),
       scheduleLimit: () => actionsRef.current.scheduleLimit(),
       compact: () => actionsRef.current.compact(),
+      openDelegate: (delegate) => actionsRef.current.openDelegate(delegate),
+      stopDelegate: (jobId) => actionsRef.current.stopDelegate(jobId),
     }),
     [],
   );
@@ -307,8 +314,25 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     if (hasMention) loadMentions();
   }, [hasMention, loadMentions]);
 
+  const hiddenWaitingDelegates = useMemo(() => {
+    if (from <= 0) return [] as Tool[];
+    const found: Tool[] = [];
+    for (const turn of turns.slice(0, from)) {
+      for (const each of turn.entries) {
+        if (!Array.isArray(each)) continue;
+        for (const step of each) {
+          if (step.status === "running" && step.step?.action === "helper" && step.step.helper?.delegate && step.helperProgress?.state === "waiting") {
+            found.push(step);
+          }
+        }
+      }
+    }
+    return found;
+  }, [turns, from]);
+
   return (
     <>
+      {hiddenWaitingDelegates.length > 0 && <WaitingDelegateBanner delegates={hiddenWaitingDelegates} onOpen={actions.openDelegate} />}
       {from > 0 && (
         <div ref={earlierRef} className="chat-show-earlier">
           <Button
@@ -640,7 +664,7 @@ const Turn = memo(function Turn({
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
       item[0]?.step?.action === "helper" ? (
-        <HelperGroup key={item[0]!.id} helpers={item} live={live} latest={latest} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+        <HelperGroup key={item[0]!.id} helpers={item} live={live} latest={latest} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
       ) : (
         <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
       )
@@ -739,12 +763,18 @@ const Turn = memo(function Turn({
   const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
   const workHelpers = workTools.filter((step) => step.step?.action === "helper");
   const failedHelpers = workHelpers.filter((step) => step.status === "failed").length;
+  const waitingDelegates = workHelpers.filter(
+    (step) => step.status === "running" && step.step?.helper?.delegate && step.helperProgress?.state === "waiting",
+  );
+  const activeDelegates = workHelpers.filter((step) => step.status === "running" && step.step?.helper?.delegate).length;
   const helperSummaryTag =
     workHelpers.length > 0 ? (
       <span className="work-summary-helpers">
         <span>·</span>
         <UsersGroupRounded size="xs" aria-hidden="true" />
         <span>{t(workHelpers.length === 1 ? "steps.summary.helpersCount" : "steps.summary.helpersCountMany", { count: workHelpers.length })}</span>
+        {activeDelegates > 0 ? <span className="work-summary-helpers-running">· {t(activeDelegates === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: activeDelegates })}</span> : null}
+        {waitingDelegates.length > 0 ? <span className="work-summary-helpers-waiting">· {t("steps.helpersWaiting", { count: waitingDelegates.length })}</span> : null}
         {failedHelpers > 0 ? <span className="work-summary-helpers-failed">· {t("steps.summary.helpersFailed", { count: failedHelpers })}</span> : null}
       </span>
     ) : null;
@@ -789,6 +819,7 @@ const Turn = memo(function Turn({
           {() => <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>}
         </LazyDetails>
       )}
+      {waitingDelegates.length > 0 && <WaitingDelegateBanner delegates={waitingDelegates} onOpen={actions.openDelegate} />}
       {trailingErrors.length > 0 && trailingErrors.map((each) => entry(each, false))}
       {made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia} />}
       {final.length > 0 ? (
@@ -1360,14 +1391,64 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
   );
 }
 
+/** Compact alert strip(s) for delegated worker chats waiting on human input. */
+function WaitingDelegateBanner({ delegates, onOpen }: { delegates: Tool[]; onOpen: (delegate: ChatDelegateRef) => void }) {
+  return (
+    <div className="helper-waiting-banner" role="status">
+      {delegates.map((step) => {
+        const delegate = step.step!.helper!.delegate!;
+        return (
+          <button key={step.id} type="button" className="helper-waiting-strip" onClick={() => onOpen(delegate)}>
+            <span className="helper-waiting-dot" aria-hidden="true" />
+            <span className="helper-waiting-text">
+              {t("steps.delegateNeedsInput", {
+                project: delegate.projectName || delegate.agent,
+                detail: step.helperProgress?.activityTitle || step.step?.target || "",
+              })}
+            </span>
+            <span className="helper-waiting-link">
+              {t("steps.delegateOpen")}
+              <ExternalLink size="xs" aria-hidden="true" />
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Inline subagent ("helper") cluster: single aligned 13px header icon with a borderless native tree on expand. */
-function HelperGroup({ helpers, live = false, latest = false, root, fileVersions, onOpenFile, onOpenMedia }: { helpers: Tool[]; live?: boolean; latest?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+function HelperGroup({
+  helpers,
+  live = false,
+  latest = false,
+  root,
+  fileVersions,
+  onOpenFile,
+  onOpenMedia,
+  onOpenDelegate,
+  onStopDelegate,
+}: {
+  helpers: Tool[];
+  live?: boolean;
+  latest?: boolean;
+  root: string;
+  fileVersions?: ReadonlyMap<string, string>;
+  onOpenFile?: (file: string) => void;
+  onOpenMedia?: (file: string) => void;
+  onOpenDelegate?: (delegate: ChatDelegateRef) => void;
+  onStopDelegate?: (jobId: string) => void;
+}) {
   const allLaunch = helpers.every(isLaunchHelper);
   const running = helpers.filter((step) => step.status === "running");
+  const waitingCount = running.filter((step) => step.helperProgress?.state === "waiting").length;
   const failedCount = helpers.filter((step) => step.status === "failed").length;
+  const activeDelegateJobs = running
+    .map((step) => step.step?.helper?.delegate?.jobId)
+    .filter((jobId): jobId is string => Boolean(jobId));
   const anyRunning = running.length > 0;
   const userToggled = useRef(false);
-  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || (latest && anyRunning)));
+  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || (latest && anyRunning) || activeDelegateJobs.length > 0));
   useEffect(() => {
     if (userToggled.current || allLaunch || helpers.length <= 1) return;
     if (live) setOpen(latest && anyRunning);
@@ -1383,7 +1464,7 @@ function HelperGroup({ helpers, live = false, latest = false, root, fileVersions
     return (
       <>
         <div className="helper-single">
-          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} />
+          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
         </div>
         {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
       </>
@@ -1401,20 +1482,36 @@ function HelperGroup({ helpers, live = false, latest = false, root, fileVersions
   return (
     <>
       <div className="helper-group">
-        <button type="button" className="helper-group-head" aria-expanded={open} onClick={toggle}>
-          <GroupIcon size={13} className={`helper-group-icon${!anyRunning && failedCount > 0 ? " is-failed" : ""}`} aria-hidden="true" />
-          <span className="helper-group-label">
-            <Shimmer text={headerLabel} active={anyRunning} title={headerLabel} />
-          </span>
-          {!open && anyRunning && failedCount > 0 ? (
-            <span className="helper-group-failed">· {t("steps.summary.helpersFailed", { count: failedCount })}</span>
+        <div className="helper-group-row">
+          <button type="button" className="helper-group-head" aria-expanded={open} onClick={toggle}>
+            <GroupIcon size={13} className={`helper-group-icon${!anyRunning && failedCount > 0 ? " is-failed" : ""}`} aria-hidden="true" />
+            <span className="helper-group-label">
+              <Shimmer text={headerLabel} active={anyRunning} title={headerLabel} />
+            </span>
+            {waitingCount > 0 ? (
+              <span className="helper-group-waiting">· {t("steps.helpersWaiting", { count: waitingCount })}</span>
+            ) : null}
+            {!open && anyRunning && failedCount > 0 ? (
+              <span className="helper-group-failed">· {t("steps.summary.helpersFailed", { count: failedCount })}</span>
+            ) : null}
+            <ChevronRight size="sm" className={`helper-group-chevron${open ? " is-open" : ""}`} aria-hidden="true" />
+          </button>
+          {activeDelegateJobs.length > 1 && onStopDelegate ? (
+            <button
+              type="button"
+              className="helper-row-action is-danger"
+              onClick={() => {
+                for (const jobId of activeDelegateJobs) onStopDelegate(jobId);
+              }}
+            >
+              {t("steps.delegateStopAll")}
+            </button>
           ) : null}
-          <ChevronRight size="sm" className={`helper-group-chevron${open ? " is-open" : ""}`} aria-hidden="true" />
-        </button>
+        </div>
         {open && (
           <div className="helper-tree">
             {helpers.map((helper) => (
-              <HelperRow key={helper.id} helper={helper} root={root} onOpenFile={onOpenFile} />
+              <HelperRow key={helper.id} helper={helper} root={root} onOpenFile={onOpenFile} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
             ))}
           </div>
         )}
@@ -1425,24 +1522,41 @@ function HelperGroup({ helpers, live = false, latest = false, root, fileVersions
 }
 
 /** One borderless helper row: 13px monochrome semantic icon, concise task title, quiet sub-line activity while running, and expandable details. */
-function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; onOpenFile?: (file: string) => void }) {
+function HelperRow({
+  helper,
+  root,
+  onOpenFile,
+  onOpenDelegate,
+  onStopDelegate,
+}: {
+  helper: Tool;
+  root: string;
+  onOpenFile?: (file: string) => void;
+  onOpenDelegate?: (delegate: ChatDelegateRef) => void;
+  onStopDelegate?: (jobId: string) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const { copied, copy } = useCopied();
   const step = helper.step;
+  const delegate = step?.helper?.delegate;
   const launchOnly = isLaunchHelper(helper);
   const Icon = helperIcon(step);
   const running = helper.status === "running";
+  const waiting = running && helper.helperProgress?.state === "waiting";
   const target = step?.target?.trim();
   const title = launchOnly ? stepLine(helper).label : target || stepLine(helper).label;
   const activity = !launchOnly && running ? helperActivityLabel(helper) : undefined;
   const recent = launchOnly ? [] : (helper.helperProgress?.recent ?? []);
+  const delegateMeta = delegate
+    ? [delegate.projectName, delegate.agent, delegate.model].filter(Boolean).join(" · ")
+    : undefined;
   const subline = running
-    ? activity
+    ? [delegate ? [delegate.projectName, delegate.agent].filter(Boolean).join(" · ") : undefined, activity].filter(Boolean).join(" · ") || undefined
     : !launchOnly && helper.status === "done" && step?.helper?.outcome === "unknown"
-      ? t("steps.target.helperBackground.without")
-      : undefined;
+      ? [delegateMeta, t("steps.target.helperBackground.without")].filter(Boolean).join(" · ")
+      : delegateMeta;
   const hasBody = recent.length > 0 || Boolean(helper.detail);
-  const stateClass = helper.status === "failed" ? "is-failed" : running ? "is-running" : "is-done";
+  const stateClass = helper.status === "failed" ? "is-failed" : waiting ? "is-waiting" : running ? "is-running" : "is-done";
 
   const content = (
     <span className="helper-row-inner">
@@ -1450,13 +1564,13 @@ function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; o
         <Icon size={13} className="helper-row-icon" aria-hidden="true" />
         <span className="helper-row-title" title={title}>{title}</span>
         {hasBody ? <ChevronRight size="xs" className={`helper-row-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" /> : null}
-        <span className="helper-row-status" aria-label={helper.status}>
-          {helper.status === "failed" ? <X size="xs" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
+        <span className="helper-row-status" aria-label={waiting ? "waiting" : helper.status}>
+          {helper.status === "failed" ? <X size="xs" /> : waiting ? <span className="helper-waiting-dot" aria-hidden="true" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
         </span>
       </span>
       {subline ? (
         <span className="helper-row-activity" title={subline}>
-          {running ? <Shimmer text={subline} /> : subline}
+          {running && !waiting ? <Shimmer text={subline} /> : subline}
         </span>
       ) : null}
     </span>
@@ -1464,13 +1578,41 @@ function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; o
 
   return (
     <div className={`helper-row ${stateClass}`}>
-      {hasBody ? (
-        <button type="button" className="helper-row-trigger" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
-          {content}
-        </button>
-      ) : (
-        <div className="helper-row-static">{content}</div>
-      )}
+      <div className="helper-row-wrap">
+        {hasBody ? (
+          <button type="button" className="helper-row-trigger" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
+            {content}
+          </button>
+        ) : (
+          <div className="helper-row-static">{content}</div>
+        )}
+        {delegate && (onOpenDelegate || (running && delegate.jobId && onStopDelegate)) ? (
+          <span className="helper-row-actions">
+            {onOpenDelegate ? (
+              <button
+                type="button"
+                className={`helper-row-action${waiting ? " is-waiting" : ""}`}
+                onClick={() => onOpenDelegate(delegate)}
+                title={t("steps.delegateOpen")}
+              >
+                <span>{t(waiting ? "steps.delegateReview" : "steps.delegateOpen")}</span>
+                <ExternalLink size="xs" aria-hidden="true" />
+              </button>
+            ) : null}
+            {running && delegate.jobId && onStopDelegate ? (
+              <button
+                type="button"
+                className="helper-row-action is-danger"
+                onClick={() => onStopDelegate(delegate.jobId!)}
+                title={t("steps.delegateStop")}
+                aria-label={t("steps.delegateStop")}
+              >
+                {t("steps.delegateStop")}
+              </button>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
       {hasBody && expanded ? (
         <div className="helper-row-body">
           {recent.length > 0 ? (

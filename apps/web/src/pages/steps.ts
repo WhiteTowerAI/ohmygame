@@ -68,6 +68,8 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   doctor: { key: "status", icon: Cpu },
   jobs_list: { key: "waitJob", icon: Cpu },
   job_wait: { key: "waitJob", icon: Cpu },
+  chat_delegate: { key: "delegateWorker", icon: UsersGroupRounded },
+  chat_delegates: { key: "listDelegates", icon: UsersGroupRounded },
   browser_open: { key: "browserOpen", icon: Globe2 },
   browser_look: { key: "browserLook", icon: Globe2 },
   browser_act: { key: "browserAct", icon: Globe2 },
@@ -99,6 +101,8 @@ const COMMANDS: Record<string, string> = {
   status: "status",
   doctor: "doctor",
   jobs: "jobs_list",
+  "chat delegate": "chat_delegate",
+  "chat delegates": "chat_delegates",
   "browser open": "browser_open",
   "browser look": "browser_look",
   "browser act": "browser_act",
@@ -212,12 +216,14 @@ export function helperIcon(step?: ChatStep): IconComponent {
 export function helperActivityLabel(tool: Tool): string | undefined {
   const progress = tool.helperProgress;
   if (!progress) return undefined;
+  if (progress.state === "waiting") {
+    return progress.activityTitle ? t("steps.helperState.waitingDetail", { detail: progress.activityTitle }) : t("steps.helperState.waiting");
+  }
   if (progress.activity) {
     return stepLine({ id: tool.id, at: tool.at, kind: "tool", title: progress.activityTitle ?? "", status: "running", step: progress.activity }).label;
   }
   if (progress.activityTitle) return progress.activityTitle;
   if (progress.state === "starting") return t("steps.helperState.starting");
-  if (progress.state === "waiting") return t("steps.helperState.waiting");
   return undefined;
 }
 
