@@ -1044,12 +1044,77 @@ describe("with the engine", () => {
     }
   });
 
+  test.runIf(process.env.FROXEL_BIN)("Froxel creates editable assets and exports a preview and mesh", () => {
+    const cwd = path.join(home, "voxel-game");
+    expect(omg("new", "voxel-game").code).toBe(0);
+    expect(omg("plugin", "add", "froxel", "--yes").code).toBe(0);
+    try {
+      expect(omg("plugin", "program", "froxel", "froxel", path.resolve(process.env.FROXEL_BIN!)).code).toBe(0);
+      const call = (...args: string[]) => {
+        const reply = run({ home, cwd }, ["froxel", ...args]);
+        expect(reply.code, reply.stderr).toBe(0);
+        return reply.stdout;
+      };
+      expect(JSON.parse(call("library")).models).toContainEqual(expect.objectContaining({ name: "Frog" }));
+      const file = call("create", "Frog");
+      const bytes = (name: string) => readFileSync(path.join(cwd, name));
+      expect(bytes(file).toString("ascii", 0, 4)).toBe("VOX ");
+      expect(bytes(call("preview", file)).toString("hex", 0, 8)).toBe("89504e470d0a1a0a");
+      expect(bytes(call("export", file)).toString("ascii", 0, 4)).toBe("glTF");
+      expect(run({ home, cwd }, ["froxel", "preview", "../outside.vox"]).stderr).toContain("project-relative");
+      expect(run({ home, cwd }, ["froxel", "create", "no such model"]).code).not.toBe(0);
+      const lily = ["--model", "Lily Pad", "--params", '{"radius":12}'];
+      const draft = JSON.parse(call("draft", ...lily, "--format", "glb", "--json"));
+      expect(Buffer.from(draft.result.data.bytes, "base64").toString("ascii", 0, 4)).toBe("glTF");
+      expect(readdirSync(path.join(cwd, "assets/froxel"))).toHaveLength(3);
+      const saved = bytes(call("save", ...lily, "--format", "glb"));
+      expect(saved.toString("base64") === draft.result.data.bytes).toBe(true);
+      expect(omg("new", "voxel-3d", "--template", "three").code).toBe(0);
+      for (const [game, ext] of [[cwd, ".png"], [path.join(home, "voxel-3d"), ".glb"]] as const) {
+        const script = path.join(game, "game.js");
+        const original = readFileSync(script, "utf8");
+        const scene = (...args: string[]) => run({ home, cwd: game }, ["froxel", ...args, "--json"]);
+        const place = () => scene("place", ...lily);
+        const first = JSON.parse(place().stdout).result.text;
+        expect(first.endsWith(ext)).toBe(true);
+        expect(existsSync(path.join(game, first))).toBe(true);
+        const one = readFileSync(script, "utf8");
+        expect(one).toContain(first);
+        const second = JSON.parse(place().stdout).result.text;
+        expect(second).not.toBe(first);
+        expect(readFileSync(script, "utf8")).toContain(second);
+        expect(scene("undo").code).toBe(0);
+        expect(readFileSync(script, "utf8")).toBe(one);
+        expect(scene("undo").code).toBe(0);
+        expect(readFileSync(script, "utf8")).toBe(original);
+        const custom = original + "// local edit";
+        writeFileSync(script, custom);
+        expect(place().code).not.toBe(0);
+        expect(readFileSync(script, "utf8")).toBe(custom);
+      }
+    } finally {
+      omg("plugin", "remove", "froxel", "--yes");
+    }
+  });
+
   test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
     type Row = { name: string; builtIn?: true; seeded?: boolean; materialized?: boolean; official?: boolean; enabled?: boolean; compatible?: boolean; code?: boolean; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
     const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
     expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine", "voxa3d"]);
     expect(listed.plugins.every((plugin) => plugin.builtIn && plugin.seeded && plugin.materialized === false && plugin.official && plugin.enabled && plugin.compatible)).toBe(true);
-    expect(listed.available).toEqual([]);
+    expect(listed.available.map(plugin => plugin.name)).toEqual(["froxel"]);
+    expect(omg("plugin", "add", "froxel", "--yes").code).toBe(0);
+    expect(omg("froxel", "--help").stdout).toContain("preview");
+    for (const template of ["canvas", "three"]) {
+      const name = "froxel-starter-" + template;
+      expect(omg("new", name, "--template", template).code).toBe(0);
+      const cwd = path.join(home, name);
+      const inspect = () => run({ home, cwd }, ["froxel", "scene"]).stdout;
+      expect(inspect()).toBe(template);
+      writeFileSync(path.join(cwd, "game.js"), "// custom");
+      expect(inspect()).toBe("unsupported");
+    }
+    expect(omg("plugin", "remove", "froxel", "--yes").code).toBe(0);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
     expect(listed.plugins.find((plugin) => plugin.name === "fal")).toMatchObject({ keys: { apiKey: false }, keyNotes: { apiKey: both }, categories: ["gateway"], provides: ["image", "video", "audio", "3d"] });
