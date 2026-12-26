@@ -6,6 +6,8 @@ const zhCN: typeof en = {
     cancel: "取消",
     done: "完成",
     save: "保存",
+    saving: "正在保存…",
+    delete: "删除",
     clear: "清除",
     close: "关闭",
     back: "返回",

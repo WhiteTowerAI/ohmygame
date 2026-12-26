@@ -219,12 +219,13 @@ function readLatestBroadcast(): (ReadBroadcast & { at: number }) | undefined {
   try {
     const raw = localStorage.getItem(READ_KEY);
     if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as { where?: unknown; chat?: unknown; id?: unknown; at?: unknown };
+    const parsed = JSON.parse(raw) as { where?: unknown; project?: unknown; chat?: unknown; id?: unknown; at?: unknown };
     if (typeof parsed.where !== "string" || typeof parsed.at !== "number") return undefined;
     if (Date.now() - parsed.at > READ_BROADCAST_MAX_AGE_MS) return undefined;
     return {
       where: parsed.where,
       at: parsed.at,
+      ...(typeof parsed.project === "string" ? { project: parsed.project } : {}),
       ...(typeof parsed.chat === "string" ? { chat: parsed.chat } : {}),
       ...(typeof parsed.id === "number" ? { id: parsed.id } : {}),
     };
@@ -266,25 +267,37 @@ export function watchRuns(): () => void {
     return location.pathname;
   };
 
-  const viewedChatFor = (route: string): string | null | undefined => {
-    if (!isProjectRoute(route)) return undefined;
-    if (!activeChatView || !sameAlertPath(projectPath({ name: pathName(activeChatView.project) }), route)) return null;
-    return activeChatView.chat;
+  const viewedTargetFor = (route: string | undefined): { chat: string | null | undefined; project?: string } => {
+    if (!route || !isProjectRoute(route)) return { chat: undefined };
+    if (!activeChatView || !sameAlertPath(projectPath({ name: pathName(activeChatView.project) }), route)) return { chat: null };
+    return { chat: activeChatView.chat, project: activeChatView.project };
   };
 
-  const clearPath = (target: string, notifyOthers: boolean, alwaysBroadcast = false, eventId?: number, chat?: string | null) => {
+  const sendReadBroadcast = (where: string, chat?: string, project?: string) => {
+    const watermark = tracker.lastEventId();
+    broadcastRead({
+      where,
+      ...(project !== undefined ? { project } : {}),
+      ...(chat !== undefined ? { chat } : {}),
+      ...(watermark !== undefined ? { id: watermark } : {}),
+    });
+  };
+
+  const clearPath = (target: string, notifyOthers: boolean, alwaysBroadcast = false, eventId?: number, chat?: string | null, projectRoot?: string) => {
     if (chat === null) return;
-    const changed = tracker.clearPath(target, eventId, chat);
+    const changed = tracker.clearPath(target, eventId, chat, projectRoot);
     if (changed) sync();
     if (notifyOthers && (changed || (alwaysBroadcast && isProjectRoute(target)))) {
-      const watermark = tracker.lastEventId();
-      broadcastRead({ where: target, ...(chat !== undefined ? { chat } : {}), ...(watermark !== undefined ? { id: watermark } : {}) });
+      sendReadBroadcast(target, chat, projectRoot);
     }
   };
 
   const clearHere = (assumeFocused = false, alwaysBroadcast = false) => {
     const here = lookingAt(assumeFocused);
-    if (here !== undefined) clearPath(here, true, alwaysBroadcast, undefined, viewedChatFor(here));
+    if (here !== undefined) {
+      const viewed = viewedTargetFor(here);
+      clearPath(here, true, alwaysBroadcast, undefined, viewed.chat, viewed.project);
+    }
   };
 
   // Seeds working/waiting chats from the engine on cold load and SSE resync in case earlier `chat.status` events left the ring buffer.
@@ -316,17 +329,14 @@ export function watchRuns(): () => void {
       return;
     }
     const snapshotLatest = typeof data.events?.latest === "number" ? data.events.latest : undefined;
-    const newerBuffered = buffer
-      .filter((entry) => snapshotLatest === undefined || entry.id > snapshotLatest)
-      .map((entry) => entry.event);
+    const newerBuffered = buffer.filter((entry) => snapshotLatest === undefined || entry.id > snapshotLatest);
     const here = lookingAt(false);
-    const viewed = here ? viewedChatFor(here) : undefined;
-    tracker.hydrate(data.activeChats ?? [], newerBuffered, here, snapshotLatest, viewed);
+    const viewed = viewedTargetFor(here);
+    tracker.hydrate(data.activeChats ?? [], newerBuffered, here, snapshotLatest, viewed.chat, viewed.project);
     ready = true;
     sync();
-    if (here && isProjectRoute(here) && viewed !== null) {
-      const watermark = tracker.lastEventId();
-      broadcastRead({ where: here, ...(viewed !== undefined ? { chat: viewed } : {}), ...(watermark !== undefined ? { id: watermark } : {}) });
+    if (here && isProjectRoute(here) && viewed.chat !== null) {
+      sendReadBroadcast(here, viewed.chat, viewed.project);
     }
   };
 
@@ -347,7 +357,7 @@ export function watchRuns(): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key !== READ_KEY || !event.newValue) return;
     try {
-      const parsed = JSON.parse(event.newValue) as { where?: unknown; chat?: unknown; id?: unknown };
+      const parsed = JSON.parse(event.newValue) as { where?: unknown; project?: unknown; chat?: unknown; id?: unknown };
       if (typeof parsed.where === "string") {
         clearPath(
           parsed.where,
@@ -355,6 +365,7 @@ export function watchRuns(): () => void {
           false,
           typeof parsed.id === "number" ? parsed.id : undefined,
           typeof parsed.chat === "string" ? parsed.chat : undefined,
+          typeof parsed.project === "string" ? parsed.project : undefined,
         );
       }
     } catch {
@@ -390,7 +401,8 @@ export function watchRuns(): () => void {
       if (historical) return;
       const { from, to } = event.data as ProjectRenamedEvent;
       const here = lookingAt(false);
-      if (tracker.onProjectRenamed(from, to, here, here ? viewedChatFor(here) : undefined)) sync();
+      const viewed = viewedTargetFor(here);
+      if (tracker.onProjectRenamed(from, to, here, viewed.chat, viewed.project)) sync();
       return;
     }
     if (event.type === "chat.item") {
@@ -408,14 +420,21 @@ export function watchRuns(): () => void {
       if (
         latestRead?.id !== undefined &&
         latestRead.id >= event.id &&
-        sameAlertPath(latestRead.where, projectPath({ name: pathName(project) })) &&
+        (latestRead.project !== undefined ? latestRead.project === project : sameAlertPath(latestRead.where, projectPath({ name: pathName(project) }))) &&
         (latestRead.chat === undefined || latestRead.chat === chat)
       ) {
-        tracker.clearPath(latestRead.where, latestRead.id, latestRead.chat);
+        tracker.clearPath(latestRead.where, latestRead.id, latestRead.chat, latestRead.project);
       }
     }
     const here = lookingAt(false);
-    const outcome = tracker.onStatus(statusEvent, { historical, eventId: event.id, lookingAt: here, viewingChat: here ? viewedChatFor(here) : undefined });
+    const viewed = viewedTargetFor(here);
+    const outcome = tracker.onStatus(statusEvent, {
+      historical,
+      eventId: event.id,
+      lookingAt: here,
+      viewingChat: viewed.chat,
+      viewingProject: viewed.project,
+    });
     if (outcome.readBroadcast) broadcastRead(outcome.readBroadcast);
     sync();
     const { kind, where } = outcome;

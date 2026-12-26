@@ -195,6 +195,27 @@ describe("jobs", () => {
     expect(body).toMatchObject({ ok: true, result: { data: { jobs: expect.arrayContaining([expect.objectContaining({ entry: "test_echo", status: "succeeded", subject: "x" })]) } } });
   });
 
+  test("a throwing progress listener never aborts a running job", async () => {
+    const isolated = new Jobs(new EventLog());
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const started = isolated.start("test_prompt", async (_signal, progress) => {
+      progress("step 1", { prompt: true });
+      await gate;
+      progress("step 2", { prompt: true });
+      return { text: "still succeeded" };
+    });
+    const waiting = isolated.wait(started.id, 5_000, {
+      onProgress: () => {
+        throw new Error("socket write after end");
+      },
+    });
+    release();
+    const final = await waiting;
+    expect(final.status).toBe("succeeded");
+    expect(final.result).toEqual({ text: "still succeeded" });
+  });
+
   test("GET /v1/jobs strips results, byte budget evicts oldest non-generation jobs, and get() enforces expiration", async () => {
     await call("test_echo", { message: "payload-should-not-leak" });
     const { jobs: listed } = (await request("/v1/jobs")).body as unknown as { jobs: { entry: string; result?: unknown }[] };

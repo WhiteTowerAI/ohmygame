@@ -449,6 +449,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
 
   const listSeq = useRef(0);
   const inFlightListOps = useRef<Array<(list: ChatSummary[]) => ChatSummary[]> | undefined>(undefined);
+  const startFresh = useRef(fresh);
+  const startChat = useRef(initialChat);
+  const userChose = useRef(false);
+  const initialSelectionApplied = useRef(false);
   const loadList = useCallback(() => {
     const seq = ++listSeq.current;
     const ops: Array<(list: ChatSummary[]) => ChatSummary[]> = [];
@@ -464,33 +468,30 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       setChats(merged);
       if (data.defaultPermission) setDefaultPermission(data.defaultPermission);
+      if (!initialSelectionApplied.current) {
+        initialSelectionApplied.current = true;
+        if (!userChose.current) {
+          const requested = !startFresh.current ? startChat.current : undefined;
+          const requestedFound = requested ? merged.some((each) => each.id === requested) : false;
+          if (requested && !requestedFound) {
+            setFailed(t("chat.linkedChatMissing"));
+          } else {
+            setCurrent(
+              (chosen) =>
+                // The one shown last, unless it has gone since (deleted, archived, or from another page).
+                (chosen && (chosen !== shownBefore?.chat || merged.some((each) => each.id === chosen)) ? chosen : undefined) ??
+                (startFresh.current ? undefined : requestedFound ? requested : merged[0]?.id),
+            );
+          }
+        }
+      }
       return { ...data, chats: merged };
     });
-  }, [client, panel]);
+  }, [client, panel, shownBefore]);
 
-  const startFresh = useRef(fresh);
-  const startChat = useRef(initialChat);
-  const userChose = useRef(false);
   useEffect(() => {
-    loadList().then(
-      (data) => {
-        if (!data || userChose.current) return;
-        const requested = !startFresh.current ? startChat.current : undefined;
-        const requestedFound = requested ? data.chats.some((each) => each.id === requested) : false;
-        if (requested && !requestedFound) {
-          setFailed(t("chat.linkedChatMissing"));
-          return;
-        }
-        setCurrent(
-          (chosen) =>
-            // The one shown last, unless it has gone since (deleted, archived, or from another page).
-            (chosen && (chosen !== shownBefore?.chat || data.chats.some((each) => each.id === chosen)) ? chosen : undefined) ??
-            (startFresh.current ? undefined : requestedFound ? requested : data.chats[0]?.id),
-        );
-      },
-      fail,
-    );
-  }, [loadList, fail, shownBefore]);
+    loadList().catch(fail);
+  }, [loadList, fail]);
 
   // Without an agent, the person is likely installing one in a terminal: look again when they come back.
   const ready = useMemo(() => agents.filter((candidate) => candidate.installed), [agents]);
@@ -506,22 +507,46 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // The chosen chat: what it holds now, then what changes.
   const pendingJobs = useRef<Set<string>>(new Set());
   const failedJobs = useRef<Set<string>>(new Set());
+  /** Tracks `chat_send` jobs still awaiting initial admission (placed in chat or rejected with conflict) so failed sends keep composer drafts. */
+  const pendingAdmission = useRef(new Map<string, { chat: string; accept: () => void; reject: (error: EngineCallError) => void; timer: ReturnType<typeof setTimeout> }>());
+  const acceptAdmissionsForChat = useCallback((chatId: string) => {
+    for (const [jobId, entry] of pendingAdmission.current) {
+      if (entry.chat !== chatId) continue;
+      clearTimeout(entry.timer);
+      pendingAdmission.current.delete(jobId);
+      entry.accept();
+    }
+  }, []);
+  useEffect(
+    () => () => {
+      for (const entry of pendingAdmission.current.values()) {
+        clearTimeout(entry.timer);
+        entry.accept();
+      }
+      pendingAdmission.current.clear();
+    },
+    [],
+  );
+  const readJobError = useCallback(
+    async (jobId: string): Promise<{ error?: EngineCallError; ignored?: boolean }> => {
+      const result = await client.job(jobId, 0).catch(() => undefined);
+      if (!result || result.ok || !("error" in result)) return {};
+      // Removing a message from the queue or cancelling a job is user-initiated, not an error.
+      if (result.error.code === "cancelled" || result.error.reason === "unqueued") return { ignored: true };
+      return { error: new EngineCallError(result.error) };
+    },
+    [client],
+  );
   const reportJobFailure = useCallback(
     (jobId: string) => {
-      void client
-        .job(jobId, 0)
-        .then((result) => {
-          if (!result.ok && "error" in result) {
-            // Removing a message from the queue or cancelling a job is user-initiated, not an error.
-            if (result.error.code === "cancelled" || result.error.reason === "unqueued") return;
-            // Turn errors are already persisted as a terminal `note` item and rendered by `<TurnError>`.
-            if (hasTurnErrorNote(itemsStore.getSnapshot(), result.error.message)) return;
-            fail(new EngineCallError(result.error));
-          }
-        })
-        .catch(() => {});
+      void readJobError(jobId).then(({ error }) => {
+        if (!error) return;
+        // Turn errors are already persisted as a terminal `note` item and rendered by `<TurnError>`.
+        if (hasTurnErrorNote(itemsStore.getSnapshot(), error.message)) return;
+        fail(error);
+      });
     },
-    [client, fail, itemsStore],
+    [readJobError, fail, itemsStore],
   );
   const syncSeq = useRef(0);
   const statusEpoch = useRef(0);
@@ -667,8 +692,34 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       itemsStore.applyDeltas(batch, currentRef.current, scheduleResync);
     };
     const stop = onNewEvents((event) => {
+      if (event.type === "job.progress") {
+        const job = event.data as { id?: string };
+        const admitting = job.id ? pendingAdmission.current.get(job.id) : undefined;
+        if (admitting && job.id) {
+          clearTimeout(admitting.timer);
+          pendingAdmission.current.delete(job.id);
+          admitting.accept();
+        }
+        return;
+      }
       if (event.type === "job.finished") {
         const job = event.data as JobState;
+        const admitting = pendingAdmission.current.get(job.id);
+        if (admitting) {
+          clearTimeout(admitting.timer);
+          pendingAdmission.current.delete(job.id);
+          pendingJobs.current.delete(job.id);
+          if (job.status === "failed") {
+            void readJobError(job.id).then(({ error, ignored }) => {
+              if (ignored) admitting.accept();
+              else admitting.reject(error ?? new EngineCallError({ code: "failed", message: "Could not send the message.", retryable: false }));
+            });
+          } else {
+            if (job.status === "cancelled" && admitting.chat === currentRef.current) clearStarting();
+            admitting.accept();
+          }
+          return;
+        }
         if (job.status === "failed") {
           if (pendingJobs.current.delete(job.id)) {
             clearStarting();
@@ -697,7 +748,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
               ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto, permission: summary.permission, ...(summary.parent ? { parent: summary.parent } : {}) } : chat))
               : [summary, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           inFlightListOps.current?.push(applyUpsert);
-          setChats((list) => applyUpsert(list ?? []));
+          setChats((list) => (list ? applyUpsert(list) : list));
         } else {
           const applyRemove = (list: ChatSummary[]) => list.filter((chat) => chat.id !== data.chat);
           inFlightListOps.current?.push(applyRemove);
@@ -717,6 +768,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       }
       if (event.type === "chat.queue") {
         flushDeltas();
+        acceptAdmissionsForChat(data.chat);
         if (data.chat === currentRef.current) {
           queuedEpoch.current += 1;
           setQueued((data as ChatQueueEvent).queued);
@@ -726,6 +778,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if (event.type === "chat.status") {
         flushDeltas();
         const { status: next } = data as ChatStatusEvent;
+        if (next === "working") acceptAdmissionsForChat(data.chat);
         if (next !== "working") lastDeltaFlushAt = 0;
         const applyStatus = (list: ChatSummary[]) => {
           let changed = false;
@@ -754,6 +807,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if (event.type === "chat.item") {
         flushDeltas();
         const { item } = data as ChatItemEvent;
+        if (item.kind === "user") acceptAdmissionsForChat(data.chat);
         // A chat started elsewhere (the CLI, another device) joins the list.
         if (chatsRef.current && !chatsRef.current.some((chat) => chat.id === data.chat)) void loadList().catch(() => {});
         setChats((list) => {
@@ -976,9 +1030,19 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         const jobId = response.job.id;
         if (response.job.status === "failed" || failedJobs.current.delete(jobId)) {
           if (isTargetActive(targetChat, id)) clearStarting();
-          reportJobFailure(jobId);
+          const { error, ignored } = await readJobError(jobId);
+          if (!ignored) throw error ?? new EngineCallError({ code: "failed", message: "Could not send the message.", retryable: false });
         } else {
           pendingJobs.current.add(jobId);
+          // Wait briefly for initial admission (`chat.item`/`chat.queue`/`chat.status`/`job.progress`) or immediate pre-turn rejection
+          // (such as a delegation reservation conflict) so rejected sends preserve composer drafts and attachments.
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              pendingAdmission.current.delete(jobId);
+              resolve();
+            }, 250);
+            pendingAdmission.current.set(jobId, { chat: id!, accept: resolve, reject, timer });
+          });
         }
       }
       if (pendingStart.current?.stop && pendingStart.current.chat === id) {

@@ -2963,6 +2963,20 @@ describe("chats", () => {
         },
       },
       { item: { id: "8b", at: t2, kind: "plan", text: "1. Patch combat loop\n2. Re-run tests" } },
+      {
+        item: {
+          id: "8c",
+          at: t2,
+          kind: "tool",
+          title: "Worker · Worker Proj: Build helper",
+          status: "done",
+          step: {
+            action: "helper",
+            target: "Build helper",
+            helper: { mode: "tracked", role: "worker", outcome: "completed", delegate: { project: "/Users/secret-local/worker-proj", projectName: "Worker Proj", chat: "child01", agent: "worker" } },
+          },
+        },
+      },
       { item: { id: "9", at: t2, kind: "agent", text: "Fixed the combat loop." } },
       {
         item: {
@@ -3012,15 +3026,16 @@ describe("chats", () => {
     expect(parsed.summary).toMatchObject({
       turns: 1,
       foldedTurns: 1,
-      toolCalls: 3,
+      toolCalls: 4,
       failedToolCalls: 2,
       failedTools: [{ name: "command: npm test", count: 2 }],
       errors: 1,
       latestContext: { used: 64000, window: 200000 },
     });
-    for (const secret of ["sk-secret-token-12345678", "secret-token-abcdef12", "sk-ant-1234567890abcdef", "hunter2", "secret-native-session-id"]) {
+    for (const secret of ["sk-secret-token-12345678", "secret-token-abcdef12", "sk-ant-1234567890abcdef", "hunter2", "secret-native-session-id", "/Users/secret-local/worker-proj"]) {
       expect(jsonRes.text).not.toContain(secret);
     }
+    expect(jsonRes.text).toContain("Worker Proj");
 
     // Scoped exports filter to user prompts, agent replies (+ plans), or conversation messages without tool/usage noise.
     const userMd = await client.run("chat_export", { chat: seededId, scope: "user" });
@@ -3147,11 +3162,35 @@ describe("chats", () => {
       },
     };
 
+    let delayNextStop: (() => void) | undefined;
+    const delayedStopDriver: AgentDriver = {
+      title: "SlowStop",
+      models: async () => [{ id: "slow-1", title: "Slow 1", default: true }],
+      start(_options, sink) {
+        return {
+          send(message) {
+            workerControls.set(`slow:${message.text}`, {
+              sink,
+              finish: (reply = `Slow done: ${message.text}`) => {
+                sink.text("s1", reply);
+                sink.ended({});
+              },
+              askConfirm: (title: string) => sink.confirm({ title, always: false, explicit: true }),
+            });
+          },
+          stop() {
+            delayNextStop = () => sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
     await engine.close();
     const home = path.join(temp, "delegate-home");
     engine = await startEngine({
       home,
-      modules: [projectModule(), chatModule({ drivers: { master: masterDriver, worker: workerDriver }, idleMs: 60_000 })],
+      modules: [projectModule(), chatModule({ drivers: { master: masterDriver, worker: workerDriver, slow: delayedStopDriver }, idleMs: 60_000, laterTickMs: 25 })],
     });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
 
@@ -3330,10 +3369,64 @@ describe("chats", () => {
       expect.arrayContaining([expect.objectContaining({ id: "worker", ready: true, models: [expect.objectContaining({ id: "worker-pro", efforts: ["low", "high", "persistent"] })] })]),
     );
 
-    // Test cancelling a delegated worker by exact jobId settles as interrupted and releases target root.
+    const childBClient = new EngineClient({ url: engine.url, token: engine.token, cwd: childB });
+    const childAClient = new EngineClient({ url: engine.url, token: engine.token, cwd: childA });
+
+    // Lowering parent permission during approval enforces the lower ceiling on the launched worker,
+    // and admitting-phase reservation blocks archiving/sending to `existingChild`.
+    await client.run("chat_mode", { chat: parentId, mode: "auto" });
     const turn2 = client.run("chat_send", { chat: parentId, text: "launch B" });
     await vi.waitFor(() => expect(parentFinish).toBeDefined());
-    const launchB = callAs("chat_delegate", { project: childB, agent: "worker", text: "Build prototype B" }, { chat: parentId });
+
+    // Archive the completed child first to prove continuing an archived delegated child unarchives cleanly without self-conflict.
+    await childAClient.run("chat_archive", { chat: childChatId });
+
+    // Schedule a later message in childA while delegating to childA; it must wait until the reservation releases.
+    const siblingInA = ((await childAClient.run("chat_start", { agent: "worker" })).data as ChatSummary).id;
+    const continueA = callAs("chat_delegate", { project: childA, child: childChatId, agent: "worker", text: "Continue A with lowered ceiling" }, { chat: parentId });
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    // While admitting: childA (including existingChild itself) cannot be archived, deleted, started, or sent to directly.
+    await expect(childAClient.run("chat_delete", { chat: childChatId }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await expect(childAClient.run("chat_start", { agent: "worker" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await expect(childAClient.run("chat_send", { chat: childChatId, text: "sneak in" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    // Lower parent permission from auto -> ask BEFORE approving.
+    await client.run("chat_mode", { chat: parentId, mode: "ask" });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "yes" });
+    const continuedA = (await (await continueA).json()) as { result: { data: { jobId: string; chat: string } } };
+    expect(continuedA.result.data.chat).toBe(childChatId);
+    // Child permission must have been clamped down to `ask` (never stale `auto`).
+    const childAShown = (await childAClient.run("chat_show", { chat: childChatId })).data as { chat: ChatSummary };
+    expect(childAShown.chat.permission).toBe("ask");
+    // Schedule a due message (10ms) in siblingInA while childA is reserved; must stay queued past multiple ticks until delegation finishes.
+    await childAClient.run("chat_later", { chat: siblingInA, when: "0.01s", text: "deferred until free" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(((await childAClient.run("chat_show", { chat: siblingInA })).data as { later?: unknown[] }).later?.length).toBe(1);
+    // Finish continued worker in childA -> reservation releases -> deferred later message dispatches automatically.
+    const latestChildAKey = [...workerControls.keys()].filter((k) => k.startsWith(realpathSync(childA))).at(-1)!;
+    workerControls.get(latestChildAKey)!.finish("Continued A done");
+    await client.job(continuedA.result.data.jobId, 5_000);
+    let siblingKey!: string;
+    await vi.waitFor(() => {
+      const candidate = [...workerControls.keys()].filter((k) => k.startsWith(realpathSync(childA))).at(-1);
+      expect(candidate).toBeDefined();
+      expect(candidate).not.toBe(latestChildAKey);
+      siblingKey = candidate!;
+    });
+    workerControls.get(siblingKey)!.finish("Deferred message handled");
+    await vi.waitFor(async () => {
+      const siblingShown = (await childAClient.run("chat_show", { chat: siblingInA })).data as { items: ChatItem[]; later?: unknown[] };
+      expect(siblingShown.later ?? []).toHaveLength(0);
+      expect(siblingShown.items.some((i) => i.kind === "user" && i.text === "deferred until free")).toBe(true);
+    });
+
+    // Launch slow-stopping worker in childB, finish parent turn so parent is idle while worker is active:
+    // parent chat_edit must be blocked, and cancelling the job must keep childB reserved until the worker truly stops.
+    const launchB = callAs("chat_delegate", { project: childB, agent: "slow", text: "Build prototype B" }, { chat: parentId });
     await vi.waitFor(async () => {
       const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
       const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
@@ -3342,14 +3435,28 @@ describe("chats", () => {
     });
     await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "yes" });
     const startedB = (await (await launchB).json()) as { result: { data: { jobId: string; itemId: string } } };
+    await vi.waitFor(() => expect(workerControls.has("slow:Build prototype B")).toBe(true));
+    parentFinish!();
+    await turn2;
+    const parentUserItem = ((await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] }).items.find((i) => i.kind === "user")!;
+    await expect(client.run("chat_edit", { chat: parentId, item: parentUserItem.id, text: "rewound while child runs" })).rejects.toMatchObject({ body: { code: "conflict" } });
+
     await client.cancel(startedB.result.data.jobId);
+    await vi.waitFor(() => expect(delayNextStop).toBeDefined());
     await vi.waitFor(async () => {
       const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
       const itemB = shown.items.find((i) => i.id === startedB.result.data.itemId);
       expect(itemB).toMatchObject({ kind: "tool", status: "failed", step: { helper: { outcome: "interrupted" } } });
     });
-    parentFinish!();
-    await turn2;
+    // Worker has not finished stopping yet: childB must STILL be reserved against concurrent starts/writes.
+    await expect(childBClient.run("chat_start", { agent: "worker" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await expect(childBClient.run("chat_send", { agent: "worker", text: "second writer while stopping" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    delayNextStop!();
+    // Once the cancelled worker actually finishes stopping, childB accepts new work cleanly.
+    await vi.waitFor(async () => {
+      const ok = await childBClient.run("chat_start", { agent: "worker" });
+      expect(ok.data).toBeDefined();
+    });
 
     // Restart reconciliation: a persisted running delegated item with no live job settles to interrupted on load.
     const restartChat = path.join(project, ".ohmygame", "chats", "deadbeef.jsonl");

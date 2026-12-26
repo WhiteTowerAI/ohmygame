@@ -5,6 +5,8 @@ export default {
     cancel: "Cancel",
     done: "Done",
     save: "Save",
+    saving: "Saving…",
+    delete: "Delete",
     clear: "Clear",
     close: "Close",
     back: "Back",

@@ -398,6 +398,9 @@ export function chatModule(options: ChatOptions): EngineModule {
     const later = new Later(
       context.home,
       {
+        canSend(item) {
+          return !chats.isReserved(item.project, item.chat);
+        },
         due(item) {
           let chat: Chat | undefined;
           try {
@@ -412,7 +415,12 @@ export function chatModule(options: ChatOptions): EngineModule {
           const target = chat;
           try {
             context.job("chat_send", { cwd: item.project, subject: item.text.slice(0, 200) }, async (signal) => {
-              await chats.send(target, { text: item.text }, () => {}, signal).catch(failed);
+              try {
+                await chats.send(target, { text: item.text }, () => {}, signal);
+              } catch (cause) {
+                failed(cause);
+                throw cause;
+              }
               return { text: `Sent the scheduled message ${item.id}.` };
             });
           } catch (cause) {
@@ -428,6 +436,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       options.laterTickMs,
     );
     later.start();
+    chats.onReservationReleased = () => later.check();
     useAgentPrograms(context.home);
     chats.onLimit = (chat, at) => {
       if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit && !item.missed)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
@@ -796,7 +805,9 @@ export function chatModule(options: ChatOptions): EngineModule {
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for the new chat: ask, accept-edits, auto, or bypass" })),
         }),
         async run(input, call) {
-          const chat = chats.start(await project(call.cwd), input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
+          const root = await project(call.cwd);
+          chats.assertWritable(root);
+          const chat = chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -843,6 +854,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             await before;
             const root = await project(call.cwd);
             const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
+            chats.assertWritable(root, found?.meta.id);
             const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
             // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
             const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
