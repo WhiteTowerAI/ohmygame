@@ -1,0 +1,51 @@
+{
+  "name": "cocos",
+  "displayName": "Cocos CLI",
+  "version": "0.1.0",
+  "description": {
+    "en": "Make Cocos 4.x games with the npm CLI: create a project, build the web preview, and pack and upload OpenPaaS",
+    "zh-CN": "用 npm 版 Cocos 4.x CLI 做游戏：创建工程、构建网页预览，并打包上传 OpenPaaS"
+  },
+  "about": {
+    "en": "Installs a pinned Cocos 4.x CLI from public npm, creates a 2D or 3D project with a starter scene, builds web-mobile for OhMyGame preview and share, and runs the OpenPaaS sequence build, make, upload. OpenPaaS uses the ohmygame client. Sign in with omg cocos auth before a protected build. Creator 3.x projects stay with the cocos-creator plugin.",
+    "zh-CN": "从公共 npm 安装固定版本的 Cocos 4.x CLI，创建带起步场景的 2D 或 3D 工程，构建 web-mobile 供 OhMyGame 预览和分享，并按 build、make、upload 的顺序出 OpenPaaS 包。OpenPaaS 使用 ohmygame 这个 client。受保护平台构建前先执行 omg cocos auth。Creator 3.x 工程继续使用 cocos-creator 插件。"
+  },
+  "homepage": "https://www.cocos.com",
+  "try": [
+    {
+      "en": "Create a 2D Cocos 4.x game, build it for the web, and tell me if the preview can play.",
+      "zh-CN": "做一个 2D Cocos 4.x 游戏，构建成网页，告诉我预览能不能玩。"
+    },
+    {
+      "en": "Sign in and pack this project for OpenPaaS.",
+      "zh-CN": "登录后把这个工程打成 OpenPaaS 包。"
+    }
+  ],
+  "icon": "assets/icon.svg",
+  "categories": ["engine", "publishing"],
+  "programs": {
+    "node": {
+      "about": {
+        "en": "The Node that runs OhMyGame. Cocos CLI needs Node 22 or later.",
+        "zh-CN": "运行 OhMyGame 的 Node。Cocos CLI 需要 Node 22 或更新版本。"
+      },
+      "find": ["@node"]
+    },
+    "npm": {
+      "about": {
+        "en": "npm, used once to install the pinned Cocos CLI dependencies from the public registry",
+        "zh-CN": "npm，用来从公共 registry 安装固定版本 Cocos CLI 的依赖"
+      },
+      "find": ["npm", "npm.cmd"]
+    }
+  },
+  "web": {
+    "when": "settings/v2/packages/project.json",
+    "match": { "file": "package.json", "json": "creator.version", "prefix": "4." },
+    "build": "export",
+    "folder": ".ohmygame/build/web"
+  },
+  "templates": "./templates",
+  "skills": "skills",
+  "entries": "./entries.mjs"
+}
