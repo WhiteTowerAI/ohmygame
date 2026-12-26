@@ -442,6 +442,8 @@ function Workspace({
   const previewSeq = useRef(0);
   const previewReloaderRef = useRef<DeferredReloader | undefined>(undefined);
   const recordingActiveRef = useRef(false);
+  const gamePreviewActiveRef = useRef(true);
+  const gameMountedRef = useRef(false);
   const syncPreviewBlockedRef = useRef<() => void>(() => {});
   useEffect(() => () => {
     previewSeq.current++;
@@ -640,7 +642,7 @@ function Workspace({
   // Every `omg play` run refreshes the Playtest panel at once.
   useEffect(() => {
     const reloader = createDeferredReloader({
-      blocked: isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current,
+      blocked: isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current || !gamePreviewActiveRef.current,
       // Slightly longer than `Previews.#watch`'s 400 ms settle window so a late `preview.changed` right after turn end merges into one reload.
       settleMs: 450,
       onReload: () => {
@@ -649,7 +651,7 @@ function Workspace({
     });
     previewReloaderRef.current = reloader;
     const syncBlocked = () => {
-      reloader.setBlocked(isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current);
+      reloader.setBlocked(isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current || !gamePreviewActiveRef.current);
     };
     syncPreviewBlockedRef.current = syncBlocked;
     const stopAlerts = subscribeProjectAlerts(syncBlocked);
@@ -681,6 +683,7 @@ function Workspace({
     const stopResync = onResync(() => {
       loadContents();
       void loadPlaytest();
+      if (!pluginProject && (gameMountedRef.current || previewUrlRef.current)) void loadPreview({ reload: false });
     });
     return () => {
       stopAlerts();
@@ -721,7 +724,20 @@ function Workspace({
   const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
+  const [docVisible, setDocVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+  useEffect(() => {
+    const onVisibility = () => setDocVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
   const shownPanels = narrow ? undefined : visiblePanels(layout, maximized);
+  const gameShown = narrow ? phoneActive === "game" : shownPanels!.includes("game");
+  const gamePreviewVisible = gameShown && docVisible;
+  const gamePreviewActive = gamePreviewVisible || playWindowOpen;
+  gamePreviewActiveRef.current = gamePreviewActive;
+  useEffect(() => {
+    syncPreviewBlockedRef.current();
+  }, [gamePreviewActive]);
   const canvasShown = narrow ? phoneBeside.current === "canvas" : shownPanels!.includes("canvas");
   const assetsShown = narrow ? phoneActive === "assets" : shownPanels!.includes("assets");
   const filesShown = narrow ? phoneActive === "files" : shownPanels!.includes("files");
@@ -777,6 +793,9 @@ function Workspace({
   const [pickable, setPickable] = useState(false);
   const [picking, setPicking] = useState(false);
   const [picks, setPicks] = useState<PickedElement[]>([]);
+  const [webglLost, setWebglLost] = useState(false);
+  const [webglLostNotice, setWebglLostNotice] = useState(false);
+  const lastWebglAutoReloadAt = useRef(0);
   const pickingNow = useRef(picking);
   pickingNow.current = picking;
   useEffect(() => {
@@ -794,6 +813,13 @@ function Workspace({
           game.post({ ohmygame: "hello" });
           setPickable(true);
           setGameErrors([]);
+          setWebglLost(false);
+          setWebglLostNotice(false);
+        }
+        if (data.ohmygame === "webgl-lost") setWebglLost(true);
+        if (data.ohmygame === "webgl-restored") {
+          setWebglLost(false);
+          setWebglLostNotice(false);
         }
         if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
           const { message, where } = data as { message: string; where?: unknown };
@@ -814,12 +840,35 @@ function Workspace({
     [game],
   );
   const gameMounted = Boolean(areaOf(layout, "game")) || recording.status !== "idle";
+  gameMountedRef.current = gameMounted;
   useEffect(() => {
     if (gameMounted) return;
     setPickable(false);
     setPicking(false);
     setGameErrors([]);
+    setWebglLost(false);
+    setWebglLostNotice(false);
   }, [gameMounted]);
+  // If WebGL context loss persists after returning to a visible game panel (past a brief grace window for the game's
+  // own `webglcontextrestored` handler), recover automatically once per minute when not recording, else offer Reload.
+  useEffect(() => {
+    if (!webglLost) {
+      setWebglLostNotice(false);
+      return;
+    }
+    if (!gamePreviewVisible || playWindowOpen) return;
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      if (!recordingActiveRef.current && now - lastWebglAutoReloadAt.current > 60_000) {
+        lastWebglAutoReloadAt.current = now;
+        setWebglLost(false);
+        void loadPreview();
+      } else {
+        setWebglLostNotice(true);
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [webglLost, gamePreviewVisible, playWindowOpen, loadPreview]);
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
@@ -875,6 +924,8 @@ function Workspace({
     setPickable(false);
     setPicking(false);
     setGameErrors([]);
+    setWebglLost(false);
+    setWebglLostNotice(false);
   }, [activePreview, reloads]);
   const previewHtmlAction = useMemo<((file: string) => (() => void) | undefined) | undefined>(() => {
     if (pluginProject || noPage === "taptap-maker") return undefined;
@@ -1055,6 +1106,8 @@ function Workspace({
         onFix={askToFix}
         frame={gameFrame}
         picking={picking}
+        visible={gamePreviewVisible}
+        graphicsLost={webglLostNotice}
         away={playWindowOpen}
         onPlayHere={() => openPlayWindow(true)}
         onShowWindow={() => openPlayWindow(false)}
