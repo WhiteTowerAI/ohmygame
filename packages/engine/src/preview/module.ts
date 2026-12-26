@@ -12,6 +12,7 @@ import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import { listenHttp } from "../core/listen.ts";
+import { relativePath } from "../core/relative.ts";
 import { formatHost, type LanAccess } from "../lan/module.ts";
 import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
@@ -462,16 +463,18 @@ export function previewModule(): EngineModule {
           const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
           const servedFolder = await servedFolderOf(root, build);
           const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
+          const servedRelative = servedFolder ? relativePath(root, servedFolder) : "";
+          const served = servedRelative && servedRelative !== "." && !servedRelative.startsWith("..") ? servedRelative : undefined;
           // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
           const page = existsSync(path.join(servedFolder ?? root, "index.html"));
-          if (page) return { text: preview.url, data: { ...preview, page } };
+          if (page) return { text: preview.url, data: { ...preview, ...(served ? { served } : {}), page } };
           // A TapTap Maker project (UrhoX and Lua) never gets one: it runs in Maker Runtime's window, from its plugin.
           if (existsSync(path.join(root, ".maker-mcp", "config.json")))
             return {
               text: `${preview.url} (a TapTap Maker game, which runs in Maker Runtime's window: ${catalog.get("taptap_maker_preview") ? "omg taptap-maker preview start" : "add the TapTap Maker plugin (omg plugin add taptap-maker) to run it"})`,
-              data: { ...preview, page, kind: "taptap-maker" },
+              data: { ...preview, ...(served ? { served } : {}), page, kind: "taptap-maker" },
             };
-          return { text: `${preview.url} (there is no index.html yet)`, data: { ...preview, page } };
+          return { text: `${preview.url} (there is no index.html yet)`, data: { ...preview, ...(served ? { served } : {}), page } };
         },
       }),
     );

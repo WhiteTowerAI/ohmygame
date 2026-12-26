@@ -10,7 +10,7 @@ import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
 import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
 import { formatDuration } from "../format.ts";
-import { pathName, pathParent, previewErrorFile } from "../paths.ts";
+import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
@@ -256,6 +256,12 @@ function Workspace({
   const projectMenu = useProjectMenu(project);
   const [preview, setPreview] = useState<string>();
   const [previewLan, setPreviewLan] = useState<string>();
+  const [previewServed, setPreviewServed] = useState<string>();
+  const [previewPage, setPreviewPage] = useState<{ file: string; subPath: string }>();
+  const previewServedRef = useRef<string | undefined>(undefined);
+  previewServedRef.current = previewServed;
+  const previewUrlRef = useRef<string | undefined>(undefined);
+  previewUrlRef.current = preview;
   const [phoneQrOpen, setPhoneQrOpen] = useState(false);
   // The project has no game page yet (an assets project, a game not made yet), or never will here (TapTap Maker).
   const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
@@ -381,10 +387,13 @@ function Workspace({
   const jobs = useGenerating(paid, project.root, loadContents);
   const [designReference, setDesignReference] = useState<DesignReference>();
   const designRename = useRef<(from: string, to: string) => void>(() => {});
+  const openPreviewHtmlRef = useRef<(file: string) => (() => void) | undefined>(() => undefined);
+  const stablePreviewHtml = useCallback((file: string) => openPreviewHtmlRef.current(file), []);
   const fileActions = useFileActions(project.root, {
     selected: codeFile,
     onSelect: setCodeFile,
     onChanged: loadContents,
+    previewHtml: stablePreviewHtml,
     onRenamed: (from, to) => {
       designRename.current(from, to);
       setDesignReference((current) => {
@@ -395,6 +404,18 @@ function Workspace({
         }
         return current;
       });
+      setPreviewPage((current) => {
+        if (!current) return current;
+        if (current.file === from || current.file.startsWith(`${from}/`)) {
+          const nextFile = to + current.file.slice(from.length);
+          const nextSub = previewPagePath(nextFile, previewServedRef.current);
+          return nextSub ? { file: nextFile, subPath: nextSub } : undefined;
+        }
+        return current;
+      });
+    },
+    onDeleted: (deleted) => {
+      setPreviewPage((current) => (current && (current.file === deleted || current.file.startsWith(`${deleted}/`)) ? undefined : current));
     },
   });
   useEffect(() => {
@@ -406,7 +427,16 @@ function Workspace({
   // wrong shows in the game panel, where the game would be.
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
-  const playWindow = useGameWindow(noPage ? undefined : preview);
+  const activePreview = useMemo(
+    () => (previewPage ? previewPageUrl(preview, previewPage.subPath) : noPage ? undefined : preview),
+    [preview, previewPage, noPage],
+  );
+  const activePreviewLan = useMemo(
+    () => (previewPage ? previewPageUrl(previewLan, previewPage.subPath) : previewLan),
+    [previewLan, previewPage],
+  );
+  const hasActivePreview = Boolean(activePreview);
+  const playWindow = useGameWindow(activePreview);
   const lastReload = useRef(reloads);
   const previewSeq = useRef(0);
   const previewReloaderRef = useRef<DeferredReloader | undefined>(undefined);
@@ -421,11 +451,18 @@ function Workspace({
     return client.run("preview", {}).then(
       (result) => {
         if (seq !== previewSeq.current) return;
-        const { url, lanUrl, page, kind } = result.data as { url: string; lanUrl?: string; page?: boolean; kind?: "taptap-maker" };
+        const { url, lanUrl, served, page, kind } = result.data as { url: string; lanUrl?: string; served?: string; page?: boolean; kind?: "taptap-maker" };
         setNoPage(page === false && (kind ?? "empty"));
         // A paired phone can't reach this computer's localhost.
         setPreview(isLocal() ? url : (lanUrl ?? url));
         setPreviewLan(lanUrl);
+        setPreviewServed(served);
+        setPreviewPage((current) => {
+          if (!current) return current;
+          const nextSub = previewPagePath(current.file, served);
+          if (!nextSub || (page !== false && nextSub === "index.html")) return undefined;
+          return nextSub === current.subPath ? current : { file: current.file, subPath: nextSub };
+        });
         setPreviewError(undefined);
         if (reload) setReloads((count) => count + 1);
       },
@@ -578,7 +615,10 @@ function Workspace({
 
   const askPlaytest = () => {
     show(narrow ? "chat" : "playtest");
-    void chat.send(PLAYTEST_REQUEST).catch(() => {});
+    const request = previewPage
+      ? `Playtest the page /${previewPage.subPath} like a player with \`omg play --path /${previewPage.subPath}\`: try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.`
+      : PLAYTEST_REQUEST;
+    void chat.send(request).catch(() => {});
   };
   const playtestNow = async () => {
     setPlaying(true);
@@ -586,7 +626,7 @@ function Workspace({
     show("playtest");
     try {
       // The quick check, without knowing the controls: watch it for two seconds.
-      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"] });
+      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"], ...(previewPage ? { path: `/${previewPage.subPath}` } : {}) });
       await loadPlaytest();
     } catch (cause) {
       setPlayError(cause instanceof Error ? cause.message : String(cause));
@@ -798,12 +838,55 @@ function Workspace({
       }),
     [files, gameErrors],
   );
+  // Defer preview page transitions while a live recording is active so stopping finishes saving before the view unmounts.
+  const pendingPreviewPageRef = useRef<{ next: { file: string; subPath: string } | undefined; openGame: boolean } | undefined>(undefined);
+  const stopRecordingRef = useRef(recording.stop);
+  stopRecordingRef.current = recording.stop;
+  const commitPreviewPage = useCallback(
+    (next: { file: string; subPath: string } | undefined, openGame: boolean) => {
+      setPreviewPage(next);
+      if (openGame) {
+        show("game");
+        if (!previewUrlRef.current) void loadPreview();
+      }
+    },
+    [show, loadPreview],
+  );
+  const applyPreviewPage = useCallback(
+    (next: { file: string; subPath: string } | undefined, openGame: boolean) => {
+      if (recordingActiveRef.current) {
+        pendingPreviewPageRef.current = { next, openGame };
+        stopRecordingRef.current();
+        return;
+      }
+      commitPreviewPage(next, openGame);
+    },
+    [commitPreviewPage],
+  );
+  useEffect(() => {
+    if (recordingActive || !pendingPreviewPageRef.current) return;
+    const pending = pendingPreviewPageRef.current;
+    pendingPreviewPageRef.current = undefined;
+    commitPreviewPage(pending.next, pending.openGame);
+  }, [recordingActive, commitPreviewPage]);
   // A page loading anew says again whether it can pick.
   useEffect(() => {
     setPickable(false);
     setPicking(false);
     setGameErrors([]);
-  }, [preview, reloads]);
+  }, [activePreview, reloads]);
+  const previewHtmlAction = useMemo<((file: string) => (() => void) | undefined) | undefined>(() => {
+    if (pluginProject || noPage === "taptap-maker") return undefined;
+    return (file: string) => {
+      const subPath = previewPagePath(file, previewServed);
+      if (!subPath) return undefined;
+      return () => {
+        const next = subPath === "index.html" && !noPage ? undefined : { file, subPath };
+        applyPreviewPage(next, true);
+      };
+    };
+  }, [pluginProject, noPage, previewServed, applyPreviewPage]);
+  openPreviewHtmlRef.current = previewHtmlAction ?? (() => undefined);
   // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
   // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
   const toast = useToast();
@@ -918,11 +1001,13 @@ function Workspace({
         onStudioChanged={() => void ownSkillState.reload()}
       />
     ),
-    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} fileVersions={fileVersions} />,
+    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} previewHtml={previewHtmlAction} fileVersions={fileVersions} />,
     game: () => (
       <GamePanel
         title={projectDisplayName(project)}
-        preview={noPage ? undefined : preview}
+        preview={activePreview}
+        subpage={previewPage?.file}
+        onResetSubpage={previewPage ? () => applyPreviewPage(undefined, false) : undefined}
         empty={noPage}
         reloads={reloads}
         size={gameSize}
@@ -1013,24 +1098,37 @@ function Workspace({
       </div>
     ),
     // As OhMyGame's code panel: the file opens in its default app, an editor or its folder on this computer; a page
-    // anywhere can open it in a tab of its own.
+    // anywhere can open it in a tab of its own. Previewable HTML files also offer one-click preview in the Game panel.
     ...(codeFile
       ? {
-          files: fileActions.local ? (
-            <DropdownMenu
-              placement="bottom-end"
-              items={[...fileActions.openItems({ path: codeFile, folder: false }), "separator", { label: t("files.openInTab"), icon: <Globe2 size="sm" />, onSelect: () => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer") }]}
-              trigger={(props) => (
-                <IconButton {...props} size="sm" label={t("files.open")}>
-                  <ExternalLink size="sm" />
+          files: (() => {
+            const previewSelectedHtml = previewHtmlAction?.(codeFile);
+            const external = fileActions.local ? (
+              <DropdownMenu
+                placement="bottom-end"
+                items={[...fileActions.openItems({ path: codeFile, folder: false }), "separator", { label: t("files.openInTab"), icon: <Globe2 size="sm" />, onSelect: () => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer") }]}
+                trigger={(props) => (
+                  <IconButton {...props} size="sm" label={t("files.open")}>
+                    <ExternalLink size="sm" />
+                  </IconButton>
+                )}
+              />
+            ) : (
+              <IconButton size="sm" label={t("files.openInTab")} onClick={() => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer")}>
+                <ExternalLink size="sm" />
+              </IconButton>
+            );
+            return previewSelectedHtml ? (
+              <div className="preview-controls">
+                <IconButton size="sm" label={t("files.previewInGame")} onClick={previewSelectedHtml}>
+                  <Play size="sm" />
                 </IconButton>
-              )}
-            />
-          ) : (
-            <IconButton size="sm" label={t("files.openInTab")} onClick={() => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer")}>
-              <ExternalLink size="sm" />
-            </IconButton>
-          ),
+                {external}
+              </div>
+            ) : (
+              external
+            );
+          })(),
         }
       : {}),
     game: (
@@ -1049,15 +1147,15 @@ function Workspace({
           placement="bottom-end"
           items={[
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
-            ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
-            ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
-            ...(preview && !noPage && (previewLan || isLocal()) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
+            ...(pickable && hasActivePreview && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
+            ...(activePreview ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(activePreview, "_blank", "noreferrer") }] : []),
+            ...(hasActivePreview && (activePreviewLan || isLocal()) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
             ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
           ]}
           trigger={(props) => (
-            <IconButton {...props} size="sm" label={t("game.more")} disabled={!preview || !!noPage}>
+            <IconButton {...props} size="sm" label={t("game.more")} disabled={!hasActivePreview}>
               <MoreHorizontal size="sm" />
             </IconButton>
           )}
@@ -1366,14 +1464,14 @@ function Workspace({
                 {chatAttention ? t("chat.waitingOnYou") : t("chat.workingNotice")}
               </Button>
             ) : null}
-            {!pluginProject && !noPage && (
+            {!pluginProject && (!noPage || hasActivePreview) && (
               <span className="project-top-play">
                 {inShell() ? (
-                  <IconButton size="sm" active={playWindowOpen} disabled={!preview} label={playWindowOpen ? t("game.returnToWindow") : t("game.playInWindow")} onClick={() => openPlayWindow(false)}>
+                  <IconButton size="sm" active={playWindowOpen} disabled={!activePreview} label={playWindowOpen ? t("game.returnToWindow") : t("game.playInWindow")} onClick={() => openPlayWindow(false)}>
                     <Play size="sm" />
                   </IconButton>
-                ) : preview ? (
-                  <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
+                ) : activePreview ? (
+                  <a className="ui-icon-button ui-icon-button-sm" href={activePreview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
                     <Play size="sm" />
                   </a>
                 ) : (
@@ -1410,7 +1508,7 @@ function Workspace({
           onChanged={() => void ownPluginState.reload()}
         />
       ) : null}
-      {phoneQrOpen ? <PhonePreviewQrDialog url={previewLan} onRefreshPreview={refreshPreviewLan} onClose={() => setPhoneQrOpen(false)} /> : null}
+      {phoneQrOpen ? <PhonePreviewQrDialog url={activePreviewLan} onRefreshPreview={refreshPreviewLan} onClose={() => setPhoneQrOpen(false)} /> : null}
       {publishOpen ? (
         <Suspense fallback={null}>
           <LazyPublishDialog client={client} root={project.root} onClose={() => setPublishOpen(false)} />

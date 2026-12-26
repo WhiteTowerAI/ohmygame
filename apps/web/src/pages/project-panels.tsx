@@ -9,7 +9,7 @@ import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Globe2, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
@@ -39,6 +39,8 @@ export interface GameRuntimeError {
 export function GamePanel({
   title,
   preview,
+  subpage,
+  onResetSubpage,
   empty,
   reloads,
   size = "fit",
@@ -57,6 +59,8 @@ export function GamePanel({
 }: {
   title: string;
   preview?: string;
+  subpage?: string;
+  onResetSubpage?: () => void;
   empty: false | "empty" | "taptap-maker";
   reloads: number;
   size?: GameSize;
@@ -75,7 +79,7 @@ export function GamePanel({
 }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
   // window, from the TapTap Maker plugin's panel; without the plugin, the Plugins page adds it.
-  if (empty && !error)
+  if (empty && !error && (empty === "taptap-maker" || !preview))
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
@@ -121,6 +125,31 @@ export function GamePanel({
   return (
     <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
       <div className="coding-workspace-preview-panel">
+        {subpage ? (
+          <div className="game-subpage" role="status">
+            <Globe2 size="sm" aria-hidden="true" />
+            {onOpenFile ? (
+              <button type="button" className="game-subpage-path" title={subpage} onClick={() => onOpenFile(subpage)}>
+                <code>{subpage}</code>
+              </button>
+            ) : (
+              <span className="game-subpage-path" title={subpage}>
+                <code>{subpage}</code>
+              </span>
+            )}
+            {onResetSubpage ? (
+              empty ? (
+                <IconButton size="sm" label={t("game.closePage")} onClick={onResetSubpage}>
+                  <X size="xs" />
+                </IconButton>
+              ) : (
+                <Button size="sm" variant="ghost" onClick={onResetSubpage}>
+                  {t("game.backToGame")}
+                </Button>
+              )
+            ) : null}
+          </div>
+        ) : null}
         <div className="viewer-stage viewer-stage-fit">
           {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
           <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>

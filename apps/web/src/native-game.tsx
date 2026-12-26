@@ -11,21 +11,31 @@ import { scrollAffects } from "./ui/index.ts";
 export const nativeGame = (): boolean => inShell() && macWindow();
 
 // Standalone game windows (community games and local project previews) currently popped out in the desktop shell.
-const poppedOut = new Set<string>();
+// Keyed by origin (matching `game_window_label` in `apps/desktop/src/main.rs`) -> currently displayed full URL.
+const poppedOut = new Map<string, string>();
+const windowKey = (url: string): string => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+};
 addEventListener("omg-game-window", (event) => {
   const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-  if (!detail.open) poppedOut.delete(detail.url);
+  if (!detail.open) poppedOut.delete(windowKey(detail.url));
 });
 
 /** Tracks whether `url` is playing in a standalone desktop window, and opens, focuses, reloads, or closes it. */
 export function useGameWindow(url: string | undefined) {
-  const [open, setOpen] = useState(() => !!url && poppedOut.has(url));
+  const isPopped = (target: string | undefined) => Boolean(target && poppedOut.get(windowKey(target)) === target);
+  const [open, setOpen] = useState(() => isPopped(url));
   useEffect(() => {
-    setOpen(!!url && poppedOut.has(url));
+    setOpen(isPopped(url));
     if (!url) return;
+    const key = windowKey(url);
     const heard = (event: Event) => {
       const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-      if (detail.url === url && !detail.open) setOpen(false);
+      if (windowKey(detail.url) === key && !detail.open) setOpen(false);
     };
     addEventListener("omg-game-window", heard);
     return () => removeEventListener("omg-game-window", heard);
@@ -34,9 +44,10 @@ export function useGameWindow(url: string | undefined) {
   const control = useCallback(
     async (options: { title: string; close?: boolean; reload?: boolean; size?: readonly [number, number] }) => {
       if (!url) return;
+      const key = windowKey(url);
       const set = (yes: boolean) => {
-        if (yes) poppedOut.add(url);
-        else poppedOut.delete(url);
+        if (yes) poppedOut.set(key, url);
+        else poppedOut.delete(key);
         setOpen(yes);
       };
       if (!inShell()) {

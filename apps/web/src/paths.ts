@@ -184,3 +184,44 @@ export function stepProjectFile(step: { action?: string; target?: string } | und
     return undefined;
   return normalizeRelative(trimmed.replaceAll("\\", "/"));
 }
+
+/**
+ * Resolves a project-relative HTML file to its path relative to the active preview root (`served`, or the project
+ * root when omitted). Returns undefined for non-HTML files, paths escaping the root, files outside `served` (such as
+ * unbuilt source HTML when `dist/` is served), or internal `.git`/`.ohmygame` paths when serving the project root.
+ */
+export function previewPagePath(filePath: string, served?: string): string | undefined {
+  const normalized = normalizeRelative(filePath.replaceAll("\\", "/"));
+  if (!normalized || !/\.html?$/i.test(normalized)) return undefined;
+  const lower = normalized.toLowerCase();
+  if (lower.startsWith(".git/") || lower.startsWith(".ohmygame/chats/")) return undefined;
+  if (served) {
+    const cleanServed = normalizeRelative(served.replaceAll("\\", "/"));
+    if (!cleanServed) return undefined;
+    const prefix = `${cleanServed}/`;
+    if (normalized.length <= prefix.length) return undefined;
+    if (normalized.startsWith(prefix)) return normalized.slice(prefix.length);
+    return undefined;
+  }
+  if (lower.startsWith(".ohmygame/")) return undefined;
+  return normalized;
+}
+
+/** Resolves a preview sub-path onto a preview base URL while enforcing same-origin. */
+export function previewPageUrl(baseUrl: string | undefined, subPath: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  if (!subPath) return baseUrl;
+  try {
+    const base = new URL(baseUrl);
+    const encoded = subPath
+      .split("/")
+      .filter(Boolean)
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    if (!encoded) return baseUrl;
+    const target = new URL(encoded, base);
+    return target.origin === base.origin ? target.href : undefined;
+  } catch {
+    return undefined;
+  }
+}

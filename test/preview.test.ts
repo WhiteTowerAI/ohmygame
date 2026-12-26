@@ -70,8 +70,9 @@ afterEach(async () => {
 describe("preview", () => {
   test("serves the project folder found from a subfolder on localhost, and only that folder", async () => {
     const { data } = await client(path.join(game, "src")).run("preview", {});
-    const { url, root } = data as { url: string; root: string };
+    const { url, root, served } = data as { url: string; root: string; served?: string };
     expect(root).toBe(game);
+    expect(served).toBeUndefined();
     expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
     const port = new URL(url).port;
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
@@ -87,6 +88,36 @@ describe("preview", () => {
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
     if (linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "leak.txt"))) expect((await get(url, "/leak.txt")).status).toBe(404);
     expect((await get(url, "/missing.png")).status).toBe(404);
+  });
+
+  test("serves project HTML subpages even without a root index.html and reports served subfolder for built projects", async () => {
+    const subOnly = path.join(home, "sub-only");
+    mkdirSync(path.join(subOnly, "demos"), { recursive: true });
+    writeFileSync(path.join(subOnly, "ohmygame.json"), "{}");
+    writeFileSync(path.join(subOnly, "demos", "boss.html"), "<h1>boss</h1>");
+    const subResult = (await client(subOnly).run("preview", {})).data as { url: string; page: boolean; served?: string };
+    expect(subResult.page).toBe(false);
+    expect(subResult.served).toBeUndefined();
+    expect(await get(subResult.url, "/demos/boss.html")).toMatchObject({
+      status: 200,
+      type: "text/html; charset=utf-8",
+      body: '<script src="/__ohmygame/bridge.js"></script><h1>boss</h1>',
+    });
+
+    const built = path.join(home, "built-dist");
+    mkdirSync(path.join(built, "dist", "reports"), { recursive: true });
+    writeFileSync(path.join(built, "ohmygame.json"), "{}");
+    writeFileSync(path.join(built, "package.json"), JSON.stringify({ scripts: { build: "node -e \"\"" } }));
+    writeFileSync(path.join(built, "dist", "index.html"), "<h1>built</h1>");
+    writeFileSync(path.join(built, "dist", "reports", "summary.html"), "<h1>summary</h1>");
+    const builtResult = (await client(built).run("preview", {})).data as { url: string; page: boolean; served?: string };
+    expect(builtResult.page).toBe(true);
+    expect(builtResult.served).toBe("dist");
+    expect(await get(builtResult.url, "/reports/summary.html")).toMatchObject({
+      status: 200,
+      type: "text/html; charset=utf-8",
+      body: '<script src="/__ohmygame/bridge.js"></script><h1>summary</h1>',
+    });
   });
 
   test("redirects static directories containing index.html to trailing-slash URLs on GET and HEAD, preserving queries", async () => {

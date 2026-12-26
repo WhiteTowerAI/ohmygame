@@ -31,6 +31,7 @@ interface ScanIndex {
 }
 
 const HTTP_SCHEME = /^https?:\/\//i;
+const LOCAL_HOST_PORT = /^(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})(?=$|[/?#])/i;
 const BARE_URL_STOP = /[\s<>"`]/;
 // Fullwidth and CJK punctuation that commonly borders bare URLs in Chinese/Japanese prose.
 const CJK_BOUNDARY_PUNCT = /[\u3000-\u3002\u3008-\u3011\u3014-\u301b\u2018-\u201d\u2014\u2026\uff01\uff08\uff09\uff0c\uff0e\uff1a\uff1b\uff1f\uff3b\uff3d\uff5b\uff5d\uff5e]/;
@@ -75,6 +76,35 @@ export function parseHttpUrl(raw: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Validates a scheme-less loopback host:port URL (`localhost:5173`, `127.0.0.1:3000/app`, `[::1]:8080`) as `http://…`. */
+export function parseLocalUrl(raw: string): string | undefined {
+  if (!raw || hasDisallowedUrlChar(raw)) return undefined;
+  const match = LOCAL_HOST_PORT.exec(raw);
+  if (!match) return undefined;
+  const port = Number(match[1]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  const normalized = `http://${raw.replace(/^localhost/i, "localhost")}`;
+  try {
+    const parsed = new URL(normalized);
+    // `new URL()` normalizes explicit `:80` to an empty `.port`; the regex match above already verified the port digits.
+    if (parsed.protocol !== "http:") return undefined;
+    return normalized;
+  } catch {
+    return undefined;
+  }
+}
+
+const parseWebUrl = (raw: string): string | undefined => parseHttpUrl(raw) ?? parseLocalUrl(raw);
+
+/** O(1) bounded prefix check so non-URL `[`, `1`, and `l` runs never trigger quadratic `scanBareUrl` passes. */
+function hasLocalHostPrefix(text: string, index: number, limit: number): boolean {
+  const ch = text[index]!;
+  if (ch === "[") return index + 6 <= limit && text.startsWith("[::1]:", index);
+  if (ch === "1") return index + 10 <= limit && text.startsWith("127.0.0.1:", index);
+  if (ch === "l" || ch === "L") return index + 10 <= limit && text.slice(index, index + 10).toLowerCase() === "localhost:";
+  return false;
 }
 
 /** Precomputes matching code-span and bracket positions once per line in O(n) time. */
@@ -231,13 +261,13 @@ function parseLinkDestination(text: string, openParen: number, limit: number, la
   return { target, end: i + 1 };
 }
 
-/** Parses `<https://...>` starting at `<`, returning the offset immediately after `>` when valid. */
+/** Parses `<https://...>` or `<localhost:5173/...>` starting at `<`, returning the offset immediately after `>` when valid. */
 function findAutolinkEnd(text: string, openAngle: number, limit: number): { inner: string; href: string; end: number } | undefined {
   let close = openAngle + 1;
   while (close < limit && text[close] !== ">" && !isBareUrlStop(text[close]!)) close++;
   if (close >= limit || text[close] !== ">") return undefined;
   const inner = text.slice(openAngle + 1, close);
-  const href = parseHttpUrl(inner);
+  const href = parseWebUrl(inner);
   return href ? { inner, href, end: close + 1 } : undefined;
 }
 
@@ -254,6 +284,11 @@ function canStartBareUrl(text: string, index: number): boolean {
   const prev = text[index - 1]!;
   if (/[A-Za-z0-9_`]/.test(prev) || prev === "<") return false;
   return !followsMarkdownLinkOpen(text, index);
+}
+
+/** Stricter left boundary for scheme-less loopback hosts so `ws://localhost:5173`, `user@localhost:5173`, and `foo.localhost:5173` stay literal. */
+function canStartBareLocalUrl(text: string, index: number): boolean {
+  return canStartBareUrl(text, index) && (index === 0 || !/[@./:-]/.test(text[index - 1]!));
 }
 
 /** Scans a bare http(s) URL in O(k) time, stopping before unmatched closing brackets and trimming trailing sentence punctuation. */
@@ -282,6 +317,22 @@ function scanBareUrl(text: string, start: number, limit: number): string {
   }
   while (end > start && TRAILING_URL_PUNCT.test(text[end - 1]!)) end--;
   return text.slice(start, end);
+}
+
+/** Shared O(1)-gated scanner for bare `http(s)://…` and loopback `host:port` URLs at `index`. */
+function scanBareWebUrlAt(text: string, index: number, limit: number): { candidate: string; href: string } | undefined {
+  const ch = text[index]!;
+  if ((ch === "h" || ch === "H") && canStartBareUrl(text, index) && HTTP_SCHEME.test(text.slice(index, Math.min(limit, index + 8)))) {
+    const candidate = scanBareUrl(text, index, limit);
+    const href = parseHttpUrl(candidate);
+    return href ? { candidate, href } : undefined;
+  }
+  if (hasLocalHostPrefix(text, index, limit) && canStartBareLocalUrl(text, index)) {
+    const candidate = scanBareUrl(text, index, limit);
+    const href = parseLocalUrl(candidate);
+    return href ? { candidate, href } : undefined;
+  }
+  return undefined;
 }
 
 /** Finds a matching closing formatting delimiter inside `[from, to)`, skipping escapes, code spans, links, and autolinks. */
@@ -398,7 +449,7 @@ function scanRange(text: string, from: number, to: number, index: ScanIndex, opt
             } else if (!label.trim()) {
               pushText(nodes, raw);
             } else {
-              const httpUrl = parseHttpUrl(parsedDest.target);
+              const webUrl = parseWebUrl(parsedDest.target);
               const children = scanRange(text, openBracket + 1, closeBracket, index, {
                 inStrong,
                 inEm,
@@ -406,8 +457,8 @@ function scanRange(text: string, from: number, to: number, index: ScanIndex, opt
                 inLink: true,
                 suppressLinks,
               });
-              if (httpUrl) {
-                nodes.push({ kind: "webLink", href: httpUrl, children });
+              if (webUrl) {
+                nodes.push({ kind: "webLink", href: webUrl, children });
               } else {
                 nodes.push({ kind: "link", target: parsedDest.target, raw, children });
               }
@@ -443,13 +494,12 @@ function scanRange(text: string, from: number, to: number, index: ScanIndex, opt
       }
     }
 
-    // 4. GFM-style bare http(s) URLs (`https://...`, `http://...`).
-    if (!inLink && !suppressLinks && (ch === "h" || ch === "H") && canStartBareUrl(text, i) && HTTP_SCHEME.test(text.slice(i, Math.min(to, i + 8)))) {
-      const candidate = scanBareUrl(text, i, to);
-      const httpUrl = parseHttpUrl(candidate);
-      if (httpUrl) {
-        nodes.push({ kind: "webLink", href: httpUrl, children: [{ kind: "text", text: candidate }] });
-        i += candidate.length;
+    // 4. GFM-style bare http(s) URLs (`https://...`, `http://...`) and loopback `host:port` URLs (`localhost:5173`, `127.0.0.1:3000`, `[::1]:8080`).
+    if (!inLink && !suppressLinks) {
+      const bare = scanBareWebUrlAt(text, i, to);
+      if (bare) {
+        nodes.push({ kind: "webLink", href: bare.href, children: [{ kind: "text", text: bare.candidate }] });
+        i += bare.candidate.length;
         continue;
       }
     }
@@ -524,4 +574,32 @@ function scanRange(text: string, from: number, to: number, index: ScanIndex, opt
 export function parseInline(text: string, options: InlineOptions = {}): InlineNode[] {
   if (!text) return [];
   return scanRange(text, 0, text.length, buildScanIndex(text), options);
+}
+
+export type PlainTextPart = { kind: "text"; text: string } | { kind: "webLink"; text: string; href: string };
+
+/** Splits plain terminal/command output into literal text and clickable `http(s)` or loopback `host:port` URLs. */
+export function splitPlainTextUrls(text: string): PlainTextPart[] {
+  if (!text) return [];
+  const parts: PlainTextPart[] = [];
+  const pushPlain = (slice: string) => {
+    if (!slice) return;
+    const last = parts.at(-1);
+    if (last?.kind === "text") last.text += slice;
+    else parts.push({ kind: "text", text: slice });
+  };
+  let plainStart = 0;
+  for (let i = 0; i < text.length; ) {
+    const bare = scanBareWebUrlAt(text, i, text.length);
+    if (bare) {
+      pushPlain(text.slice(plainStart, i));
+      parts.push({ kind: "webLink", text: bare.candidate, href: bare.href });
+      i += bare.candidate.length;
+      plainStart = i;
+      continue;
+    }
+    i++;
+  }
+  pushPlain(text.slice(plainStart));
+  return parts;
 }

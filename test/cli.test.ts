@@ -761,7 +761,15 @@ describe("with the engine", () => {
     writeFileSync(path.join(home, "sketches/.maker-mcp/config.json"), "{}");
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false, kind: "taptap-maker" });
     expect(omg("new", "web-start", "--kind", "web").stdout).toContain("from the Canvas 2D template");
-    expect(JSON.parse(run({ home, cwd: path.join(home, "web-start") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true });
+    const webStartPreview = JSON.parse(run({ home, cwd: path.join(home, "web-start") }, ["preview", "--json"]).stdout).result.data;
+    expect(webStartPreview).toMatchObject({ page: true });
+    expect(webStartPreview.served).toBeUndefined();
+    const builtDist = path.join(home, "built-preview");
+    mkdirSync(path.join(builtDist, "dist"), { recursive: true });
+    writeFileSync(path.join(builtDist, "ohmygame.json"), "{}");
+    writeFileSync(path.join(builtDist, "package.json"), JSON.stringify({ scripts: { build: "node -e \"\"" } }));
+    writeFileSync(path.join(builtDist, "dist", "index.html"), "<h1>built</h1>");
+    expect(JSON.parse(run({ home, cwd: builtDist }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true, served: "dist" });
     expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 

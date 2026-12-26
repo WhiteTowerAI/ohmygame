@@ -1283,7 +1283,19 @@ const JUMP_SETTLE_MS = 160;
 const JUMP_START_SETTLE_MS = 400;
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: ChatState; input: ReactNode; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
+export function ChatPane({
+  state,
+  input,
+  onOpenFile,
+  previewHtml,
+  fileVersions,
+}: {
+  state: ChatState;
+  input: ReactNode;
+  onOpenFile?: OpenFile;
+  previewHtml?: (file: string) => (() => void) | undefined;
+  fileVersions?: ReadonlyMap<string, string>;
+}) {
   const { chats, agents, failed } = state;
   const items = useChatItems(state);
   const paneRef = useRef<HTMLElement>(null);
@@ -1487,7 +1499,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
           {pick.button}
           {items.length ? (
-            <Thread state={state} items={items} onOpenFile={onOpenFile} fileVersions={fileVersions} />
+            <Thread state={state} items={items} onOpenFile={onOpenFile} previewHtml={previewHtml} fileVersions={fileVersions} />
           ) : state.loadingChat ? (
             <div className="chat-empty-loading">
               <Loading />
