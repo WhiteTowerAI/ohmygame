@@ -8,7 +8,7 @@
     "zh-CN": "自动识别项目在 ProjectVersion.txt 中指定的 Unity Editor 版本，支持无窗口编译检查与测试以让智能体直接验证 C# 改动、按需打开 Unity Editor，并导出可在 OhMyGame 内置预览播放的 WebGL 构建。"
   },
   "homepage": "https://unity.com",
-  "try": [{"en": "Check that this Unity project compiles and its tests pass.", "zh-CN": "检查这个 Unity 项目能不能编译、测试过不过。"}],
+  "try": [{"en": "Check that this Unity project compiles and run its Edit Mode and Play Mode tests, reporting any failures.", "zh-CN": "检查这个 Unity 项目能否编译，并运行编辑模式和运行模式测试，列出任何失败项。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {

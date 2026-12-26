@@ -8,7 +8,7 @@
     "zh-CN": "在项目右侧添加 Sketchfab 面板，可检索支持下载的 CC0、CC BY 与 CC BY-SA 协议 3D 模型，并以 GLB 格式直接导入项目。需要署名的模型会自动记录到项目的 CREDITS.md 中。搜索无需配置，下载模型需要免费的 Sketchfab API 令牌。"
   },
   "homepage": "https://sketchfab.com",
-  "try": [{"en": "Find a free low-poly tree model and add it to the project.", "zh-CN": "找一个免费的低多边形树模型，加到项目里。"}],
+  "try": [{"en": "Find a free low-poly tree model on Sketchfab with a suitable license and add it to the project with credits.", "zh-CN": "在 Sketchfab 上找一个许可合适的免费低多边形树模型，导入项目并保留署名。"}],
   "icon": "assets/icon.svg",
   "categories": ["3d"],
   "secrets": {

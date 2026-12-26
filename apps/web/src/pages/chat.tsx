@@ -133,9 +133,15 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
         },
       ];
     }),
-    ...(skills.data as { skills: { name: string; description: string; on: boolean; off?: string }[] }).skills
+    ...(skills.data as { skills: { name: string; description: string; displayName?: Record<string, string>; summary?: Record<string, string>; on: boolean; off?: string }[] }).skills
       .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
-      .map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description, ...(skill.on ? { starred: true } : {}) })),
+      .map((skill): Mention => ({
+        kind: "skill",
+        name: skill.name,
+        ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
+        description: skill.summary ? wordsIn(skill.summary) : skill.description,
+        ...(skill.on ? { starred: true } : {}),
+      })),
   ];
 }
 

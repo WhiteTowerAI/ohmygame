@@ -33,7 +33,7 @@ import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { wordsIn } from "../plugins/manifest.ts";
 
 /** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
-export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped by the user before finishing.]";
+export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped before finishing.]";
 /** Coalescing interval for ephemeral `chat.helper` SSE progress updates per helper tool item. */
 const HELPER_PROGRESS_THROTTLE_MS = 250;
 /** Maximum delegation nesting depth: orchestrators may delegate workers (depth 1), workers cannot delegate further. */
@@ -2263,7 +2263,7 @@ export class Chats {
     const earlier = visible.filter((each) => Number(each.id) < Number(id));
     // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
     // When switching agents at the rewind point, #switchAgent builds the fresh handoff for the new agent instead.
-    const from = switching ? {} : chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) } : {};
+    const from = switching ? {} : chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, CHECK_FILES, this.#who(chat)) } : {};
     chat.meta.session = null;
     chat.meta.fork = from.fork ?? null;
     chat.meta.handoff = from.handoff ?? null;
@@ -2387,7 +2387,7 @@ export class Chats {
       if (point?.session && point.mark && (next === undefined || chat.turns.has(next))) return { fork: { session: point.session, through: point.mark } };
       if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
     }
-    return { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) };
+    return { handoff: handoffOf(earlier, WENT_BACK, CHECK_FILES, this.#who(chat)) };
   }
 
   /** Who said an agent item, as the chat's agent is told it: "You" for its own, the other agent's title else. */
@@ -2423,8 +2423,8 @@ export class Chats {
     if (back && chat.items.has(back.seen)) {
       const since = visible.filter((each) => Number(each.id) > Number(back.seen));
       const changed = [...new Set(since.flatMap((each) => (each.kind === "changes" && !each.undone ? each.files.flatMap((file) => (file.from ? [file.from, file.path] : [file.path])) : [])))];
-      if (since.some((each) => each.kind === "user")) handoff = handoffOf(since, BACK, changed.length ? `Files changed since: ${changed.slice(0, 50).join(", ")}${changed.length > 50 ? `, and ${changed.length - 50} more` : ""}. Read them again before relying on what you remember of them.` : "No project files changed since.", who, "What was said since you left");
-    } else if (visible.some((each) => each.kind === "user")) handoff = handoffOf(visible, JOINED, AS_NOW, who);
+      if (since.some((each) => each.kind === "user")) handoff = handoffOf(since, BACK, changed.length ? `Files changed since: ${changed.slice(0, 50).join(", ")}${changed.length > 50 ? `, and ${changed.length - 50} more` : ""}. Read them again before relying on what you remember of them.` : "No file changes were recorded in this chat since your last turn.", who, "What was said since you left");
+    } else if (visible.some((each) => each.kind === "user")) handoff = handoffOf(visible, JOINED, CHECK_FILES, who);
     const resumed = back && chat.items.has(back.seen) ? back : undefined;
     Object.assign(chat.meta, { session: resumed?.session ?? null, model: resumed?.model ?? null, effort: resumed?.effort ?? null, speed: resumed?.speed ?? null, fork: null, handoff, interrupted: null, others });
     appendMeta(chat.project, chat.meta.id, { agent: to, session: chat.meta.session, model: chat.meta.model, effort: chat.meta.effort, speed: chat.meta.speed, fork: null, handoff, interrupted: null, others });
@@ -2739,7 +2739,7 @@ export class Chats {
     const folded = foldedItems(items);
     const prior = items.filter((each) => !folded.has(each.id) && each.id !== chat.turn?.user);
     return prior.some((each) => each.kind === "agent" || each.kind === "plan" || each.kind === "changes" || each.kind === "questions")
-      ? handoffOf(prior, RESUMED_LOST, AS_NOW, this.#who(chat))
+      ? handoffOf(prior, RESUMED_LOST, CHECK_FILES, this.#who(chat))
       : null;
   }
 
@@ -3415,12 +3415,11 @@ export class Chats {
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 /** How a session that starts again from an earlier point is told the conversation before it. */
-const WENT_BACK = "This chat went back to an earlier point, and you start it again without its conversation";
-const JOINED = "Another agent had this chat until now, and you join it without its conversation";
-const RESUMED_LOST = "The earlier agent session could not be resumed, so you continue in a fresh session with this summary";
-const AS_NOW = "The project's files are as that conversation left them.";
+const WENT_BACK = "This chat resumed from an earlier point without its previous session";
+const JOINED = "Another agent had this chat until now, and you join it without its session";
+const RESUMED_LOST = "The previous agent session could not be resumed, so you continue in a fresh session with this summary";
 const BACK = "You're back in this chat after another agent worked in it; your session has what was said before you left";
-const AS_THEN = "The project's files are as they were at that point.";
+const CHECK_FILES = "Check current project files before relying on earlier conclusions.";
 
 /** The folder of the omg that started the engine (`OMG_CLI`) first on the agent's PATH, so its `omg` reaches this engine. */
 function agentPath(): { PATH?: string } {

@@ -36,7 +36,7 @@ import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
 import { exportChat } from "./export.ts";
 import { mcpToolName, permissionOf } from "./permissions.ts";
-import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
+import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_BASELINE_PANEL, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -90,7 +90,7 @@ async function boardRevision(root: string, index: CanvasIndex, boardId: string, 
  * shows. Skips redundant re-injection when the board revision and selection haven't changed since the agent was last
  * told, matching `designContext`. Undefined for a board the canvas doesn't have (removed meanwhile).
  */
-async function canvasContext(chat: Chat, board: string, selected: string[], fresh = false): Promise<Pick<Outgoing, "context" | "canvas" | "canvasStamp"> | undefined> {
+async function canvasContext(chat: Chat, board: string, selected: string[], fresh = false): Promise<{ context?: (usesMcp: boolean) => string; canvas: Outgoing["canvas"]; canvasStamp?: Outgoing["canvasStamp"] } | undefined> {
   const root = chat.project;
   const index = await readIndex(root).catch(() => undefined);
   const listed = index?.boards.find((option) => option.id === board);
@@ -113,40 +113,50 @@ async function canvasContext(chat: Chat, board: string, selected: string[], fres
     return `${id}${title} (${String(node.type)})`;
   });
   const more = chosen.length > NAMED_NODES ? `, and ${chosen.length - NAMED_NODES} more` : "";
-  const nodesNote = chosen.length ? `, with ${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. The selection shows what the message is about; it doesn't limit the work` : "";
+  const selectedText = chosen.length
+    ? `${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. Focus on the selected ${chosen.length === 1 ? "node" : "nodes"} and change related nodes only as needed`
+    : "";
   if (before && before.board === board && before.revision === revision) {
     // Only the selection changed while the board itself is unchanged: report the selection without nudging `canvas_read`.
-    const selectionNote = chosen.length
-      ? `now has ${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. The selection shows what the message is about; it doesn't limit the work`
-      : "cleared the node selection";
+    const text = `\n\n(On canvas board "${boardTitle}" (${board}), the person ${selectedText ? `now has ${selectedText}` : "cleared the node selection"}. The board itself is unchanged since you were last told.)`;
     return {
-      context: `\n\n(On canvas board "${boardTitle}" (${board}), the person ${selectionNote}. The board itself is unchanged since you were last told.)`,
+      context: () => text,
       canvas,
       canvasStamp,
     };
   }
   const changed = before && before.board === board ? " The board changed since you were last told;" : "";
   return {
-    context: `\n\n(The person has canvas board "${boardTitle}" (${board}) open${nodesNote}.${changed} canvas_read (\`omg canvas read --board ${board}\`) reads it; pass \`--board ${board}\` on canvas reads, edits, imports and generations targeting this board.)`,
+    context: (usesMcp) =>
+      `\n\n(The person has canvas board "${boardTitle}" (${board}) open${selectedText ? `, with ${selectedText}` : ""}.${changed} ${
+        usesMcp
+          ? `Use \`canvas_read\` with \`board: "${board}"\` to inspect it, and pass \`board: "${board}"\` on canvas reads, edits, imports, and generations targeting this board.`
+          : `Run \`omg canvas read --board ${board}\` to inspect it, and pass \`--board ${board}\` on canvas reads, edits, imports, and generations targeting this board.`
+      })`,
     canvas,
     canvasStamp,
   };
 }
 
 /**
- * The game's main design document (`design` in ohmygame.json), told when it is new to the agent or has changed since
+ * The project's main design document (`design` in ohmygame.json), told when it is new to the agent or has changed since
  * (rewritten, renamed or another chosen), not every turn: the agent reads it directly when the work needs it.
  */
 async function designContext(chat: Chat): Promise<string> {
   const design = await chosenDesign(chat.project).catch(() => undefined);
-  const markdown = design ? await readFile(path.join(chat.project, design), "utf8").catch(() => undefined) : undefined;
-  const now = design && markdown !== undefined ? `${design}:${createHash("sha256").update(markdown).digest("hex")}` : "";
+  if (!design) {
+    if (!chat.designTold) return "";
+    chat.designTold = "";
+    return "\n\n(This project no longer has a main design document.)";
+  }
+  const markdown = await readFile(path.join(chat.project, design), "utf8").catch(() => undefined);
+  if (markdown === undefined) return "";
+  const now = `${design}:${createHash("sha256").update(markdown).digest("hex")}`;
   const before = chat.designTold;
   if (now === (before ?? "")) return "";
   chat.designTold = now;
-  if (!now) return "\n\n(This project has no main game design document now.)";
   const told = before ? "changed since you were last told; " : "";
-  return `\n\n(The game's main design document is "${design}" (${told}read it directly). Follow it where the work touches the game's design.)`;
+  return `\n\n(The project's main design document is "${design}" (${told}read it directly when relevant). Use it as design context; the person's current request takes priority.)`;
 }
 
 /** A copy of a project document file the person sent with the message, as it was when sent. */
@@ -158,7 +168,7 @@ async function documentContext(root: string, docPath: string): Promise<{ context
   const title = oneLine(path.basename(relative).replace(/\.md$/i, "") || relative, 80);
   return {
     title,
-    context: `\n\n(The person sent the document "${relative}" with this message; here it is as it was when sent. Their request comes first; leave the file as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
+    context: `\n\n(The person attached the document "${relative}" as a reference snapshot. Their request comes first; edit the file only if requested, after rereading the current file.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
   };
 }
 const MAX_DOCUMENT_CONTEXT = 100_000;
@@ -168,7 +178,7 @@ const PickedElement = Type.Object({
   tag: Type.String({ pattern: "^[a-z][a-z0-9-]{0,40}$" }),
   text: Type.Optional(Type.String({ maxLength: 120, description: "Its label: aria-label, alt, title or text" })),
   selector: Type.String({ minLength: 1, maxLength: 500, description: "A CSS path to it" }),
-  box: Type.Object({ x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number() }, { description: "Where it is in the page, in CSS pixels" }),
+  box: Type.Object({ x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number() }, { description: "Viewport bounding rectangle in CSS pixels" }),
   page: Type.String({ minLength: 1, maxLength: 2000, description: "The page's path in the project" }),
 });
 const MAX_ELEMENTS = 6;
@@ -177,17 +187,20 @@ const MAX_ELEMENTS = 6;
  * What the agent is told when the person asks for a chat to be saved as a Skill (OhMyGame's skill request). The agent
  * writes it in the project; the Skills page or `omg skill move` makes it every project's.
  */
-/** With SAVE_SKILL when the Skill is the style of the selected canvas pictures, as OhMyGame's "Save as style Skill". */
-const SAVE_STYLE = `\n\n(This Skill is the art style of the pictures selected on the canvas, so agents can make new pictures in the same style: read the picture files (\`omg canvas read --board <id> --nodes <ids>\` gives their paths) and describe the style exactly: the palette as hex values, line and outline, shading and lighting, proportions, texture, perspective, detail or pixel density, and what to avoid. Copy the pictures into the Skill's folder as style references and tell agents to pass them as reference pictures when generating. Add the prompts and models that made them if .ohmygame/assets.json records them.)`;
-const SAVE_SKILL = `\n\n(Save what this chat worked out as a Skill (in a new chat, the Skill its message describes), so an agent can do it the same way next time: a folder .agents/skills/<name>/ in the project, where <name> is lowercase letters, digits and hyphens, at most 64. It holds SKILL.md, starting with front matter: name: <name>, and description: one or two sentences, under 300 characters, on what it does and when to use it (agents read every Skill's description on every turn, the rest only when they use it); then the steps, rules and values that made it work, in plain Markdown, written for an agent. Put files it needs (palettes, reference pictures, scripts) beside SKILL.md in that folder and refer to them by relative path. No keys, secrets or absolute paths. If a Skill there is about the same thing, update it instead. When done, say the Skill's name.)`;
+const saveSkillNote = (usesMcp: boolean) =>
+  `\n\n(Create or update a reusable project Skill under .agents/skills/<name>/ (lowercase alphanumeric words separated by single hyphens, at most 64 characters). Start SKILL.md with YAML front matter between --- lines containing \`name: <name>\` and a one- or two-sentence \`description\` under 300 characters on what it does and when to use it. Write concise, concrete steps, rules, exceptions, and verification checks in Markdown. Put supporting files beside SKILL.md using relative paths; omit secrets and machine-specific absolute paths. Update an existing project Skill if one covers the same topic. Validate with ${usesMcp ? "`skill_check`" : "`omg skill check .agents/skills/<name>`"} and report the Skill's name.)`;
+
+/** With saveSkillNote when the Skill captures the art style of selected canvas pictures. */
+const saveStyleNote = (usesMcp: boolean) =>
+  `\n\n(This Skill captures the art style of the pictures selected on the canvas: inspect each selected image file (${usesMcp ? "`canvas_read` with the board and `nodes`" : "`omg canvas read --board <id> --nodes <ids>`"} gives their paths) and describe the recurring visual traits—palette (distinguish measured hex values from estimates), linework, shading/lighting, proportions, texture, perspective, detail/pixel density, and what breaks consistency. Copy needed style references into the Skill folder with relative paths and instruct agents to pass them as reference images when the chosen model supports image inputs (with equivalent text rules otherwise). Include original prompts and model IDs when available via ${usesMcp ? "`project_assets`" : "`omg assets`"}.)`;
 
 /** What the agent is told about elements picked in the game, and how the chat names them (`<button> "Start"`). */
 export function elementContext(elements: Static<typeof PickedElement>[]): Pick<Outgoing, "context" | "elements"> {
   const label = (element: Static<typeof PickedElement>) => `<${element.tag}>${element.text?.trim() ? ` "${element.text.trim()}"` : ""}`;
-  const lines = elements.map((element) => `- ${label(element)} on page ${element.page}; CSS path: ${element.selector}; box in page pixels: x ${Math.round(element.box.x)}, y ${Math.round(element.box.y)}, ${Math.round(element.box.width)}×${Math.round(element.box.height)}`);
+  const lines = elements.map((element) => `- ${label(element)} on page ${element.page}; CSS path: ${element.selector}; viewport box: x ${Math.round(element.box.x)}, y ${Math.round(element.box.y)}, ${Math.round(element.box.width)}×${Math.round(element.box.height)}`);
   const one = elements.length === 1;
   return {
-    context: `\n\n(The person picked ${one ? "this element" : "these elements"} in the game preview:\n${lines.join("\n")}\nFind ${one ? "it" : "them"} in the project's source from the text, classes and structure; elements a script creates have no markup of their own.)`,
+    context: `\n\n(The person picked ${one ? "this element" : "these elements"} in the game preview:\n${lines.join("\n")}\nLocate ${one ? "it" : "them"} in the project's source from the text, classes, and structure; trace script-created elements to the component, template, or script that creates them.)`,
     elements: elements.map(label),
   };
 }
@@ -212,9 +225,14 @@ function mentionContext(text: string, home: string, project: string, entries: En
   const plugins = named.size ? pluginFolders(home, snapshot) : new Map<string, string>();
   const allSkills = named.size ? listSkills(home, project, snapshot) : [];
   const labSkillNames = panel === SKILL_LAB_PANEL ? new Set(studioSkillFolders(project).map((folder) => path.basename(folder))) : new Set<string>();
-  const activeSkills = new Set([...allSkills.filter((skill) => skill.on).map((skill) => skill.name), ...labSkillNames]);
-  const dormantPluginSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
-  const dormantGlobalSkills = new Set(allSkills.filter((skill) => skill.off === "on-demand" && skill.scope === "global").map((skill) => skill.name));
+  const activeSkills =
+    panel === SKILL_LAB_BASELINE_PANEL
+      ? new Set(allSkills.filter((skill) => skill.on && skill.scope === "builtin").map((skill) => skill.name))
+      : panel === SKILL_LAB_PANEL
+        ? new Set([...allSkills.filter((skill) => skill.on && skill.scope === "builtin").map((skill) => skill.name), ...labSkillNames])
+        : new Set(allSkills.filter((skill) => skill.on).map((skill) => skill.name));
+  const dormantPluginSkills = isLab ? new Map<string, string>() : new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
+  const dormantGlobalSkills = isLab ? new Set<string>() : new Set(allSkills.filter((skill) => skill.off === "on-demand" && skill.scope === "global").map((skill) => skill.name));
   const showSkill = (name: string, target: { plugin: string } | { scope: "global" }) =>
     usesMcp
       ? `\`skill_show\` (${JSON.stringify({ name, ...target })})`
@@ -527,7 +545,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     const effortInput = Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" }));
     const speedInput = Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$", description: "Speed tier for the model: one of its `speeds` (see `omg chat models`, e.g. `priority`, `ultrafast`, `fast`), `standard` for normal speed, or `default` for the agent's own; kept until the model changes" }));
     const checkTurnOptions = (named: string | undefined, options: { plan?: boolean; model?: string; effort?: string; speed?: string }) => {
-      if (options.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
+      if (options.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} does not support plan mode.`);
       const checkEffort = Boolean(named && options.effort && options.effort !== "default");
       const checkSpeed = Boolean(named && options.speed && options.speed !== "default" && options.speed !== "standard");
       if (!checkEffort && !checkSpeed) return;
@@ -838,7 +856,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out (in a new chat, the Skill its message describes) as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
           style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
           document: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A project document file (such as docs/design.md) to send a copy of with the message" })),
-          plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
+          plan: Type.Optional(Type.Boolean({ description: "Plan mode (for agents that support it): the agent inspects and proposes a plan without modifying files; send again without it to carry the plan out" })),
           now: Type.Optional(Type.Boolean({ description: "While the agent is busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next" })),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: effortInput,
@@ -871,11 +889,11 @@ export function chatModule(options: ChatOptions): EngineModule {
               const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(switching)) : undefined;
               const picked = input.elements?.length ? elementContext(input.elements) : undefined;
               const design = control ? "" : await designContext(chat);
-              const trailing = (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-              // Format `@` mentions and panel hints when dispatching to the receiving agent (after any queued agent switches).
-              const turnContext = control
-                ? design + trailing
-                : (usesMcp: boolean) => design + mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp, context.plugins.snapshot()) + trailing;
+              const trailing = (usesMcp: boolean) =>
+                (sent?.context ?? "") + (canvas?.context?.(usesMcp) ?? "") + (picked?.context ?? "") + (input.skill ? saveSkillNote(usesMcp) + (input.style ? saveStyleNote(usesMcp) : "") : "");
+              // Format `@` mentions, canvas/skill hints, and panel context when dispatching to the receiving agent (after any queued agent switches).
+              const turnContext = (usesMcp: boolean) =>
+                design + (control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp, context.plugins.snapshot())) + trailing(usesMcp);
               const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
               return outgoing;
             };
@@ -923,7 +941,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const label = titleOf(started.agent);
           const text = [
             `Delegated to ${label} in ${started.projectName} (chat ${started.chat}, job ${started.jobId}).`,
-            `Wait with job_wait {"job_id":"${started.jobId}"} (or pass job_ids for parallel workers), or stop with job_cancel.`,
+            `Wait with \`omg job wait ${started.jobId}\` (or MCP \`job_wait\` with \`{"job_id":"${started.jobId}"}\` / \`job_ids\` for parallel workers), or cancel with \`omg job cancel ${started.jobId}\` (\`job_cancel\`).`,
           ].join("\n");
           return { text, data: started };
         },
@@ -1158,7 +1176,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         agents: false,
         summary: "Show or set a chat's permission mode: ask, accept-edits, auto, or bypass",
         description:
-          "Maps onto each agent's native permission/sandbox mode. `ask` prompts for edits and commands, `accept-edits` auto-approves in-project edits, `auto` approves commands and spending while still asking on publishing, and `bypass` skips all confirmations including publishing.",
+          "Maps onto each agent's native permission/sandbox mode. `ask` prompts for edits and commands, `accept-edits` auto-approves in-project edits, `auto` approves commands and spending while still asking on publishing, and `bypass` auto-approves operations including publishing (explicit human confirmations still apply).",
         risk: "write",
         scope: "project",
         positional: ["mode"],

@@ -8,7 +8,7 @@
     "zh-CN": "提供完整的 Godot 4 开发支持：内置开箱即用的 2D 起步模板，支持无窗口运行以让智能体直接读取脚本与场景报错、按需打开 Godot 编辑器，并自动导出网页构建用于内置预览与分享发布。需要 Godot 4.3 或更新版本。"
   },
   "homepage": "https://godotengine.org",
-  "try": [{"en": "Make a small Godot 2D platformer where the player jumps between floating islands.", "zh-CN": "用 Godot 做一个小的 2D 平台跳跃游戏，玩家在浮空岛之间跳。"}],
+  "try": [{"en": "Make a small Godot 4 2D platformer where the player jumps between floating islands.", "zh-CN": "用 Godot 4 做一个 2D 平台跳跃小游戏，让玩家在浮空岛之间跳跃。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {

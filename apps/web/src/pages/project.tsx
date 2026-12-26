@@ -619,8 +619,8 @@ function Workspace({
   const askPlaytest = () => {
     show(narrow ? "chat" : "playtest");
     const request = previewPage
-      ? `Playtest the page /${previewPage.subPath} like a player with \`omg play --path /${previewPage.subPath}\`: try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.`
-      : PLAYTEST_REQUEST;
+      ? t("game.playtestPagePrompt", { path: `/${previewPage.subPath}` })
+      : t("game.playtestPrompt");
     void chat.send(request).catch(() => {});
   };
   const playtestNow = async () => {
@@ -1015,7 +1015,7 @@ function Workspace({
   };
   // Fix it: prefill the error into the chat composer so the person can review or add context before sending.
   const askToFix = (what: "start" | "crash", error: string) =>
-    prefillChat(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`);
+    prefillChat(t(what === "start" ? "game.fixStartPrompt" : "game.fixCrashPrompt", { error }));
   const chatNotice = useMemo(
     () =>
       selectProjectChatNotice({
@@ -1674,9 +1674,6 @@ function Workspace({
     </>
   );
 }
-
-/** What the AI playtest button asks the chat's agent; in English, as all text sent to agents. */
-const PLAYTEST_REQUEST = "Playtest the game like a player with `omg play`: get past the start screen into the game, try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.";
 
 /** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
 function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext?: ProjectNavChatContext }) {

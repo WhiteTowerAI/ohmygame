@@ -58,7 +58,7 @@ function buildPrompt(prompt: string, aspectRatio: string | undefined, stagedImag
     ...(aspectRatio ? [`Aspect ratio: ${aspectRatio}.`] : []),
     ...(stagedImages.length ? [`Reference images (in order): ${stagedImages.join(", ")}.`] : []),
     "Do not run shell commands, edit files, use external tools, or ask questions.",
-    "Reply only with the saved image file path returned by image-generator.",
+    "Reply only with the saved image file path returned by image-generator, or report the failure.",
     `Prompt: ${clean}`,
   ];
   return rules.join(" ");
