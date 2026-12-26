@@ -4609,6 +4609,56 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Generating sprite", steps: 2 });
     helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "h1", progress: null }, "c1");
     expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toBeUndefined();
+    // Launch-only background helper (`done` + `mode: "launch"`) upgrades back to `running` + `mode: "tracked"` and accepts live progress.
+    helperStore.upsert(mkTool("bg1", "done", { action: "helper", name: "start", target: "Bg audit", helper: { mode: "launch" } }));
+    helperStore.upsert(mkTool("bg1", "running", { action: "helper", target: "Bg audit", helper: { mode: "tracked", role: "reviewer" } }));
+    helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "bg1", progress: { state: "running", activityTitle: "Scanning files", steps: 1 } }, "c1");
+    expect(helperStore.getSnapshot().find((item) => item.id === "bg1")).toMatchObject({
+      status: "running",
+      step: { helper: { mode: "tracked", role: "reviewer" } },
+      helperProgress: { activityTitle: "Scanning files", steps: 1 },
+    });
+    // Server snapshot `helperProgress` survives an in-flight `chat.item` running update that lacks `helperProgress`.
+    const snapStore = new ChatItemsStoreImpl();
+    const syncEpoch = snapStore.beginSync();
+    snapStore.upsert(mkTool("s-live", "running", { action: "helper", target: "Live sync", helper: { mode: "tracked" } }));
+    snapStore.mergeFromServer(
+      [{ ...mkTool("s-live", "running", { action: "helper", target: "Live sync", helper: { mode: "tracked" } }), helperProgress: { state: "running", activityTitle: "Reading code", steps: 4 } }],
+      syncEpoch,
+    );
+    expect((snapStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Reading code", steps: 4 });
+    // Actual rendered HelperRow & HelperGroup: reserve checkmarks strictly for confirmed completed tracked helpers.
+    const { HelperGroup, HelperRow } = await loadTsx<{
+      HelperGroup: (props: { helpers: (ChatItem & { kind: "tool" })[]; live?: boolean; root: string }) => unknown;
+      HelperRow: (props: { helper: ChatItem & { kind: "tool" }; grouped?: boolean; root: string }) => unknown;
+    }>("../apps/web/src/pages/chat-thread.tsx");
+    const doneTrackedHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-ok", "done", { action: "helper", target: "Audit UI", helper: { mode: "tracked", outcome: "completed" } }), root: "" }));
+    expect(doneTrackedHtml).toContain("helper-row-status");
+    const launchHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-launch", "done", { action: "helper", name: "start", target: "Quick Echo", helper: { mode: "launch" } }), root: "" }));
+    expect(launchHtml).toContain("Started a helper: Quick Echo");
+    expect(launchHtml).not.toContain("helper-row-status");
+    const unknownHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-unk", "done", { action: "helper", target: "Bg task", helper: { mode: "tracked", outcome: "unknown" } }), root: "" }));
+    expect(unknownHtml).toContain("Helper still running in background");
+    expect(unknownHtml).not.toContain("helper-row-status");
+    const stoppedHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-stop", "failed", { action: "helper", target: "Stopped task", helper: { mode: "tracked", outcome: "interrupted" } }), root: "" }));
+    expect(stoppedHtml).toContain("Helper stopped");
+    const startingOneGroupHtml = renderToStaticMarkup(
+      createElement(HelperGroup, {
+        helpers: [
+          mkTool("g-1", "running", { action: "helper", name: "start", target: "One", helper: { mode: "launch" } }),
+          mkTool("g-2", "done", { action: "helper", name: "start", target: "Two", helper: { mode: "launch" } }),
+        ],
+        live: true,
+        root: "",
+      }),
+    );
+    expect(startingOneGroupHtml).toContain("Starting 1 helper");
+    expect(
+      stepsSummary([
+        mkTool("u1", "done", { action: "helper", target: "Art", helper: { mode: "tracked", outcome: "unknown" } }),
+        mkTool("u2", "done", { action: "helper", target: "Audio", helper: { mode: "tracked", outcome: "unknown" } }),
+      ]),
+    ).toBe("2 helpers still running in background");
     expect(
       stepsSummary([
         mkTool("h1", "done", { action: "helper", target: "Art" }),
@@ -4666,6 +4716,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         mkTool("h2", "done", { action: "helper", target: "音效" }),
       ]),
     ).toBe("2 个助手完成了任务");
+    expect(
+      stepsSummary([
+        mkTool("u1", "done", { action: "helper", target: "美术", helper: { mode: "tracked", outcome: "unknown" } }),
+        mkTool("u2", "done", { action: "helper", target: "音效", helper: { mode: "tracked", outcome: "unknown" } }),
+      ]),
+    ).toBe("2 个助手仍在后台运行");
     expect(
       stepsSummary([
         mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),

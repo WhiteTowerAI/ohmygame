@@ -16,7 +16,7 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.ts";
-import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { formatTokens, oneLine } from "./describe.ts";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
@@ -729,7 +729,9 @@ class CodexSession {
   readonly #pendingImages = new Map<string, Promise<void>>();
   readonly #subagentCalls = new Map<string, { toolId: string; title: string; step: ChatStep; receivers: string[] }>();
   readonly #pendingSpawnCalls: string[] = [];
+  readonly #earlySubagentEvents = new Map<string, { item: Message; turnId?: string }[]>();
   readonly #subagentThreads = new Map<string, { toolId: string; title: string; step: ChatStep; settled?: "done" | "failed"; detail?: string; steps: number; recent: ChatHelperStep[]; activeItems: Map<string, ChatHelperStep> }>();
+  #subagentSeq = 0;
   readonly #asyncQuestions = new Map<string, { item: Message; text: string; state: "pending" | "open" | "answered" | "fallback"; delivery?: Promise<void> }>();
   readonly #pendingServerRequests = new Map<string, symbol>();
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
@@ -1102,6 +1104,7 @@ class CodexSession {
     this.#goal = undefined;
     this.#subagentCalls.clear();
     this.#pendingSpawnCalls.length = 0;
+    this.#earlySubagentEvents.clear();
     this.#subagentThreads.clear();
     this.#appliedPermission = permission;
     this.#mode = "default";
@@ -1747,6 +1750,7 @@ class CodexSession {
     this.#goalStepId = undefined;
     this.#subagentCalls.clear();
     this.#pendingSpawnCalls.length = 0;
+    this.#earlySubagentEvents.clear();
     this.#subagentThreads.clear();
     this.#turn = undefined;
     this.#ended = turn.id;
@@ -1946,64 +1950,8 @@ class CodexSession {
       }
       case "webSearch":
         return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" });
-      case "subAgentActivity": {
-        const agentThreadId = typeof item.agentThreadId === "string" && item.agentThreadId ? item.agentThreadId : undefined;
-        let tracked = agentThreadId ? this.#subagentThreads.get(agentThreadId) : undefined;
-        // Reconcile `spawnAgent` started (empty receivers) -> `subAgentActivity` -> `spawnAgent` completed (receiver assigned)
-        // so both events share one stable tool ID and preserve the original assignment prompt.
-        if (!tracked && agentThreadId && this.#pendingSpawnCalls.length > 0) {
-          const pendingCallId = this.#pendingSpawnCalls.shift()!;
-          const pendingCall = this.#subagentCalls.get(pendingCallId);
-          if (pendingCall) {
-            pendingCall.receivers.push(agentThreadId);
-            const rawPath = typeof item.agentPath === "string" ? item.agentPath.trim() : "";
-            const role = rawPath.replace(/^\/root\//, "").replace(/^\/+/, "").slice(0, 80) || undefined;
-            const mergedStep: ChatStep = role
-              ? { ...pendingCall.step, helper: { ...(pendingCall.step.helper ?? { mode: "tracked" }), mode: "tracked", role: pendingCall.step.helper?.role ?? role } }
-              : pendingCall.step;
-            pendingCall.step = mergedStep;
-            tracked = { toolId: pendingCall.toolId, title: pendingCall.title, step: mergedStep, steps: 0, recent: [], activeItems: new Map() };
-            this.#subagentThreads.set(agentThreadId, tracked);
-          }
-        }
-        // Ignore unknown late subagent notices from a prior turn so they cannot create a phantom step in a newer turn.
-        if (!tracked && turnId && this.#turn && turnId !== this.#turn) return;
-        const rawPath = typeof item.agentPath === "string" ? item.agentPath.trim() : "";
-        const label = rawPath.replace(/^\/root\//, "").replace(/^\/+/, "") || undefined;
-        if (!tracked) {
-          const toolId = agentThreadId ? `subagent-${turnId ?? this.#turn ?? this.#turnSeq}-${agentThreadId}` : String(item.id ?? "");
-          if (!toolId) return;
-          const title = label ? `Asked a helper: ${label}` : "Asked a helper";
-          const step: ChatStep = {
-            action: "helper",
-            ...(label ? { target: label.slice(0, 300) } : {}),
-            helper: { mode: "tracked", ...(label ? { role: label.slice(0, 80) } : {}) },
-          };
-          tracked = { toolId, title, step, steps: 0, recent: [], activeItems: new Map() };
-          if (agentThreadId) this.#subagentThreads.set(agentThreadId, tracked);
-        } else if (label && !tracked.step.helper?.role) {
-          tracked.step = { ...tracked.step, helper: { ...(tracked.step.helper ?? { mode: "tracked" }), mode: "tracked", role: label.slice(0, 80) } };
-        }
-        const kind = String(item.kind ?? "");
-        const mapped = codexSubagentState(kind);
-        // Never let a trailing `completed` activity erase an earlier `failed` status or settled `detail`.
-        if (tracked.settled === "failed" && mapped.status === "done") return;
-        if (mapped.status === "running" && tracked.settled) return;
-        if (mapped.status !== "running") {
-          tracked.settled = mapped.status;
-          const finishedStep = this.#finalizeHelperStep(tracked, mapped.outcome);
-          this.#sink.helperProgress?.(tracked.toolId, null);
-          return this.#sink.tool(tracked.toolId, tracked.title, mapped.status, tracked.detail, finishedStep);
-        }
-        this.#sink.tool(tracked.toolId, tracked.title, "running", tracked.detail, tracked.step);
-        this.#sink.helperProgress?.(tracked.toolId, {
-          state: kind === "waiting" ? "waiting" : "running",
-          ...(tracked.steps > 0 ? { steps: tracked.steps } : {}),
-          ...(tracked.recent.length ? { recent: tracked.recent.map((entry) => ({ ...entry })) } : {}),
-          lastActivityAt: new Date().toISOString(),
-        });
-        return;
-      }
+      case "subAgentActivity":
+        return this.#applySubagentActivity(item, turnId);
       case "collabAgentToolCall": {
         const states = item.agentsStates && typeof item.agentsStates === "object" ? (item.agentsStates as Record<string, Message>) : undefined;
         const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.filter((each): each is string => typeof each === "string" && each.length > 0) : [];
@@ -2025,12 +1973,7 @@ class CodexSession {
               this.#sink.helperProgress?.(tracked.toolId, null);
               this.#sink.tool(tracked.toolId, tracked.title, mapped.status, tracked.detail, finishedStep);
             } else if (!tracked.settled) {
-              this.#sink.helperProgress?.(tracked.toolId, {
-                state: rawState === "pendingInit" ? "starting" : "running",
-                ...(tracked.steps > 0 ? { steps: tracked.steps } : {}),
-                ...(tracked.recent.length ? { recent: tracked.recent.map((r) => ({ ...r })) } : {}),
-                lastActivityAt: new Date().toISOString(),
-              });
+              this.#emitHelperProgress(tracked, rawState === "pendingInit" ? "starting" : "running");
             }
           }
           return;
@@ -2044,9 +1987,12 @@ class CodexSession {
             const entry = states?.[tid];
             const msg = typeof entry?.message === "string" && entry.message.trim() ? entry.message.trim() : undefined;
             if (msg) tracked.detail = msg;
-            const mapped = entry?.status ? codexSubagentState(String(entry.status)) : { status: callStatus === "failed" ? ("failed" as const) : ("done" as const), outcome: callStatus === "failed" ? ("failed" as const) : ("completed" as const) };
-            const finalStatus = mapped.status === "running" ? (callStatus === "failed" ? "failed" : "done") : mapped.status;
-            const finalOutcome = mapped.status === "running" ? (callStatus === "failed" ? "failed" : "completed") : mapped.outcome;
+            const mapped = entry?.status ? codexSubagentState(String(entry.status)) : undefined;
+            // Closing a still-running (or unreported-state) subagent interrupts it rather than manufacturing confirmed completion.
+            const finalStatus: "done" | "failed" =
+              mapped && mapped.status !== "running" ? mapped.status : "failed";
+            const finalOutcome: ChatHelperMeta["outcome"] =
+              mapped && mapped.status !== "running" ? mapped.outcome : callStatus === "failed" ? "failed" : "interrupted";
             tracked.settled = finalStatus;
             const finishedStep = this.#finalizeHelperStep(tracked, finalOutcome);
             this.#sink.helperProgress?.(tracked.toolId, null);
@@ -2056,25 +2002,37 @@ class CodexSession {
         }
         if (item.tool === "sendInput" || item.tool === "resumeAgent") {
           const prompt = typeof item.prompt === "string" ? item.prompt.replace(/\s+/g, " ").trim().slice(0, 300) : undefined;
-          for (const tid of receivers) {
+          const callStatus = status(item.status);
+          const callId = typeof item.id === "string" ? item.id : "";
+          for (let idx = 0; idx < receivers.length; idx++) {
+            const tid = receivers[idx]!;
             let tracked = this.#subagentThreads.get(tid);
-            if (!tracked) {
-              // Reusing a child thread from an earlier turn starts a fresh assignment in the current turn.
-              const toolId = `subagent-${turnId ?? this.#turn ?? this.#turnSeq}-${tid}`;
+            if (!tracked || tracked.settled) {
+              // Reusing a child thread (from an earlier turn or an already-settled task in this turn) starts a fresh assignment.
+              const prevRole = tracked?.step.helper?.role;
+              const toolId =
+                idx === 0 && callId && !this.#subagentCalls.has(callId)
+                  ? callId
+                  : `subagent-${turnId ?? this.#turn ?? this.#turnSeq}-${tid}-${++this.#subagentSeq}`;
               const title = prompt ? `Asked a helper: ${prompt}` : "Asked a helper";
-              const step: ChatStep = { action: "helper", ...(prompt ? { target: prompt } : {}), helper: { mode: "tracked" } };
+              const step: ChatStep = { action: "helper", ...(prompt ? { target: prompt } : {}), helper: { mode: "tracked", ...(prevRole ? { role: prevRole } : {}) } };
               tracked = { toolId, title, step, steps: 0, recent: [], activeItems: new Map() };
               this.#subagentThreads.set(tid, tracked);
+              if (callStatus === "failed") {
+                tracked.settled = "failed";
+                this.#sink.tool(toolId, title, "failed", undefined, this.#finalizeHelperStep(tracked, "failed"));
+                continue;
+              }
               this.#sink.tool(toolId, title, "running", undefined, step);
             }
             if (!tracked.settled) {
-              this.#sink.helperProgress?.(tracked.toolId, {
-                state: "running",
-                ...(prompt ? { activityTitle: prompt } : {}),
-                ...(tracked.steps > 0 ? { steps: tracked.steps } : {}),
-                ...(tracked.recent.length ? { recent: tracked.recent.map((r) => ({ ...r })) } : {}),
-                lastActivityAt: new Date().toISOString(),
-              });
+              if (callStatus === "failed") {
+                tracked.settled = "failed";
+                this.#sink.helperProgress?.(tracked.toolId, null);
+                this.#sink.tool(tracked.toolId, tracked.title, "failed", tracked.detail, this.#finalizeHelperStep(tracked, "failed"));
+              } else {
+                this.#emitHelperProgress(tracked, "running", prompt);
+              }
             }
           }
           return;
@@ -2137,17 +2095,97 @@ class CodexSession {
             this.#sink.tool(toolId, tracked.title, stepStatus, tracked.detail, finishedStep);
           } else {
             this.#sink.tool(toolId, tracked.title, "running", tracked.detail, tracked.step);
-            this.#sink.helperProgress?.(toolId, {
-              state: String(entry?.status ?? "") === "pendingInit" ? "starting" : "running",
-              ...(tracked.steps > 0 ? { steps: tracked.steps } : {}),
-              ...(tracked.recent.length ? { recent: tracked.recent.map((r) => ({ ...r })) } : {}),
-              lastActivityAt: new Date().toISOString(),
-            });
+            this.#emitHelperProgress(tracked, String(entry?.status ?? "") === "pendingInit" ? "starting" : "running");
+          }
+          const buffered = this.#earlySubagentEvents.get(tid);
+          if (buffered) {
+            this.#earlySubagentEvents.delete(tid);
+            for (const early of buffered) this.#applySubagentActivity(early.item, early.turnId);
           }
         }
         return;
       }
     }
+  }
+
+  #applySubagentActivity(item: Message, turnId?: string): void {
+    const agentThreadId = typeof item.agentThreadId === "string" && item.agentThreadId ? item.agentThreadId : undefined;
+    let tracked = agentThreadId ? this.#subagentThreads.get(agentThreadId) : undefined;
+    // When multiple parallel `spawnAgent` calls are awaiting their `receiverThreadIds`, buffer early `subAgentActivity`
+    // events by `agentThreadId` until each spawn reports its real receiver instead of guessing FIFO order.
+    if (!tracked && agentThreadId && this.#pendingSpawnCalls.length > 1) {
+      const queue = this.#earlySubagentEvents.get(agentThreadId) ?? [];
+      queue.push({ item, turnId });
+      this.#earlySubagentEvents.set(agentThreadId, queue);
+      return;
+    }
+    // Reconcile a lone `spawnAgent` started (empty receivers) -> `subAgentActivity` -> `spawnAgent` completed (receiver assigned)
+    // so both events share one stable tool ID and preserve the original assignment prompt.
+    if (!tracked && agentThreadId && this.#pendingSpawnCalls.length === 1) {
+      const pendingCallId = this.#pendingSpawnCalls.shift()!;
+      const pendingCall = this.#subagentCalls.get(pendingCallId);
+      if (pendingCall) {
+        pendingCall.receivers.push(agentThreadId);
+        const rawPath = typeof item.agentPath === "string" ? item.agentPath.trim() : "";
+        const role = rawPath.replace(/^\/root\//, "").replace(/^\/+/, "").slice(0, 80) || undefined;
+        const mergedStep: ChatStep = role
+          ? { ...pendingCall.step, helper: { ...(pendingCall.step.helper ?? { mode: "tracked" }), mode: "tracked", role: pendingCall.step.helper?.role ?? role } }
+          : pendingCall.step;
+        pendingCall.step = mergedStep;
+        tracked = { toolId: pendingCall.toolId, title: pendingCall.title, step: mergedStep, steps: 0, recent: [], activeItems: new Map() };
+        this.#subagentThreads.set(agentThreadId, tracked);
+      }
+    }
+    // Ignore unknown late subagent notices from a prior turn so they cannot create a phantom step in a newer turn.
+    if (!tracked && turnId && this.#turn && turnId !== this.#turn) return;
+    const rawPath = typeof item.agentPath === "string" ? item.agentPath.trim() : "";
+    const label = rawPath.replace(/^\/root\//, "").replace(/^\/+/, "") || undefined;
+    if (!tracked) {
+      const toolId = agentThreadId ? `subagent-${turnId ?? this.#turn ?? this.#turnSeq}-${agentThreadId}` : String(item.id ?? "");
+      if (!toolId) return;
+      const title = label ? `Asked a helper: ${label}` : "Asked a helper";
+      const step: ChatStep = {
+        action: "helper",
+        ...(label ? { target: label.slice(0, 300) } : {}),
+        helper: { mode: "tracked", ...(label ? { role: label.slice(0, 80) } : {}) },
+      };
+      tracked = { toolId, title, step, steps: 0, recent: [], activeItems: new Map() };
+      if (agentThreadId) this.#subagentThreads.set(agentThreadId, tracked);
+    } else if (label && !tracked.step.helper?.role) {
+      tracked.step = { ...tracked.step, helper: { ...(tracked.step.helper ?? { mode: "tracked" }), mode: "tracked", role: label.slice(0, 80) } };
+    }
+    const kind = String(item.kind ?? "");
+    const mapped = codexSubagentState(kind);
+    // Never let a trailing `completed` activity erase an earlier `failed` status or settled `detail`.
+    if (tracked.settled === "failed" && mapped.status === "done") return;
+    if (mapped.status === "running" && tracked.settled) return;
+    if (mapped.status !== "running") {
+      tracked.settled = mapped.status;
+      const finishedStep = this.#finalizeHelperStep(tracked, mapped.outcome);
+      this.#sink.helperProgress?.(tracked.toolId, null);
+      this.#sink.tool(tracked.toolId, tracked.title, mapped.status, tracked.detail, finishedStep);
+      return;
+    }
+    this.#sink.tool(tracked.toolId, tracked.title, "running", tracked.detail, tracked.step);
+    this.#emitHelperProgress(tracked, kind === "waiting" ? "waiting" : "running");
+  }
+
+  #emitHelperProgress(
+    tracked: { toolId: string; steps: number; recent: ChatHelperStep[]; activeItems: Map<string, ChatHelperStep> },
+    state: ChatHelperProgress["state"],
+    fallbackTitle?: string,
+  ): void {
+    const running = [...tracked.activeItems.values()].at(-1);
+    const activity = running?.step;
+    const activityTitle = running?.title ?? fallbackTitle;
+    this.#sink.helperProgress?.(tracked.toolId, {
+      state,
+      ...(activity ? { activity } : {}),
+      ...(activityTitle ? { activityTitle } : {}),
+      ...(tracked.steps > 0 ? { steps: tracked.steps } : {}),
+      ...(tracked.recent.length ? { recent: tracked.recent.map((entry) => ({ ...entry })) } : {}),
+      lastActivityAt: new Date().toISOString(),
+    });
   }
 
   #finalizeHelperStep(
@@ -2175,7 +2213,7 @@ class CodexSession {
     switch (item.type) {
       case "commandExecution":
         title = `Ran ${command(item.command)}`;
-        step = shellStep(String(item.command ?? ""));
+        step = commandStep(item.command, item.commandActions, this.#cwd);
         break;
       case "fileChange": {
         const paths = ((item.changes ?? []) as Message[]).map((each) => {
@@ -2200,7 +2238,9 @@ class CodexSession {
       default:
         return;
     }
-    const itemStatus: "running" | "done" | "failed" = !completed || item.status === "inProgress" ? "running" : item.status === "completed" || item.status === undefined ? "done" : "failed";
+    const rawStatus: "running" | "done" | "failed" = !completed || item.status === "inProgress" ? "running" : item.status === "completed" || item.status === undefined ? "done" : "failed";
+    const itemStatus: "running" | "done" | "failed" =
+      rawStatus === "done" && item.type === "commandExecution" && typeof item.exitCode === "number" && item.exitCode !== 0 ? "failed" : rawStatus;
     const existing = itemId ? tracked.activeItems.get(itemId) : undefined;
     if (existing) {
       existing.status = itemStatus;
@@ -2212,16 +2252,7 @@ class CodexSession {
       if (tracked.recent.length > 6) tracked.recent.splice(0, tracked.recent.length - 6);
       if (itemStatus === "running" && itemId) tracked.activeItems.set(itemId, entry);
     }
-    const running = [...tracked.activeItems.values()].at(-1);
-    const tail = running ?? tracked.recent.at(-1);
-    this.#sink.helperProgress?.(tracked.toolId, {
-      state: "running",
-      ...(tail?.step ? { activity: tail.step } : {}),
-      ...(tail?.title ? { activityTitle: tail.title } : {}),
-      steps: tracked.steps,
-      recent: tracked.recent.map((entry) => ({ ...entry })),
-      lastActivityAt: new Date().toISOString(),
-    });
+    this.#emitHelperProgress(tracked, "running");
   }
 
   #replyServerRequest(id: unknown, token: symbol, payload: Message): void {
@@ -2814,10 +2845,16 @@ function codexSubagentState(raw: string): { status: "running" | "done" | "failed
       return { status: "done", outcome: "completed" };
     case "interrupted":
     case "cancelled":
+    case "canceled":
+    case "stopped":
+    case "aborted":
     case "shutdown":
       return { status: "failed", outcome: "interrupted" };
     case "errored":
     case "failed":
+    case "timeout":
+    case "timedOut":
+    case "timed_out":
     case "notFound":
       return { status: "failed", outcome: "failed" };
     default:

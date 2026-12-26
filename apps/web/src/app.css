@@ -4527,22 +4527,22 @@ button.project-name > svg {
   color: var(--color-text);
 }
 
-.helper-row.is-running > .helper-row-trigger,
-.helper-row.is-running > .helper-row-static {
+.helper-row.is-running > .helper-row-wrap > .helper-row-trigger,
+.helper-row.is-running > .helper-row-wrap > .helper-row-static {
   color: var(--color-text-secondary);
 }
 
-.helper-row.is-done > .helper-row-trigger,
-.helper-row.is-done > .helper-row-static {
+.helper-row.is-done > .helper-row-wrap > .helper-row-trigger,
+.helper-row.is-done > .helper-row-wrap > .helper-row-static {
   color: var(--color-text-tertiary);
 }
 
-.helper-row.is-done > .helper-row-trigger:hover {
+.helper-row.is-done > .helper-row-wrap > .helper-row-trigger:hover {
   color: var(--color-text-secondary);
 }
 
-.helper-row.is-failed > .helper-row-trigger,
-.helper-row.is-failed > .helper-row-static {
+.helper-row.is-failed > .helper-row-wrap > .helper-row-trigger,
+.helper-row.is-failed > .helper-row-wrap > .helper-row-static {
   color: color-mix(in srgb, var(--color-danger) 85%, var(--color-text-secondary));
 }
 

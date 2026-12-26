@@ -669,7 +669,7 @@ export class Chats {
     const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
     const idKey = key(project, id);
     this.#chats.set(idKey, chat);
-    // Jobs do not survive engine restarts. Never present an interrupted generation or delegated worker as a success.
+    // Jobs and native child agents do not survive engine restarts. Never leave interrupted runs spinning on disk.
     for (const item of chat.items.values()) {
       if (item.kind === "tool" && item.generation && item.status === "running") {
         const job = this.#generationJob(chat, item.generation);
@@ -693,6 +693,21 @@ export class Chats {
             },
           });
         }
+      } else if (item.kind === "tool" && !item.generation && item.status === "running" && item.step?.action === "helper") {
+        const isLaunch = item.step.helper?.mode === "launch" || item.step.name === "start";
+        this.#save(chat, {
+          ...item,
+          status: "failed",
+          step: {
+            ...item.step,
+            helper: {
+              ...(item.step.helper ?? { mode: isLaunch ? "launch" : "tracked" }),
+              mode: isLaunch ? "launch" : "tracked",
+              outcome: "interrupted",
+              ...(!isLaunch ? { finishedAt: item.step.helper?.finishedAt ?? now() } : {}),
+            },
+          },
+        });
       }
     }
     this.#evictIdleChats(idKey);
@@ -1452,7 +1467,7 @@ export class Chats {
         : waitingPrompt?.kind === "questions"
           ? waitingPrompt.questions[0]?.question
           : undefined;
-    const latestTool = [...active.recent].reverse().find((each) => each.entry.status === "running")?.entry ?? active.recent.at(-1)?.entry;
+    const latestTool = [...active.recent].reverse().find((each) => each.entry.status === "running")?.entry;
     const progress: ChatHelperProgress = {
       state: child.status === "waiting" ? "waiting" : "running",
       ...(child.status === "waiting"
@@ -2442,7 +2457,7 @@ export class Chats {
       this.#clearRetrying(chat);
       this.#flush(chat);
       this.#closeQuestions(chat);
-      this.#finishRunningTools(chat, "failed");
+      this.#finishRunningTools(chat, "failed", true);
       const waiting = chat.queue.map((each) => `"${oneLine(each.text, TITLE_LENGTH)}"`);
       const text = [chat.turn ? "OhMyGame closed during this reply; send again to carry on." : "", waiting.length ? `Not sent before OhMyGame closed: ${waiting.join(", ")}.` : ""];
       this.#add(chat, { kind: "note", text: text.filter(Boolean).join(" ") });
@@ -2998,7 +3013,7 @@ export class Chats {
       this.#clearRetrying(chat);
       this.#flush(chat);
       this.#closeQuestions(chat);
-      this.#finishRunningTools(chat, "failed");
+      this.#finishRunningTools(chat, "failed", userStopped);
       if (turn && userStopped && !chat.closing) {
         this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
         this.#markInterrupted(chat);
@@ -3064,7 +3079,7 @@ export class Chats {
             mode: isLaunch ? "launch" : "tracked",
             ...(outcome ? { outcome } : {}),
             ...(observedSteps && !item.step.helper?.steps ? { steps: observedSteps } : {}),
-            finishedAt: item.step.helper?.finishedAt ?? now(),
+            ...(!isLaunch ? { finishedAt: item.step.helper?.finishedAt ?? now() } : {}),
           };
           this.#save(chat, { ...item, status, step: { ...item.step, helper } });
           continue;
@@ -3090,13 +3105,17 @@ export class Chats {
     const delegate = nextMeta?.delegate ?? prevMeta?.delegate;
     const steps = nextMeta?.steps ?? (observedSteps && observedSteps > 0 ? observedSteps : prevMeta?.steps);
     const outcome =
-      nextMeta?.outcome ??
-      prevMeta?.outcome ??
-      (status === "failed" ? "failed" : status === "done" && mode === "tracked" ? "completed" : undefined);
+      status === "running"
+        ? undefined
+        : (nextMeta?.outcome ??
+            prevMeta?.outcome ??
+            (status === "failed" ? "failed" : mode === "tracked" ? "completed" : undefined));
     const finishedAt =
-      status !== "running" && mode === "tracked"
-        ? (nextMeta?.finishedAt ?? prevMeta?.finishedAt ?? now())
-        : (nextMeta?.finishedAt ?? prevMeta?.finishedAt);
+      status === "running"
+        ? undefined
+        : mode === "tracked"
+          ? (nextMeta?.finishedAt ?? prevMeta?.finishedAt ?? now())
+          : (nextMeta?.finishedAt ?? prevMeta?.finishedAt);
     if (!nextMeta && !prevMeta && status === "running" && !observedSteps) return base;
     return {
       ...base,
