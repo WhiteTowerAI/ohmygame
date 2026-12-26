@@ -233,6 +233,18 @@ export function useMarkdownFile({
   );
 
   useEffect(() => () => void flush(), [filePath, flush]);
+  useEffect(() => {
+    const onPageHide = () => void flush();
+    const onVisibilityChange = () => {
+      if (document.hidden) void flush();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [flush]);
 
   useEffect(() => {
     if (!active || !filePath) {
