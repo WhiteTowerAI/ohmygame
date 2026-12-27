@@ -93,6 +93,7 @@ const VENDOR_ALIASES: Readonly<Record<string, string>> = {
   tripo3d: "tripo",
   hyper3d: "hyper3d",
   rodin: "hyper3d",
+  voxa3d: "voxa3d",
   groq: "groq",
   "lm-studio": "lmstudio",
 };
@@ -118,6 +119,7 @@ const BARE_VENDOR_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/^meshy/i, "meshy"],
   [/^tripo/i, "tripo"],
   [/^(?:rodin|gen-\d)/i, "hyper3d"],
+  [/^voxa/i, "voxa3d"],
 ];
 
 const PROVIDER_LABELS: Readonly<Record<string, string>> = {
@@ -176,6 +178,7 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   hyper3d: "Hyper3D",
   meshy: "Meshy",
   tripo: "Tripo",
+  voxa3d: "Voxa3D",
   // Regions Pi exposes as separate providers beside the maker's global one.
   "minimax-cn": "MiniMax (China)",
   "moonshotai-cn": "Moonshot (China)",

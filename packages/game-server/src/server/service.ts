@@ -1,5 +1,6 @@
-// Copied from sdk/server/src/service.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/service.ts at 8dfa67abb by scripts/game-server.ts; don't edit, copy again.
 import { randomUUID } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import express from "express";
 import { matchMaker, Server } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
@@ -8,6 +9,7 @@ import {
   isMultiplayerManifestConfig,
   isRecord,
   MULTIPLAYER_PROTOCOL_UNSUPPORTED_CODE,
+  MULTIPLAYER_ROOM_LIMIT_CODE,
   multiplayerRoomType,
   negotiateProtocolVersion,
   sameMultiplayerConfig,
@@ -15,12 +17,12 @@ import {
 } from "@ohmygame/game-sdk/protocol";
 import { MultiplayerAuth, type MultiplayerAuthOptions } from "./auth.ts";
 import { RoomStore, type StoredRoom } from "./store.ts";
-import { GameRoom, ROOM_IDLE_MS, ROUND_RESTART_MS, type RoomIdentity } from "./turn-room.ts";
+import { GameRoom, hashInviteCode, ROOM_IDLE_MS, ROUND_RESTART_MS, type RoomIdentity } from "./turn-room.ts";
 import { resolveGameAdapter, type GameAdapter } from "./adapters.ts";
 import { mountGameData, type GameDataOptions } from "./game-data-routes.ts";
 import { HOST_MESSAGE_MAX_BYTES } from "@ohmygame/game-sdk/host";
 import { createLocalAccounts, mountGameDataViewer } from "./local-accounts.ts";
-import { checkClientAddressOptions, clientAddress, trustForwardingHeaders, type ClientAddressOptions } from "./client-address.ts";
+import { checkClientAddressOptions, clientAddress, normalizeForwardingHeaders, rateLimitAddress, trustForwardingHeaders, type ClientAddressOptions } from "./client-address.ts";
 import { deploymentFor, isDeploymentRequest, type DeploymentRegistrationOptions } from "./deployment-registration.ts";
 import { MemoryGameDataStore } from "./game-data.ts";
 
@@ -115,8 +117,10 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
   const localAccounts = options.localAccounts ? createLocalAccounts() : undefined;
   const addressing = options.clientAddress ?? {};
   checkClientAddressOptions(addressing);
+  // Reuse the address resolved at the HTTP dispatch boundary before forwarding headers are normalized for Colyseus.
+  const resolvedClientIp = new WeakMap<object, string>();
   const clientOf = (request: { headers: import("node:http").IncomingHttpHeaders; socket: { remoteAddress?: string } }) =>
-    clientAddress(request.headers, request.socket.remoteAddress, addressing);
+    rateLimitAddress(resolvedClientIp.get(request) ?? clientAddress(request.headers, request.socket.remoteAddress, addressing));
   const auth = new MultiplayerAuth({ ...options.auth, ...(localAccounts ? { localAccountKey: localAccounts.publicKey } : {}) });
   const store = new RoomStore(options.databasePath);
   if (options.registration && !isMultiplayerManifestConfig(deploymentFor("check", { mode: "turn-based", adapterId: "host", maxClients: 2, roomPolicy: "invite-or-public", reconnectSeconds: 60 }, options.registration.publicUrl)))
@@ -134,8 +138,24 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
   }
   store.prune(Date.now() - 7 * 24 * 60 * 60 * 1000);
   const restoring = new Map<string, StoredRoom>();
-  const rate = new RateLimit();
+  // Isolate rate-limit buckets so high-cardinality traffic on one surface cannot evict another.
+  const buckets = new Map<string, RateLimit>();
+  const rate = {
+    take(key: string, limit: number): boolean {
+      const colon = key.indexOf(":");
+      const bucketName = colon > 0 ? key.slice(0, colon) : "default";
+      let bucket = buckets.get(bucketName);
+      if (!bucket) {
+        bucket = new RateLimit();
+        buckets.set(bucketName, bucket);
+      }
+      return bucket.take(key, limit);
+    },
+  };
   const activeRooms = new Set<string>();
+  /** O(1) invite code index: `${roomType}\0${inviteCodeHash}` -> roomId, plus reverse index by roomId. */
+  const inviteIndex = new Map<string, string>();
+  const roomInviteKey = new Map<string, string>();
   const allowGame = options.allowGame ?? options.gameData?.allowGame;
   const isGameAllowed = async (gameId: string): Promise<boolean> => {
     if (!allowGame) return true;
@@ -147,7 +167,7 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
     pingInterval: 10_000,
     pingMaxRetries: 3,
     beforeUpgrade: (_request, context) =>
-      rate.take(`ws:${context.ip ?? "unknown"}`, 60)
+      rate.take(`ws:${rateLimitAddress(context.ip ?? "unknown")}`, 60)
         ? undefined
         : new Response("Too many connections", { status: 429 }),
   });
@@ -162,32 +182,6 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
     ...(options.publicAddress ? { publicAddress: options.publicAddress } : {}),
     ...(options.logger === false ? { logger: false } : {}),
     express(app) {
-      app.use((request, response, next) => {
-        response.setHeader("Access-Control-Allow-Origin", "*");
-        response.setHeader(
-          "Access-Control-Allow-Headers",
-          "Content-Type, Authorization",
-        );
-        response.setHeader(
-          "Access-Control-Allow-Methods",
-          "GET, POST, PUT, DELETE, OPTIONS",
-        );
-        response.setHeader("Cache-Control", "no-store");
-        if (request.method === "OPTIONS") {
-          response.sendStatus(204);
-          return;
-        }
-        // The client's address by the configured trust, never by a header the client chose.
-        if (!rate.take(`http:${clientOf(request)}`, 240)) {
-          response.status(429).json({ error: "Too many requests." });
-          return;
-        }
-        if (draining && request.method !== "GET") {
-          response.status(503).json({ error: "The service is restarting." });
-          return;
-        }
-        next();
-      });
       // Saves take larger bodies than room requests, so their routes parse their own.
       if (options.gameData) pruneGameData = mountGameData(app, options.gameData, auth, rate).prune;
       app.use(express.json({ limit: "16kb" }));
@@ -330,7 +324,12 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
           );
           response.status(201).json(reservation);
         } catch (cause) {
-          response.status(403).json({ error: publicError(cause) });
+          const code = isRecord(cause) ? cause.code : undefined;
+          const status =
+            code === MULTIPLAYER_ROOM_LIMIT_CODE ? 503
+            : code === MULTIPLAYER_PROTOCOL_UNSUPPORTED_CODE ? 426
+            : 403;
+          response.status(status).json({ error: publicError(cause) });
         }
       });
       app.post("/v1/rooms/resolve", async (request, response) => {
@@ -371,15 +370,12 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
               .json({ error: "Too many invitation attempts." });
             return;
           }
-          for (const room of await matchMaker.query({
-            name: multiplayerRoomType(config),
-          })) {
-            if (
-              await matchMaker.remoteRoomCall(room.roomId, "matchesInvite", [
-                body.roomCode,
-              ])
-            ) {
-              response.json({ roomId: room.roomId });
+          const code = body.roomCode.trim();
+          if (/^[a-f0-9]{16}$/i.test(code)) {
+            const roomType = multiplayerRoomType(config);
+            const indexed = inviteIndex.get(`${roomType}\u0000${hashInviteCode(code)}`);
+            if (indexed && activeRooms.has(indexed)) {
+              response.json({ roomId: indexed });
               return;
             }
           }
@@ -396,7 +392,7 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
             .query({ roomId: request.params.roomId })
             .then((rooms) => rooms[0]);
           const config = room && deployments.get(room.name);
-          if (!config) {
+          if (!config || !(await isGameAllowed(config.gameId))) {
             response.status(404).json({ error: "Room not found." });
             return;
           }
@@ -412,22 +408,54 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
           response.status(403).json({ error: "Room membership is required." });
         }
       });
+      // JSON error handler so malformed JSON or oversized bodies return JSON rather than Express HTML.
+      app.use((cause: unknown, _request: express.Request, response: express.Response, next: express.NextFunction) => {
+        if (response.headersSent) return next(cause);
+        const status =
+          isRecord(cause) && typeof cause.status === "number" && cause.status >= 400 && cause.status < 600
+            ? cause.status
+            : 500;
+        const code = status === 413 ? "quota_exceeded" : "invalid_request";
+        const message =
+          status === 413
+            ? "The request body is too large."
+            : status === 400
+              ? "The request body must be valid JSON."
+              : "The request failed.";
+        if (status === 500) console.error(cause);
+        response.status(status).json({ error: message, code });
+      });
     },
   });
   /** Rules a local playtest registered with its deployment, by room type. */
   const localAdapters = new Map<string, GameAdapter>();
   function defineDeployment(config: MultiplayerManifestConfig) {
+    const roomType = multiplayerRoomType(config);
+    const releaseRoom = (roomId: string) => {
+      activeRooms.delete(roomId);
+      const key = roomInviteKey.get(roomId);
+      if (key !== undefined) {
+        roomInviteKey.delete(roomId);
+        if (inviteIndex.get(key) === roomId) inviteIndex.delete(key);
+      }
+    };
     class DeploymentRoom extends GameRoom {
       protected services = {
         config,
         store,
         restoring,
         // Read when each room opens, so a local playtest's reloaded rules reach new rooms.
-        adapter: localAdapters.get(multiplayerRoomType(config)) ?? resolveGameAdapter(config, options.adapters),
+        adapter: localAdapters.get(roomType) ?? resolveGameAdapter(config, options.adapters),
         reserve: (roomId: string) => {
           if (activeRooms.size >= maxRooms) return false;
           activeRooms.add(roomId);
           return true;
+        },
+        release: releaseRoom,
+        onInvite: (roomId: string, inviteCodeHash: string) => {
+          const key = `${roomType}\u0000${inviteCodeHash}`;
+          roomInviteKey.set(roomId, key);
+          inviteIndex.set(key, roomId);
         },
         roundRestartMs: options.roundRestartMs ?? ROUND_RESTART_MS,
         ...(options.gameData ? { results: { store: options.gameData.store, allowGame: options.gameData.allowGame } } : {}),
@@ -452,10 +480,10 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
       }
     }
     server
-      .define(multiplayerRoomType(config), DeploymentRoom)
+      .define(roomType, DeploymentRoom)
       // Quick play fills the fullest open room first, so players gather instead of spreading out.
       .sortBy({ clients: -1 })
-      .on("dispose", (room) => activeRooms.delete(room.roomId));
+      .on("dispose", (room) => releaseRoom(room.roomId));
   }
   for (const config of deployments.values()) defineDeployment(config);
   let started = false;
@@ -488,12 +516,56 @@ export function createMultiplayerServer(options: MultiplayerServerOptions) {
     async start() {
       if (started) return;
       await server.listen(port, host);
-      started = true;
-      if (pruneGameData) {
-        void pruneGameData();
-        pruneTimer = setInterval(() => void pruneGameData!(), 60 * 60 * 1000);
-        pruneTimer.unref();
+      // Wrap HTTP dispatch in a single boundary AFTER Colyseus binds its /matchmake router so
+      // rate limiting, draining, trusted forwarding headers, and /matchmake body caps apply uniformly.
+      if (transport.server) {
+        const httpServer = transport.server;
+        const downstream = httpServer.listeners("request").slice() as ((req: IncomingMessage, res: ServerResponse) => void)[];
+        httpServer.removeAllListeners("request");
+        httpServer.on("request", (request: IncomingMessage, response: ServerResponse) => {
+          const trustedIp = normalizeForwardingHeaders(request, addressing);
+          resolvedClientIp.set(request, trustedIp);
+          response.setHeader("Access-Control-Allow-Origin", "*");
+          response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+          response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+          response.setHeader("Cache-Control", "no-store");
+          if (request.method === "OPTIONS") {
+            response.statusCode = 204;
+            response.end();
+            return;
+          }
+          if (!rate.take(`http:${rateLimitAddress(trustedIp)}`, 240)) {
+            response.statusCode = 429;
+            response.setHeader("Content-Type", "application/json");
+            response.end(JSON.stringify({ error: "Too many requests." }));
+            return;
+          }
+          if (draining && request.method !== "GET") {
+            response.statusCode = 503;
+            response.setHeader("Content-Type", "application/json");
+            response.end(JSON.stringify({ error: "The service is restarting." }));
+            return;
+          }
+          if (request.url?.startsWith("/matchmake/")) {
+            const declared = Number(request.headers["content-length"] ?? 0);
+            if (Number.isFinite(declared) && declared > 32 * 1024) {
+              response.statusCode = 413;
+              response.setHeader("Content-Type", "application/json");
+              response.end(JSON.stringify({ error: "Matchmaking request too large." }));
+              return;
+            }
+          }
+          for (const handler of downstream) handler.call(httpServer, request, response);
+        });
       }
+      started = true;
+      const runPeriodicPrune = () => {
+        store.prune(Date.now() - 7 * 24 * 60 * 60 * 1000, activeRooms);
+        if (pruneGameData) void pruneGameData();
+      };
+      if (pruneGameData) void pruneGameData();
+      pruneTimer = setInterval(runPeriodicPrune, 60 * 60 * 1000);
+      pruneTimer.unref();
       for (const record of store.rooms()) {
         if (record.snapshot.state.phase === "closed") continue;
         const config = deployments.get(multiplayerRoomType(record.config));

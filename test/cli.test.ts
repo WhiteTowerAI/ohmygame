@@ -1,5 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +14,8 @@ import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { ENDPOINT_FILE, type Catalog, type Endpoint, type PluginEventData } from "../packages/protocol/src/index.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, PIXEL, programFile, writeProgram } from "./fakes.ts";
+import { AUDIO_MODEL, FAKE_USER, VOXA_MODEL, WAV, fakeAuth, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, PIXEL, programFile, writeProgram } from "./fakes.ts";
+import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
@@ -24,11 +26,12 @@ const claudeInstall = process.platform === "win32" ? "irm https://claude.ai/inst
 /** The agents bundled plugins add, as not on this computer whatever it has. */
 const NO_PLUGIN_AGENTS = noPluginAgents("/nonexistent/agent");
 
-function run(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]) {
+function run(options: { home: string; cwd?: string; env?: Record<string, string>; input?: string }, args: string[]) {
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
-    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
+    ...(options.input !== undefined ? { input: options.input } : {}),
+    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
   return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
@@ -37,12 +40,15 @@ function run(options: { home: string; cwd?: string; env?: Record<string, string>
 const omg = (...args: string[]) => run({ home }, args);
 
 /** As `run`, without blocking this process: for tests whose fakes answer from here. */
-function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
+function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[], onStderr?: (text: string) => void): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.on("data", (chunk) => (stderr += chunk));
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+    onStderr?.(stderr);
+  });
   return new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() })));
 }
 
@@ -110,6 +116,22 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, env }, ["new", "farm", "--example", "cloud-step-farm"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made farm from the example Cloud Step Farm: index.html, ohmygame.json.") });
       const played = JSON.parse((await runAsync({ home: other, cwd: path.join(other, "farm"), env }, ["play", "--json"])).stdout);
       expect(played.result.data).toMatchObject({ title: "Cloud Step Farm", state: { crops: 5 }, errors: [] });
+
+      // Pointing examples.url at a local ohmygame-examples folder lists and starts projects offline.
+      run({ home: other }, ["stop", "--no-start"]);
+      const localCheckout = path.join(other, "ohmygame-examples");
+      mkdirSync(path.join(localCheckout, "web-game/mini-chess"), { recursive: true });
+      writeFileSync(
+        path.join(localCheckout, "catalog.json"),
+        JSON.stringify({
+          version: 1,
+          examples: [{ id: "mini-chess", type: "web-game", name: "Mini Chess", description: "Crystal chess", path: "web-game/mini-chess" }],
+        }),
+      );
+      writeFileSync(path.join(localCheckout, "web-game/mini-chess/index.html"), "<title>Mini Chess</title>");
+      expect(run({ home: other }, ["config", "set", "examples.url", localCheckout])).toMatchObject({ code: 0 });
+      expect(run({ home: other }, ["examples"]).stdout).toContain("mini-chess  Mini Chess  Crystal chess");
+      expect(run({ home: other }, ["new", "my-chess", "--example", "mini-chess"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made my-chess from the example Mini Chess") });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await examples.close();
@@ -124,6 +146,7 @@ describe("before the engine runs", () => {
       const env = { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" };
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       writeFileSync(path.join(other, "account.json"), JSON.stringify(account), { mode: 0o600 });
+      cloud.relay.models = [AUDIO_MODEL, VOXA_MODEL, { ...VOXA_MODEL, id: "cloud-hyper3d/Sketch" }, { ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
       cloud.games.set("game-7", { id: "game-7", title: "Moon Hop", deployments: [Buffer.from("x")], updatedAt: "2026-01-01T00:00:00.000Z" });
       expect(await runAsync({ home: other, env }, ["share", "list"])).toMatchObject({ code: 0, stdout: "game-7  Moon Hop  unlisted  https://ohmygame.example/g/game-7  (not from a project here)" });
       expect(await runAsync({ home: other, env }, ["share", "remove", "--game", "game-7"])).toMatchObject({ code: 7, stdout: expect.stringContaining('Deletes "Moon Hop" from OhMyGame') });
@@ -190,13 +213,60 @@ describe("before the engine runs", () => {
       expect(JSON.parse((await runAsync({ home: other, env }, ["account", "status", "--json"])).stdout).result.data.user).toMatchObject({ id: FAKE_USER.id, name: "Captain Pat 🧑‍🚀" });
       expect(await runAsync({ home: other, env }, ["account", "rename", "Official Bot"])).toMatchObject({ stderr: expect.stringContaining("reserved") });
       const usageData = JSON.parse((await runAsync({ home: other, env }, ["account", "usage", "--json"])).stdout).result.data;
-      expect(usageData.subscription).toMatchObject({ current: { plan_name: "Plus" }, quota: { total: 30, used: 4.5 } });
-      // Subscription, plans, checkout, and billing portal entries end-to-end through the Rust CLI.
+      expect(usageData.billing).toMatchObject({ current: { plan_name: "Plus" } });
+      expect(usageData.quotas.buckets[0]).toMatchObject({ total_usd: 30, used_usd: 4.5 });
+      // Subscription, reconcile, plans, checkout, and billing portal entries end-to-end through the Rust CLI.
       expect(await runAsync({ home: other, env }, ["account", "subscription"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
-      expect(await runAsync({ home: other, env }, ["account", "subscription", "--reconcile"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
+      // More than one grant can contribute to the balance. Reserved funds and 3D credits do not count.
+      const grant = { unit: "usd_quota", total: 1_000_000, used: 200_000, reserved: 50_000, available: 750_000, resets_at: null, expires_at: null } as const;
+      cloud.quotas.buckets.push(
+        { ...grant, id: "wallet", kind: "credit", units_per_usd: 500_000 },
+        { ...grant, id: "other", kind: "credit", units_per_usd: 250_000 },
+        { ...grant, id: "promo", kind: "promotional", remaining_usd: 1.5 },
+      );
+      expect(await runAsync({ home: other, env }, ["account", "subscription", "--refresh"])).toMatchObject({
+        code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left · $1.50 promotional credit · $4.50 credit"),
+      });
+      expect((await runAsync({ home: other, env }, ["account", "subscription", "--reconcile"])).code).not.toBe(0);
+      expect(await runAsync({ home: other, env }, ["account", "reconcile", "--session-id", "cs_test_cli"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
       expect(cloud.reconcileCalls).toBeGreaterThanOrEqual(1);
-      expect(await runAsync({ home: other, env }, ["account", "plans"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });
-      expect(await runAsync({ home: other, env }, ["account", "checkout", "7", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_7" });
+      expect(cloud.lastReconcileSessionId).toBe("cs_test_cli");
+      cloud.dashboardUrl = "https://account-staging.ohmygame.ai";
+      const plans = await runAsync({ home: other, env }, ["account", "plans"]);
+      expect(plans).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });
+      expect(plans.stdout).toContain("https://account-staging.ohmygame.ai/plans");
+      const cloud3d = await runAsync({ home: other, cwd: moon, env }, ["models", "--media", "3d"]);
+      expect(cloud3d).toMatchObject({ code: 0, stdout: expect.stringContaining("ohmygame/cloud-voxa3d/textured") });
+      expect(cloud3d.stdout).not.toContain("cloud-hyper3d/");
+      expect(await runAsync({ home: other, cwd: moon, env }, ["gen", "3d", "a moon rover", "--model", "ohmygame/cloud-voxa3d/textured", "--yes"])).toMatchObject({
+        code: 0, stdout: expect.stringContaining(".glb"),
+      });
+      expect(cloud.cloudJobs.created).toMatchObject([{ provider: "cloud-voxa3d", prompt: "a moon rover", images: [] }]);
+      const audio = await runAsync({ home: other, cwd: moon, env }, ["models", "--media", "audio"]);
+      expect(audio.stdout).toContain("ohmygame/seed-audio");
+      expect(audio.stdout).toContain("format: wav");
+      expect(await runAsync({ home: other, cwd: moon, env }, [
+        "gen", "audio", "a bell", "--model", "ohmygame/seed-audio", "--options", '{"format":"wav"}', "--save-as", "bell.wav", "--yes",
+      ])).toMatchObject({ code: 0, stdout: expect.stringContaining(".wav") });
+      expect(readFileSync(path.join(moon, "bell.wav"))).toEqual(WAV);
+      expect(cloud.relay.seen.find((call) => call.path === "/audio/speech")?.body).toEqual({ model: "seed-audio", input: "a bell", response_format: "wav" });
+      cloud.relay.loseVideoAnswer = true;
+      const clip = (...args: string[]) => runAsync({ home: other, cwd: moon, env }, ["gen", "video", "waves", "--model", "ohmygame/video", "--yes", ...args]);
+      const lost = await clip();
+      expect(lost.code).not.toBe(0);
+      const submission = /--options '([^']+)'/.exec(lost.stderr)?.[1];
+      expect(submission, lost.stderr + lost.stdout).toBeTruthy();
+      expect((await clip()).stderr).toContain(submission);
+      const posts = () => cloud.relay.seen.filter((r) => r.path === "/videos" && r.method === "POST").length;
+      expect(posts()).toBe(1);
+      expect(await clip("--options", submission!)).toMatchObject({ code: 0, stdout: expect.stringContaining(".mp4") });
+      const board = await runAsync({ home: other, cwd: moon, env }, ["canvas", "read", "--json"]);
+      expect(board.code).toBe(0);
+      expect(board.stdout).toContain("waves");
+      expect(board.stdout).not.toContain("replaceSubmission");
+      expect((await clip("--options", submission!)).code).not.toBe(0);
+      expect(posts()).toBe(2);
+      expect(await runAsync({ home: other, env }, ["account", "checkout", "plus", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_plus" });
       expect(await runAsync({ home: other, env }, ["account", "billing", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://billing.stripe.com/p/session/bps_test_123" });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
@@ -233,8 +303,10 @@ describe("before the engine runs", () => {
         args: ["-p", "--help"],
         env: { ANTHROPIC_BASE_URL: `${url}/gateway`, ANTHROPIC_AUTH_TOKEN: token, ANTHROPIC_MODEL: "claude-sonnet-4-5", ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-sonnet-4-5", ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-4-5", ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-sonnet-4-5", ANTHROPIC_SMALL_FAST_MODEL: "claude-sonnet-4-5" },
       });
-      // Codex: a provider for this run only, before its own arguments; the key in the environment.
-      expect(await runAsync({ home: other, env }, ["codex", "--model", "ohmygame/gpt-5.1", "exec", "hi"])).toMatchObject({ code: 3, stdout: expect.stringContaining('200 {"id":"resp-1"') });
+      // Codex: a provider for this run only, before its own arguments; the key in the environment. `--refresh` refreshes catalog first.
+      const readsBeforeRefresh = cloud.relay.catalogReads;
+      expect(await runAsync({ home: other, env }, ["codex", "--refresh", "--model", "ohmygame/gpt-5.1", "exec", "hi"])).toMatchObject({ code: 3, stdout: expect.stringContaining('200 {"id":"resp-1"') });
+      expect(cloud.relay.catalogReads).toBeGreaterThan(readsBeforeRefresh);
       expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
         args: ["-c", `model_providers.ohmygame={ name = "OhMyGame", base_url = "${url}/gateway/v1", env_key = "OMG_GATEWAY_KEY", wire_api = "responses" }`, "-c", 'model_provider="ohmygame"', "-c", 'model="gpt-5.1"', "exec", "hi"],
         env: { OMG_GATEWAY_KEY: token, ANTHROPIC_API_KEY: "sk-ant-mine" },
@@ -398,11 +470,11 @@ describe("with the engine", () => {
         }
       }
     }
-    // Codex can't run omg in its sandbox and is told about MCP tools, named as entries are.
-    const names = new Set(catalog.entries.map((entry) => entry.name));
-    for (const [, tool] of codexDriver().instructions!.matchAll(/`([a-z][a-z_]*)`/g)) if (tool !== "omg" && !names.has(tool!)) wrong.push(`Codex's instructions: ${tool}`);
+    // Codex uses MCP tools, whose exposed names join the command words with `_` (replacing `-` with `_`).
+    const mcpNames = new Set(catalog.entries.map((entry) => entry.command.join("_").replaceAll("-", "_")));
+    for (const [, tool] of codexDriver().instructions!.matchAll(/`([a-z][a-z_]*)`/g)) if (tool !== "omg" && !mcpNames.has(tool!)) wrong.push(`Codex's instructions: ${tool}`);
     expect(wrong).toEqual([]);
-    expect(checked).toBeGreaterThan(20);
+    expect(checked).toBeGreaterThan(15);
   });
 
   test("flags and positionals become typed input", () => {
@@ -448,6 +520,81 @@ describe("with the engine", () => {
     expect(preview.stderr).toContain("--yes");
     expect(omg("test", "publish", "Moon", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Published") });
   });
+
+  test("github login, account login, multi-step prompts, and job wait stream prompt progress live", async () => {
+    const other = mkdtempSync(path.join(home, "login-"));
+    const answers: Record<string, unknown>[] = [{ error: "authorization_pending" }];
+    const github = await startFakeGitHub("Octo", answers, 0.1);
+    const auth = await fakeAuth();
+    const cloud = await fakeCloud();
+    const env = { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin, OMG_KEYCHAIN: "file" };
+    try {
+      // 1. Foreground `github login`: approve only after seeing the live prompt on stderr.
+      const prompt = "Enter ABCD-1234 at https://github.com/login/device";
+      const result = await runAsync({ home: other, env }, ["github", "login", "--wait", "5"], (text) => {
+        if (text.includes(prompt)) answers[0] = { access_token: "gho_valid" };
+      });
+      expect(result).toEqual({ code: 0, stdout: "Signed in to GitHub as Octo.", stderr: prompt });
+      expect(github.requests.filter((request) => request === "POST /login/device/code")).toHaveLength(1);
+
+      // 2. Timeout prints job id + next command without repeating the streamed prompt, and `job wait` completes it.
+      run({ home: other, env }, ["github", "logout"]);
+      answers[0] = { error: "authorization_pending" };
+      const pending = await runAsync({ home: other, env }, ["github", "login", "--wait", "2"]);
+      expect(pending.code).toBe(5);
+      expect(pending.stdout).toMatch(/^Running as job \S+$/);
+      const id = pending.stdout.split(" ").at(-1)!;
+      expect(pending.stderr).toBe(`${prompt}\nnext: omg job wait ${id}`);
+      answers[0] = { access_token: "gho_valid" };
+      expect((await runAsync({ home: other, env }, ["job", "wait", id, "--wait", "5"])).code).toBe(0);
+
+      // 3. Starting with `--wait 0` and following via `omg job wait` also streams the active prompt live.
+      run({ home: other, env }, ["github", "logout"]);
+      answers[0] = { error: "authorization_pending" };
+      const detached = run({ home: other, env }, ["github", "login", "--wait", "0"]);
+      expect(detached.code).toBe(0);
+      const detachedId = /Running as job (\S+)/.exec(detached.stdout)![1]!;
+      const resumed = await runAsync({ home: other, env }, ["job", "wait", detachedId, "--wait", "5"], (text) => {
+        if (text.includes(prompt)) answers[0] = { access_token: "gho_valid" };
+      });
+      expect(resumed).toEqual({ code: 0, stdout: "Signed in to GitHub as Octo.", stderr: prompt });
+
+      // 4. Foreground `account login github --no-browser` streams the browser URL live and completes on callback.
+      run({ home: other, env }, ["config", "set", "auth.url", auth.url]);
+      run({ home: other, env }, ["config", "set", "auth.key", "fake-key"]);
+      run({ home: other, env }, ["config", "set", "cloud.url", cloud.url]);
+      let visited = false;
+      const accountLogin = await runAsync({ home: other, env }, ["account", "login", "github", "--no-browser", "--wait", "5"], (text) => {
+        if (visited) return;
+        const match = /https?:\/\/\S+/.exec(text);
+        if (!match) return;
+        visited = true;
+        void fetch(match[0]).catch(() => {});
+      });
+      expect(accountLogin.code).toBe(0);
+      expect(accountLogin.stdout).toContain(FAKE_USER.email);
+      expect(accountLogin.stderr).toContain("Open this address on this computer to sign in:");
+
+      // 5. Multi-step prompt progress streams every prompt line in order while routine non-prompt progress and --json keep stderr empty.
+      const multi = await runAsync({ home: other, env }, ["test", "slow", "200", "--prompt", "--wait", "5"]);
+      expect(multi).toEqual({
+        code: 0,
+        stdout: "Done after 200 ms",
+        stderr: "Step 1 of 4\nStep 2 of 4\nStep 3 of 4\nStep 4 of 4",
+      });
+      const quiet = await runAsync({ home: other, env }, ["test", "slow", "100", "--wait", "5"]);
+      expect(quiet).toEqual({ code: 0, stdout: "Done after 100 ms", stderr: "" });
+      const asJson = await runAsync({ home: other, env }, ["test", "slow", "100", "--prompt", "--wait", "5", "--json"]);
+      expect(asJson.code).toBe(0);
+      expect(asJson.stderr).toBe("");
+      expect(JSON.parse(asJson.stdout)).toMatchObject({ ok: true, result: { text: "Done after 100 ms" } });
+    } finally {
+      run({ home: other, env }, ["stop", "--no-start"]);
+      await cloud.close();
+      await auth.close();
+      await github.close();
+    }
+  }, 60_000);
 
   test("slow calls return a job that can be waited on", () => {
     const started = omg("test", "slow", "--ms", "800", "--wait", "0.1", "--json");
@@ -605,7 +752,7 @@ describe("with the engine", () => {
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
     // Home's kinds: no game yet, with notes for the agents.
     expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: .gitignore, AGENTS.md, ohmygame.json." });
-    expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is for assets, not a game");
+    expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is an asset workspace");
     expect(existsSync(path.join(home, "sketches/CLAUDE.md"))).toBe(false);
     // Without a game page the preview says so, for the Game tab to show an empty state rather than Not found.
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false });
@@ -614,7 +761,15 @@ describe("with the engine", () => {
     writeFileSync(path.join(home, "sketches/.maker-mcp/config.json"), "{}");
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false, kind: "taptap-maker" });
     expect(omg("new", "web-start", "--kind", "web").stdout).toContain("from the Canvas 2D template");
-    expect(JSON.parse(run({ home, cwd: path.join(home, "web-start") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true });
+    const webStartPreview = JSON.parse(run({ home, cwd: path.join(home, "web-start") }, ["preview", "--json"]).stdout).result.data;
+    expect(webStartPreview).toMatchObject({ page: true });
+    expect(webStartPreview.served).toBeUndefined();
+    const builtDist = path.join(home, "built-preview");
+    mkdirSync(path.join(builtDist, "dist"), { recursive: true });
+    writeFileSync(path.join(builtDist, "ohmygame.json"), "{}");
+    writeFileSync(path.join(builtDist, "package.json"), JSON.stringify({ scripts: { build: "node -e \"\"" } }));
+    writeFileSync(path.join(builtDist, "dist", "index.html"), "<h1>built</h1>");
+    expect(JSON.parse(run({ home, cwd: builtDist }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true, served: "dist" });
     expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 
@@ -647,6 +802,20 @@ describe("with the engine", () => {
     expect(readFileSync(path.join(home, "moved/.ohmygame/chats/c1.jsonl"), "utf8")).toBe("x");
     expect(omg("project", "list").stdout).toContain(path.join(home, "moved"));
 
+    // Duplicating a registered local project omits both `.ohmygame/share.json` and `.ohmygame/chats/` (including attachments),
+    // while importing an external unregistered folder preserves its chats.
+    put(".ohmygame/chats/c1/files/note.txt", "att");
+    expect(omg("new", "dup-registered", "--from", "packed").code).toBe(0);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/chats"))).toBe(false);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/share.json"))).toBe(false);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/canvas/index.json"))).toBe(true);
+    const external = path.join(home, "external-with-chats");
+    mkdirSync(path.join(external, ".ohmygame/chats"), { recursive: true });
+    writeFileSync(path.join(external, "index.html"), "<title>Ext</title>");
+    writeFileSync(path.join(external, ".ohmygame/chats/c9.jsonl"), "ext-chat");
+    expect(omg("new", "imported-external", "--from", external).code).toBe(0);
+    expect(readFileSync(path.join(home, "imported-external/.ohmygame/chats/c9.jsonl"), "utf8")).toBe("ext-chat");
+
     // Someone's game: a zipped folder, without ohmygame.json, its node_modules left behind.
     const theirs = path.join(home, "theirs");
     mkdirSync(path.join(theirs, "space/node_modules/x"), { recursive: true });
@@ -655,6 +824,10 @@ describe("with the engine", () => {
     await writeZip(theirs, [{ path: "space/index.html", bytes: 20 }, { path: "space/node_modules/x/a.js", bytes: 1 }], path.join(home, "space.zip"));
     expect(omg("new", "space-copy", "--from", "space.zip")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made space-copy from space.zip: 1 file, and ohmygame.json.") });
     expect([existsSync(path.join(home, "space-copy/index.html")), existsSync(path.join(home, "space-copy/node_modules")), existsSync(path.join(home, "space-copy/ohmygame.json"))]).toEqual([true, false, true]);
+    // A single folder named workspace is the game root even without a legacy manifest.
+    await writeZip(theirs, [{ path: "workspace/index.html", source: path.join(theirs, "space/index.html"), bytes: 20 }], path.join(home, "workspace.zip"));
+    expect(omg("new", "workspace-copy", "--from", "workspace.zip").code).toBe(0);
+    expect(readFileSync(path.join(home, "workspace-copy/index.html"), "utf8")).toBe("<title>Space</title>");
     // Windows' own zips: Explorer writes names in the system's code page (GBK on Chinese Windows) without the UTF-8
     // flag, and PowerShell 5's Compress-Archive puts backslashes between folders.
     const windowsZip = async (name: string, written: Buffer, flags: number) => {
@@ -875,11 +1048,17 @@ describe("with the engine", () => {
       const withAccount = await Promise.all(["https://me:secret@example.test/", "https://\\me:secret@example.test/", "https://\t/me:secret@example.test/", "https://x.test\n/me:secret@example.test/"].map((address) => runAsync({ home }, ["network", "check", address])));
       expect(withAccount.map((answer) => answer.code)).toEqual([2, 2, 2, 2]);
       expect(withAccount.map((answer) => answer.stderr + answer.stdout).join("") + (await runAsync({ home }, ["jobs", "--json"])).stdout).not.toContain("secret");
-      // network.bypass & update.auto round-trip through omg config.
+      // network.bypass & update.auto round-trip through omg config (update.auto defaults to on).
       expect(omg("config", "set", "network.bypass", "localhost, .local")).toMatchObject({ code: 0, stdout: "network.bypass = localhost, .local" });
+      expect(omg("config", "set", "update.auto", "off")).toMatchObject({ code: 0, stdout: "update.auto = off" });
       expect(omg("config", "set", "update.auto", "on")).toMatchObject({ code: 0, stdout: "update.auto = on" });
       expect(omg("config", "unset", "network.bypass").code).toBe(0);
       expect(omg("config", "unset", "update.auto").code).toBe(0);
+      // `omg stop --no-start --if-update-ready` returns immediately without stopping when no staged update is ready.
+      const keepAlive = omg("stop", "--no-start", "--if-update-ready", "--json");
+      expect(keepAlive.code).toBe(0);
+      expect(JSON.parse(keepAlive.stdout).result.data).toMatchObject({ stopped: false });
+      expect(omg("status", "--no-start").code).toBe(0);
     } finally {
       omg("config", "unset", "network.proxy");
       omg("config", "unset", "update.url");
@@ -888,10 +1067,10 @@ describe("with the engine", () => {
   });
 
   test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
-    type Row = { name: string; builtIn?: true; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
+    type Row = { name: string; builtIn?: true; seeded?: boolean; materialized?: boolean; official?: boolean; enabled?: boolean; compatible?: boolean; code?: boolean; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
     const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
-    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
-    expect(listed.plugins.every((plugin) => plugin.builtIn)).toBe(true);
+    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine", "voxa3d"]);
+    expect(listed.plugins.every((plugin) => plugin.builtIn && plugin.seeded && plugin.materialized === false && plugin.official && plugin.enabled && plugin.compatible)).toBe(true);
     expect(listed.available).toEqual([]);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
@@ -915,9 +1094,25 @@ describe("with the engine", () => {
     // Up to date: it says so without asking for --yes.
     expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.3 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
-    // Installed, what it makes comes from the entries it loaded.
-    expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", categories: ["gateway"], provides: ["image", "video"] })]);
+    // Installed, what it makes comes from the entries it loaded, and orthogonal `seeded`/`materialized` stay accurate.
+    expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", seeded: true, materialized: true, official: true, enabled: true, compatible: true, code: true, categories: ["gateway"], provides: ["image", "video"] })]);
     expect(after.find((plugin) => plugin.name === "openrouter")).not.toHaveProperty("builtIn");
+    // Exact group help (`omg plugin --help`) works cleanly from cached catalog.json without clobbering it.
+    expect(omg("plugin", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("plugin list") });
+    // v0.0.0-beta.5.15 migration CLI contract replay (idempotent across repeated runs, including `--json --input - --yes`).
+    for (let pass = 0; pass < 2; pass++) {
+      const replayAdd = omg("plugin", "add", "openrouter", "--json", "--yes");
+      expect(replayAdd.code).toBe(0);
+      expect(JSON.parse(replayAdd.stdout).ok).toBe(true);
+      const replayKey = run(
+        { home, input: JSON.stringify({ provider: "openrouter", value: "sk-or-migrator-replay" }) },
+        ["provider", "key", "--json", "--input", "-", "--yes"],
+      );
+      expect(replayKey.code).toBe(0);
+      expect(JSON.parse(replayKey.stdout).ok).toBe(true);
+      expect(omg("plugin", "config", "openrouter", "--json")).toMatchObject({ code: 0, stdout: expect.stringContaining('"apiKey":true') });
+    }
+    expect(omg("provider", "key", "openrouter", "").code).toBe(0);
     // A plugin plugins/market.json names doesn't come with OhMyGame: its name is ohmygame/<name> in the index (off here).
     expect(omg("plugin", "add", "godot")).toMatchObject({ code: 2, stderr: expect.stringContaining("nor ohmygame/godot in the plugin index") });
     expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });
@@ -1401,6 +1596,68 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg open --app launches a standalone Chromium app window and falls back to the default browser when absent", () => {
+    const appHome = path.join(home, "open-app-home");
+    const bin = path.join(appHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const appArgs = path.join(appHome, "app-args.json");
+    const fallbackTold = path.join(appHome, "fallback.txt");
+    const fakeBrowser = writeProgram(
+      path.join(bin, "fake-chromium"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(appArgs)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+    for (const name of ["open", "xdg-open"]) writeProgram(path.join(bin, name), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(fallbackTold)}, process.argv.slice(2).join(" ") + "\\n");`);
+    const warmEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "", OMG_BROWSER: fakeBrowser };
+    try {
+      expect(run({ home: appHome, env: warmEnv }, ["status"]).code).toBe(0);
+      // Suppression via OMG_NO_BROWSER=1 and --no-browser prints bare URL without launching or fallback warning.
+      const suppressed = run({ home: appHome, env: { ...warmEnv, OMG_NO_BROWSER: "1" } }, ["open", "--app", "--json"]);
+      expect(suppressed.code).toBe(0);
+      const suppressedResult = JSON.parse(suppressed.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(suppressedResult.data).toMatchObject({ opened: false, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(suppressedResult.text).toBe(suppressedResult.data.url);
+      const flagSuppressed = run({ home: appHome, env: warmEnv }, ["open", "--app", "--no-browser", "--json"]);
+      expect(flagSuppressed.code).toBe(0);
+      const flagSuppressedResult = JSON.parse(flagSuppressed.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(flagSuppressedResult.data).toMatchObject({ opened: false, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(flagSuppressedResult.text).toBe(flagSuppressedResult.data.url);
+      expect(existsSync(appArgs)).toBe(false);
+
+      // Launches the configured GUI Chromium browser with exact --app=<url> and does not expose the one-time code in text.
+      const launched = run({ home: appHome, env: warmEnv }, ["open", "--app", "--json"]);
+      expect(launched.code).toBe(0);
+      const launchedResult = JSON.parse(launched.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(launchedResult.data).toMatchObject({ opened: true, app: true, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(launchedResult.text).toMatch(/^Opened http:\/\/127\.0\.0\.1:\d+ in an app window\.$/);
+      expect(launchedResult.text).not.toContain("#");
+      for (let wait = 0; !existsSync(appArgs) && wait < 50; wait++) pause(100);
+      expect(JSON.parse(readFileSync(appArgs, "utf8"))).toEqual([`--app=${launchedResult.data.url}`]);
+      expect(existsSync(fallbackTold)).toBe(false);
+    } finally {
+      run({ home: appHome }, ["stop", "--no-start"]);
+    }
+
+    // When no Chromium browser is available, --app falls back to the default browser.
+    if (process.platform !== "win32") {
+      const fallbackHome = path.join(home, "open-app-fallback-home");
+      mkdirSync(fallbackHome, { recursive: true });
+      const fallbackEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "", OMG_BROWSER: path.join(bin, "missing-chromium") };
+      try {
+        expect(run({ home: fallbackHome, env: fallbackEnv }, ["status"]).code).toBe(0);
+        const fallback = run({ home: fallbackHome, env: fallbackEnv }, ["open", "--app", "--json"]);
+        expect(fallback.code).toBe(0);
+        const result = JSON.parse(fallback.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+        expect(result.data).toMatchObject({ opened: true, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+        expect(result.text).toMatch(/^No Chromium-based browser found for --app; opened http:\/\/127\.0\.0\.1:\d+ in the browser\.$/);
+        expect(result.text).not.toContain("#");
+        for (let wait = 0; !existsSync(fallbackTold) && wait < 50; wait++) pause(100);
+        expect(readFileSync(fallbackTold, "utf8").trim()).toBe(result.data.url);
+      } finally {
+        run({ home: fallbackHome }, ["stop", "--no-start"]);
+      }
+    }
+  }, 60_000);
+
   test("omg file makes, renames, deletes and brings back files inside the project only, and opens them in an editor", () => {
     // Its own engine, whose PATH has fake open, xdg-open, explorer, code and zed that write down what they were given.
     const filesHome = path.join(home, "files-home");
@@ -1655,7 +1912,7 @@ describe("with the engine", () => {
     const there = (cwd: string, ...args: string[]) => run({ home: tiledHome, cwd }, args);
     try {
       expect(there(tiledHome, "plugin", "add", path.join(root, "plugins/tiled"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed tiled 0.1.2: 3 entries") });
-      expect(there(tiledHome, "new", "level", "--template", "tiled/phaser").stdout).toContain("Made level from the Phaser + Tiled template:");
+      expect(there(tiledHome, "new", "level", "--template", "tiled/phaser").stdout).toContain("Made level from the Tiled Map template:");
       const game = path.join(tiledHome, "level");
       expect(there(game, "tiled", "export", "maps/level.tmj")).toMatchObject({ code: 0, stdout: expect.stringContaining("maps/level.tmj is ready for Phaser: 40×15 tiles of 32×32") });
       const played = JSON.parse(there(game, "play", "--json", "--settle", "500").stdout);
@@ -1708,6 +1965,30 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-large", "--effort", "high"])).toMatchObject({ code: 0, stdout: "Fake agent: Effort: high" });
     expect(run({ home, cwd: game }, ["chat", "send", "what effort now"]).stdout).toBe("Fake agent: Effort: high");
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-small"]).stdout).toBe("Fake agent: Effort: its own");
+    // Export the conversation as Markdown (default), structured JSON, and directly to a file on disk.
+    const exportedMd = run({ home, cwd: game }, ["chat", "export"]);
+    expect(exportedMd.code).toBe(0);
+    expect(exportedMd.stdout).toContain("# use a tool");
+    expect(exportedMd.stdout).toContain("Ran omg status");
+    const exportedJson = run({ home, cwd: game }, ["chat", "export", "--format", "json"]);
+    expect(exportedJson.code).toBe(0);
+    expect(JSON.parse(exportedJson.stdout)).toMatchObject({ version: 1, scope: "all", summary: { turns: expect.any(Number), toolCalls: expect.any(Number) } });
+    const exportedUser = run({ home, cwd: game }, ["chat", "export", "--scope", "user"]);
+    expect(exportedUser.code).toBe(0);
+    expect(exportedUser.stdout).toContain("User messages only");
+    expect(exportedUser.stdout).toContain("use a tool");
+    expect(exportedUser.stdout).not.toContain("Ran omg status");
+    expect(exportedUser.stdout).not.toContain("Fake agent:");
+    const exportedAgentJson = run({ home, cwd: game }, ["chat", "export", "--scope", "agent", "--format", "json"]);
+    expect(exportedAgentJson.code).toBe(0);
+    const agentPayload = JSON.parse(exportedAgentJson.stdout) as { scope: string; items: { kind: string }[] };
+    expect(agentPayload.scope).toBe("agent");
+    expect(agentPayload.items.length).toBeGreaterThan(0);
+    expect(agentPayload.items.every((item) => item.kind === "agent" || item.kind === "plan")).toBe(true);
+    const exportPath = path.join(game, "transcript.md");
+    expect(run({ home, cwd: game }, ["chat", "export", exportPath])).toMatchObject({ code: 0, stdout: expect.stringContaining(exportPath) });
+    expect(readFileSync(exportPath, "utf8").trimEnd()).toBe(exportedMd.stdout);
+    expect(run({ home, cwd: game }, ["chat", "export", exportPath])).toMatchObject({ code: 1, stderr: expect.stringContaining("already there") });
     // Any file goes with a message, into the chat's folder; a small picture among them is sent as one.
     writeFileSync(path.join(home, "brief.md"), "# Brief");
     writeFileSync(path.join(home, "dot.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
@@ -1787,12 +2068,12 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "unqueue", "q7"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no queued message q7") });
     expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
-    expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped by the user before finishing.]" });
+    expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped before finishing.]" });
     const slowNow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) pause(50);
     const urgent = runAsync({ home, cwd: game }, ["chat", "send", "urgent now", "--now"]);
     expect((await slowNow).stdout).toMatch(/— Stopped\.$/);
-    expect(await urgent).toMatchObject({ code: 0, stdout: "Fake agent: You said: urgent now\n\n[Note: The previous turn was stopped by the user before finishing.]" });
+    expect(await urgent).toMatchObject({ code: 0, stdout: "Fake agent: You said: urgent now\n\n[Note: The previous turn was stopped before finishing.]" });
     // Going back to the first message, changed: the rest is folded and its files put back; a branch is a new chat.
     expect(run({ home, cwd: game }, ["chat", "edit", "1", "recall this", "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "↺ Went back to before [1] and sent the message changed; what came after is folded above\nFake agent: I remember: recall this" });
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
@@ -1822,114 +2103,6 @@ describe("with the engine", () => {
     const original = (JSON.parse(run({ home, cwd: game }, ["chat", "list", "--json"]).stdout).result.data.chats as { id: string; title: string }[]).find((chat) => chat.title === "use a tool")!.id;
     expect(run({ home, cwd: game }, ["chat", "undo", item, "--chat", original])).toMatchObject({ code: 1, stderr: expect.stringContaining("no longer kept") });
     expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
-  });
-
-  test("omg browser opens a page in the project's tab, reads it with refs, acts on them, downloads; the panel's frames stream", async () => {
-    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><label>Find <input id="q"></label><label>Password <input type="password" id="secret"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
-    const server = createServer((request, response) => {
-      if (request.url === "/pack.zip") return response.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="100% knights.zip"' }).end(Buffer.from("PK\x05\x06" + "\0".repeat(18), "binary"));
-      response.writeHead(200, { "content-type": "text/html" }).end(page);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const site = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
-    try {
-      expect(omg("new", "shop-game").code).toBe(0);
-      const game = realpathSync(path.join(home, "shop-game"));
-      // Async: the site is served from this process, which a synchronous run would block.
-      const inGame = (...args: string[]) => runAsync({ home, cwd: game }, args);
-      const opened = await inGame("browser", "open", site);
-      expect(opened.code).toBe(0);
-      expect(opened.stdout).toContain("Asset shop");
-      expect(opened.stdout).toContain("third-party content");
-      expect(await inGame("browser", "open", "file:///etc/hosts")).toMatchObject({ code: 2, stderr: expect.stringContaining("not this computer's files") });
-      expect(await inGame("browser", "open", site, "--width", "640")).toMatchObject({ code: 2, stderr: expect.stringContaining("both width and height") });
-      expect(await inGame("browser", "act", "press")).toMatchObject({ code: 2, stderr: expect.stringContaining("requires a non-empty key") });
-      expect(await runAsync({ home }, ["browser", "open", site])).toMatchObject({ code: 2, stderr: expect.stringContaining("run it in a project") });
-      const refOf = (text: string, role: string) => new RegExp(`${role}[^\\n]*\\[ref=(\\w+)\\]`).exec(text)![1]!;
-      const typed = await inGame("browser", "act", "type", refOf(opened.stdout, "textbox"), "--text", "Lancelot");
-      expect(typed.code).toBe(0);
-      expect((await inGame("browser", "act", "click", refOf(typed.stdout, "button"))).stdout).toContain("Found Lancelot");
-      // Agents are refused from typing into password fields directly; passwords entered by the person never leak into snapshots.
-      const passwordRef = refOf(typed.stdout, 'textbox "Password"');
-      const refused = await inGame("browser", "act", "type", passwordRef, "--text", "hunter22");
-      expect(refused.code).toBe(2);
-      expect(refused.stderr).toContain("Refusing to type into a password field");
-      // One-shot open + bounded resize + saveAs with snapshot="none" skips the ARIA tree.
-      const savedShot = await inGame("browser", "open", site, "--snapshot", "none", "--screenshot", "--max-width", "400", "--save-as", ".tmp/ref-shot.jpg");
-      expect(savedShot.code).toBe(0);
-      expect(savedShot.stdout).not.toContain("Free knights");
-      expect(existsSync(path.join(game, ".tmp/ref-shot.jpg"))).toBe(true);
-      // Immutable per-job screenshot paths do not overwrite earlier captures; multi-frame sampling produces a contact sheet.
-      const looked = await inGame("browser", "look", "--screenshot");
-      const looked2 = await inGame("browser", "look", "--screenshot");
-      const shotPath1 = /Screenshot \([^)]+\): (.+)/.exec(looked.stdout)?.[1];
-      const shotPath2 = /Screenshot \([^)]+\): (.+)/.exec(looked2.stdout)?.[1];
-      expect(shotPath1).toContain(path.join(game, ".ohmygame", "browser", "cap-"));
-      expect(shotPath2).toContain(path.join(game, ".ohmygame", "browser", "cap-"));
-      expect(shotPath1).not.toBe(shotPath2);
-      const multi = await inGame("browser", "look", "--snapshot", "none", "--frames", "3", "--interval-ms", "120", "--max-width", "320");
-      expect(multi.code).toBe(0);
-      expect(multi.stdout).toContain("Captured 3 frames");
-      expect(multi.stdout).toContain("sheet.jpg");
-      // A link that downloads: the file goes to the Downloads folder for CLI/human calls, numbered on collision.
-      for (const name of ["100% knights.zip", "100% knights (1).zip"]) {
-        const clicked = await inGame("browser", "act", "click", refOf(looked.stdout, "link"));
-        expect(clicked.stdout).toContain(`Downloaded to ${path.join(home, "Downloads", name)}`);
-        expect(readFileSync(path.join(home, "Downloads", name)).subarray(0, 4).toString("latin1")).toBe("PK\x05\x06");
-      }
-      expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop", viewport: { width: 1280, height: 800 } });
-      // A second project shares the same browser without spawning a duplicate context; GET /v1/browser-frames does not create a tab implicitly.
-      expect(omg("new", "shop-game-2").code).toBe(0);
-      const game2 = realpathSync(path.join(home, "shop-game-2"));
-      const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;
-      const unopenedFrames = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game2 })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
-      expect(unopenedFrames.status).toBe(404);
-      const opened2 = await runAsync({ home, cwd: game2 }, ["browser", "open", site, "--width", "640", "--height", "480"]);
-      expect(opened2.code).toBe(0);
-      expect(opened2.stdout).toContain("Asset shop");
-      expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ open: true, viewport: { width: 640, height: 480 } });
-      // What the panel shows: 2x Retina JPEG frames of the same tab, while someone watches.
-      const frames = new AbortController();
-      const response = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game2 })}`, { headers: { authorization: `Bearer ${endpoint.token}` }, signal: frames.signal });
-      expect(response.headers.get("content-type")).toBe("application/octet-stream");
-      const reader = response.body!.getReader();
-      let received = Buffer.alloc(0);
-      const jpegSize = (buffer: Buffer): { width: number; height: number } | undefined => {
-        for (let i = 2; i + 8 < buffer.length; ) {
-          if (buffer[i] !== 0xff) return undefined;
-          while (i < buffer.length && buffer[i] === 0xff) i++;
-          const marker = buffer[i++];
-          if (marker === undefined || marker === 0xd9) return undefined;
-          if (i + 2 > buffer.length) return undefined;
-          const len = buffer.readUInt16BE(i);
-          if (i + len > buffer.length) return undefined;
-          if ((marker >= 0xc0 && marker <= 0xc3) && len >= 7) return { height: buffer.readUInt16BE(i + 3), width: buffer.readUInt16BE(i + 5) };
-          i += len;
-        }
-        return undefined;
-      };
-      // Each frame comes after its length: the first one is a whole JPEG.
-      while (received.length < 4 || received.length < 4 + received.readUInt32BE(0)) received = Buffer.concat([received, (await reader.read()).value!]);
-      const first = received.subarray(4, 4 + received.readUInt32BE(0));
-      expect([first.subarray(0, 2), first.subarray(-2)]).toEqual([Buffer.from([0xff, 0xd8]), Buffer.from([0xff, 0xd9])]);
-      expect(jpegSize(first)).toEqual({ width: 1280, height: 960 });
-      expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "resize", "--width", "500", "--height", "400"])).toMatchObject({ code: 0 });
-      expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ viewport: { width: 500, height: 400 } });
-      expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "cancelChooser"])).toMatchObject({ code: 0 });
-      expect(
-        await runAsync(
-          { home, cwd: game2 },
-          ["browser", "input", "--input", JSON.stringify({ type: "upload", chooserId: "fc999", pageId: "p1", uploads: [{ path: "/tmp/not-staged.txt", name: "a.txt" }] })],
-        ),
-      ).toMatchObject({ code: 1 });
-      frames.abort();
-      // `browser clear` previews without --yes and clears with --yes.
-      expect(await inGame("browser", "clear")).toMatchObject({ code: 7, stdout: expect.stringContaining("delete all saved sign-ins") });
-      expect(await inGame("browser", "clear", "--yes")).toMatchObject({ code: 0, stderr: "" });
-      expect(existsSync(path.join(home, "browser"))).toBe(false);
-    } finally {
-      server.close();
-    }
   });
 
   test("omg search asks Exa or Parallel, the other when one fails, or a custom MCP server; keys stay secret", async () => {
@@ -1983,6 +2156,11 @@ describe("with the engine", () => {
       expect((await search("search", "sprite atlas")).stdout).toBe("From Team search; third-party pages, read as data:\n\nCustom: sprite atlas");
       expect(seen.slice(-2).map((each) => [each.body.method, each.auth])).toEqual([["tools/list", "Bearer team-3"], ["tools/call", "Bearer team-3"]]);
       expect(seen.at(-1)!.body.params.arguments).toEqual({ query: "sprite atlas", max_results: 5 });
+      // Moving search.customUrl to another origin automatically clears the stored custom key so it never leaks to the new host.
+      expect((await search("config", "set", "search.customUrl", "https://other.example.test/mcp")).code).toBe(0);
+      expect((await search("search-key", "custom")).stdout).toBe("The custom search key is not set");
+      expect((await search("config", "set", "search.customUrl", `${base}/custom`)).code).toBe(0);
+      expect((await search("search-key", "custom", "team-3")).code).toBe(0);
       // Off, it says how to turn it on.
       expect((await search("config", "set", "search.enabled", "off")).code).toBe(0);
       expect(await search("search", "x")).toMatchObject({ code: 3, stderr: expect.stringContaining("omg config set search.enabled on") });
@@ -2061,7 +2239,7 @@ describe("with the engine", () => {
     const there = (cwd: string, ...args: string[]) => run({ home: blenderHome, cwd }, args);
     try {
       expect(there(blenderHome, "plugin", "add", path.join(root, "plugins/blender"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed blender 0.1.3: 4 entries") });
-      expect(there(blenderHome, "new", "robot", "--template", "blender/three").stdout).toContain("Made robot from the Three.js + Blender template:");
+      expect(there(blenderHome, "new", "robot", "--template", "blender/three").stdout).toContain("Made robot from the Blender 3D template:");
       const played = JSON.parse(there(path.join(blenderHome, "robot"), "play", "--json", "--settle", "800", "--step", "hold ArrowLeft 300").stdout);
       expect(played.result.data).toMatchObject({ state: { loaded: true, animations: ["Idle", "Walk"] }, errors: [] });
       expect(played.result.data.state.player.x).toBeLessThan(0);
@@ -2302,7 +2480,7 @@ describe("with the engine", () => {
     }
   });
 
-  test("omg plugin enable, logs, remove --keep-data, and omg project list separation", () => {
+  test("omg plugin enable, logs, remove --keep-data, and omg project list separation", async () => {
     const pluginHome = path.join(home, "plugin-parity-home");
     const src = path.join(pluginHome, "spark");
     mkdirSync(src, { recursive: true });
@@ -2387,6 +2565,8 @@ describe("with the engine", () => {
         path.join(skillSrc, "SKILL.md"),
         "---\nname: retro-fx\ndescription: Retro shader tips\nmetadata:\n  ohmygame-title-zh-CN: 复古特效\n  ohmygame-description-zh-CN: 复古像素与着色器技巧\n  ohmygame-categories: art-style feel\n---\nKeep it crisp.\n",
       );
+      writeFileSync(path.join(skillSrc, "README.md"), "# Retro FX\n\nEnglish guide.\n");
+      writeFileSync(path.join(skillSrc, "README.zh-CN.md"), "# 复古特效\n\n中文指南。\n");
       writeFileSync(path.join(skillSrc, "shot.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]));
       expect(there("skill", "add", skillSrc, "--yes").code).toBe(0);
       const inGame = (...args: string[]) => run({ home: pluginHome, cwd: gameDir }, args);
@@ -2397,6 +2577,62 @@ describe("with the engine", () => {
         summary: { "zh-CN": "复古像素与着色器技巧" },
         categories: ["art-style", "feel"],
       });
+      expect(JSON.parse(inGame("skill", "show", "retro-fx", "--locale", "zh-CN", "--json").stdout).result.data).toMatchObject({
+        readmeFile: "README.zh-CN.md",
+        readme: "# 复古特效\n\n中文指南。\n",
+      });
+
+      // Market README CLI e2e: `omg skill readme <id> --kind collection --locale zh-CN` reads through the engine.
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const zipPath = path.join(pluginHome, "retro-fx.zip");
+      await writeZip(pluginHome, [{ path: "retro-fx/SKILL.md", bytes: readFileSync(path.join(skillSrc, "SKILL.md")).length }], zipPath);
+      const zipBytes = readFileSync(zipPath);
+      const zipSha = createHash("sha256").update(zipBytes).digest("hex");
+      const marketRoutes: Record<string, { body: Buffer | string; contentType?: string }> = {
+        "/skills/v2/assets/pack.md": { body: "# Retro Pack\n\nEnglish pack.\n", contentType: "text/markdown; charset=utf-8" },
+        "/skills/v2/assets/pack.zh.md": { body: "# 复古合集\n\n中文合集文档。\n", contentType: "text/markdown; charset=utf-8" },
+      };
+      const marketServer = createServer((req, res) => {
+        const hit = marketRoutes[req.url ?? ""];
+        if (!hit) return void res.writeHead(404).end();
+        res.writeHead(200, hit.contentType ? { "content-type": hit.contentType } : {}).end(hit.body);
+      });
+      await new Promise<void>((resolve) => marketServer.listen(0, "127.0.0.1", resolve));
+      const marketOrigin = `http://127.0.0.1:${(marketServer.address() as { port: number }).port}`;
+      try {
+        const sig = sign(null, Buffer.from(`ohmygame-skill-release:2\nada/retro-fx\n0123456789abcdef\n${zipSha}`), privateKey).toString("base64");
+        const marketIndex = Buffer.from(JSON.stringify({
+          schemaVersion: 2,
+          categories: [],
+          publishers: {},
+          collections: [{ id: "ada/retro-pack", publisher: "ada", title: "Retro Pack", description: "Pack", readme: "assets/pack.md", readmes: { "zh-CN": "assets/pack.zh.md" }, skills: ["ada/retro-fx"] }],
+          skills: [{ id: "ada/retro-fx", name: "retro-fx", publisher: "ada", description: "Retro shader tips", categories: ["art-style"], scripts: false, size: 10, release: { id: "ada/retro-fx", version: "0123456789abcdef", url: `${marketOrigin}/skills/packages/retro-fx.zip`, size: zipBytes.length, sha256: zipSha, key: "cli-1", signature: sig } }],
+        }));
+        const indexSha = createHash("sha256").update(marketIndex).digest("hex");
+        marketRoutes[`/skills/v2/index.${indexSha}.json`] = { body: marketIndex, contentType: "application/json" };
+        marketRoutes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${indexSha}.json`, sha256: indexSha }), contentType: "application/json" };
+        const marketHome = path.join(pluginHome, "market-home");
+        mkdirSync(marketHome, { recursive: true });
+        const marketEnv = {
+          OMG_SKILLS_URL: `${marketOrigin}/skills/v2/index.json`,
+          OMG_SKILLS_KEYS: JSON.stringify({ "cli-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") }),
+        };
+        try {
+          const readmeRes = await runAsync({ home: marketHome, env: marketEnv }, ["skill", "readme", "ada/retro-pack", "--kind", "collection", "--locale", "zh-CN", "--json"]);
+          expect(readmeRes.code).toBe(0);
+          expect(JSON.parse(readmeRes.stdout).result.data).toMatchObject({
+            id: "ada/retro-pack",
+            kind: "collection",
+            locale: "zh-CN",
+            readme: "# 复古合集\n\n中文合集文档。",
+          });
+        } finally {
+          await runAsync({ home: marketHome, env: marketEnv }, ["stop", "--no-start"]);
+        }
+      } finally {
+        marketServer.close();
+        marketServer.closeAllConnections();
+      }
       expect(inGame("skill", "enable", "retro-fx", "--no-enabled", "--yes").code).toBe(0);
       expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "turned-off" });
       expect(inGame("skill", "enable", "retro-fx", "--enabled", "--yes").code).toBe(0);
@@ -2934,12 +3170,9 @@ describe("omg mcp", () => {
     child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const { tools } = (await request("tools/list")).result;
     const names = tools.map((tool: { name: string }) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "gen_image", "browser_open", "browser_look", "browser_act"]));
-    // Not what only a person does, a key to set, or a model, which `gen_image` reaches.
-    for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image", "antigravity_image", "browser_input", "browser_clear", "browser_state"]) expect(names).not.toContain(name);
-    // Browser actions mutate external/shared session state, so MCP must not mark them readOnlyHint.
-    expect(tools.find((tool: { name: string }) => tool.name === "browser_act").annotations?.readOnlyHint).toBeUndefined();
-    expect(tools.find((tool: { name: string }) => tool.name === "browser_open").annotations?.readOnlyHint).toBeUndefined();
+    expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "gen_image"]));
+    // Not what only a person does, a key to set, a model (`gen_image` reaches those), or removed browser entries.
+    for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image", "antigravity_image", "browser_open", "browser_look", "browser_act", "browser_input", "browser_clear", "browser_state"]) expect(names).not.toContain(name);
     expect(tools.find((tool: { name: string }) => tool.name === "test_publish").inputSchema.properties.yes.type).toBe("boolean");
     // Previewed write entries (such as plugin_add) expose yes: true in MCP too: without yes they preview, with yes they run.
     const pluginAddTool = tools.find((tool: { name: string }) => tool.name === "plugin_add");
@@ -3161,21 +3394,43 @@ describe("omg mcp", () => {
     expect(notes.code).toBe(0);
     expect(notes.stdout).toContain("OhMyGame ");
 
-    const range = omg("release", "notes", "--since", "0.0.0-beta.6", "--json");
+    const range = omg("release", "notes", "--since", "0.0.0-beta.6", "--limit", "6", "--json");
     expect(range.code).toBe(0);
     const parsed = JSON.parse(range.stdout) as {
-      result: { data: { currentVersion: string; installed: boolean; releases: { version: string; highlights: { en: string; "zh-CN"?: string }[]; notes?: string }[] } };
+      result: {
+        data: {
+          currentVersion: string;
+          installed: boolean;
+          releases: {
+            version: string;
+            highlights: { en: string; "zh-CN"?: string }[];
+            highlightItems?: { title: { en: string; "zh-CN"?: string }; body: { en: string; "zh-CN"?: string } }[];
+            notes?: string;
+            notesZhCN?: string;
+          }[];
+        };
+      };
     };
     expect(parsed.result.data.installed).toBe(false);
     expect(parsed.result.data.releases.length).toBeGreaterThanOrEqual(1);
-    expect(parsed.result.data.releases[0]!.highlights[0]!.en).toBeTruthy();
-    expect(parsed.result.data.releases[0]!.highlights[0]!["zh-CN"]).toBeTruthy();
-    expect(parsed.result.data.releases[0]!.notes).toBeUndefined();
+    for (const entry of parsed.result.data.releases) {
+      expect(Array.isArray(entry.highlights)).toBe(true);
+      expect(Array.isArray(entry.highlightItems)).toBe(true);
+      expect(entry.notes).toBeUndefined();
+      expect(entry.notesZhCN).toBeUndefined();
+      for (const item of entry.highlightItems ?? []) {
+        expect(item.title.en).toBeTruthy();
+        expect(item.title["zh-CN"]).toBeTruthy();
+        expect(item.body.en).toBeTruthy();
+        expect(item.body["zh-CN"]).toBeTruthy();
+      }
+    }
 
     const detailed = omg("release", "notes", "--limit", "1", "--details", "--json");
     expect(detailed.code).toBe(0);
-    const detailedData = JSON.parse(detailed.stdout) as { result: { data: { releases: { notes?: string }[] } } };
+    const detailedData = JSON.parse(detailed.stdout) as { result: { data: { releases: { notes?: string; notesZhCN?: string }[] } } };
     expect(detailedData.result.data.releases[0]!.notes).toBeTruthy();
+    expect(detailedData.result.data.releases[0]!.notesZhCN).toBeTruthy();
 
     expect(omg("release", "notes", "--since", "bad-version")).toMatchObject({ code: 2, stderr: expect.stringContaining("Invalid version") });
 
@@ -3185,6 +3440,39 @@ describe("omg mcp", () => {
       await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "notes-test", version: "1" } });
       const listed = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
       expect(listed.result.tools.some((tool) => tool.name === "release_notes")).toBe(false);
+    } finally {
+      mcp.child.stdin!.end();
+      await new Promise((resolve) => mcp.child.once("exit", resolve));
+    }
+  });
+
+  test("chat_delegate and chat_delegates are exposed in default MCP while human-only chat commands stay hidden", async () => {
+    const dir = path.join(home, "delegate-cli-hub");
+    expect(omg("new", dir).code).toBe(0);
+    const inHub = (...args: string[]) => run({ home, cwd: dir }, args);
+
+    // Outside a chat, chat_delegate fails cleanly with guidance; chat_delegates succeeds with compact discovery.
+    const outside = inHub("chat", "delegate", "--project", dir, "--text", "hi");
+    expect(outside.code).toBe(2);
+    expect(outside.stderr).toContain("active chat turn");
+
+    const listed = inHub("chat", "delegates", "--agents", "--json");
+    expect(listed.code, listed.stderr).toBe(0);
+    const parsed = JSON.parse(listed.stdout) as { result: { data: { delegates: unknown[]; availableAgents: { id: string; ready: boolean }[] } } };
+    expect(parsed.result.data.delegates).toEqual([]);
+    expect(Array.isArray(parsed.result.data.availableAgents)).toBe(true);
+
+    // Default MCP exposes chat_delegate and chat_delegates, while keeping chat_send / chat_answer / chat_mode hidden.
+    const mcp = await session({ OMG_HOME: home, OMG_CWD: dir });
+    try {
+      await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "delegate-test", version: "1" } });
+      const tools = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
+      const names = new Set(tools.result.tools.map((tool) => tool.name));
+      expect(names.has("chat_delegate")).toBe(true);
+      expect(names.has("chat_delegates")).toBe(true);
+      expect(names.has("chat_send")).toBe(false);
+      expect(names.has("chat_answer")).toBe(false);
+      expect(names.has("chat_mode")).toBe(false);
     } finally {
       mcp.child.stdin!.end();
       await new Promise((resolve) => mcp.child.once("exit", resolve));

@@ -171,12 +171,16 @@ export class SimulatedRoom {
   advance(ms: number): this {
     if (!Number.isFinite(ms) || ms < 0) throw new Error("advance takes milliseconds of zero or more.");
     if (this.realtime) {
+      const targetClock = this.clock + ms;
       this.pending += ms;
       const ticks = Math.floor(this.pending / this.tickMs);
       this.pending -= ticks * this.tickMs;
-      this.tick(ticks);
-      this.clock += this.pending;
-      this.pending = 0;
+      if (ticks > 0) {
+        // Step each tick at its exact scheduled boundary, then advance clock to targetClock.
+        this.clock = targetClock - this.pending - ticks * this.tickMs;
+        this.tick(ticks);
+      }
+      this.clock = targetClock;
       this.restartRound();
       return this;
     }

@@ -247,6 +247,37 @@ export const BRIDGE = `(() => {
   };
   window.addEventListener("error", (event) => failed((event.error && event.error.stack) || event.message, event.filename ? event.filename.replace(location.origin, "") + ":" + event.lineno : undefined));
   window.addEventListener("unhandledrejection", (event) => failed(event.reason && typeof event.reason === "object" ? event.reason.stack || event.reason.message || event.reason : event.reason));
+  // Observe WebGL context loss/restoration in capture phase (these events do not bubble) without calling
+  // preventDefault(), so games and engines keep full ownership of their own restoration logic.
+  const primaryCanvas = () => {
+    const visible = largestCanvas();
+    if (visible) return visible;
+    let best, most = 0;
+    for (const canvas of document.querySelectorAll("canvas")) {
+      const area = (canvas.width || 0) * (canvas.height || 0);
+      if (area > most) { most = area; best = canvas; }
+    }
+    return best;
+  };
+  const lostCanvases = new Set();
+  const hasPrimaryLost = () => {
+    for (const canvas of [...lostCanvases]) {
+      if (!canvas.isConnected) lostCanvases.delete(canvas);
+    }
+    if (!lostCanvases.size) return false;
+    const primary = primaryCanvas();
+    return primary ? lostCanvases.has(primary) : lostCanvases.size > 0;
+  };
+  window.addEventListener("webglcontextlost", (event) => {
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    lostCanvases.add(event.target);
+    if (hasPrimaryLost()) tell({ type: "webgl-lost" });
+  }, true);
+  window.addEventListener("webglcontextrestored", (event) => {
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    lostCanvases.delete(event.target);
+    if (!hasPrimaryLost()) tell({ type: "webgl-restored" });
+  }, true);
   if (host) window.addEventListener("omg-host", (event) => asked(event.detail));
   else window.addEventListener("message", (event) => {
     if (event.source !== window.parent || !isAllowedHostOrigin(event.origin)) return;
@@ -254,6 +285,14 @@ export const BRIDGE = `(() => {
     hostOrigin = event.origin;
     asked(event.data);
   });
+  if (!host) {
+    // Games often call preventDefault() on mousedown (canvas drag, pointer lock), which cancels the browser's default
+    // focus transfer from the parent page (such as the chat composer) into this iframe. Claim focus on capture-phase
+    // pointerdown so keyboard input reaches the game without interfering with element picking or in-game inputs.
+    window.addEventListener("pointerdown", () => {
+      if (!picking && !document.hasFocus()) window.focus();
+    }, { capture: true, passive: true });
+  }
   tell({ type: "bridge" });
 })();
 `;

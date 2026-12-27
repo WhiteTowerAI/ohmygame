@@ -1,5 +1,5 @@
 // Where projects are: a folder with ohmygame.json, found from any folder inside it.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
@@ -48,6 +48,30 @@ export async function projectRoot(cwd: string): Promise<string> {
   return (await findProject(cwd)) ?? (await realpath(cwd));
 }
 
+/**
+ * Resolves the canonical chat-owning project root for a working directory: walks up to the nearest `ohmygame.json`,
+ * unwrapping a Skill Studio's clean-room `<studio>/sandbox` (`"sandbox": true`) back to its enclosing Skill Studio so
+ * Skill Lab chats own jobs, approvals, and searches run inside `sandbox/`. Falls back to canonicalized `cwd`.
+ */
+export function chatOwnerProjectSync(cwd: string): string {
+  let start: string;
+  try {
+    start = realpathSync(cwd);
+  } catch {
+    start = path.resolve(cwd);
+  }
+  for (let folder = start; ; folder = path.dirname(folder)) {
+    if (existsSync(path.join(folder, PROJECT_FILE))) {
+      if (path.basename(folder) === "sandbox" && isSandboxProject(readProjectSettingsSync(folder))) {
+        const parent = path.dirname(folder);
+        if (existsSync(path.join(parent, PROJECT_FILE)) && chosenSkillSync(parent)) return parent;
+      }
+      return folder;
+    }
+    if (path.dirname(folder) === folder) return start;
+  }
+}
+
 /** Pictures a project's cover can be. */
 export const COVER_IMAGE = /\.(png|jpe?g|webp|gif)$/i;
 
@@ -67,6 +91,22 @@ export function isReservedProjectPath(relative: string): boolean {
   return top === ".ohmygame" || top === ".git" || lower === PROJECT_FILE;
 }
 
+/** Normalizes a project-relative path to POSIX forward slashes without leading `./` or trailing `/`. */
+export function normalizeProjectRelative(raw: string): string {
+  return raw.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+}
+
+/** Lightweight synchronous read of `ohmygame.json`'s configured `design` path (normalized POSIX relative), or undefined. */
+export function configuredDesignPathSync(root: string, settings?: Record<string, unknown>): string | undefined {
+  const raw = settings ? settings.design : readProjectSettingsSync(root).design;
+  if (typeof raw !== "string") return undefined;
+  const cleaned = normalizeProjectRelative(raw.trim());
+  if (!cleaned || path.posix.isAbsolute(cleaned) || /^[a-z]:/i.test(cleaned)) return undefined;
+  const normalized = path.posix.normalize(cleaned).replace(/\/+$/, "");
+  if (!normalized || normalized === "." || normalized === ".." || normalized.startsWith("../")) return undefined;
+  return isReservedProjectPath(normalized) ? undefined : normalized;
+}
+
 /**
  * The Markdown/document file ohmygame.json names as the game's main design document (`"design": "docs/design.md"`),
  * as a normalized project-relative path when it exists inside the project (excluding `.ohmygame`, `.git`, `ohmygame.json`, and symlinks out).
@@ -74,7 +114,7 @@ export function isReservedProjectPath(relative: string): boolean {
 export async function chosenDesign(root: string, settings?: Record<string, unknown>): Promise<string | undefined> {
   const raw = settings ? settings.design : await projectSetting(root, "design");
   if (typeof raw !== "string") return undefined;
-  const cleaned = raw.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const cleaned = normalizeProjectRelative(raw.trim());
   if (!cleaned) return undefined;
   const full = path.resolve(root, cleaned);
   const relative = path.relative(root, full);

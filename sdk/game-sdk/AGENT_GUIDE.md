@@ -44,9 +44,12 @@ A single-player game imports only `@ohmygame/game-sdk`, so it carries no room cl
 ## Startup
 
 ```ts
+// Static OhMyGame project: import from "./ohmygame/client.js" (built project: "./src/ohmygame/client.js" or "@ohmygame/game-sdk")
 import { init, isOhMyGameError } from "@ohmygame/game-sdk";
 
-const game = await init(); // { auth, storage, leaderboard, multiplayer?, cloud? }
+const game = await init({
+  allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname),
+}); // { auth, storage, leaderboard, multiplayer?, cloud? }
 ```
 
 `init()` throws `not_configured` when `manifest.json` is missing or invalid. In
@@ -57,7 +60,7 @@ back and closes, so do not start the game before `init()` resolves.
 
 | Member       | Behaviour                                                               |
 | ------------ | ----------------------------------------------------------------------- |
-| `available`  | `true` in games published to OhMyGame; `false` in local builds          |
+| `available`  | `true` when account config and browser support are present (including local preview test accounts); `false` otherwise |
 | `player`     | `{ id, name }` when signed in, else `undefined` (the player is a guest) |
 | `signIn()`   | Opens OhMyGame sign-in (popup, or a redirect where popups are blocked)  |
 | `getToken()` | The current game token, or `undefined` for a guest                      |
@@ -65,17 +68,18 @@ back and closes, so do not start the game before `init()` resolves.
 | `onAuthChange(listener)` | Calls `listener(player \| undefined)` on each change; returns a stop function |
 
 ```ts
-if (game.auth.available && !game.auth.player) {
+signInButton.addEventListener("click", async () => {
+  if (!game.auth.available || game.auth.player) return;
   try {
     await game.auth.signIn();
   } catch (error) {
     if (!isOhMyGameError(error, "cancelled")) throw error;
   }
-}
+});
 ```
 
 Call `signIn()` from a click handler so the popup is not blocked. It throws
-`unsupported` in a local build. Players who do not sign in play as guests; that
+`unsupported` when sign-in is unavailable. Players who do not sign in play as guests; that
 is the default, and guests can use saves, leaderboards and rooms that allow them.
 When a guest signs in, their saves and scores in this game move into the
 account. A save the account already has stays the account's; the guest keeps
@@ -97,8 +101,8 @@ manifest has `cloud`. Offline writes are sent later automatically.
 | `sync()`          | Sends offline writes now; the SDK also does this on reconnect |
 | `cloud`           | `false` when saves stay in this browser                       |
 
-Limits: keys are letters, digits, `.`, `-`, `_`; at most `SAVE_MAX_KEYS` (32)
-keys per player and `SAVE_MAX_BYTES` (64 KB of JSON) per save. Beyond them
+Limits: keys are 1–64 ASCII letters, digits, `.`, `-`, `_` (excluding `.` and `..`); at most `SAVE_MAX_KEYS` (32)
+keys per player and `SAVE_MAX_BYTES` (64 KB of UTF-8 JSON) per save. Beyond them
 `set` rejects with `quota_exceeded`. Keep one save per concern (`"progress"`,
 `"settings"`), not one key per item.
 
@@ -132,8 +136,8 @@ The manifest's `multiplayer.adapterId` decides who runs the rules. OhMyGame's
 
 | `adapterId`                         | Who runs the game                           | Use for                                                   | Pass `rules`? |
 | ----------------------------------- | ------------------------------------------- | --------------------------------------------------------- | ------------- |
-| `gomoku`, `stones`, `arena`, `roam` | The service (built-in rules)                | Those exact games; results rank on `match.wins`           | No            |
-| `host`                              | One player's browser, the room host         | Turn-based games, hidden information (`playerView`)       | Yes           |
+| `gomoku`, `stones`, `arena`, `roam` | The service (built-in rules)                | Those exact games; games with winners rank on `match.wins` (`roam` has no finish) | No            |
+| `host`                              | One player's browser, the room host         | Turn-based games, hidden information (`playerView` hides data from non-host peers) | Yes           |
 | `lockstep`                          | Every browser, the same deterministic rules | Realtime games where every screen must agree              | Yes           |
 | `owner`                             | Each page runs its own player               | Casual or co-op realtime games, physics, low-latency feel | No            |
 
@@ -147,20 +151,23 @@ The manifest's `multiplayer.adapterId` decides who runs the rules. OhMyGame's
   free seat, or a new one, even during a round, and rounds start and restart on
   their own.
 
-`"public"` is an older name for `"invite-or-public"`. `lockstep` and `owner` deployments carry
-a `tickMs` that must equal the rules' `tickMs`.
+`"public"` is an older name for `"invite-or-public"`. `lockstep` deployments carry
+a `tickMs` that must equal the rules' `tickMs`; `owner` deployments carry a `tickMs` for state updates (no shared rules).
 
-Only built-in rules count toward leaderboards. `host`, `lockstep` and `owner`
+Only built-in rules with match winners count toward `match.*` leaderboards (ordinary score submissions are separate). `host`, `lockstep` and `owner`
 run in players' browsers, so a player can cheat; use them for casual play.
 
 ### Client lifecycle
 
 ```ts
+// Static OhMyGame project: import from "./ohmygame/client.js" and "./ohmygame/multiplayer.js"
 import { init } from "@ohmygame/game-sdk";
 import { createMultiplayerClient } from "@ohmygame/game-sdk/multiplayer";
-import rules from "../server/rules"; // only for host and lockstep
+import rules from "../server/rules.js"; // only for host and lockstep
 
-const game = await init();
+const game = await init({
+  allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname),
+});
 const client = createMultiplayerClient(
   game,
   {
@@ -172,9 +179,11 @@ const client = createMultiplayerClient(
     onMessage: (from, message) => {}, // another player's emit()
     onError: (error) => showError(error),
   },
-  { rules },
+  { rules }, // omit for built-in and owner modes
 );
 
+// For invite rooms: honor ?room=<code>, else try reconnect(), else let player create/join.
+// For drop-in rooms: use client.quickPlay({ displayName }).
 if (!(await client.reconnect())) await client.createRoom({ displayName });
 ```
 
@@ -234,9 +243,10 @@ offers this page's room as `globalThis.__OHMYGAME_PLAYTEST__.snapshot()`, so
 the agent can compare what every player's page received: `{ multiplayer: {
 playerId, status, roomId, roomCode, sequence, confirmedSequence, phase,
 ownerId, currentPlayerId, winnerPlayerId, players, game } }`. It is the room's
-data, not where the page draws things. A game that defines its own `snapshot`
-keeps it; add other bridge methods to the existing object rather than
-replacing it. `dispose()` takes it away.
+data, not where the page draws things. Note: if a starter template installed a
+function on `window.__OHMYGAME_PLAYTEST__ = () => (...)`, the SDK skips
+installing `.snapshot()`—remove that function or attach custom methods alongside
+`.snapshot()` without replacing the object. `dispose()` removes the SDK's own hook.
 
 ### Turn-based rules (`host`)
 
@@ -248,8 +258,11 @@ export default defineGame({
   players: { min: 2, max: 4 },
   setup: (ctx, previous) => ({ remaining: 21, scores: previous?.scores ?? {} }),
   moves: {
-    take: (G, ctx, { count }: { count: number }) => {
-      if (count < 1 || count > 3) throw new Error("Take 1 to 3."); // message reaches the player
+    take: (G, _ctx, payload: { count?: number }) => {
+      const count = payload?.count;
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > Math.min(3, G.remaining)) {
+        throw new Error("Take 1 to 3 available stones."); // message reaches the player
+      }
       G.remaining -= count;
     },
   },
@@ -259,11 +272,10 @@ export default defineGame({
 });
 ```
 
-On the page: `client.moves.take({ count: 2 })`, typed from the rules. A move
-passes the turn unless it calls `ctx.setCurrentPlayer`. Move options
-`by: "owner" | "any"` allow moves outside the current player's turn. Add
-`playerView(G, ctx, playerId)` to hide information such as hands; the service
-then sends each player only their view.
+On the page: `client.moves.take({ count: 2 })`, typed from the rules. A normal
+current-player move passes the turn unless it calls `ctx.setCurrentPlayer`;
+`by: "owner"` and `by: "any"` moves keep the current turn by default. Add
+`playerView(G, ctx, playerId)` to hide information such as hands from non-host peers.
 
 ### Realtime rules (`host` or `lockstep`)
 
@@ -336,17 +348,16 @@ what the rules say, and, for realtime rules, ticks, `join` and `leave`.
 
 Register tests with `test(name, fn)` from the same module; a test fails when
 it throws, for example from `node:assert`. In OhMyGame, put them in
-`server/rules.test.ts`, import from `../src/ohmygame/testing.js`, and run them
-with the `multiplayer_rules_test` tool.
+`server/rules.test.ts` (or `.js`/`.mjs`), import from `../ohmygame/testing.js`
+(or `../src/ohmygame/testing.js` for built projects), and run them with
+`omg multiplayer test` (MCP: `multiplayer_test`).
 
 ```ts
 test("moves take turns", () => {
   const room = simulateRoom(rules, { players: ["a", "b"] }).start();
-  room.move("a", "place", { cell: 4 });
-  assert.throws(() => room.move("a", "place", { cell: 5 }), /another player's turn/);
+  room.move("a", "take", { count: 2 });
+  assert.throws(() => room.move("a", "take", { count: 1 }), /another player's turn/);
 });
-const race = simulateRoom(realtimeRules, { players: ["a", "b"] }).start();
-race.input("a", { dir: 1 }).tick(10);
 ```
 
 ### Owner rooms (`owner`)
@@ -423,13 +434,13 @@ const others = new Smoother({ intervalMs: client.tickMs });
 | `sign_in_required`   | Deployment is `account-required`; call `auth.signIn()`                  |
 | `not_connected`      | Call made before the room is connected                                  |
 | `busy`               | Another join is in progress, or 32 commands are pending                 |
-| `unsupported`        | Not allowed by this room policy or build (for example `signIn` locally) |
+| `unsupported`        | Not allowed by this room policy or environment (for example sign-in disabled) |
 | `timeout`, `offline` | Show a retry                                                            |
 | `room_limit`         | Service full; retry later                                               |
 | `protocol_unsupported` | Game and multiplayer service share no protocol version; the message says which to update |
 | `request_failed`     | The service refused, such as an expired invite code                     |
 | `quota_exceeded`     | Too many saves, or a save too large                                     |
-| `rate_limited`       | Too many requests; wait a minute                                        |
+| `rate_limited`       | Too many requests; back off before retrying                             |
 | `conflict`           | Data changed meanwhile, or leaderboard order mismatch                   |
 | `connection_closed`  | Room closed or connection dropped; offer to rejoin                      |
 | `cancelled`          | The player closed sign-in, or a newer call replaced this one            |
@@ -437,10 +448,10 @@ const others = new Smoother({ intervalMs: client.tickMs });
 
 ## Local and published
 
-- **In OhMyGame**: `game_sdk_setup` adds saves and leaderboards and
-  `multiplayer_setup` adds rooms; both write `manifest.json` for the local game
-  service. Publishing rewrites it for the online service. Do not copy production
-  URLs into it to "test online"; publish instead.
+- **In OhMyGame**: `omg sdk setup` (MCP: `sdk_setup`) adds saves and leaderboards and
+  `omg multiplayer setup` (MCP: `multiplayer_setup`) adds rooms. Local preview injects
+  the local game service; publishing rewrites the uploaded copy for the online service.
+  Never hardcode production URLs in `manifest.json`.
 - **Outside OhMyGame**: run the open-source service from this repository's
   `sdk/server` yourself (`ohmygame-server dev <game-directory>`, or
   `createMultiplayerServer` in your own code) and write `manifest.json` for it. OhMyGame accounts and OhMyGame's hosted

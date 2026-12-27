@@ -1,30 +1,40 @@
-import type { ChatStatusEvent, TelemetryStatus, UpdateActivityStatus, UpdateCheckStatus } from "@omg/protocol";
+import type { ChatStatusEvent, TelemetryStatus, UpdateActivityStatus, UpdateCheckStatus, UpdateFailureStatus } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
-import type { Jobs } from "./jobs.ts";
+import { jobOwner, type Jobs, type ProjectResolver } from "./jobs.ts";
+
+export type StopReason = "stop" | "maintenance" | "idle";
 
 export interface CoreOptions {
   version: string;
   startedAt: number;
   jobs: Jobs;
   /** Stops the engine after the current response is sent. */
-  stop: () => void;
+  stop: (reason?: StopReason) => void;
+  /** True when a staged update is ready to auto-install and no work, processes, LAN devices, or event streams remain. */
+  canAutoStopForUpdate?: (self: string | undefined) => Promise<boolean>;
   /** Canonical Node path when running inside a self-contained macOS `.app` bundle. */
   desktopRuntime?: string;
   /** A newer version found for this installed package, if any. */
   update?: () => string | undefined;
   /** That version, when it is downloaded and waits to be put in place. */
   downloaded?: () => string | undefined;
+  /** Whether background auto-update is enabled. */
+  updateAuto?: () => boolean;
   /** Latest update check status. */
   updateCheck?: () => UpdateCheckStatus;
   /** Active update download/install phase, if any. */
   updateActivity?: () => UpdateActivityStatus | undefined;
+  /** Persisted failure from a background auto-download or exit/installer update attempt. */
+  updateFailure?: () => UpdateFailureStatus | undefined;
   /** Number of running engine-managed background processes (such as plugin `host.process` workers). */
   activeProcesses?: () => number;
   /** Current telemetry opt-in state and build-configured endpoints for frontends. */
   telemetry?: () => TelemetryStatus;
   /** Chats currently working or waiting on the person, with canonical project roots. */
   activeChats?: () => ChatStatusEvent[];
+  /** Resolves a caller working directory to its canonical owning project root for job scoping. */
+  resolveProject?: ProjectResolver;
 }
 
 /** Running jobs other than the caller's own. */
@@ -53,16 +63,21 @@ export function coreEntries(options: CoreOptions): Entry[] {
         const running = othersRunning(options.jobs, context.jobId);
         const processesRunning = options.activeProcesses?.() ?? 0;
         const activeChats = options.activeChats?.() ?? [];
+        const events = { boot: options.jobs.events.boot, latest: options.jobs.events.latest };
         const update = options.update?.();
         const downloaded = options.downloaded?.();
+        const updateAuto = options.updateAuto?.();
         const updateCheck = options.updateCheck?.();
         const updateActivity = options.updateActivity?.();
+        const updateFailure = options.updateFailure?.();
         const data = {
           engineVersion: options.version,
           ...(update ? { updateAvailable: update } : {}),
           ...(downloaded ? { updateDownloaded: downloaded } : {}),
+          ...(updateAuto !== undefined ? { updateAuto } : {}),
           ...(updateCheck ? { updateCheck } : {}),
           ...(updateActivity ? { updateActivity } : {}),
+          ...(updateFailure ? { updateFailure } : {}),
           pid: process.pid,
           platform: process.platform,
           ...(options.desktopRuntime ? { desktopRuntime: options.desktopRuntime } : {}),
@@ -70,6 +85,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
           jobsRunning: running,
           ...(processesRunning ? { processesRunning } : {}),
           ...(activeChats.length ? { activeChats } : {}),
+          events,
           home: context.home,
           cwd: context.cwd ?? null,
           ...(options.telemetry ? { telemetry: options.telemetry() } : {}),
@@ -95,10 +111,10 @@ export function coreEntries(options: CoreOptions): Entry[] {
         running: Type.Optional(Type.Boolean({ description: "Only jobs still running" })),
         limit: Type.Integer({ minimum: 1, maximum: 200, default: 20, description: "How many to list" }),
       }),
-      async run(input) {
+      async run(input, context) {
         // Summaries only: a job's result can be large, and this job is in the list itself.
         const jobs = options.jobs
-          .list()
+          .list(jobOwner(context.chat, context.cwd, options.resolveProject))
           .filter((job) => !input.running || job.status === "running")
           .slice(0, input.limit)
           .map(({ result: _result, error: _error, ...summary }) => summary);
@@ -117,11 +133,21 @@ export function coreEntries(options: CoreOptions): Entry[] {
       description: "Stops the engine process. The next command that needs it starts it again.",
       risk: "write",
       scope: "global",
-      input: Type.Object({}),
-      async run(_input, context) {
+      input: Type.Object({
+        maintenance: Type.Boolean({ default: false, description: "Stop for external installer or uninstaller maintenance without running exit auto-update" }),
+        ifUpdateReady: Type.Boolean({ default: false, description: "Stop only when a staged auto-update is ready to install and the engine is completely idle" }),
+      }),
+      async run(input, context) {
+        if (input.ifUpdateReady) {
+          const ready = await options.canAutoStopForUpdate?.(context.jobId);
+          if (!ready) return { text: "Engine kept running.", data: { stopped: false, cancelled: 0 } };
+          setImmediate(() => options.stop("idle"));
+          return { text: "Stopping the engine to apply the ready update.", data: { stopped: true, cancelled: 0 } };
+        }
         const running = othersRunning(options.jobs, context.jobId);
-        setImmediate(options.stop);
-        return { text: running ? `Stopping the engine and cancelling ${running} running job${running === 1 ? "" : "s"}.` : "Stopping the engine.", data: { cancelled: running } };
+        const reason: StopReason = input.maintenance ? "maintenance" : "stop";
+        setImmediate(() => options.stop(reason));
+        return { text: running ? `Stopping the engine and cancelling ${running} running job${running === 1 ? "" : "s"}.` : "Stopping the engine.", data: { stopped: true, cancelled: running } };
       },
     }),
   ];

@@ -4,13 +4,13 @@
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Skill, Sparkles, Star, StarBold, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Skill, Sparkles, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { Button, ContextMenu, DropdownMenu, Empty, IconButton, Popover, Skeleton, type MenuEntry } from "../ui/index.ts";
 import { keepChoice, readChoice } from "../choices.ts";
 import { ErrorBoundary } from "../error-boundary.tsx";
-import { AREAS, areaOf, type AreaId, type BuiltIn, closePanel, type Layout, LAYOUT_VERSION, movePanel, type PanelId, parseLayout, resolveLayout, showPanel, type Side, SIDES, SIZES } from "./panel-layout.ts";
+import { AREAS, areaOf, type AreaId, type BuiltIn, BUILT_INS, closePanel, type Layout, LAYOUT_VERSION, movePanel, type PanelId, parseLayout, resolveLayout, showPanel, type Side, SIDES, SIZES } from "./panel-layout.ts";
 
 /** Invokes a panel's content factory inside its own ErrorBoundary so synchronous factory throws stay isolated. */
 function PanelContent({ render }: { render: () => ReactNode }) {
@@ -46,13 +46,12 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
   playtest: { icon: Running, title: () => t("panels.playtest") },
   assets: { icon: Image, title: () => t("panels.assets") },
   files: { icon: Code2, title: () => t("panels.files") },
-  browser: { icon: Globe2, title: () => t("panels.browser") },
   plugin: { icon: Plug, title: () => t("panels.plugin") },
   skill: { icon: Skill, title: () => t("panels.skill") },
   lab: { icon: Sparkles, title: () => t("panels.lab") },
 };
 
-export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
+export { BUILT_INS };
 
 /** A built-in panel, with what it shows and its controls. */
 export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "headingLoading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
@@ -457,7 +456,7 @@ export function Dock({
   const phoneFront = phoneIds.includes(phoneActive) ? phoneActive : phoneIds[0];
 
   // A panel renders once it has been in sight, then stays rendered while it stays in the layout (or asks to stay mounted).
-  // Closing Browser, idle Game, Plugin frames, and other unkept panels unmounts them so streams, iframes, and WebGL stop.
+  // Closing idle Game, Plugin frames, and other unkept panels unmounts them so iframes and WebGL stop.
   const mounted = useRef(new Set<PanelId>());
   for (const id of mounted.current) {
     const def = byId.get(id);

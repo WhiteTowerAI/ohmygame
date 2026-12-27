@@ -7,13 +7,16 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
+import { fetchErrorReason, fetchWithRetry, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
 import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
 export const MAX_SKILL_BYTES = 50 * 1024 * 1024;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
+const MAX_README_BYTES = 256 * 1024;
+const MAX_README_URL = 512;
+const MAX_README_CACHE = 200;
 /** Read again after this long; until then the kept one serves (revalidated via ETag/digest). */
 const FRESH_MS = 5 * 60_000;
 const TIMEOUT_MS = 15_000;
@@ -49,9 +52,12 @@ export interface MarketSkill {
   collection?: string;
   /** Skills it links to, installed with it. */
   links?: string[];
-  /** Pictures, relative to the index's folder. */
+  /** Pictures and optional human-facing README, relative to the index's folder. */
   cover?: string;
   motion?: string;
+  readme?: string;
+  /** Optional localized README paths by locale tag (e.g. `zh-CN`), relative to the index's folder. */
+  readmes?: Record<string, string>;
   scripts: boolean;
   size: number;
   release: MarketRelease;
@@ -69,6 +75,8 @@ export interface MarketIndex {
     description: string;
     summary?: Record<string, string>;
     cover?: string;
+    readme?: string;
+    readmes?: Record<string, string>;
     skills: string[];
   }[];
   skills: MarketSkill[];
@@ -117,11 +125,46 @@ function localeMap(raw: unknown, maxLength: number): Record<string, string> | un
   return Object.keys(out).length ? out : undefined;
 }
 
-function withLocalized<T extends { displayName?: Record<string, string>; summary?: Record<string, string> }>(item: T): T {
+function withLocalized<T extends { displayName?: Record<string, string>; summary?: Record<string, string>; readme?: unknown; readmes?: Record<string, string> }>(item: T): T {
   const displayName = localeMap(item.displayName, MAX_DISPLAY_NAME);
   const summary = localeMap(item.summary, MAX_SUMMARY);
-  const { displayName: _dn, summary: _sum, ...base } = item;
-  return { ...base, ...(displayName ? { displayName } : {}), ...(summary ? { summary } : {}) } as T;
+  const readme = typeof item.readme === "string" && item.readme.trim() ? item.readme.trim().slice(0, MAX_README_URL) : undefined;
+  const readmes = localeMap(item.readmes, MAX_README_URL);
+  const { displayName: _dn, summary: _sum, readme: _r, readmes: _rm, ...base } = item;
+  return {
+    ...base,
+    ...(displayName ? { displayName } : {}),
+    ...(summary ? { summary } : {}),
+    ...(readme ? { readme } : {}),
+    ...(readmes ? { readmes } : {}),
+  } as T;
+}
+
+/** Resolves an index asset path strictly within the index's own HTTP(S) origin and directory prefix. */
+export function resolveMarketAsset(file: unknown, indexFrom: string, allowedOrigin: string): string | undefined {
+  if (typeof file !== "string") return undefined;
+  const trimmed = file.trim();
+  if (!trimmed || trimmed.length > MAX_README_URL) return undefined;
+  try {
+    const baseDir = new URL(".", indexFrom).pathname;
+    const address = new URL(trimmed, indexFrom);
+    if (address.protocol !== "https:" && address.protocol !== "http:") return undefined;
+    if (address.origin !== allowedOrigin) return undefined;
+    if (!address.pathname.startsWith(baseDir)) return undefined;
+    return address.href;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolves a locale → asset-path map strictly within the index's own HTTP(S) origin and directory prefix. */
+export function resolveMarketAssetMap(raw: unknown, indexFrom: string, allowedOrigin: string): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>).flatMap(([locale, file]) => {
+    const href = resolveMarketAsset(file, indexFrom, allowedOrigin);
+    return href ? [[locale, href] as const] : [];
+  });
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 /** The index without what can't be trusted: Skills whose signature, id or archive address doesn't check. */
@@ -257,4 +300,97 @@ export function withLinks(index: MarketIndex, ids: string[]): MarketSkill[] {
     queue.push(...(skill.links ?? []));
   }
   return wanted;
+}
+
+const readmeCache = new Map<string, string | null>();
+
+function cacheReadme(address: string, text: string | null): void {
+  if (readmeCache.has(address)) readmeCache.delete(address);
+  readmeCache.set(address, text);
+  if (readmeCache.size > MAX_README_CACHE) {
+    const oldest = readmeCache.keys().next().value;
+    if (oldest !== undefined) readmeCache.delete(oldest);
+  }
+}
+
+/** Selects the best matching README path for `locale`, falling back to the default `readme` or `en`. */
+export function pickMarketReadme(
+  entry: { readme?: string; readmes?: Record<string, string> },
+  locale?: string,
+): { file: string; locale?: string } | undefined {
+  const map = entry.readmes;
+  if (map && locale) {
+    const wanted = locale.trim();
+    if (wanted) {
+      const lower = wanted.toLowerCase();
+      const entries = Object.entries(map);
+      const exact = entries.find(([key]) => key.toLowerCase() === lower);
+      if (exact) return { file: exact[1], locale: exact[0] };
+      const base = lower.split("-")[0];
+      if (base) {
+        const neutral = entries.find(([key]) => key.toLowerCase() === base);
+        if (neutral) return { file: neutral[1], locale: neutral[0] };
+        const regional = entries.find(([key]) => key.toLowerCase().startsWith(`${base}-`));
+        if (regional) return { file: regional[1], locale: regional[0] };
+      }
+    }
+  }
+  if (entry.readme) return { file: entry.readme };
+  if (map) {
+    const english = Object.entries(map).find(([key]) => key.toLowerCase() === "en");
+    if (english) return { file: english[1], locale: english[0] };
+    const first = Object.entries(map)[0];
+    if (first) return { file: first[1], locale: first[0] };
+  }
+  return undefined;
+}
+
+/** Reads a same-origin market README through the engine (using its proxy and retries), caching immutable results. */
+export async function readMarketReadme(address: string, allowedOrigin: string): Promise<string | undefined> {
+  try {
+    const parsed = new URL(address);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.origin !== allowedOrigin) return undefined;
+  } catch {
+    return undefined;
+  }
+  if (readmeCache.has(address)) return readmeCache.get(address) ?? undefined;
+  let response: Response;
+  try {
+    response = await fetchWithRetry(address, { redirect: "error" }, { timeoutMs: TIMEOUT_MS });
+  } catch (cause) {
+    throw new EngineError("unavailable", `Couldn't read Skill README: ${fetchErrorReason(cause)}`, { retryable: true });
+  }
+  if (response.status >= 400 && response.status < 500 && !RETRYABLE_HTTP_STATUS.has(response.status)) {
+    await response.body?.cancel().catch(() => {});
+    cacheReadme(address, null);
+    return undefined;
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new EngineError("unavailable", `Couldn't read Skill README: ${response.status} from ${address}`, { retryable: true });
+  }
+  const mime = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (mime && mime !== "text/markdown" && mime !== "text/x-markdown" && mime !== "text/plain") {
+    await response.body?.cancel().catch(() => {});
+    cacheReadme(address, null);
+    return undefined;
+  }
+  let raw: Uint8Array;
+  try {
+    raw = await readResponseBytes(response, MAX_README_BYTES, address);
+  } catch (cause) {
+    if (cause instanceof ResponseTooLargeError) {
+      cacheReadme(address, null);
+      return undefined;
+    }
+    throw new EngineError("unavailable", `Couldn't read Skill README: ${fetchErrorReason(cause)}`, { retryable: true });
+  }
+  const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (bytes.includes(0)) {
+    cacheReadme(address, null);
+    return undefined;
+  }
+  const text = bytes.toString("utf8").trim();
+  cacheReadme(address, text || null);
+  return text || undefined;
 }

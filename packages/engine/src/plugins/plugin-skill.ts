@@ -112,7 +112,7 @@ ${JSON.stringify(SAMPLE_MANIFEST, null, 2)}
 - \`categories\`: \`engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online, workflow, integration, agent, theme, learning\`.
 - \`entries\`: relative \`.mjs\`/\`.js\` path. \`uses\`: up to 50 catalog entry names invoked via \`host.call\` or \`omg.call\`.
 - \`pages\`: up to 8 \`{ id, place, file, title?, area? }\` (\`area\`: \`left | center | right | bottom\`, only on \`place: "project"\`).
-- \`secrets\`: \`{ apiKey: { title?, about, hosts: ["api.example.com"] } }\`. \`programs\`: \`{ id: { about, find: ["bin", "@node", "@data/tool"] } }\`. \`skills\`: folder of \`<name>/SKILL.md\`. \`templates\`: folder of \`<id>/template.json\`. \`web\`: \`{ when, build, folder }\` (\`build\` is this plugin's local \`snake_case\` entry \`name\`). \`agents\`: up to 5 ACP agent declarations.
+- \`secrets\`: \`{ apiKey: { title?, about, hosts: ["api.example.com"] } }\`. \`programs\`: \`{ id: { about, find: ["bin", "@node", "@data/tool"] } }\`. \`skills\`: folder of \`<name>/SKILL.md\`. \`templates\`: folder of \`<id>/template.json\`. \`web\`: \`{ when, match?: { file?, json?, prefix }, build, folder }\` (\`build\` is this plugin's local \`snake_case\` entry \`name\`). \`agents\`: up to 5 ACP agent declarations.
 
 ## Platform Invariants
 

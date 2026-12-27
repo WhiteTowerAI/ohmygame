@@ -9,7 +9,7 @@
     "zh-CN": "通过官方 Maker CLI 把项目接入 TapTap Maker：连接 Maker 项目、在 Maker Runtime 窗口里启动试玩、调用 Maker 的 Lua 检查与工程工具，并直接提交构建。内置 TapTap Maker 项目面板和面向智能体的 Skill，需要 TapTap Maker 账号及 Python 3.8 或更新版本。"
   },
   "homepage": "https://maker.taptap.cn",
-  "try": [{"en": "Connect this project to TapTap Maker and run it in Maker Runtime.", "zh-CN": "把这个项目连上 TapTap Maker，在 Maker Runtime 里跑起来。"}],
+  "try": [{"en": "Help me connect this folder to my TapTap Maker project and run it in Maker Runtime.", "zh-CN": "帮我把这个文件夹关联到我的 TapTap Maker 项目，并在 Maker Runtime 里运行试玩。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine", "publishing"],
   "programs": {

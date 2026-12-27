@@ -1,13 +1,16 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
-import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
+import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
 import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
 import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { classifyRelayError, findRelayModel, openPlansDialog, useRelayStore } from "../relay-store.ts";
+import { openSignIn } from "./account.tsx";
 import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
+import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
 import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
@@ -171,7 +174,13 @@ export interface MediaModel {
 }
 
 export type { Setting };
-const NAMED: Record<string, string> = { aspectRatio: "canvas.aspectRatio", resolution: "canvas.resolution", seconds: "canvas.seconds" };
+const NAMED: Record<string, string> = {
+  aspectRatio: "canvas.aspectRatio",
+  resolution: "canvas.resolution",
+  seconds: "canvas.seconds",
+  format: "canvas.format",
+  voice: "canvas.voice",
+};
 
 /** A model's settings for a node, kept in its `params`, behind one chip that says the chosen choices. */
 function Settings({ node, settings }: { node: CanvasNode; settings: Record<string, Setting> }) {
@@ -222,32 +231,21 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
                 options={shape.choices.map((choice) => ({ value: String(choice.value), label: choice.label }))}
                 value={value === undefined ? [] : [String(value)]}
                 onChange={(picked) => {
-                  const choice = shape.choices.find((option) => String(option.value) === picked.at(-1));
-                  if (choice && choice.value !== value) set(key, choice.value);
+                  const next = nextChoiceSettingValue(setting, shape.choices, value, picked);
+                  if (next !== undefined) set(key, next);
                 }}
               />
             ) : shape === "switch" ? (
               <Switch size="sm" label={name} checked={value === true} onChange={(checked) => set(key, checked)} />
             ) : (
-              <Input
-                key={String(value)}
-                size="sm"
-                type="number"
-                aria-label={name}
-                min={setting.minimum}
-                max={setting.maximum}
-                step={setting.type === "integer" ? 1 : "any"}
-                defaultValue={typeof value === "number" ? value : ""}
-                onKeyDown={(event) => event.key === "Enter" && !isComposing(event) && event.currentTarget.blur()}
-                onBlur={(event) => {
-                  const typed = event.currentTarget.value.trim();
-                  // Kept within what the model takes, which a model with other limits reads anew.
-                  const number = typed === "" ? null : Math.min(setting.maximum ?? Infinity, Math.max(setting.minimum ?? -Infinity, setting.type === "integer" ? Math.round(Number(typed)) : Number(typed)));
-                  if (number === null || Number.isFinite(number)) {
-                    if (number !== (params[paramOf(key)] ?? null)) set(key, number);
-                    else event.currentTarget.value = number === null ? "" : String(number);
-                  }
-                }}
+              <NumericSettingInput
+                name={name}
+                value={value}
+                currentParam={params[paramOf(key)]}
+                minimum={setting.minimum}
+                maximum={setting.maximum}
+                integer={setting.type === "integer"}
+                onCommit={(number) => set(key, number)}
               />
             )}
           </div>
@@ -257,6 +255,57 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
   );
 }
 
+
+function NumericSettingInput({
+  name,
+  value,
+  currentParam,
+  minimum,
+  maximum,
+  integer,
+  onCommit,
+}: {
+  name: string;
+  value: unknown;
+  currentParam: unknown;
+  minimum?: number;
+  maximum?: number;
+  integer: boolean;
+  onCommit: (next: number | null) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const formatted = typeof value === "number" ? String(value) : "";
+  // Sync external SSE param updates without remounting the input while the person is typing.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (el && window.document.activeElement !== el) el.value = formatted;
+  }, [formatted]);
+  return (
+    <Input
+      ref={inputRef}
+      size="sm"
+      type="number"
+      aria-label={name}
+      min={minimum}
+      max={maximum}
+      step={integer ? 1 : "any"}
+      defaultValue={formatted}
+      onKeyDown={(event) => event.key === "Enter" && !isComposing(event) && event.currentTarget.blur()}
+      onBlur={(event) => {
+        const typed = event.currentTarget.value.trim();
+        // Kept within what the model takes, which a model with other limits reads anew.
+        const number =
+          typed === ""
+            ? null
+            : Math.min(maximum ?? Infinity, Math.max(minimum ?? -Infinity, integer ? Math.round(Number(typed)) : Number(typed)));
+        if (number === null || Number.isFinite(number)) {
+          if (number !== (currentParam ?? null)) onCommit(number);
+          else event.currentTarget.value = number === null ? "" : String(number);
+        }
+      }}
+    />
+  );
+}
 
 /** Node types by the kind `models` and `gen` know them as. */
 export const GEN_MEDIA: Record<string, GenerationMediaKind> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
@@ -902,7 +951,18 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {node.type === "asset" ? assetHandles : mediaHandles}
-      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && <Form node={node} inputs={inputs} canPickOnCanvas={canPickOnCanvas} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
+      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && (
+        <Form
+          node={node}
+          inputs={inputs}
+          canPickOnCanvas={canPickOnCanvas}
+          running={running}
+          jobId={run?.jobId}
+          error={run?.status === "failed" ? run.error : undefined}
+          errorCode={run?.status === "failed" ? run.errorCode : undefined}
+          errorMeta={run?.status === "failed" ? run.errorMeta : undefined}
+        />
+      )}
     </div>
   );
 });
@@ -949,8 +1009,27 @@ function Generating({ at, jobId }: { at: string; jobId?: string }) {
 }
 
 /** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
-function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; canPickOnCanvas?: boolean; running: boolean; jobId?: string; error?: string }) {
+function Form({
+  node,
+  inputs,
+  canPickOnCanvas,
+  running,
+  jobId,
+  error,
+  errorCode,
+  errorMeta,
+}: {
+  node: CanvasNode;
+  inputs?: NodeInputs;
+  canPickOnCanvas?: boolean;
+  running: boolean;
+  jobId?: string;
+  error?: string;
+  errorCode?: string;
+  errorMeta?: ChatErrorDiagnostics["meta"];
+}) {
   const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+  const relayStore = useRelayStore();
   const { cancelling, cancel } = useCancelRun(jobId);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -973,8 +1052,28 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
   const options = typeof list === "object" ? list.models : [];
   const isDefaultOff = typeof list === "object" && Boolean(list.off) && !model;
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
+  const isTombstonedOhMyGame = Boolean(
+    typeof list === "object" &&
+      model?.provider === "ohmygame" &&
+      model.id &&
+      !chosen,
+  );
+  const chosenRelayMeta = chosen?.provider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, chosen.id) : undefined;
+  const isTemporarilyUnavailableOhMyGame = Boolean(
+    chosenRelayMeta && (!chosenRelayMeta.routable || chosenRelayMeta.health === "unavailable"),
+  );
   // A node without a model of its own runs with the default: its settings are that one's.
+  // Never fall back to a BYOK paid model when a node explicitly pins a tombstoned `ohmygame/*` model.
   const shaped = chosen ?? (model || isDefaultOff ? undefined : options.find((option) => option.default));
+  const relayClassified = error
+    ? classifyRelayError(
+        errorCode,
+        undefined,
+        errorMeta,
+        model?.provider && model.id ? `${model.provider}/${model.id}` : undefined,
+        model?.provider,
+      )
+    : undefined;
   const hasVideoRef = Boolean(inputs?.media.some((item) => item.kind === "video"));
   const hasAudioRef = Boolean(inputs?.media.some((item) => item.kind === "audio"));
   const unsupportedVideo = Boolean(node.type === "video" && shaped && hasVideoRef && shaped.maxVideos === 0);
@@ -995,9 +1094,18 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         : options.length
           ? options.map((option) => {
               const repeated = options.some((other) => other !== option && other.name === option.name);
+              const relayMeta = option.provider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, option.id) : undefined;
+              const descParts: string[] = [];
+              if (repeated || option.provider === "ohmygame") descParts.push(providerLabel(option.provider));
+              if (relayMeta) {
+                if (relayMeta.billing_type === "free_daily_credits") descParts.push(t("settings.ownFreeDaily"));
+                else if (relayMeta.active_multiplier !== null) descParts.push(`${relayMeta.active_multiplier}×`);
+                if (relayMeta.health === "unavailable" || !relayMeta.routable) descParts.push(t("settings.healthUnavailable"));
+                else if (relayMeta.health === "degraded") descParts.push(t("settings.healthDegraded"));
+              }
               return {
                 label: option.name,
-                ...(repeated ? { description: providerLabel(option.provider) } : {}),
+                ...(descParts.length ? { description: descParts.join(" · ") } : {}),
                 checked: option === chosen,
                 radio: true,
                 onSelect: () => {
@@ -1177,18 +1285,65 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         />
       </div>
       {refIssue && <p role="alert">{refIssue}</p>}
-      {error && <CanvasNodeError text={error} />}
+      {isTombstonedOhMyGame && model?.id ? (
+        <div className="canvas-node-error-recovery" role="status">
+          <p>{t("canvas.tombstoneModelHint", { model: model.id })}</p>
+          <div className="canvas-node-error-actions">
+            <Button size="sm" variant="secondary" onClick={() => openPlansDialog({ highlightModel: model.id })}>
+              {t("settings.account.viewPlans")}
+            </Button>
+          </div>
+        </div>
+      ) : isTemporarilyUnavailableOhMyGame && model?.id ? (
+        <div className="canvas-node-error-recovery" role="status">
+          <p>{t("canvas.temporaryUnavailableHint", { model: model.id })}</p>
+        </div>
+      ) : null}
+      {error ? (
+        <div className="canvas-node-error-recovery">
+          <CanvasNodeError text={error} />
+          {relayClassified ? (
+            <div className="canvas-node-error-actions">
+              {(relayClassified.kind === "subscription_required" || relayClassified.kind === "model_not_entitled" || relayClassified.kind === "quota_exhausted") ? (
+                <Button size="sm" variant="primary" onClick={() => openPlansDialog("model" in relayClassified ? { highlightModel: relayClassified.model } : {})}>
+                  {t("settings.account.viewPlans")}
+                </Button>
+              ) : null}
+              {relayClassified.kind === "auth_required" ? (
+                <Button size="sm" variant="primary" onClick={openSignIn}>
+                  {t("sidebar.signIn")}
+                </Button>
+              ) : null}
+              {relayClassified.kind === "provider_disabled" ? (
+                <Button size="sm" variant="secondary" onClick={() => navigate("/settings/providers/ohmygame")}>
+                  {t("chat.openProviders")}
+                </Button>
+              ) : null}
+              {(relayClassified.kind === "route_unavailable" || relayClassified.kind === "rate_limited") && !running ? (
+                <Button size="sm" variant="secondary" onClick={() => void submit()}>
+                  {relayClassified.kind === "rate_limited" && relayClassified.retryAfterSeconds
+                    ? t("chat.relayError.rateLimitedWaitHint", { seconds: relayClassified.retryAfterSeconds })
+                    : t("common.retry")}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="canvas-media-controls">
         {media && (
           <DropdownMenu
             items={modelItems}
             trigger={(props) => {
+              const rawName = chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel"));
               const modelLabel = isDefaultOff
                 ? t("canvas.modelOff")
-                : (chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel")));
+                : isTombstonedOhMyGame
+                  ? `${rawName} (${t("settings.healthUnavailable")})`
+                  : rawName;
               return (
-                <button {...props} type="button" className={`canvas-chip${isDefaultOff ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
-                  {isDefaultOff && <Ban size="xs" aria-hidden="true" />}
+                <button {...props} type="button" className={`canvas-chip${isDefaultOff || isTombstonedOhMyGame ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
+                  {(isDefaultOff || isTombstonedOhMyGame) && <Ban size="xs" aria-hidden="true" />}
                   <span>{modelLabel}</span>
                   <ChevronDown size="xs" />
                 </button>

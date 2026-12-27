@@ -211,6 +211,42 @@ export function findProgram(
   return findPrograms(program, data, env, platform, options)[0];
 }
 
+/**
+ * Environment variables that plugins may not set on spawned host programs: dynamic-loader / runtime-injection hooks,
+ * shell startup hooks, Windows command-interpreter overrides, and proxy settings owned by OhMyGame's engine config.
+ */
+const BLOCKED_PLUGIN_ENV = new Set([
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "LD_PRELOAD",
+  "LD_AUDIT",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FALLBACK_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "DYLD_FALLBACK_FRAMEWORK_PATH",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "RUBYOPT",
+  "RUBYLIB",
+  "PERL5OPT",
+  "PERL5LIB",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "IFS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "COMSPEC",
+  "PATHEXT",
+]);
+
 /** This person's environment without the engine's own variables, plus the run's. */
 export function environment(
   extra: Record<string, string> = {},
@@ -218,7 +254,9 @@ export function environment(
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   for (const [name, value] of Object.entries(extra)) {
-    if (!name || /[=\0]/.test(name) || name.toUpperCase().startsWith("OMG_")) throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
+    const upper = name.toUpperCase();
+    if (!name || /[=\0]/.test(name) || upper.startsWith("OMG_") || BLOCKED_PLUGIN_ENV.has(upper))
+      throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
     if (typeof value !== "string" || value.includes("\0")) throw new EngineError("invalid_input", `host.run: ${name} has an invalid value`);
   }
   const merged: NodeJS.ProcessEnv = Object.create(null);

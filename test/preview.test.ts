@@ -4,11 +4,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
-import { browserModule } from "../packages/engine/src/browser/module.ts";
 import { isClientDisconnect, serveFile, streamFile } from "../packages/engine/src/core/files.ts";
 import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
 import { UiChoices } from "../packages/engine/src/core/ui.ts";
@@ -17,12 +16,14 @@ import { isConsoleError, listPlaytests, parseSteps, play, trackPageNavigations }
 import { checkDocs } from "../scripts/check-docs.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
-import { projectFiles } from "../packages/engine/src/project/contents.ts";
+import { isPreviewSourceFile, projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
+import { webBuildFresh } from "../packages/engine/src/project/web.ts";
 import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { CanvasWatch } from "../packages/engine/src/canvas/module.ts";
 import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
+import { GAME_IFRAME_SANDBOX } from "../apps/web/src/game-frame.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
 let home: string;
@@ -69,8 +70,9 @@ afterEach(async () => {
 describe("preview", () => {
   test("serves the project folder found from a subfolder on localhost, and only that folder", async () => {
     const { data } = await client(path.join(game, "src")).run("preview", {});
-    const { url, root } = data as { url: string; root: string };
+    const { url, root, served } = data as { url: string; root: string; served?: string };
     expect(root).toBe(game);
+    expect(served).toBeUndefined();
     expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
     const port = new URL(url).port;
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
@@ -86,6 +88,36 @@ describe("preview", () => {
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
     if (linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "leak.txt"))) expect((await get(url, "/leak.txt")).status).toBe(404);
     expect((await get(url, "/missing.png")).status).toBe(404);
+  });
+
+  test("serves project HTML subpages even without a root index.html and reports served subfolder for built projects", async () => {
+    const subOnly = path.join(home, "sub-only");
+    mkdirSync(path.join(subOnly, "demos"), { recursive: true });
+    writeFileSync(path.join(subOnly, "ohmygame.json"), "{}");
+    writeFileSync(path.join(subOnly, "demos", "boss.html"), "<h1>boss</h1>");
+    const subResult = (await client(subOnly).run("preview", {})).data as { url: string; page: boolean; served?: string };
+    expect(subResult.page).toBe(false);
+    expect(subResult.served).toBeUndefined();
+    expect(await get(subResult.url, "/demos/boss.html")).toMatchObject({
+      status: 200,
+      type: "text/html; charset=utf-8",
+      body: '<script src="/__ohmygame/bridge.js"></script><h1>boss</h1>',
+    });
+
+    const built = path.join(home, "built-dist");
+    mkdirSync(path.join(built, "dist", "reports"), { recursive: true });
+    writeFileSync(path.join(built, "ohmygame.json"), "{}");
+    writeFileSync(path.join(built, "package.json"), JSON.stringify({ scripts: { build: "node -e \"\"" } }));
+    writeFileSync(path.join(built, "dist", "index.html"), "<h1>built</h1>");
+    writeFileSync(path.join(built, "dist", "reports", "summary.html"), "<h1>summary</h1>");
+    const builtResult = (await client(built).run("preview", {})).data as { url: string; page: boolean; served?: string };
+    expect(builtResult.page).toBe(true);
+    expect(builtResult.served).toBe("dist");
+    expect(await get(builtResult.url, "/reports/summary.html")).toMatchObject({
+      status: 200,
+      type: "text/html; charset=utf-8",
+      body: '<script src="/__ohmygame/bridge.js"></script><h1>summary</h1>',
+    });
   });
 
   test("redirects static directories containing index.html to trailing-slash URLs on GET and HEAD, preserving queries", async () => {
@@ -633,7 +665,7 @@ describe("projects", () => {
     );
     process.env.OMG_EXAMPLES_URL = examples.url;
     try {
-      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/);
+      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/m);
       const made = await client(home).run("project_new", { folder: "lanes", example: "toy-lanes" });
       expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes, then omg play");
       expect(await (await fetch(new URL("game.js", (await client(path.join(home, "lanes")).run("preview", {})).text))).text()).toBe("roads()");
@@ -659,6 +691,60 @@ describe("projects", () => {
       const later = new Date(Date.now() + 5000);
       utimesSync(path.join(circuit, "src/main.ts"), later, later);
       expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>rebuilt</h1>');
+
+      // Local ohmygame-examples checkout: reads catalog, covers, play builds (dist/ or build/) and remix files straight from disk without node_modules.
+      const localRepo = path.join(home, "local-examples");
+      mkdirSync(path.join(localRepo, "covers"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/dist/ohmygame"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/ohmygame"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/src"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-out/build"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-out/src"), { recursive: true });
+      writeFileSync(
+        path.join(localRepo, "catalog.json"),
+        JSON.stringify({
+          version: 1,
+          examples: [
+            { id: "local-chess", type: "web-game", name: "Local Chess", description: "Glass board", path: "web-game/local-chess", cover: "covers/local-chess.webp" },
+            { id: "local-out", type: "web-game", name: "Local Out", description: "Custom build dir", path: "web-game/local-out" },
+          ],
+        }),
+      );
+      writeFileSync(path.join(localRepo, "covers/local-chess.webp"), "RIFFwebp");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/package.json"), JSON.stringify({ scripts: { build: "node -e 0" } }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/src/main.ts"), "board()");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/manifest.json"), JSON.stringify({ name: "Local Chess" }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/ohmygame/client.js"), "export {}");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/index.html"), "<h1>local-chess-dist</h1>");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/manifest.json"), JSON.stringify({ name: "Local Chess" }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/ohmygame/client.js"), "export {}");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg/index.js"), "skip()");
+      writeFileSync(path.join(localRepo, "web-game/local-out/package.json"), JSON.stringify({ scripts: { build: "node -e 'process.exit(1)'" } }));
+      writeFileSync(path.join(localRepo, "web-game/local-out/src/main.ts"), "custom()");
+      writeFileSync(path.join(localRepo, "web-game/local-out/build/index.html"), "<h1>local-build-folder</h1>");
+      process.env.OMG_EXAMPLES_URL = localRepo;
+
+      expect((await client(home).run("project_examples", {})).text).toBe("local-chess  Local Chess  Glass board\nlocal-out    Local Out  Custom build dir");
+      const coverRes = await fetch(`${engine.url}/v1/example-cover?id=local-chess`, { headers: { authorization: `Bearer ${engine.token}` } });
+      expect([coverRes.status, await coverRes.text()]).toEqual([200, "RIFFwebp"]);
+      const playedLocal = (await client(home).run("example_play", { id: "local-chess" })).data as { url: string };
+      expect(await (await fetch(playedLocal.url)).text()).toBe("<h1>local-chess-dist</h1>");
+      // Static example_play never rewrites manifest.json to the local game service.
+      expect(await (await fetch(new URL("/manifest.json", playedLocal.url))).json()).toEqual({ name: "Local Chess" });
+      const remixed = path.join(home, "remixed-chess");
+      await client(home).run("project_new", { folder: remixed, example: "local-chess" });
+      expect(existsSync(path.join(remixed, "node_modules"))).toBe(false);
+      expect(readFileSync(path.join(remixed, "dist/index.html"), "utf8")).toBe("<h1>local-chess-dist</h1>");
+      const remixedPreviewUrl = (await client(remixed).run("preview", {})).text;
+      expect(await (await fetch(remixedPreviewUrl)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-chess-dist</h1>');
+      expect(await (await fetch(new URL("/manifest.json", remixedPreviewUrl))).json()).toMatchObject({ name: "Local Chess", cloud: { gameId: expect.stringMatching(/^local-/) } });
+
+      // Non-dist build folder (build/) is copied and marked fresh on remix without triggering a rebuild.
+      const remixedOut = path.join(home, "remixed-out");
+      await client(home).run("project_new", { folder: remixedOut, example: "local-out" });
+      expect(readFileSync(path.join(remixedOut, "build/index.html"), "utf8")).toBe("<h1>local-build-folder</h1>");
+      expect(await (await fetch((await client(remixedOut).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-build-folder</h1>');
     } finally {
       delete process.env.OMG_EXAMPLES_URL;
       await examples.close();
@@ -1446,35 +1532,126 @@ describe("projects", () => {
   });
 });
 
-test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
+test("preview.changed says which of a previewed game's files changed, not the engine's own or non-game docs", async () => {
+  // Pre-create a custom-folder text file that will be designated as `design` after the watcher starts.
+  mkdirSync(path.join(game, "specs"), { recursive: true });
+  writeFileSync(path.join(game, "specs", "test-plan.txt"), "v1\n");
   await client().run("preview", {});
   const events: PreviewChangedEvent[] = [];
+  const projectEvents: ProjectChangedEvent[] = [];
   const controller = new AbortController();
   const listening = (async () => {
     try {
-      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) {
+        if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+        else if (event.type === "project.changed") projectEvents.push(event.data as ProjectChangedEvent);
+      }
     } catch {
       // Aborted.
     }
   })();
+  // Register ProjectWatch too so we verify doc edits still refresh Design/Code (`project.changed`) while keeping the game quiet.
+  await client().run("project_files", {});
   // macOS replays the setup's writes to a new watcher; those aren't this test's.
   await delay(600);
   events.length = 0;
+  projectEvents.length = 0;
   mkdirSync(path.join(game, ".ohmygame", "playtest"), { recursive: true });
   writeFileSync(path.join(game, ".ohmygame", "playtest", "1.png"), "x");
   mkdirSync(path.join(game, "build"), { recursive: true });
   mkdirSync(path.join(game, "out"), { recursive: true });
   writeFileSync(path.join(game, "build", "index.html"), "<h1>build</h1>");
   writeFileSync(path.join(game, "out", "index.html"), "<h1>out</h1>");
+  // Non-code docs, design notes, project settings, dotfiles, and dynamic `design` targets must not reload the game preview.
+  await client().run("file_write", { path: "docs/design.md", content: "# Game Design\n" });
+  writeFileSync(path.join(game, "docs", "playtest.txt"), "boss feels too fast\n");
+  writeFileSync(path.join(game, "README.md"), "# Readme\n");
+  mkdirSync(path.join(game, "notes"), { recursive: true });
+  writeFileSync(path.join(game, "notes", "playtest.md"), "# Playtest notes\n");
+  writeFileSync(path.join(game, "notes.txt"), "check jump height\n");
+  mkdirSync(path.join(game, ".agents", "skills", "demo"), { recursive: true });
+  writeFileSync(path.join(game, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: demo\n---\n");
+  await client().run("project_title", { title: "Renamed Live" });
+  await client().run("project_design", { path: "specs/test-plan.txt" });
+  // Wait for ohmygame.json change to refresh the watcher's cached design path, then edit the custom design file.
+  await delay(200);
+  await client().run("file_write", { path: "specs/test-plan.txt", content: "v2\n" });
   await delay(700);
   expect(events).toEqual([]);
+  expect(projectEvents.flatMap((event) => event.files)).toContain("docs/design.md");
+  // Actual game code and runtime subfolder assets still trigger preview.changed.
+  mkdirSync(path.join(game, "data"), { recursive: true });
+  writeFileSync(path.join(game, "data", "words.txt"), "apple\n");
   writeFileSync(path.join(game, "src", "main.js"), "console.log(2)");
   writeFileSync(path.join(game, "index.html"), "<h1>bye</h1>");
   for (let tries = 0; tries < 300 && !events.length; tries++) await delay(10);
   await delay(100);
-  expect(events).toEqual([{ project: game, files: ["index.html", "src/main.js"] }]);
+  expect(events).toEqual([{ project: game, files: ["data/words.txt", "index.html", "src/main.js"] }]);
   controller.abort();
   await listening;
+});
+
+test("isPreviewSourceFile and webBuildFresh ignore non-game docs, metadata, and caches while tracking game files", async () => {
+  const caches = new Set(["Library", "Temp"]);
+  const opts = { caches, design: "specs/test-plan.txt", buildFolder: "dist" };
+  for (const ignored of [
+    "ohmygame.json",
+    "OHMYGAME.JSON",
+    "README.md",
+    "AGENTS.md",
+    "docs/design.md",
+    "DOCS\\playtest.txt",
+    "notes/playtest.md",
+    "guides/Combat.MARKDOWN",
+    "notes.txt",
+    "TODO.TXT",
+    "specs/test-plan.txt",
+    "specs\\TEST-PLAN.TXT",
+    ".ohmygame/playtest/1.png",
+    ".agents/skills/foo/SKILL.md",
+    "assets/.DS_Store",
+    "src/._main.js",
+    "sub/node_modules/pkg/index.js",
+    "dist/index.html",
+    "build/app.js",
+    "out/game.js",
+    "Library/Artifacts/blob.bin",
+    "src/main.js.1234.tmp",
+    "src/main.js.swp",
+    "builds.log",
+    "docs",
+  ]) {
+    expect(isPreviewSourceFile(ignored, opts), ignored).toBe(false);
+  }
+  for (const included of ["index.html", "src/main.js", "src\\game.ts", "assets/ship.png", "data/words.txt", "levels/level1.txt", "package.json"]) {
+    expect(isPreviewSourceFile(included, opts), included).toBe(true);
+  }
+
+  // webBuildFresh stays true when only non-game docs or ohmygame.json are newer than the build output.
+  const built = path.join(home, "fresh-docs-game");
+  mkdirSync(path.join(built, "src"), { recursive: true });
+  mkdirSync(path.join(built, "dist"), { recursive: true });
+  mkdirSync(path.join(built, "docs"), { recursive: true });
+  mkdirSync(path.join(built, "notes"), { recursive: true });
+  mkdirSync(path.join(built, "specs"), { recursive: true });
+  writeFileSync(path.join(built, "ohmygame.json"), JSON.stringify({ design: "specs/gdd.txt" }));
+  writeFileSync(path.join(built, "src", "main.js"), "console.log(1)\n");
+  writeFileSync(path.join(built, "dist", "index.html"), "<h1>built</h1>");
+  const past = new Date(Date.now() - 10_000);
+  const builtAt = new Date(Date.now() - 5_000);
+  utimesSync(path.join(built, "src", "main.js"), past, past);
+  utimesSync(path.join(built, "dist", "index.html"), builtAt, builtAt);
+  writeFileSync(path.join(built, "docs", "design.md"), "# Design\n");
+  writeFileSync(path.join(built, "docs", "notes.txt"), "playtest note\n");
+  writeFileSync(path.join(built, "README.md"), "# Readme\n");
+  writeFileSync(path.join(built, "notes", "playtest.md"), "# Notes\n");
+  writeFileSync(path.join(built, "notes.txt"), "todo\n");
+  writeFileSync(path.join(built, "specs", "gdd.txt"), "custom design\n");
+  expect(await webBuildFresh(built, { folder: path.join(built, "dist") })).toBe(true);
+
+  // Editing an actual source file or nested runtime text asset marks the build stale.
+  writeFileSync(path.join(built, "src", "main.js"), "console.log(2)\n");
+  expect(await webBuildFresh(built, { folder: path.join(built, "dist") })).toBe(false);
 });
 
 test("project.changed reports .ohmygame/media/ and game files without reloading preview, and works without a preview", async () => {
@@ -1735,7 +1912,7 @@ test("chunked /v1/uploads streams chunks directly to disk, integrates with file_
   }
 });
 
-describe("preview, playtest, recording, and browser hardening", () => {
+describe("preview, playtest, and recording hardening", () => {
   test("playwrightProxy forwards credentials and bypasses loopback, and closeBrowser force-kills hung browsers", async () => {
     expect(playwrightProxy(undefined, [])).toBeUndefined();
     expect(playwrightProxy("not a url", [])).toBeUndefined();
@@ -2086,6 +2263,13 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
         window.__messages = [];
         window.__chunks = [];
         window.__nextAudioContextMode = null;
+        // Keeps the recorder the bridge makes, so the test can ask it for the data it has so far.
+        window.MediaRecorder = class extends window.MediaRecorder {
+          constructor(...args) {
+            super(...args);
+            window.__recorder = this;
+          }
+        };
         const NativeAudioContext = window.AudioContext;
         if (NativeAudioContext) {
           window.AudioContext = class extends NativeAudioContext {
@@ -2142,7 +2326,8 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.evaluate(`window.__nextAudioContextMode = "blocked"`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
-      await page.waitForTimeout(300);
+      // A browser's first recorder can take over a second to give data: ask it until it does, or the recording is empty.
+      await page.waitForFunction(`(window.__recorder.requestData(), window.__messages.some((m) => m.type === "record-data" && m.size > 0))`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       const videoOnly = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
@@ -2155,7 +2340,15 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.evaluate(`window.__stopLate = window.startLateAudio()`);
-      await page.waitForTimeout(450);
+      // A machine's first recording with sound can take over 450 ms before encoded audio reaches the muxer: wait until
+      // the recorded chunks decode with audible signal (container-agnostic across MP4 and WebM fallbacks).
+      await vi.waitFor(
+        async () => {
+          expect(await page.evaluate<number>("window.__chunks.length")).toBeGreaterThan(0);
+          expect(await decodeRecordedPeak()).toBeGreaterThan(0.1);
+        },
+        { timeout: 15_000, interval: 100 },
+      );
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       await page.evaluate(`window.__stopLate && window.__stopLate()`);
@@ -2191,77 +2384,7 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     }
   }, 60_000);
 
-  test("browser adopts target=_blank noopener pages into the active project tab and closes them on back", async () => {
-    const site = createServer((req, res) => {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      if (req.url === "/popup") res.end("<title>Popup</title><p>Opened in new tab</p>");
-      else res.end('<title>Start</title><a href="/popup" target="_blank" rel="noopener">Open Popup</a>');
-    });
-    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", () => resolve()));
-    const { port } = site.address() as { port: number };
-    const siteUrl = `http://127.0.0.1:${port}/`;
-    const browserEngine = await startEngine({ home: path.join(home, "browser-home"), modules: [projectModule(), browserModule()] });
-    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
-    try {
-      const opened = await browserClient.run("browser_open", { url: siteUrl });
-      const refMatch = /link "Open Popup" \[ref=(e\d+)\]/.exec(opened.text);
-      expect(refMatch).toBeTruthy();
-      await browserClient.run("browser_act", { action: "click", ref: refMatch![1] });
-      let state = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string; canGoBack?: boolean };
-      for (let tries = 0; tries < 30 && state.url !== `${siteUrl}popup`; tries++) {
-        await delay(100);
-        state = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string; canGoBack?: boolean };
-      }
-      expect(state).toMatchObject({ open: true, url: `${siteUrl}popup`, title: "Popup", canGoBack: true });
-      await browserClient.run("browser_input", { type: "back" });
-      const afterBack = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string };
-      expect(afterBack).toMatchObject({ open: true, url: siteUrl, title: "Start" });
-    } finally {
-      await browserEngine.close();
-      site.close();
-    }
-  }, 60_000);
-
-  test("browser addressOf, dialog auto-dismiss, ifPage guard, failed nav note, input batch, and play expect assertions", async () => {
-    const { addressOf } = await import("../packages/engine/src/browser/module.ts");
-    expect(addressOf("3d.example.org")).toBe("https://3d.example.org");
-    expect(addressOf("LOCALHOST:8000")).toBe("http://LOCALHOST:8000");
-    expect(addressOf("example.org?q=sample")).toBe("https://example.org?q=sample");
-    expect(addressOf("[::1]:8080/app")).toBe("http://[::1]:8080/app");
-    expect(() => addressOf("   ")).toThrow();
-
-    const site = createServer((req, res) => {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(
-        '<title>Dialog Test</title><button id="go" onclick="alert(\'hello\'); document.getElementById(\'msg\').textContent=\'Clicked\'">Go</button><p id="msg">Ready</p>',
-      );
-    });
-    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", () => resolve()));
-    const { port } = site.address() as { port: number };
-    const siteUrl = `http://127.0.0.1:${port}/`;
-    const browserEngine = await startEngine({ home: path.join(home, "browser-hardening-home"), modules: [projectModule(), browserModule()] });
-    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
-    try {
-      const opened = await browserClient.run("browser_open", { url: siteUrl });
-      const data = opened.data as { pageId: string; url: string };
-      expect(data.pageId).toMatch(/^p\d+$/);
-      // Clicking a button that triggers window.alert() auto-dismisses the dialog instead of hanging.
-      const refMatch = /button "Go" \[ref=(e\d+)\]/.exec(opened.text);
-      expect(refMatch).toBeTruthy();
-      const acted = await browserClient.run("browser_act", { action: "click", ref: refMatch![1], ifPage: data.pageId });
-      expect(acted.text).toContain("Clicked");
-      expect(acted.text).toContain("Dialogs dismissed: alert: hello");
-      // Stale ifPage fails cleanly with conflict.
-      await expect(browserClient.run("browser_look", { ifPage: "p999" })).rejects.toThrow(/Expected page p999/);
-      // Coalesced batch browser_input succeeds and does not evict normal finished jobs from Jobs.
-      const batched = await browserClient.run("browser_input", { batch: [{ type: "move", x: 10, y: 10 }, { type: "move", x: 20, y: 20 }] });
-      expect(batched.text).toBe("Done.");
-    } finally {
-      await browserEngine.close();
-      site.close();
-    }
-
-    // `omg play` expect assertions and relative-path origin guard.
+  test("omg play verifies expect assertions and rejects external preview URLs", async () => {
     const qaGame = path.join(home, "qa-assert-game");
     await client(home).run("project_new", { folder: "qa-assert-game" });
     writeFileSync(
@@ -2280,198 +2403,6 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     });
     expect((failed.data as { stoppedAt?: string }).stoppedAt).toContain('expected #status to contain "Wrong"');
     await expect(client(qaGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
-  }, 60_000);
-
-  test("browser file chooser captures single, multiple, and directory uploads safely and rejects arbitrary paths", async () => {
-    const uploadSite = createServer((req, res) => {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      if (req.url === "/other") {
-        res.end("<title>Other</title><p>Navigated away</p>");
-        return;
-      }
-      res.end(`<!doctype html><title>Upload Test</title>
-        <input id="single" type="file" accept=".zip,.txt" />
-        <button id="btn-single" onclick="document.getElementById('single').click()">Pick Single</button>
-        <input id="multi" type="file" multiple />
-        <button id="btn-multi" onclick="document.getElementById('multi').click()">Pick Multi</button>
-        <input id="dir" type="file" webkitdirectory />
-        <button id="btn-dir" onclick="document.getElementById('dir').click()">Pick Folder</button>
-        <button id="btn-read" onclick="readLater()">Read Selected</button>
-        <p id="out">none</p>
-        <script>
-          async function report(files) {
-            const list = [];
-            for (const f of files) list.push((f.webkitRelativePath || f.name) + ':' + await f.text());
-            document.getElementById('out').textContent = list.sort().join('|');
-          }
-          document.getElementById('single').addEventListener('change', (e) => report(e.target.files));
-          document.getElementById('multi').addEventListener('change', (e) => report(e.target.files));
-          document.getElementById('dir').addEventListener('change', (e) => report(e.target.files));
-          window.readLater = () => report(document.getElementById('single').files);
-        </script>`);
-    });
-    await new Promise<void>((resolve) => uploadSite.listen(0, "127.0.0.1", () => resolve()));
-    const { port } = uploadSite.address() as { port: number };
-    const siteUrl = `http://127.0.0.1:${port}/`;
-    const browserHome = path.join(home, "browser-upload-home");
-    const browserEngine = await startEngine({ home: browserHome, modules: [projectModule(), browserModule()] });
-    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
-    const stageFile = async (name: string, body: string): Promise<string> => {
-      const response = await fetch(`${browserEngine.url}/v1/uploads?${new URLSearchParams({ name })}`, {
-        method: "PUT",
-        headers: { authorization: `Bearer ${browserEngine.token}` },
-        body,
-      });
-      expect(response.status).toBe(200);
-      const data = (await response.json()) as { path: string };
-      return data.path;
-    };
-    const waitChooser = async (): Promise<{ id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string }> => {
-      for (let i = 0; i < 40; i++) {
-        const state = (await browserClient.run("browser_state", {})).data as { fileChooser?: { id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string } };
-        if (state.fileChooser) return state.fileChooser;
-        await delay(50);
-      }
-      throw new Error("Timed out waiting for fileChooser");
-    };
-    try {
-      const opened = await browserClient.run("browser_open", { url: siteUrl, screenshot: true });
-      const openData = opened.data as { pageId: string; capture?: { format: string; previewFile: string } };
-      expect(openData.capture?.format).toBe("jpeg");
-      expect(existsSync(openData.capture!.previewFile)).toBe(true);
-
-      // 1. Single-file chooser triggered by button click.
-      const singleBtn = /button "Pick Single" \[ref=(e\d+)\]/.exec(opened.text)![1]!;
-      const clickedSingle = await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      expect(clickedSingle.text).toContain("File chooser open");
-      const fc1 = await waitChooser();
-      expect(fc1).toMatchObject({ pageId: openData.pageId, origin: `http://127.0.0.1:${port}`, multiple: false, directory: false, accept: ".zip,.txt" });
-
-      // Arbitrary host path (even with a UUID-shaped filename) is rejected by uploadsRoot containment AND never deleted.
-      await stageFile("init.txt", "init");
-      const untouchedFile = path.join(browserHome, "00000000-0000-4000-8000-000000000000.txt");
-      writeFileSync(untouchedFile, "secret");
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fc1.id,
-          pageId: fc1.pageId,
-          uploads: [{ path: untouchedFile, name: "do-not-delete.txt" }],
-        }),
-      ).rejects.toThrow(/upload directory/i);
-      expect(existsSync(untouchedFile)).toBe(true);
-
-      // Re-open chooser (previous attempt claimed it), reject multi-file on single input without consuming chooser, then fulfill with one staged file.
-      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      const fc2 = await waitChooser();
-      expect(fc2.id).not.toBe(fc1.id);
-      const stagedA = await stageFile("build.txt", "hello-single");
-      const stagedB = await stageFile("extra.txt", "extra");
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fc2.id,
-          pageId: fc2.pageId,
-          uploads: [
-            { path: stagedA, name: "build.txt" },
-            { path: stagedB, name: "extra.txt" },
-          ],
-        }),
-      ).rejects.toThrow(/only one file/i);
-      // Fulfill legitimately; staged temp file is consumed immediately via FilePayload and delayed page reads still work.
-      const uploadedSingle = await browserClient.run("browser_input", {
-        type: "upload",
-        chooserId: fc2.id,
-        pageId: fc2.pageId,
-        uploads: [{ path: stagedA, name: "build.txt", mimeType: "text/plain" }],
-      });
-      expect(uploadedSingle.text).toContain("Selected build.txt");
-      expect(existsSync(stagedA)).toBe(false);
-      // Second submission against the same chooserId fails with conflict.
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fc2.id,
-          pageId: fc2.pageId,
-          uploads: [{ path: stagedB, name: "extra.txt" }],
-        }),
-      ).rejects.toThrow(/no longer active/i);
-      const afterSingle = await browserClient.run("browser_look", {});
-      expect(afterSingle.text).toContain("build.txt:hello-single");
-      // Delayed read still sees the selected file even though stagedA was unlinked.
-      const readBtn = /button "Read Selected" \[ref=(e\d+)\]/.exec(afterSingle.text)![1]!;
-      const readLater = await browserClient.run("browser_act", { action: "click", ref: readBtn });
-      expect(readLater.text).toContain("build.txt:hello-single");
-
-      // 2. Cancel chooser dismisses engine state without wiping the previously selected file.
-      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      const fcCancel = await waitChooser();
-      await browserClient.run("browser_input", { type: "cancelChooser", chooserId: fcCancel.id });
-      const stateAfterCancel = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
-      expect(stateAfterCancel.fileChooser).toBeUndefined();
-      const stillSelected = await browserClient.run("browser_act", { action: "click", ref: readBtn });
-      expect(stillSelected.text).toContain("build.txt:hello-single");
-
-      // 3. Multiple files upload.
-      const multiBtn = /button "Pick Multi" \[ref=(e\d+)\]/.exec(stillSelected.text)![1]!;
-      await browserClient.run("browser_act", { action: "click", ref: multiBtn });
-      const fcMulti = await waitChooser();
-      expect(fcMulti.multiple).toBe(true);
-      const m1 = await stageFile("cover.jpg", "jpg-bytes");
-      const m2 = await stageFile("icon.png", "png-bytes");
-      await browserClient.run("browser_input", {
-        type: "upload",
-        chooserId: fcMulti.id,
-        pageId: fcMulti.pageId,
-        uploads: [
-          { path: m1, name: "cover.jpg", mimeType: "image/jpeg" },
-          { path: m2, name: "icon.png", mimeType: "image/png" },
-        ],
-      });
-      const afterMulti = await browserClient.run("browser_look", {});
-      expect(afterMulti.text).toContain("cover.jpg:jpg-bytes|icon.png:png-bytes");
-
-      // 4. Directory upload (webkitdirectory) preserves nested relative paths and cleans up on navigation.
-      const dirBtn = /button "Pick Folder" \[ref=(e\d+)\]/.exec(afterMulti.text)![1]!;
-      await browserClient.run("browser_act", { action: "click", ref: dirBtn });
-      const fcDir = await waitChooser();
-      expect(fcDir.directory).toBe(true);
-      const d1 = await stageFile("index.html", "<h1>hi</h1>");
-      const d2 = await stageFile("game.js", "console.log(1)");
-      await browserClient.run("browser_input", {
-        type: "upload",
-        chooserId: fcDir.id,
-        pageId: fcDir.pageId,
-        uploads: [
-          { path: d1, name: "index.html", relativePath: "dist/index.html" },
-          { path: d2, name: "game.js", relativePath: "dist/src/game.js" },
-        ],
-      });
-      const afterDir = await browserClient.run("browser_look", {});
-      expect(afterDir.text).toContain("dist/index.html:<h1>hi</h1>|dist/src/game.js:console.log(1)");
-      const stagedDirsBeforeNav = readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"));
-      expect(stagedDirsBeforeNav.length).toBe(1);
-
-      // 5. Navigating away invalidates any pending chooser and removes staged directory.
-      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      const fcNav = await waitChooser();
-      await browserClient.run("browser_open", { url: `${siteUrl}other` });
-      const stateAfterNav = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
-      expect(stateAfterNav.fileChooser).toBeUndefined();
-      for (let i = 0; i < 20 && readdirSync(path.join(browserHome, "uploads")).some((name) => name.startsWith("browser-")); i++) await delay(25);
-      expect(readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"))).toEqual([]);
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fcNav.id,
-          pageId: fcNav.pageId,
-          uploads: [{ path: stagedB, name: "extra.txt" }],
-        }),
-      ).rejects.toThrow(/no longer active/i);
-    } finally {
-      await browserEngine.close();
-      uploadSite.close();
-    }
   }, 60_000);
 
   test("serveFile preserves custom response headers on injected HTML and rewritten manifest responses", async () => {
@@ -2583,6 +2514,92 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
         body: { code: "invalid_input", message: expect.stringContaining(".ohmygame/playtest") },
       });
       expect(readdirSync(outsidePlaytest)).toEqual([]);
+    }
+  }, 60_000);
+
+  test("preview bridge transfers focus from a parent textarea into the game iframe even when mousedown calls preventDefault (#2079)", async () => {
+    const focusGame = path.join(home, "focus-game");
+    mkdirSync(focusGame, { recursive: true });
+    writeFileSync(path.join(focusGame, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(focusGame, "index.html"),
+      `<!doctype html><html><head><title>Focus</title></head><body style="margin:0">
+        <canvas id="c" width="300" height="200" style="display:block;background:#222"></canvas>
+        <input id="in" type="text" />
+        <script>
+          window.__keys = [];
+          window.addEventListener("keydown", (e) => window.__keys.push(e.key));
+          document.addEventListener("mousedown", (e) => {
+            if (e.target instanceof Element && e.target.closest("input, textarea, button")) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }, true);
+        </script>
+      </body></html>`,
+    );
+    const previewUrl = (await client(focusGame).run("preview", {})).text;
+    const hostServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><body>
+        <textarea id="chat"></textarea>
+        <iframe id="game" src="${previewUrl}" width="320" height="260" sandbox="${GAME_IFRAME_SANDBOX}" referrerPolicy="origin"></iframe>
+        <script>
+          window.__picked = [];
+          window.__webgl = [];
+          window.addEventListener("message", (e) => {
+            if (e.data && e.data.ohmygame === "picked") window.__picked.push(e.data.pick);
+            if (e.data && (e.data.ohmygame === "webgl-lost" || e.data.ohmygame === "webgl-restored")) window.__webgl.push(e.data.ohmygame);
+          });
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((resolve) => hostServer.listen(0, "127.0.0.1", () => resolve()));
+    const hostPort = (hostServer.address() as { port: number }).port;
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${hostPort}/`);
+      const frame = page.frameLocator("#game");
+      await frame.locator("#c").waitFor();
+
+      // Typing in the host chat textarea works; clicking the game canvas transfers focus despite mousedown.preventDefault().
+      await page.locator("#chat").click();
+      await page.keyboard.type("a");
+      await frame.locator("#c").click();
+      await page.keyboard.type("wasd ");
+      expect(await page.locator("#chat").inputValue()).toBe("a");
+      expect(await page.frames()[1]!.evaluate("window.__keys")).toEqual(["w", "a", "s", "d", " "]);
+      expect(await page.frames()[1]!.evaluate("document.hasFocus()")).toBe(true);
+
+      // Clicking back to chat and clicking an in-game <input> both work normally.
+      await page.locator("#chat").click();
+      await page.keyboard.type("b");
+      expect(await page.locator("#chat").inputValue()).toBe("ab");
+      await frame.locator("#in").click();
+      await page.keyboard.type("hi");
+      expect(await frame.locator("#in").inputValue()).toBe("hi");
+
+      // Element picking mode must not steal focus away from the host page.
+      await page.locator("#chat").click();
+      await page.evaluate(`document.getElementById("game").contentWindow.postMessage({ ohmygame: "pick", active: true }, ${JSON.stringify(new URL(previewUrl).origin)})`);
+      await frame.locator("#c").click();
+      await page.waitForFunction("window.__picked.length === 1");
+      expect(await page.evaluate("document.activeElement?.id")).toBe("chat");
+
+      // Capture-phase WebGL context loss/restoration events forward to the host without calling preventDefault().
+      const lostPrevented = await page.frames()[1]!.evaluate(`(() => {
+        const event = new Event("webglcontextlost", { bubbles: false, cancelable: true });
+        document.getElementById("c").dispatchEvent(event);
+        return event.defaultPrevented;
+      })()`);
+      expect(lostPrevented).toBe(false);
+      await page.waitForFunction("window.__webgl.length === 1");
+      await page.frames()[1]!.evaluate(`document.getElementById("c").dispatchEvent(new Event("webglcontextrestored", { bubbles: false }))`);
+      await page.waitForFunction("window.__webgl.length === 2");
+      expect(await page.evaluate("window.__webgl")).toEqual(["webgl-lost", "webgl-restored"]);
+    } finally {
+      await closeBrowser(browser);
+      await new Promise<void>((resolve) => hostServer.close(() => resolve()));
     }
   }, 60_000);
 });

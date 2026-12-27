@@ -11,7 +11,7 @@
   --gray-4: #2a2a2a;
   --gray-5: #303030;
   --gray-6: #3b3b3b;
-  --gray-8: #808080;
+  --gray-8: #888888;
   --gray-9: #aeaeae;
   --gray-12: #ececec;
   --color-accent: #2563eb;
@@ -59,8 +59,8 @@
   --shadow-segment: 0 1px 2px rgb(0 0 0 / 30%);
   --shadow-surface: 0 0 0 0.5px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%), 0 8px 24px -6px rgb(0 0 0 / 36%);
   --shadow-float: 0 -0.5px 0 rgb(255 255 255 / 6%), 0 0 0 0.5px rgb(255 255 255 / 12%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
   --text-xs: 11px;
   --text-sm: 12px;
   --text-md: 13px;

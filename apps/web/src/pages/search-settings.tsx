@@ -58,7 +58,10 @@ export function WebSearch() {
         mono={name !== "search.customName"}
         editable={local}
         placeholder={placeholder}
-        onSave={(next) => config.change(name, next)}
+        onSave={async (next) => {
+          await config.change(name, next);
+          if (name === "search.customUrl") await loadKeys();
+        }}
       />
     );
   };

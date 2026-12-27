@@ -1,15 +1,15 @@
 // The little Markdown agents write in chat replies: paragraphs, lists, headings, code blocks, `code`, **bold**
-// and links: http(s) ones open in a tab (right-click: in the project's Browser panel, or copy it), a project file's
+// and links: http(s) ones open in a tab (right-click: open in browser, or copy it), a project file's
 // (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
 // (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { createContext, Fragment, memo, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { copyText, useCopied } from "./clipboard.ts";
 import { t } from "./i18n.ts";
-import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
+import { Check, Code2, Copy, ExternalLink, Globe2, Play } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
 import { type Block, blocks, type ListBlock } from "./markdown-blocks.ts";
-import { type InlineNode, parseInline } from "./markdown-inline.ts";
+import { type InlineNode, parseInline, splitPlainTextUrls } from "./markdown-inline.ts";
 import { projectFile } from "./paths.ts";
 import { ContextMenu, useToast } from "./ui/index.ts";
 
@@ -65,20 +65,15 @@ export function codeLanguageLabel(lang: string): string {
   return CODE_LANGUAGE_NAMES[lang.toLowerCase()] ?? lang;
 }
 
-/** In a project: opens a web address in its Browser panel. */
-export const Browse = createContext<((url: string) => void) | undefined>(undefined);
-
-function WebLink({ href, children }: { href: string; children: ReactNode }) {
-  const browse = useContext(Browse);
+function WebLink({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
   const toast = useToast();
   return (
     <ContextMenu
       inline
       items={[
-        ...(browse ? [{ label: t("browser.openHere"), icon: <Globe2 size="sm" />, onSelect: () => browse(href) }] : []),
-        { label: t("browser.openOutside"), icon: <ExternalLink size="sm" />, onSelect: () => void window.open(href, "_blank", "noreferrer") },
+        { label: t("link.openOutside"), icon: <ExternalLink size="sm" />, onSelect: () => void window.open(href, "_blank", "noreferrer") },
         {
-          label: t("browser.copyAddress"),
+          label: t("link.copyAddress"),
           icon: <Copy size="sm" />,
           onSelect: () => {
             void copyText(href).then((ok) => {
@@ -88,7 +83,59 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
         },
       ]}
     >
-      <a href={href} title={href} target="_blank" rel="noreferrer">
+      <a className={className} href={href} title={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    </ContextMenu>
+  );
+}
+
+/** Renders plain terminal/tool output with detected `http(s)` and loopback `host:port` URLs linked inline. */
+export function PlainTextWithLinks({ text }: { text: string }) {
+  const parts = useMemo(() => splitPlainTextUrls(text), [text]);
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.kind === "webLink" ? (
+          <WebLink key={index} className="tool-output-link" href={part.href}>
+            {part.text}
+          </WebLink>
+        ) : (
+          <Fragment key={index}>{part.text}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
+function ProjectHtmlLink({ file, onOpen, onPreview, children }: { file: string; onOpen: (file: string) => void; onPreview: () => void; children: ReactNode }) {
+  const toast = useToast();
+  return (
+    <ContextMenu
+      inline
+      items={[
+        { label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: onPreview },
+        { label: t("files.openInCode"), icon: <Code2 size="sm" />, onSelect: () => onOpen(file) },
+        "separator",
+        {
+          label: t("files.copyPath"),
+          icon: <Copy size="sm" />,
+          onSelect: () => {
+            void copyText(file).then((ok) => {
+              toast(ok ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" });
+            });
+          },
+        },
+      ]}
+    >
+      <a
+        href={`#${file}`}
+        title={file}
+        onClick={(event) => {
+          event.preventDefault();
+          onOpen(file);
+        }}
+      >
         {children}
       </a>
     </ContextMenu>
@@ -116,7 +163,7 @@ function MarkdownImage({ root, file, alt, onOpen }: { root: string; file: string
   );
 }
 
-type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void };
+type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void; previewHtml?: (file: string) => (() => void) | undefined };
 
 function renderInlineNodes(nodes: InlineNode[], files: Files, inLink = false): ReactNode[] {
   return nodes.map((node, index) => {
@@ -144,7 +191,16 @@ function renderInlineNodes(nodes: InlineNode[], files: Files, inLink = false): R
       }
       case "link": {
         const file = files.open ? projectFile(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
-        return file ? (
+        if (!file) return node.raw;
+        const preview = files.previewHtml?.(file);
+        if (preview) {
+          return (
+            <ProjectHtmlLink key={index} file={file} onOpen={files.open!} onPreview={preview}>
+              {renderInlineNodes(node.children, files, true)}
+            </ProjectHtmlLink>
+          );
+        }
+        return (
           <a
             key={index}
             href={`#${file}`}
@@ -156,8 +212,6 @@ function renderInlineNodes(nodes: InlineNode[], files: Files, inLink = false): R
           >
             {renderInlineNodes(node.children, files, true)}
           </a>
-        ) : (
-          node.raw
         );
       }
     }
@@ -284,13 +338,14 @@ interface MarkdownBlockProps {
   baseDir?: string;
   knownFiles?: ReadonlySet<string>;
   onFile?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
   levels?: boolean;
 }
 
 /** Memoized per-block renderer so streaming replies only re-parse inline syntax and reconcile the trailing block. */
 const MarkdownBlock = memo(
-  function MarkdownBlock({ block, root, baseDir, knownFiles, onFile, levels }: MarkdownBlockProps) {
-    const files: Files = { root, baseDir, knownFiles, open: onFile };
+  function MarkdownBlock({ block, root, baseDir, knownFiles, onFile, previewHtml, levels }: MarkdownBlockProps) {
+    const files: Files = { root, baseDir, knownFiles, open: onFile, previewHtml };
     if (block.kind === "code") return <CodeBlock text={block.lines.join("\n")} lang={block.lang} />;
     if (block.kind === "hr") return <hr />;
     if (block.kind === "directive") {
@@ -332,7 +387,11 @@ const MarkdownBlock = memo(
       );
     if (block.kind === "ul" || block.kind === "ol") return renderList(block, files, 0);
     if (block.kind === "h") {
-      const Heading = levels ? (`h${Math.min(block.level, 3)}` as "h1" | "h2" | "h3") : "h3";
+      const Heading = levels
+        ? (`h${Math.min(block.level, 4)}` as "h1" | "h2" | "h3" | "h4")
+        : block.level <= 2
+          ? "h3"
+          : "h4";
       return <Heading>{lines(block.lines, files)}</Heading>;
     }
     return <p>{lines((block as { lines: string[] }).lines, files)}</p>;
@@ -342,6 +401,7 @@ const MarkdownBlock = memo(
     prev.baseDir === next.baseDir &&
     prev.knownFiles === next.knownFiles &&
     prev.onFile === next.onFile &&
+    prev.previewHtml === next.previewHtml &&
     prev.levels === next.levels &&
     sameBlock(prev.block, next.block),
 );
@@ -349,7 +409,8 @@ const MarkdownBlock = memo(
 /**
  * `root` and `onFile`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
  * Markdown document inside `root` (e.g. `docs/`) so relative links and images resolve against it. `levels`: headings
- * keep their level (h1 to h3), for a document read whole; otherwise each is a plain h3, as a chat reply's.
+ * keep their level (h1 to h4), for a document read whole; otherwise h1–h2 render as h3 and h3+ as h4 so chat replies
+ * keep a two-tier visual hierarchy without colliding with page headings.
  */
 export const Markdown = memo(function Markdown({
   text,
@@ -357,6 +418,7 @@ export const Markdown = memo(function Markdown({
   baseDir,
   knownFiles,
   onFile,
+  previewHtml,
   levels,
   directives,
 }: {
@@ -365,6 +427,7 @@ export const Markdown = memo(function Markdown({
   baseDir?: string;
   knownFiles?: ReadonlySet<string>;
   onFile?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
   levels?: boolean;
   directives?: boolean;
 }) {
@@ -373,7 +436,7 @@ export const Markdown = memo(function Markdown({
     // OhMyGame's markdown-content styles the plain elements.
     <div className="markdown-content">
       {parsed.map((block, index) => (
-        <MarkdownBlock key={index} block={block} root={root} baseDir={baseDir} knownFiles={knownFiles} onFile={onFile} levels={levels} />
+        <MarkdownBlock key={index} block={block} root={root} baseDir={baseDir} knownFiles={knownFiles} onFile={onFile} previewHtml={previewHtml} levels={levels} />
       ))}
     </div>
   );

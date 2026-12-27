@@ -96,7 +96,10 @@ export class Smoother {
    */
   push(key: string, values: Readonly<Values>, at: number = now()): void {
     const fields: Values = {};
-    for (const [field, value] of Object.entries(values)) if (Number.isFinite(value)) fields[field] = value;
+    for (const field in values) {
+      const value = values[field];
+      if (typeof value === "number" && Number.isFinite(value)) fields[field] = value;
+    }
     let track = this.tracks.get(key);
     if (!track) this.tracks.set(key, (track = { samples: [], jitter: 0, delayMs: this.delayMs }));
     const last = track.samples.at(-1);
@@ -113,8 +116,12 @@ export class Smoother {
           track.delayMs += (targetDelay - track.delayMs) * (targetDelay > track.delayMs ? 0.25 : 0.05);
         }
       }
-      for (const field of this.angles)
-        if (field in fields && field in last.values) fields[field] = last.values[field]! + shortArc(fields[field]! - last.values[field]!);
+      for (const field of this.angles) {
+        if (field in fields) {
+          const ref = field in last.values ? last.values[field] : track.shown?.[field];
+          if (ref !== undefined) fields[field] = ref + shortArc(fields[field]! - ref);
+        }
+      }
       if (distance(last.values, fields, this.angles) > this.snapDistance) {
         track.samples = [];
         track.shown = undefined;
@@ -178,8 +185,14 @@ export class Smoother {
   /** The newest update moved along its last movement to `time`, at most maxExtrapolateMs past it. */
   private ahead(samples: Sample[], time: number): Values {
     const last = samples.at(-1)!;
-    const before = samples.at(-2);
-    if (!before || last.at <= before.at) return { ...last.values };
+    let before: Sample | undefined;
+    for (let index = samples.length - 2; index >= 0; index--) {
+      if (samples[index]!.at < last.at) {
+        before = samples[index]!;
+        break;
+      }
+    }
+    if (!before) return { ...last.values };
     const reach = Math.min(Math.max(time - last.at, 0), this.maxExtrapolateMs) / (last.at - before.at);
     return mix(before.values, last.values, 1 + reach);
   }
@@ -193,20 +206,23 @@ export class Smoother {
     }
     const k = 1 - Math.exp(-Math.max(time - track.shownAt, 0) / this.smoothMs);
     track.shownAt = time;
-    for (const [field, value] of Object.entries(target)) shown[field] = field in shown ? shown[field]! + (value - shown[field]!) * k : value;
+    for (const field in target) {
+      const value = target[field]!;
+      shown[field] = field in shown ? shown[field]! + (value - shown[field]!) * k : value;
+    }
     return { ...shown };
   }
 }
 
 function mix(from: Values, to: Values, t: number): Values {
   const result: Values = { ...to };
-  for (const [field, value] of Object.entries(to)) if (field in from) result[field] = from[field]! + (value - from[field]!) * t;
+  for (const field in to) if (field in from) result[field] = from[field]! + (to[field]! - from[field]!) * t;
   return result;
 }
 
 function distance(from: Values, to: Values, angles: ReadonlySet<string>): number {
   let sum = 0;
-  for (const [field, value] of Object.entries(to)) if (field in from && !angles.has(field)) sum += (value - from[field]!) ** 2;
+  for (const field in to) if (field in from && !angles.has(field)) sum += (to[field]! - from[field]!) ** 2;
   return Math.sqrt(sum);
 }
 

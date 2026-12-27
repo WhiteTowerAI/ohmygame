@@ -1,15 +1,19 @@
 ---
 name: aseprite-assets
-description: Make or edit pixel art in Aseprite and export it as sprite sheets (PNG + JSON with frames, tags and timing) a game loads. Use when a game's sprites or animations live in .aseprite files, or the person wants pixel art they can keep editing.
+description: Create or edit pixel art in Aseprite (.aseprite/.ase) and export PNG sprite sheets with frame timing, animation tags, and JSON metadata for the game.
+metadata:
+  ohmygame-title: Aseprite Assets
+  ohmygame-title-zh-CN: Aseprite 像素美术
+  ohmygame-description-zh-CN: 使用 Aseprite 制作或修改像素美术，导出带帧时长和动画标签的 PNG 精灵图集与 JSON 数据。
 ---
 
 # Aseprite assets
 
-The Aseprite plugin runs Aseprite for you; `omg aseprite status` says which one it found.
+Run `omg aseprite status` to check which Aseprite installation is available.
 
-- Keep the editable `.aseprite` file in the project (`art/` beside `assets/`) and treat the exported PNG and JSON as build output: change the source, then export again.
-- Make or change sprites with a Lua script: `omg aseprite script <file.lua> [--file <sprite.aseprite>] [--param key=value]`. Name layers, tags and frames explicitly, leave the slices and frame timings you weren't asked to change, and save the sprite at the end (`sprite:saveAs(...)`).
-- Export: `omg aseprite export <sprite.aseprite> [--to assets] [--name <name>] [--grid] [--scale <n>] [--trim]`. Packed is the default and what Phaser's `this.load.aseprite` reads; use `--grid` only for a loader that cuts a sheet by frame size, and never `--trim` with it.
-- Tags are the animations: one tag per animation (`idle`, `run`, `jump`), with the frame durations set in Aseprite rather than in game code.
-- Check the result in the running game: every animation plays at the right speed, nothing is cut off, and the pivot (feet, centre) sits where the game expects.
-- When the person should draw by hand, `omg aseprite open <sprite.aseprite>` opens it for them; export again after they save.
+- Keep editable `.aseprite`/`.ase` sources in the project (for example under `art/` beside `assets/`) and treat exported PNG + JSON as build output: edit the source, then re-export both files together.
+- Author or modify sprites with Lua: `omg aseprite script <file.lua> [--file <sprite.aseprite>] [--param key=value]` (repeat `--param` as needed). Name layers and tags explicitly, address frames by index, preserve unrelated slices and frame durations, and save at the end (`sprite:saveAs(...)`).
+- Export with `omg aseprite export <sprite.aseprite> [--to <folder>] [--name <name>] [--grid] [--scale <1-16>] [--trim]` (`--to` defaults to `assets`). Packed layout is the default (for Phaser's `this.load.aseprite` + `this.anims.createFromAseprite`); use `--grid` only for fixed-cell loaders and never combine `--grid` with `--trim`.
+- Use one named tag per animation (`idle`, `run`, `jump`) with frame durations authored in Aseprite rather than hardcoded in game code.
+- Verify in the running game that every animation plays at the right speed, nothing clips, and the pivot aligns where the game expects.
+- For manual drawing, open the file with `omg aseprite open <sprite.aseprite>` and re-export after saving.

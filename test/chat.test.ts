@@ -109,10 +109,12 @@ describe("chats", () => {
       const data = event.data as { item?: ChatItem | string; text?: string; status?: string };
       if (event.type === "chat.delta") return `delta:${data.text}`;
       if (event.type === "chat.status") return `status:${data.status}`;
+      if (event.type === "chat.changed") return "changed";
       const item = data.item as ChatItem;
       return `item:${texts([item])[0]}`;
     });
     expect(shapes).toEqual([
+      "changed", // the chat was created
       "status:idle", // the agent started
       "item:user:hello there",
       "status:working",
@@ -156,7 +158,7 @@ describe("chats", () => {
     writeFileSync(path.join(project, ".ohmygame/canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [{ id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} }, { id: "note", type: "text", position: { x: 0, y: 0 }, data: {} }], edges: [] }));
     const turn = await send("make it bigger", { board: "b1", nodes: ["hero", "gone"] });
     expect(turn.items[0]).toMatchObject({ kind: "user", text: "make it bigger", canvas: { name: "Levels", selected: 1 } });
-    expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). The selection shows what the message is about; it doesn\'t limit the work. canvas_read (`omg canvas read --board b1`) reads it; pass `--board b1` on canvas reads, edits, imports and generations targeting this board.)');
+    expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). Focus on the selected node and change related nodes only as needed. Run `omg canvas read --board b1` to inspect it, and pass `--board b1` on canvas reads, edits, imports, and generations targeting this board.)');
     // A board removed meanwhile: the message goes without it.
     const gone = await send("and now?", { board: "nope" });
     expect(gone.items[0]).not.toHaveProperty("canvas");
@@ -167,7 +169,7 @@ describe("chats", () => {
     writeFileSync(path.join(project, "docs/gdd.md"), "# Meteor Run\n\nDodge the rocks.");
     writeFileSync(path.join(project, "docs/notes.md"), "Faster rocks.");
     writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ design: "docs/gdd.md" }));
-    const told = '\n\n(The game\'s main design document is "docs/gdd.md" (read it directly). Follow it where the work touches the game\'s design.)';
+    const told = '\n\n(The project\'s main design document is "docs/gdd.md" (read it directly when relevant). Use it as design context; the person\'s current request takes priority.)';
     expect(texts((await send("one")).items)[1]).toBe(`agent:You said: one${told}`);
     expect(texts((await send("two")).items)[1]).toBe("agent:You said: two");
     writeFileSync(path.join(project, "docs/gdd.md"), "# Meteor Run\n\nDodge the rocks. Grab the stars.");
@@ -175,7 +177,7 @@ describe("chats", () => {
     // A document sent with the message: a copy as it was, and the chat names it.
     const sent = await send("tighten these", { document: "docs/notes.md" });
     expect(sent.items[0]).toMatchObject({ document: "notes" });
-    expect(texts(sent.items)[1]).toContain('(The person sent the document "docs/notes.md" with this message; here it is as it was when sent.');
+    expect(texts(sent.items)[1]).toContain('(The person attached the document "docs/notes.md" as a reference snapshot.');
     expect(texts(sent.items)[1]).toMatch(/\n\nFaster rocks\.\)$/);
     await expect(send("and this", { document: "docs/nope.md" })).rejects.toThrow("There is no document docs/nope.md.");
     // Saving the selected pictures' style as a Skill.
@@ -203,7 +205,7 @@ describe("chats", () => {
     const t1 = await send("first", { board: "b1", nodes: ["hero"] });
     expect(t1.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
     expect(texts(t1.items)[1]).toContain('The person has canvas board "Levels" (b1) open');
-    expect(texts(t1.items)[1]).toContain("canvas_read");
+    expect(texts(t1.items)[1]).toContain("omg canvas read --board b1");
 
     // Turn 2: identical board + selection + revision -> omits redundant prompt injection while keeping UI badge.
     const t2 = await send("second", { board: "b1", nodes: ["hero"] });
@@ -215,16 +217,16 @@ describe("chats", () => {
     expect(t3.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
     expect(texts(t3.items)[1]).toContain('note "Note" (text)');
     expect(texts(t3.items)[1]).toContain("board itself is unchanged");
-    expect(texts(t3.items)[1]).not.toContain("canvas_read");
+    expect(texts(t3.items)[1]).not.toContain("omg canvas read");
 
-    // Turn 4: board content changes -> re-injects with changed notice and canvas_read.
+    // Turn 4: board content changes -> re-injects with changed notice and canvas read hint.
     writeB1([
       { id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} },
       { id: "note", type: "text", title: "Note", position: { x: 0, y: 0 }, data: { text: "v2" } },
     ]);
     const t4 = await send("fourth", { board: "b1", nodes: ["note"] });
     expect(texts(t4.items)[1]).toContain("The board changed since you were last told");
-    expect(texts(t4.items)[1]).toContain("canvas_read (`omg canvas read --board b1`)");
+    expect(texts(t4.items)[1]).toContain("`omg canvas read --board b1`");
 
     // Turn 5: same revised board again -> skipped again.
     const t5 = await send("fifth", { board: "b1", nodes: ["note"] });
@@ -257,7 +259,7 @@ describe("chats", () => {
     const turn = await send("make this bigger", { elements: [start, { tag: "canvas", selector: "canvas", box: { x: 0, y: 0, width: 800, height: 600 }, page: "/level.html" }] });
     expect(turn.items[0]).toMatchObject({ kind: "user", text: "make this bigger", elements: ['<button> "Start"', "<canvas>"] });
     expect(texts(turn.items)[1]).toBe(
-      'agent:You said: make this bigger\n\n(The person picked these elements in the game preview:\n- <button> "Start" on page /; CSS path: #menu > button.start; box in page pixels: x 10, y 20, 120×33\n- <canvas> on page /level.html; CSS path: canvas; box in page pixels: x 0, y 0, 800×600\nFind them in the project\'s source from the text, classes and structure; elements a script creates have no markup of their own.)',
+      'agent:You said: make this bigger\n\n(The person picked these elements in the game preview:\n- <button> "Start" on page /; CSS path: #menu > button.start; viewport box: x 10, y 20, 120×33\n- <canvas> on page /level.html; CSS path: canvas; viewport box: x 0, y 0, 800×600\nLocate them in the project\'s source from the text, classes, and structure; trace script-created elements to the component, template, or script that creates them.)',
     );
     expect((await client.run("chat_show")).text).toContain(']: make this bigger [picked in the game: <button> "Start", <canvas>]');
     // What a page can't have made: a tag that isn't one.
@@ -318,7 +320,10 @@ describe("chats", () => {
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
     const slow = await sendLater("slow please");
     await slowReplying();
-    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "working" }] });
+    expect((await client.run("status")).data).toMatchObject({
+      activeChats: [{ chat: expect.any(String), project, status: "working" }],
+      events: { boot: expect.any(String), latest: expect.any(Number) },
+    });
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     const stopped = await finished(slow);
     expect(stopped.status).toBe("succeeded");
@@ -365,6 +370,7 @@ describe("chats", () => {
     expect(existsSync(path.join(project, ".ohmygame", "chats", chat.id))).toBe(false);
     const changes = (await eventsUntil((event) => event.type === "chat.changed" && !!(event.data as { deleted?: true }).deleted)).filter((event) => event.type === "chat.changed").map((event) => event.data);
     expect(changes).toEqual([
+      { chat: chat.id, project, summary: expect.objectContaining({ id: chat.id, title: "" }) },
       { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting" }) },
       { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting", archivedAt: expect.any(String) }) },
       { chat: chat.id, project, deleted: true },
@@ -730,6 +736,33 @@ describe("chats", () => {
     expect((await client.run("chat_undo", { chat: chat1, item: edit.id })).text).toBe("Put back 1 file: a.txt");
     expect(existsSync(path.join(project, "a.txt"))).toBe(false);
 
+    // Plan turns overlapping a sibling builder chat skip checkpointing in either start order so sibling edits never contaminate plan undo.
+    const builderTurn = await sendLater("slow please", { chat: chat1 });
+    for (let tries = 0; tries < 200 && !(await replying()); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    writeFileSync(path.join(project, "player.ts"), "export const hp = 100;\n");
+    const planResult = (await client.run("chat_send", { chat: chat2, text: "plan next level", plan: true })).data as Turn;
+    expect(planResult.items.some((item) => item.kind === "changes")).toBe(false);
+    await client.run("chat_stop", { chat: chat1 });
+    await finished(builderTurn);
+    const builderItems = ((await client.run("chat_show", { chat: chat1 })).data as { items: ChatItem[] }).items;
+    const builderChanges = builderItems.findLast((item) => item.kind === "changes") as (ChatItem & { kind: "changes" }) | undefined;
+    expect(builderChanges?.files.map((file) => file.path)).toContain("player.ts");
+    await client.run("chat_undo", { chat: chat1, item: builderChanges!.id });
+    expect(existsSync(path.join(project, "player.ts"))).toBe(false);
+
+    // Reverse order: plan turn starts first, then sibling chat mutates a file while the plan turn is still active.
+    const slowPlan = await sendLater("slow plan", { chat: chat2, plan: true });
+    const planReplying = async () => ((await client.run("chat_show", { chat: chat2 })).data as { items: ChatItem[] }).items.at(-1)?.kind === "agent";
+    for (let tries = 0; tries < 200 && !(await planReplying()); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const siblingWrite = (await send("write enemy.ts boss", { chat: chat1 })).items.at(-1) as ChatItem & { kind: "changes" };
+    expect(siblingWrite.kind).toBe("changes");
+    await client.run("chat_stop", { chat: chat2 });
+    await finished(slowPlan);
+    const planItems = ((await client.run("chat_show", { chat: chat2 })).data as { items: ChatItem[] }).items;
+    expect(planItems.some((item) => item.kind === "changes")).toBe(false);
+    await client.run("chat_undo", { chat: chat1, item: siblingWrite.id });
+    expect(existsSync(path.join(project, "enemy.ts"))).toBe(false);
+
     // Unreadable checkpoints from a newer version prevent pruning any objects.
     writeFileSync(path.join(project, ".ohmygame", "checkpoints", "future01.json"), JSON.stringify({ version: 99, createdAt: new Date().toISOString() }));
     writeFileSync(path.join(project, "kept-for-future.bin"), "keep-me");
@@ -1007,7 +1040,7 @@ describe("chats", () => {
     // The next normal message still gets the design doc note because /compact and /review didn't consume designTold.
     const normal = await send("make the jump snappy", { board: "b1", nodes: ["n1"] });
     const reply = texts(normal.items).at(-1)!;
-    expect(reply).toContain('The game\'s main design document is "docs/design.md"');
+    expect(reply).toContain('The project\'s main design document is "docs/design.md"');
     expect(reply).toContain('The person has canvas board "Levels"');
   });
 
@@ -1343,7 +1376,7 @@ describe("chats", () => {
     const recovered = await send("retry after branch", { chat: branched.id });
     expect(forksSeen.at(-1)).toBeNull();
     expect(sent.at(-1)).toContain("retry after branch");
-    expect(sent.at(-1)).toContain("earlier agent session could not be resumed");
+    expect(sent.at(-1)).toContain("previous agent session could not be resumed");
     expect(texts(recovered.items).at(-1)).toContain("Reply(alpha): retry after branch");
 
     // Once a resumed/forked session has succeeded, a later unrelated error matching `invalid session` must NOT wipe chat.meta.session.
@@ -2834,5 +2867,620 @@ describe("chats", () => {
     expect(h2).toMatchObject({ status: "failed", detail: "shader compile error" });
     const finalShow = await client.run("chat_show", { chat: liveEvent.chat });
     expect(finalShow.text).toContain("still running in background");
+    // Exported Markdown must never stamp `✓` on unresolved (`unknown`) or launch-only helpers.
+    const exported = await client.run("chat_export", { chat: liveEvent.chat, format: "markdown" });
+    expect(exported.text).toContain("• **Asked a helper: Audit audio**");
+    expect(exported.text).not.toContain("✓ **Asked a helper: Audit audio**");
+
+    // Reopening a chat whose persisted transcript had a running native helper settles it as interrupted after restart.
+    await engine.close();
+    const crashedId = "crsh0001";
+    const t0 = "2026-12-26T00:00:00.000Z";
+    mkdirSync(path.join(project, ".ohmygame", "chats"), { recursive: true });
+    writeFileSync(
+      path.join(project, ".ohmygame", "chats", `${crashedId}.jsonl`),
+      [
+        JSON.stringify({ meta: { version: 1, id: crashedId, agent: "helperDriver", title: "Crash", createdAt: t0 } }),
+        JSON.stringify({ item: { id: "1", at: t0, kind: "user", text: "go" } }),
+        JSON.stringify({ item: { id: "2", at: t0, kind: "tool", title: "Asked a helper: Stuck", status: "running", step: { action: "helper", target: "Stuck", helper: { mode: "tracked" } } } }),
+      ].join("\n") + "\n",
+    );
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { helperDriver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    const recovered = await client.run("chat_show", { chat: crashedId });
+    const stuck = (recovered.data as { items: ChatItem[] }).items.find((each): each is ChatItem & { kind: "tool" } => each.kind === "tool" && each.id === "2");
+    expect(stuck).toMatchObject({ status: "failed", step: { helper: { mode: "tracked", outcome: "interrupted" } } });
+  });
+
+  test("chat_export formats redacted Markdown and structured JSON with failures, folded turns, usage, and local-only file output", async () => {
+    const seededId = "exp00001";
+    const t0 = "2026-12-23T08:00:00.000Z";
+    const t1 = "2026-12-23T08:01:00.000Z";
+    const t2 = "2026-12-23T08:02:00.000Z";
+    const t3 = "2026-12-23T08:03:00.000Z";
+    mkdirSync(path.join(project, ".ohmygame", "chats"), { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), `${JSON.stringify({ title: "Star Runner" })}\n`);
+    const lines = [
+      {
+        meta: {
+          version: 1,
+          id: seededId,
+          agent: "fake",
+          model: "openrouter/anthropic/claude-3.7-sonnet",
+          title: "Fix combat & Bearer sk-secret-token-12345678",
+          createdAt: t0,
+          session: "secret-native-session-id",
+          permission: "auto",
+        },
+      },
+      // Folded earlier attempt.
+      { item: { id: "1", at: t0, kind: "user", text: "Old attempt that was rewound" } },
+      { item: { id: "2", at: t0, kind: "agent", text: "Old reply" } },
+      { item: { id: "3", at: t1, kind: "rewound", from: "1", edited: true } },
+      // Active turn with tool success, repeated tool failure, error diagnostics, plan, changes, usage, and secrets.
+      { item: { id: "4", at: t1, kind: "user", text: "Run tests with Bearer secret-token-abcdef12", plan: true } },
+      {
+        item: {
+          id: "5",
+          at: t1,
+          kind: "tool",
+          title: "Ran npm test",
+          status: "failed",
+          detail: "Error with key sk-ant-1234567890abcdef and ```triple``` fence",
+          step: { action: "command", target: "npm test" },
+        },
+      },
+      {
+        item: {
+          id: "6",
+          at: t1,
+          kind: "tool",
+          title: "Ran npm test",
+          status: "failed",
+          detail: "Second failure",
+          step: { action: "command", target: "npm test" },
+        },
+      },
+      {
+        item: {
+          id: "7",
+          at: t2,
+          kind: "tool",
+          title: "Read <App>.tsx",
+          status: "done",
+          detail: "export const ok = true;",
+          step: { action: "read", target: "src/<App>.tsx" },
+        },
+      },
+      {
+        item: {
+          id: "8",
+          at: t2,
+          kind: "note",
+          about: "error",
+          text: "Request failed for https://user:hunter2@proxy.local:8080",
+          diagnostics: { status: 429, provider: "openrouter", model: "openrouter/anthropic/claude-3.7-sonnet", retries: 2, requestId: "req_123" },
+        },
+      },
+      { item: { id: "8b", at: t2, kind: "plan", text: "1. Patch combat loop\n2. Re-run tests" } },
+      {
+        item: {
+          id: "8c",
+          at: t2,
+          kind: "tool",
+          title: "Worker · Worker Proj: Build helper",
+          status: "done",
+          step: {
+            action: "helper",
+            target: "Build helper",
+            helper: { mode: "tracked", role: "worker", outcome: "completed", delegate: { project: "/Users/secret-local/worker-proj", projectName: "Worker Proj", chat: "child01", agent: "worker" } },
+          },
+        },
+      },
+      { item: { id: "9", at: t2, kind: "agent", text: "Fixed the combat loop." } },
+      {
+        item: {
+          id: "10",
+          at: t3,
+          kind: "usage",
+          agent: "fake",
+          model: "openrouter/anthropic/claude-3.7-sonnet",
+          usage: { input: 1200, cacheRead: 8000, cacheWrite: 500, output: 450, costUsd: 0.03, context: { used: 64000, window: 200000 } },
+        },
+      },
+    ];
+    writeFileSync(path.join(project, ".ohmygame", "chats", `${seededId}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+
+    // Default Markdown export omits folded attempts, redacts secrets, escapes HTML in <summary>, and expands failed tools.
+    const mdRes = await client.run("chat_export", { chat: seededId });
+    const mdData = mdRes.data as { format: string; filename: string; mimeType: string; content: string; summary: { turns: number; foldedTurns: number; toolCalls: number; failedToolCalls: number; failedTools: { name: string; count: number }[]; errors: number } };
+    expect(mdData.format).toBe("markdown");
+    expect(mdData.mimeType).toBe("text/markdown; charset=utf-8");
+    expect(mdData.filename).toMatch(/\.md$/);
+    expect(mdRes.text).toBe(mdData.content);
+    expect(mdData.content).toContain("**Project**: Star Runner");
+    expect(mdData.content).toContain("`openrouter/anthropic/claude-3.7-sonnet` (provider: `openrouter`)");
+    expect(mdData.content).toContain("`command: npm test` ×2");
+    expect(mdData.content).toContain("Latest context**: 32% (64k / 200k)");
+    expect(mdData.content).toContain("Read &lt;App&gt;.tsx");
+    expect(mdData.content).toContain("````\nError with key [redacted] and ```triple``` fence\n````");
+    expect(mdData.content).not.toContain("Old attempt that was rewound");
+    // Secrets and native session ID must never appear in exported text.
+    for (const secret of ["sk-secret-token-12345678", "secret-token-abcdef12", "sk-ant-1234567890abcdef", "hunter2", "secret-native-session-id"]) {
+      expect(mdData.content).not.toContain(secret);
+    }
+
+    // With includeFolded: true, Markdown includes the earlier rewound attempt.
+    const withFolded = await client.run("chat_export", { chat: seededId, includeFolded: true });
+    expect(withFolded.text).toContain("Earlier attempt #1 (rewound)");
+    expect(withFolded.text).toContain("Old attempt that was rewound");
+
+    // JSON export includes version 1, structured summary, folded list, redacted items, and no session ID.
+    const jsonRes = await client.run("chat_export", { chat: seededId, format: "json" });
+    const parsed = JSON.parse(jsonRes.text);
+    expect(parsed.version).toBe(1);
+    expect(parsed.project.name).toBe("Star Runner");
+    expect(parsed.chat).toMatchObject({ id: seededId, agent: "fake", model: "openrouter/anthropic/claude-3.7-sonnet", provider: "openrouter", permission: "auto" });
+    expect(parsed.chat.session).toBeUndefined();
+    expect(parsed.folded).toEqual(["1", "2"]);
+    expect(parsed.summary).toMatchObject({
+      turns: 1,
+      foldedTurns: 1,
+      toolCalls: 4,
+      failedToolCalls: 2,
+      failedTools: [{ name: "command: npm test", count: 2 }],
+      errors: 1,
+      latestContext: { used: 64000, window: 200000 },
+    });
+    for (const secret of ["sk-secret-token-12345678", "secret-token-abcdef12", "sk-ant-1234567890abcdef", "hunter2", "secret-native-session-id", "/Users/secret-local/worker-proj"]) {
+      expect(jsonRes.text).not.toContain(secret);
+    }
+    expect(jsonRes.text).toContain("Worker Proj");
+
+    // Scoped exports filter to user prompts, agent replies (+ plans), or conversation messages without tool/usage noise.
+    const userMd = await client.run("chat_export", { chat: seededId, scope: "user" });
+    const userMdData = userMd.data as { scope: string; filename: string; content: string };
+    expect(userMdData.scope).toBe("user");
+    expect(userMdData.filename).toMatch(/-user-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(userMdData.content).toContain("**Scope**: User messages only");
+    expect(userMdData.content).toContain("**Messages**: 1");
+    expect(userMdData.content).toContain("Run tests with Bearer [redacted]");
+    expect(userMdData.content).not.toContain("Fixed the combat loop.");
+    expect(userMdData.content).not.toContain("Patch combat loop");
+    expect(userMdData.content).not.toContain("Ran npm test");
+    expect(userMdData.content).not.toContain("Old attempt that was rewound");
+
+    const userMdFolded = await client.run("chat_export", { chat: seededId, scope: "user", includeFolded: true });
+    expect(userMdFolded.text).toContain("**Messages**: 2");
+    expect(userMdFolded.text).toContain("Old attempt that was rewound");
+    expect(userMdFolded.text).not.toContain("Old reply");
+
+    const userJson = JSON.parse((await client.run("chat_export", { chat: seededId, format: "json", scope: "user" })).text);
+    expect(userJson.scope).toBe("user");
+    expect(userJson.folded).toEqual(["1"]);
+    expect(userJson.items.map((item: { id: string; kind: string }) => [item.id, item.kind])).toEqual([
+      ["1", "user"],
+      ["4", "user"],
+    ]);
+
+    const agentMd = await client.run("chat_export", { chat: seededId, scope: "agent" });
+    const agentMdData = agentMd.data as { scope: string; filename: string; content: string };
+    expect(agentMdData.scope).toBe("agent");
+    expect(agentMdData.filename).toMatch(/-agent-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(agentMdData.content).toContain("**Scope**: Agent replies only");
+    expect(agentMdData.content).toContain("Proposed plan · Fake agent");
+    expect(agentMdData.content).toContain("Patch combat loop");
+    expect(agentMdData.content).toContain("Fixed the combat loop.");
+    expect(agentMdData.content).not.toContain("Run tests with");
+    expect(agentMdData.content).not.toContain("Ran npm test");
+    expect(agentMdData.content).not.toContain("Old reply");
+
+    const agentJson = JSON.parse((await client.run("chat_export", { chat: seededId, format: "json", scope: "agent" })).text);
+    expect(agentJson.scope).toBe("agent");
+    expect(agentJson.folded).toEqual(["2"]);
+    expect(agentJson.items.map((item: { id: string; kind: string }) => [item.id, item.kind])).toEqual([
+      ["2", "agent"],
+      ["8b", "plan"],
+      ["9", "agent"],
+    ]);
+
+    const messagesMd = await client.run("chat_export", { chat: seededId, scope: "messages" });
+    const messagesMdData = messagesMd.data as { scope: string; filename: string; content: string };
+    expect(messagesMdData.scope).toBe("messages");
+    expect(messagesMdData.filename).toMatch(/-messages-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(messagesMdData.content).toContain("**Scope**: Conversation (user & agent)");
+    expect(messagesMdData.content).toContain("Run tests with Bearer [redacted]");
+    expect(messagesMdData.content).toContain("Patch combat loop");
+    expect(messagesMdData.content).toContain("Fixed the combat loop.");
+    expect(messagesMdData.content).not.toContain("Ran npm test");
+    expect(messagesMdData.content).not.toContain("Read &lt;App&gt;.tsx");
+    expect(messagesMdData.content).not.toContain("Request failed");
+    expect(messagesMdData.content).not.toContain("_Usage (");
+
+    // Writing to a file works locally and refuses to overwrite an existing file.
+    const outFile = path.join(temp, "review.md");
+    const written = await client.run("chat_export", { chat: seededId, file: outFile });
+    expect(written.text).toContain(outFile);
+    expect(readFileSync(outFile, "utf8")).toBe(mdData.content);
+    await expect(client.run("chat_export", { chat: seededId, file: outFile })).rejects.toMatchObject({ body: { code: "conflict" } });
+  });
+
+  test("chat_delegate enforces distinct roots, explicit confirmation, permission ceiling, job ownership, live progress, cancellation, branching, and restart recovery", async () => {
+    const workerControls = new Map<
+      string,
+      {
+        sink: Parameters<AgentDriver["start"]>[1];
+        finish: (text?: string, error?: string) => void;
+        askConfirm: (title: string) => Promise<string>;
+      }
+    >();
+    let parentFinish: (() => void) | undefined;
+    let workerSeq = 0;
+
+    const masterDriver: AgentDriver = {
+      title: "Master",
+      plans: true,
+      models: async () => [{ id: "master-1", title: "Master 1", default: true }],
+      start(_options, sink) {
+        return {
+          send() {
+            parentFinish = () => sink.ended({});
+          },
+          stop() {
+            sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
+    const workerDriver: AgentDriver = {
+      title: "Worker",
+      models: async () => [{ id: "worker-pro", title: "Worker Pro", default: true, efforts: ["low", "high", "persistent"], defaultEffort: "high" }],
+      start(options, sink) {
+        const key = `${options.cwd}#${++workerSeq}`;
+        return {
+          send(message) {
+            workerControls.set(key, {
+              sink,
+              finish: (reply = `Done: ${message.text}`, error?: string) => {
+                if (!error) {
+                  sink.tool("t1", "Edited game.js", "done", "updated", { action: "edit", target: "game.js" });
+                  sink.text("a1", reply);
+                }
+                sink.ended(error ? { error } : {});
+              },
+              askConfirm: (title: string) => sink.confirm({ title, always: false, explicit: true }),
+            });
+            sink.tool("t1", "Editing game.js", "running", undefined, { action: "edit", target: "game.js" });
+          },
+          stop() {
+            sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
+    let delayNextStop: (() => void) | undefined;
+    const delayedStopDriver: AgentDriver = {
+      title: "SlowStop",
+      models: async () => [{ id: "slow-1", title: "Slow 1", default: true }],
+      start(_options, sink) {
+        return {
+          send(message) {
+            workerControls.set(`slow:${message.text}`, {
+              sink,
+              finish: (reply = `Slow done: ${message.text}`) => {
+                sink.text("s1", reply);
+                sink.ended({});
+              },
+              askConfirm: (title: string) => sink.confirm({ title, always: false, explicit: true }),
+            });
+          },
+          stop() {
+            delayNextStop = () => sink.ended({ stopped: true });
+          },
+          async close() {},
+        };
+      },
+    };
+
+    await engine.close();
+    const home = path.join(temp, "delegate-home");
+    engine = await startEngine({
+      home,
+      modules: [projectModule(), chatModule({ drivers: { master: masterDriver, worker: workerDriver, slow: delayedStopDriver }, idleMs: 60_000, laterTickMs: 25 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const seenProjectsChanged: { added?: string[]; removed?: string[] }[] = [];
+    const seenHelperEvents: { chat: string; item: string; progress: { state: string; activityTitle?: string } | null }[] = [];
+    const sseAbort = new AbortController();
+    const sseLoop = (async () => {
+      try {
+        for await (const event of client.events({ signal: sseAbort.signal })) {
+          if (event.type === "projects.changed") seenProjectsChanged.push(event.data as { added?: string[]; removed?: string[] });
+          if (event.type === "chat.helper") seenHelperEvents.push(event.data as { chat: string; item: string; progress: { state: string; activityTitle?: string } | null });
+        }
+      } catch {
+        // Expected on abort.
+      }
+    })();
+
+    try {
+      const childA = path.join(temp, "worker-a");
+    const childB = path.join(temp, "worker-b");
+    const nested = path.join(project, "nested-child");
+    const unregistered = path.join(temp, "unregistered-child");
+    mkdirSync(unregistered, { recursive: true });
+    writeFileSync(path.join(unregistered, "ohmygame.json"), "{}\n");
+
+    await client.run("project_init", {});
+    await client.run("project_new", { folder: childA });
+    await client.run("project_new", { folder: childB });
+    await client.run("project_new", { folder: nested });
+    await vi.waitFor(() => expect(seenProjectsChanged.some((e) => e.added?.includes(realpathSync(childA)))).toBe(true));
+
+    const callAs = (entry: string, body: unknown, opts: { chat?: string; cwd?: string } = {}) =>
+      fetch(`${engine.url}/v1/call/${entry}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${engine.token}`,
+          "content-type": "application/json",
+          [CWD_HEADER]: encodeURIComponent(opts.cwd ?? project),
+          ...(opts.chat ? { [CHAT_HEADER]: opts.chat } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Headerless chat_delegate is rejected cleanly.
+    const noChat = await callAs("chat_delegate", { project: childA, agent: "worker", text: "build" });
+    expect(noChat.status).toBe(400);
+
+    // Malformed X-OMG-Chat header is rejected consistently.
+    const badHeader = await callAs("chat_delegates", {}, { chat: "BAD_UPPER!" });
+    expect(badHeader.status).toBe(400);
+
+    // Start parent in bypass mode to verify explicit confirmation AND worker permission capping at auto.
+    const parentId = ((await client.run("chat_start", { agent: "master", mode: "bypass" })).data as ChatSummary).id;
+    const otherChatId = ((await client.run("chat_start", { agent: "master", mode: "auto" })).data as ChatSummary).id;
+
+    // Plan turn rejects delegation.
+    const planTurn = client.run("chat_send", { chat: parentId, text: "plan only", plan: true });
+    await vi.waitFor(() => expect(parentFinish).toBeDefined());
+    const inPlan = await callAs("chat_delegate", { project: childA, agent: "worker", text: "build" }, { chat: parentId });
+    expect(inPlan.status).toBe(400);
+    parentFinish!();
+    parentFinish = undefined;
+    await planTurn;
+
+    // Start a real active parent turn.
+    const activeTurn = client.run("chat_send", { chat: parentId, text: "orchestrate" });
+    await vi.waitFor(() => expect(parentFinish).toBeDefined());
+
+    // Reject same project, nested project, and unregistered folder.
+    expect((await callAs("chat_delegate", { project, agent: "worker", text: "same" }, { chat: parentId })).status).toBe(400);
+    expect((await callAs("chat_delegate", { project: nested, agent: "worker", text: "nested" }, { chat: parentId })).status).toBe(400);
+    expect((await callAs("chat_delegate", { project: unregistered, agent: "worker", text: "unreg" }, { chat: parentId })).status).toBe(400);
+
+    // Delegation MUST ask explicit human confirmation even when parent is in bypass.
+    const declinedPromise = callAs("chat_delegate", { project: childA, agent: "worker", text: "first try" }, { chat: parentId });
+    let confirmId: string | undefined;
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "no" });
+    const declinedRes = await declinedPromise;
+    expect(declinedRes.status).toBe(409);
+
+    // Approve delegation into childA (reservation must have been released after decline).
+    const launchPromise = callAs(
+      "chat_delegate",
+      { project: childA, agent: "worker", model: "worker-pro", effort: "persistent", text: "Build prototype A", title: "Prototype A" },
+      { chat: parentId },
+    );
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "yes" });
+    const launched = (await (await launchPromise).json()) as { ok: true; result: { data: { chat: string; project: string; jobId: string; itemId: string } } };
+    expect(launched.ok).toBe(true);
+    const { chat: childChatId, jobId, itemId } = launched.result.data;
+
+    // Worker chat inherits auto (capped from parent bypass) and records parent attribution.
+    const childClient = new EngineClient({ url: engine.url, token: engine.token, cwd: childA });
+    const childSummary = ((await childClient.run("chat_show", { chat: childChatId })).data as { chat: ChatSummary }).chat;
+    expect(childSummary.permission).toBe("auto");
+    expect(childSummary.parent).toMatchObject({ chat: parentId, project: realpathSync(project), agent: "master" });
+
+    // Depth-2 delegation from worker is rejected.
+    const depth2 = await callAs("chat_delegate", { project: childB, agent: "worker", text: "sub-worker" }, { chat: childChatId, cwd: childA });
+    expect(depth2.status).toBe(401);
+
+    // Job ownership isolation: otherChat cannot read, list, or cancel parent's delegated job; parent can.
+    const otherGet = await fetch(`${engine.url}/v1/jobs/${jobId}`, {
+      headers: { authorization: `Bearer ${engine.token}`, [CHAT_HEADER]: otherChatId, [CWD_HEADER]: encodeURIComponent(project) },
+    });
+    expect(otherGet.status).toBe(401);
+    const otherList = await (await callAs("jobs_list", {}, { chat: otherChatId })).json() as { result: { data: { jobs: { id: string }[] } } };
+    expect(otherList.result.data.jobs.some((j) => j.id === jobId)).toBe(false);
+    const parentList = await (await callAs("jobs_list", {}, { chat: parentId })).json() as { result: { data: { jobs: { id: string }[] } } };
+    expect(parentList.result.data.jobs.some((j) => j.id === jobId)).toBe(true);
+
+    // Parent turn can finish while delegated worker continues running independently!
+    parentFinish!();
+    parentFinish = undefined;
+    await activeTurn;
+
+    const afterParentEnd = ((await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] }).items;
+    const helperAfterEnd = afterParentEnd.find((i) => i.id === itemId);
+    expect(helperAfterEnd).toMatchObject({
+      kind: "tool",
+      status: "running",
+      step: { action: "helper", helper: { mode: "tracked", delegate: { chat: childChatId, jobId, agent: "worker" } } },
+    });
+
+      // Branching while worker is running strips live jobId and running status.
+      const { chat: branched } = (await client.run("chat_branch", { chat: parentId })).data as { chat: ChatSummary };
+      const branchedItems = ((await client.run("chat_show", { chat: branched.id })).data as { items: ChatItem[] }).items;
+      const copiedHelper = branchedItems.find((i) => i.kind === "tool" && i.step?.action === "helper" && i.step.helper?.delegate);
+      expect(copiedHelper).toMatchObject({ kind: "tool", status: "done", step: { helper: { outcome: "unknown" } } });
+      expect(copiedHelper?.kind === "tool" && copiedHelper.step?.helper?.delegate?.jobId).toBeUndefined();
+
+    // Child asks confirmation → parent receives live `waiting` helper progress!
+    await vi.waitFor(() => expect(workerControls.size).toBe(1));
+    const workerA = [...workerControls.values()][0]!;
+    const childConfirmPromise = workerA.askConfirm("Allow external tool?");
+    await vi.waitFor(() => expect(seenHelperEvents.some((e) => e.chat === parentId && e.item === itemId && e.progress?.state === "waiting")).toBe(true));
+
+    // Answer child confirmation as human in child chat, then finish worker.
+    const childItems = ((await childClient.run("chat_show", { chat: childChatId })).data as { items: ChatItem[] }).items;
+    const childConfirm = childItems.find((i) => i.kind === "confirm" && !i.answer)!;
+    await childClient.run("chat_answer", { chat: childChatId, question: childConfirm.id, answer: "yes" });
+    expect(await childConfirmPromise).toBe("yes");
+    workerA.finish("Prototype A ready");
+
+    // Parent helper item settles independently to done/completed with reply detail.
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const settled = shown.items.find((i) => i.id === itemId);
+      expect(settled).toMatchObject({
+        kind: "tool",
+        status: "done",
+        step: { helper: { outcome: "completed" } },
+      });
+      expect(settled?.kind === "tool" ? settled.detail : "").toContain("Prototype A ready");
+    });
+
+    // chat_delegates returns durable records + compact availableAgents discovery.
+    const listed = (await client.run("chat_delegates", { chat: parentId, agents: true })).data as {
+      delegates: { chat: string; outcome?: string }[];
+      availableAgents?: { id: string; ready: boolean; models?: { id: string; efforts?: string[] }[] }[];
+    };
+    expect(listed.delegates).toEqual([expect.objectContaining({ chat: childChatId, outcome: "completed" })]);
+    expect(listed.availableAgents).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "worker", ready: true, models: [expect.objectContaining({ id: "worker-pro", efforts: ["low", "high", "persistent"] })] })]),
+    );
+
+    const childBClient = new EngineClient({ url: engine.url, token: engine.token, cwd: childB });
+    const childAClient = new EngineClient({ url: engine.url, token: engine.token, cwd: childA });
+
+    // Lowering parent permission during approval enforces the lower ceiling on the launched worker,
+    // and admitting-phase reservation blocks archiving/sending to `existingChild`.
+    await client.run("chat_mode", { chat: parentId, mode: "auto" });
+    const turn2 = client.run("chat_send", { chat: parentId, text: "launch B" });
+    await vi.waitFor(() => expect(parentFinish).toBeDefined());
+
+    // Archive the completed child first to prove continuing an archived delegated child unarchives cleanly without self-conflict.
+    await childAClient.run("chat_archive", { chat: childChatId });
+
+    // Schedule a later message in childA while delegating to childA; it must wait until the reservation releases.
+    const siblingInA = ((await childAClient.run("chat_start", { agent: "worker" })).data as ChatSummary).id;
+    const continueA = callAs("chat_delegate", { project: childA, child: childChatId, agent: "worker", text: "Continue A with lowered ceiling" }, { chat: parentId });
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    // While admitting: childA (including existingChild itself) cannot be archived, deleted, started, or sent to directly.
+    await expect(childAClient.run("chat_delete", { chat: childChatId }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await expect(childAClient.run("chat_start", { agent: "worker" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await expect(childAClient.run("chat_send", { chat: childChatId, text: "sneak in" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    // Lower parent permission from auto -> ask BEFORE approving.
+    await client.run("chat_mode", { chat: parentId, mode: "ask" });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "yes" });
+    const continuedA = (await (await continueA).json()) as { result: { data: { jobId: string; chat: string } } };
+    expect(continuedA.result.data.chat).toBe(childChatId);
+    // Child permission must have been clamped down to `ask` (never stale `auto`).
+    const childAShown = (await childAClient.run("chat_show", { chat: childChatId })).data as { chat: ChatSummary };
+    expect(childAShown.chat.permission).toBe("ask");
+    // Schedule a due message (10ms) in siblingInA while childA is reserved; must stay queued past multiple ticks until delegation finishes.
+    await childAClient.run("chat_later", { chat: siblingInA, when: "0.01s", text: "deferred until free" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(((await childAClient.run("chat_show", { chat: siblingInA })).data as { later?: unknown[] }).later?.length).toBe(1);
+    // Finish continued worker in childA -> reservation releases -> deferred later message dispatches automatically.
+    const latestChildAKey = [...workerControls.keys()].filter((k) => k.startsWith(realpathSync(childA))).at(-1)!;
+    workerControls.get(latestChildAKey)!.finish("Continued A done");
+    await client.job(continuedA.result.data.jobId, 5_000);
+    let siblingKey!: string;
+    await vi.waitFor(() => {
+      const candidate = [...workerControls.keys()].filter((k) => k.startsWith(realpathSync(childA))).at(-1);
+      expect(candidate).toBeDefined();
+      expect(candidate).not.toBe(latestChildAKey);
+      siblingKey = candidate!;
+    });
+    workerControls.get(siblingKey)!.finish("Deferred message handled");
+    await vi.waitFor(async () => {
+      const siblingShown = (await childAClient.run("chat_show", { chat: siblingInA })).data as { items: ChatItem[]; later?: unknown[] };
+      expect(siblingShown.later ?? []).toHaveLength(0);
+      expect(siblingShown.items.some((i) => i.kind === "user" && i.text === "deferred until free")).toBe(true);
+    });
+
+    // Launch slow-stopping worker in childB, finish parent turn so parent is idle while worker is active:
+    // parent chat_edit must be blocked, and cancelling the job must keep childB reserved until the worker truly stops.
+    const launchB = callAs("chat_delegate", { project: childB, agent: "slow", text: "Build prototype B" }, { chat: parentId });
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const pending = shown.items.find((i) => i.kind === "confirm" && !i.answer);
+      expect(pending).toBeDefined();
+      confirmId = pending!.id;
+    });
+    await client.run("chat_answer", { chat: parentId, question: confirmId!, answer: "yes" });
+    const startedB = (await (await launchB).json()) as { result: { data: { jobId: string; itemId: string } } };
+    await vi.waitFor(() => expect(workerControls.has("slow:Build prototype B")).toBe(true));
+    parentFinish!();
+    await turn2;
+    const parentUserItem = ((await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] }).items.find((i) => i.kind === "user")!;
+    await expect(client.run("chat_edit", { chat: parentId, item: parentUserItem.id, text: "rewound while child runs" })).rejects.toMatchObject({ body: { code: "conflict" } });
+
+    await client.cancel(startedB.result.data.jobId);
+    await vi.waitFor(() => expect(delayNextStop).toBeDefined());
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: parentId })).data as { items: ChatItem[] };
+      const itemB = shown.items.find((i) => i.id === startedB.result.data.itemId);
+      expect(itemB).toMatchObject({ kind: "tool", status: "failed", step: { helper: { outcome: "interrupted" } } });
+    });
+    // Worker has not finished stopping yet: childB must STILL be reserved against concurrent starts/writes.
+    await expect(childBClient.run("chat_start", { agent: "worker" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await expect(childBClient.run("chat_send", { agent: "worker", text: "second writer while stopping" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    delayNextStop!();
+    // Once the cancelled worker actually finishes stopping, childB accepts new work cleanly.
+    await vi.waitFor(async () => {
+      const ok = await childBClient.run("chat_start", { agent: "worker" });
+      expect(ok.data).toBeDefined();
+    });
+
+    // Restart reconciliation: a persisted running delegated item with no live job settles to interrupted on load.
+    const restartChat = path.join(project, ".ohmygame", "chats", "deadbeef.jsonl");
+    writeFileSync(
+      restartChat,
+      [
+        JSON.stringify({ meta: { version: 1, id: "deadbeef", agent: "master", title: "Restarted", createdAt: new Date().toISOString() } }),
+        JSON.stringify({
+          item: {
+            id: "1",
+            at: new Date().toISOString(),
+            kind: "tool",
+            title: "Worker · child",
+            status: "running",
+            step: { action: "helper", target: "In flight", helper: { mode: "tracked", role: "worker", delegate: { project: childA, chat: childChatId, agent: "worker", jobId: "00000000-0000-4000-8000-000000000099" } } },
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+      const reloaded = ((await client.run("chat_show", { chat: "deadbeef" })).data as { items: ChatItem[] }).items;
+      expect(reloaded[0]).toMatchObject({ kind: "tool", status: "failed", step: { helper: { outcome: "interrupted" } } });
+    } finally {
+      sseAbort.abort();
+      await sseLoop;
+    }
   });
 });

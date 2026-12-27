@@ -114,6 +114,14 @@ function explained(schema: unknown, input: unknown): Issue[] {
   });
 }
 
+/** A validated, ready-to-commit replacement for one entry group. */
+export interface PreparedGroupReplacement {
+  readonly group: string;
+  readonly entries: readonly Entry[];
+  readonly problems: string[];
+  readonly changed: boolean;
+}
+
 /** Every capability the engine offers, in one place: the CLI, MCP, SDK and UI all read it. */
 export class EntryCatalog {
   readonly #entries = new Map<string, Entry>();
@@ -128,64 +136,214 @@ export class EntryCatalog {
     this.engineVersion = engineVersion;
   }
 
+  #entryProblem(
+    entry: Entry,
+    existingEntries: ReadonlyMap<string, Entry>,
+    existingCommands: ReadonlyMap<string, string>,
+  ): string | undefined {
+    const { name, command, positional, input } = entry.descriptor;
+    if (!NAME.test(name)) return `Entry name ${name} must be snake_case`;
+    if (existingEntries.has(name)) return `Entry ${name} is registered twice`;
+    if (!command.length || !command.every((word) => WORD.test(word)))
+      return `Entry ${name} needs a kebab-case command path`;
+    if (!entry.descriptor.provides && RESERVED.has(command[0]!)) return `Entry ${name} uses the reserved command word ${command[0]}`;
+    const commandPath = command.join(" ");
+    if (existingCommands.has(commandPath)) return `Entries ${existingCommands.get(commandPath)} and ${name} share the command ${commandPath}`;
+    // A command that is also the start of a longer one would make arguments ambiguous.
+    for (const other of existingCommands.keys())
+      if (other.startsWith(`${commandPath} `) || commandPath.startsWith(`${other} `))
+        return `Command ${commandPath} overlaps ${other}`;
+    const properties = (input as { properties?: Record<string, unknown> }).properties ?? {};
+    const flags = new Map<string, string>();
+    for (const property of Object.keys(properties)) {
+      const flag = flagName(property);
+      if (RESERVED_FLAGS.has(flag)) return `Entry ${name} property ${property} clashes with the global flag --${flag}`;
+      if (flags.has(flag)) return `Entry ${name} properties ${flags.get(flag)} and ${property} share the flag --${flag}`;
+      flags.set(flag, property);
+    }
+    for (const property of positional ?? [])
+      if (!(property in properties)) return `Entry ${name} lists unknown positional ${property}`;
+    const patternIssue = schemaPatternProblem(input);
+    if (patternIssue) return `Entry ${name} schema ${patternIssue}`;
+    if (entry.descriptor.risk === "public" && !entry.preview) return `Public entry ${name} needs a preview`;
+    return undefined;
+  }
+
   register(...entries: Entry[]): this {
     for (const entry of entries) {
-      const { name, command, positional, input } = entry.descriptor;
-      if (!NAME.test(name)) throw new Error(`Entry name ${name} must be snake_case`);
-      if (this.#entries.has(name)) throw new Error(`Entry ${name} is registered twice`);
-      if (!command.length || !command.every((word) => WORD.test(word)))
-        throw new Error(`Entry ${name} needs a kebab-case command path`);
-      if (!entry.descriptor.provides && RESERVED.has(command[0]!)) throw new Error(`Entry ${name} uses the reserved command word ${command[0]}`);
-      const path = command.join(" ");
-      if (this.#commands.has(path)) throw new Error(`Entries ${this.#commands.get(path)} and ${name} share the command ${path}`);
-      // A command that is also the start of a longer one would make arguments ambiguous.
-      for (const other of this.#commands.keys())
-        if (other.startsWith(`${path} `) || path.startsWith(`${other} `))
-          throw new Error(`Command ${path} overlaps ${other}`);
-      const properties = (input as { properties?: Record<string, unknown> }).properties ?? {};
-      const flags = new Map<string, string>();
-      for (const property of Object.keys(properties)) {
-        const flag = flagName(property);
-        if (RESERVED_FLAGS.has(flag)) throw new Error(`Entry ${name} property ${property} clashes with the global flag --${flag}`);
-        if (flags.has(flag)) throw new Error(`Entry ${name} properties ${flags.get(flag)} and ${property} share the flag --${flag}`);
-        flags.set(flag, property);
-      }
-      for (const property of positional ?? [])
-        if (!(property in properties)) throw new Error(`Entry ${name} lists unknown positional ${property}`);
-      const patternIssue = schemaPatternProblem(input);
-      if (patternIssue) throw new Error(`Entry ${name} schema ${patternIssue}`);
-      if (entry.descriptor.risk === "public" && !entry.preview) throw new Error(`Public entry ${name} needs a preview`);
-      this.#entries.set(name, entry);
-      this.#commands.set(path, name);
+      const problem = this.#entryProblem(entry, this.#entries, this.#commands);
+      if (problem) throw new Error(problem);
+      this.#entries.set(entry.descriptor.name, entry);
+      this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
     }
     return this;
   }
 
   /**
-   * Replaces the entries a source owns, such as a plugin's. Entries
-   * that can't be registered are left out and their problems returned.
+   * Stage 1 of atomic group replacement: validates `entries` against all entries outside `group` without mutating
+   * the catalog, and detects whether the group's descriptors actually changed.
    */
-  replaceGroup(group: string, entries: Entry[]): string[] {
-    const previous = this.#groups.get(group) ?? [];
+  prepareGroupReplacement(group: string, entries: Entry[]): PreparedGroupReplacement {
+    const previousNames = this.#groups.get(group) ?? [];
+    const previousSet = new Set(previousNames);
+    const takenEntries = new Map<string, Entry>();
+    const takenCommands = new Map<string, string>();
+    for (const [name, entry] of this.#entries) {
+      if (previousSet.has(name)) continue;
+      takenEntries.set(name, entry);
+      takenCommands.set(entry.descriptor.command.join(" "), name);
+    }
+    const valid: Entry[] = [];
+    const problems: string[] = [];
+    for (const entry of entries) {
+      const problem = this.#entryProblem(entry, takenEntries, takenCommands);
+      if (problem) {
+        problems.push(problem);
+        continue;
+      }
+      takenEntries.set(entry.descriptor.name, entry);
+      takenCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+      valid.push(entry);
+    }
+    const previousDescriptors = previousNames
+      .map((name) => this.#entries.get(name)?.descriptor)
+      .filter((descriptor): descriptor is NonNullable<typeof descriptor> => Boolean(descriptor));
+    const nextDescriptors = valid.map((entry) => entry.descriptor);
+    const changed = JSON.stringify(previousDescriptors) !== JSON.stringify(nextDescriptors);
+    return { group, entries: valid, problems, changed };
+  }
+
+  /**
+   * Stage 2 of atomic group replacement: swaps the group's entries in one step and fires `onChange` only when the
+   * group's descriptors actually changed. Returns true when descriptors changed.
+   */
+  commitGroupReplacement(prepared: PreparedGroupReplacement): boolean {
+    const previous = this.#groups.get(prepared.group) ?? [];
     for (const name of previous) {
       const entry = this.#entries.get(name);
       if (entry) this.#commands.delete(entry.descriptor.command.join(" "));
       this.#entries.delete(name);
     }
     const names: string[] = [];
-    const problems: string[] = [];
-    for (const entry of entries) {
-      try {
-        this.register(entry);
-        names.push(entry.descriptor.name);
-      } catch (cause) {
-        problems.push(cause instanceof Error ? cause.message : String(cause));
+    for (const entry of prepared.entries) {
+      this.#entries.set(entry.descriptor.name, entry);
+      this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+      names.push(entry.descriptor.name);
+    }
+    if (names.length) this.#groups.set(prepared.group, names);
+    else this.#groups.delete(prepared.group);
+    if (prepared.changed) this.onChange?.();
+    return prepared.changed;
+  }
+
+  /**
+   * Replaces the entries a source owns, such as a plugin's. When `strict` is true, any validation/collision problem
+   * leaves the previous group untouched and returns all problems without partial registration.
+   */
+  replaceGroup(group: string, entries: Entry[], options?: { strict?: boolean }): string[] {
+    const prepared = this.prepareGroupReplacement(group, entries);
+    if (options?.strict && prepared.problems.length) return prepared.problems;
+    this.commitGroupReplacement(prepared);
+    return prepared.problems;
+  }
+
+  /**
+   * Atomically replaces multiple entry groups against one shared validation snapshot (so cross-group entry transfers
+   * validate cleanly and strict groups roll back cleanly without colliding with earlier groups) and emits at most one
+   * `onChange` notification.
+   */
+  replaceGroups(updates: { group: string; entries: Entry[]; strict?: boolean }[]): Map<string, string[]> {
+    const problemsByGroup = new Map<string, string[]>();
+    if (!updates.length) return problemsByGroup;
+    // Deduplicate by group (last update wins) so a group never collides with itself within one batch.
+    const dedupedMap = new Map<string, { group: string; entries: Entry[]; strict?: boolean }>();
+    for (const update of updates) dedupedMap.set(update.group, update);
+    const deduped = [...dedupedMap.values()];
+    const affectedGroups = new Set(deduped.map((update) => update.group));
+    const rolledBack = new Set<string>();
+    let staged = new Map<string, Entry[]>();
+    let anyChanged = false;
+
+    for (;;) {
+      problemsByGroup.clear();
+      staged = new Map<string, Entry[]>();
+      anyChanged = false;
+      const shadowEntries = new Map(this.#entries);
+      const shadowCommands = new Map(this.#commands);
+      // Evict only non-rolled-back groups so any strict group pinned on an earlier pass stays protected in the shadow.
+      for (const group of affectedGroups) {
+        if (rolledBack.has(group)) continue;
+        for (const name of this.#groups.get(group) ?? []) {
+          const entry = shadowEntries.get(name);
+          if (entry) shadowCommands.delete(entry.descriptor.command.join(" "));
+          shadowEntries.delete(name);
+        }
+      }
+      let newlyRolledBack = false;
+      for (const update of deduped) {
+        const accepted: Entry[] = [];
+        const problems: string[] = [];
+        const groupEntries = new Map(shadowEntries);
+        const groupCommands = new Map(shadowCommands);
+        if (rolledBack.has(update.group)) {
+          // Validate against shadow without this group's own current entries just to report accurate problems.
+          for (const name of this.#groups.get(update.group) ?? []) {
+            const entry = groupEntries.get(name);
+            if (entry) groupCommands.delete(entry.descriptor.command.join(" "));
+            groupEntries.delete(name);
+          }
+        }
+        for (const entry of update.entries) {
+          const problem = this.#entryProblem(entry, groupEntries, groupCommands);
+          if (problem) {
+            problems.push(problem);
+            continue;
+          }
+          groupEntries.set(entry.descriptor.name, entry);
+          groupCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+          accepted.push(entry);
+        }
+        problemsByGroup.set(update.group, problems);
+        if (rolledBack.has(update.group) || (update.strict && problems.length)) {
+          if (!rolledBack.has(update.group)) {
+            rolledBack.add(update.group);
+            newlyRolledBack = true;
+          }
+          const kept = (this.#groups.get(update.group) ?? [])
+            .map((name) => this.#entries.get(name))
+            .filter((entry): entry is Entry => Boolean(entry));
+          staged.set(update.group, kept);
+        } else {
+          for (const entry of accepted) {
+            shadowEntries.set(entry.descriptor.name, entry);
+            shadowCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+          }
+          staged.set(update.group, accepted);
+          if ((this.#groups.get(update.group)?.length ?? 0) > 0 || accepted.length > 0) anyChanged = true;
+        }
+      }
+      if (!newlyRolledBack) break;
+    }
+
+    for (const group of affectedGroups) {
+      for (const name of this.#groups.get(group) ?? []) {
+        const entry = this.#entries.get(name);
+        if (entry) this.#commands.delete(entry.descriptor.command.join(" "));
+        this.#entries.delete(name);
       }
     }
-    if (names.length) this.#groups.set(group, names);
-    else this.#groups.delete(group);
-    if (previous.length || names.length) this.onChange?.();
-    return problems;
+    for (const [group, entries] of staged) {
+      const names: string[] = [];
+      for (const entry of entries) {
+        this.#entries.set(entry.descriptor.name, entry);
+        this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+        names.push(entry.descriptor.name);
+      }
+      if (names.length) this.#groups.set(group, names);
+      else this.#groups.delete(group);
+    }
+    if (anyChanged) this.onChange?.();
+    return problemsByGroup;
   }
 
   get(name: string): Entry | undefined {

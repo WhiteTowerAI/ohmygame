@@ -193,6 +193,7 @@ const parseModelIds = (raw: string): string[] => [...new Set(raw.split(/[\s,]+/)
 export function formatTokenCount(tokens: number): string {
   if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) return `${tokens / 1_048_576}M`;
   if (tokens >= 1_000_000) return `${Number((tokens / 1_000_000).toFixed(1))}M`;
+  if (tokens >= 1000 && tokens % 1000 === 0) return `${tokens / 1000}K`;
   if (tokens >= 1024 && tokens % 1024 === 0) return `${tokens / 1024}K`;
   if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`;
   return String(tokens);

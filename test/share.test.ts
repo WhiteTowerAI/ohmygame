@@ -1346,6 +1346,67 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     expect(JSON.parse(readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ name: "elsewhere-v3", url: "https://ohmygame.example/g/elsewhere-v3" });
   });
 
+  test("importing an external folder preserves share.json for automatic updates while duplicating a registered project drops it, and cloud origins normalize", async () => {
+    // 1. Trailing slash in saved cloud URL matches and normalizes on read.
+    write("index.html", "<title>Imported Hop</title>");
+    write("ohmygame.json", "{}");
+    await client().run("share", {}, { yes: true });
+    const sharePath = path.join(game, ".ohmygame", "share.json");
+    const saved = JSON.parse(readFileSync(sharePath, "utf8")) as { cloud: string; gameId: string; url: string };
+    writeFileSync(sharePath, JSON.stringify({ ...saved, cloud: `${saved.cloud}/` }));
+    const normalizedPreview = (await client().run("share", {}).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
+    expect(normalizedPreview.confirm.data).toMatchObject({ gameId: saved.gameId, url: saved.url });
+    expect(JSON.parse(readFileSync(sharePath, "utf8"))).toMatchObject({ cloud: saved.cloud });
+
+    // 2. Duplicating an already-registered project drops .ohmygame/share.json so two projects don't share one gameId.
+    const duplicated = path.join(home, "duplicated");
+    await client(home).run("project_new", { folder: duplicated, from: game });
+    expect(existsSync(path.join(duplicated, ".ohmygame", "share.json"))).toBe(false);
+
+    // 3. Importing an unregistered external folder preserves .ohmygame/share.json when no registered project claims that gameId.
+    const external = path.join(home, "external-source");
+    mkdirSync(path.join(external, ".ohmygame"), { recursive: true });
+    writeFileSync(path.join(external, "index.html"), "<title>External Hop</title>");
+    writeFileSync(path.join(external, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(external, ".ohmygame", "share.json"),
+      JSON.stringify({ ...saved, gameId: "game-imported", url: "https://ohmygame.example/g/game-imported" }),
+    );
+    const imported = path.join(home, "imported-copy");
+    await client(home).run("project_new", { folder: imported, from: external });
+    expect(JSON.parse(readFileSync(path.join(imported, ".ohmygame", "share.json"), "utf8"))).toMatchObject({
+      gameId: "game-imported",
+      url: "https://ohmygame.example/g/game-imported",
+    });
+    const importedPreview = (await client(imported).run("share", {}).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
+    expect(importedPreview.confirm.data).toMatchObject({ gameId: "game-imported", url: "https://ohmygame.example/g/game-imported" });
+
+    // 4. Re-importing the same external folder while `imported` already owns `game-imported` drops share.json on the second copy.
+    const secondImport = path.join(home, "imported-copy-2");
+    await client(home).run("project_new", { folder: secondImport, from: external });
+    expect(existsSync(path.join(secondImport, ".ohmygame", "share.json"))).toBe(false);
+
+    // 5. Against PRODUCTION_CLOUD, beta.5.15 apex/www cloud URLs in share.json match and normalize on read.
+    const apexProject = path.join(home, "apex-project");
+    mkdirSync(path.join(apexProject, ".ohmygame"), { recursive: true });
+    writeFileSync(path.join(apexProject, "index.html"), "<title>Apex Hop</title>");
+    writeFileSync(path.join(apexProject, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(apexProject, ".ohmygame", "share.json"),
+      JSON.stringify({ ...saved, cloud: "https://ohmygame.ai", gameId: "game-apex", name: "apex-hop", url: "https://ohmygame.ai/g/apex-hop" }),
+    );
+    process.env.OMG_CLOUD_URL = "https://cloud.ohmygame.ai";
+    try {
+      const apexPreview = (await client(apexProject).run("share", {}).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
+      expect(apexPreview.confirm.data).toMatchObject({ gameId: "game-apex", url: "https://ohmygame.ai/g/apex-hop" });
+      expect(JSON.parse(readFileSync(path.join(apexProject, ".ohmygame", "share.json"), "utf8"))).toMatchObject({
+        cloud: "https://cloud.ohmygame.ai",
+      });
+    } finally {
+      process.env.OMG_CLOUD_URL = cloud.url;
+    }
+  });
+
   test("a game the cloud won't list goes again, so no share stays unlisted", async () => {
     write("index.html", "<title>Moon Hop</title>");
     write("ohmygame.json", "{}");
@@ -1385,6 +1446,23 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     engine = await startEngine({ home, modules: [projectModule(), shareModule()] });
     expect((await client().run("community", {})).text).toContain("Slime Hop  by Sam");
     expect(cloud.seen.at(-1)).toEqual({ method: "GET", path: "/v1/community/games" });
+  });
+
+  test("deploymentStatus propagates through community_creator, shares, and community, and clears on republish", async () => {
+    write("index.html", "<title>Orbit Dash</title>");
+    write("ohmygame.json", "{}");
+    await client().run("share", {}, { yes: true });
+    cloud.games.get("game-1")!.deploymentStatus = "degraded";
+    const creator = (await client().run("community_creator", {})).data as { games: { id: string; deploymentStatus?: string }[] };
+    expect(creator.games).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "degraded" })]);
+    const shares = (await client().run("shares", {})).data as { shares: { id: string; deploymentStatus?: string }[] };
+    expect(shares.shares).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "degraded" })]);
+    const listed = (await client().run("community", { refresh: true })).data as { games: { id: string; deploymentStatus?: string }[] };
+    expect(listed.games).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "degraded" })]);
+
+    await client().run("share", {}, { yes: true });
+    const after = (await client().run("community_creator", {})).data as { games: { id: string; deploymentStatus?: string }[] };
+    expect(after.games).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "ready" })]);
   });
 
   test("signed out, a refused sign-in or no cloud set up each say what to do", async () => {

@@ -116,6 +116,13 @@ export interface ErrorBody {
 
 export type JobStatus = "running" | "succeeded" | "failed" | "cancelled";
 
+export interface JobProgress {
+  message?: string;
+  fraction?: number;
+  /** True when the message asks the user to act (such as entering a device code or opening a sign-in URL). */
+  prompt?: true;
+}
+
 export interface JobState {
   id: string;
   entry: string;
@@ -126,7 +133,7 @@ export interface JobState {
   subject?: string;
   startedAt: string;
   finishedAt?: string;
-  progress?: { message?: string; fraction?: number };
+  progress?: JobProgress;
   result?: CallResult;
   error?: ErrorBody;
 }
@@ -160,9 +167,9 @@ export const EVENT_TYPES = [
   "canvas.changed",
   "preview.changed",
   "project.changed",
-  "browser.changed",
   "project.renamed",
   "project.plugins",
+  "projects.changed",
   "skills.changed",
   "plugin.changed",
   "plugin.event",
@@ -170,16 +177,297 @@ export const EVENT_TYPES = [
   "provider.auth",
   "account.changed",
   "devices.changed",
+  "account.billing.changed",
+  "account.quotas.changed",
+  "relay.catalog.changed",
+  "relay.health.changed",
   "update.changed",
   "ui.changed",
   "config.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
+/** `projects.changed`: projects were added to or removed from the engine's project list. */
+export interface ProjectsChangedEvent {
+  added?: string[];
+  removed?: string[];
+}
+
 /** `devices.changed`: a phone paired or was removed, or the local network listener started or stopped. */
 export interface DevicesChangedEvent {
   count: number;
   listening: boolean;
+}
+
+/** Health status reported by the relay for a model route. */
+export type RelayModelHealth = "operational" | "degraded" | "unavailable";
+
+export interface RelayModelCapabilities {
+  context_length?: number;
+  max_output_tokens?: number;
+  vision?: boolean;
+  tools?: boolean;
+  reasoning?: boolean;
+  aspect_ratios?: string[];
+  resolutions?: string[];
+  durations?: number[];
+  max_reference_images?: number;
+  formats?: string[];
+  voices?: string[];
+  voice_required?: boolean;
+}
+
+export interface RelayModelPricing {
+  quota_type?: number;
+  billing_mode?: string;
+  input_per_million_usd?: number;
+  output_per_million_usd?: number;
+  cache_read_per_million_usd?: number;
+  cache_write_per_million_usd?: number;
+  per_request_usd?: number;
+  per_minute_usd?: number;
+  credits_per_request?: number;
+  tiers?: unknown[];
+}
+
+export interface RelayModel {
+  id: string;
+  name: string;
+  vendor: string;
+  description?: string;
+  tags: string[];
+  modalities: { input: string[]; output: string[] };
+  endpoints: string[];
+  capabilities: RelayModelCapabilities;
+  billing_type: "plan_quota" | "free_daily_credits";
+  routable: boolean;
+  health: RelayModelHealth;
+  pricing?: RelayModelPricing;
+  entitled: boolean;
+  active_multiplier: number | null;
+  upgrade_plans: string[];
+}
+
+export type RelaySyncStatus = "fresh" | "not_modified" | "stale" | "failed";
+
+export interface RelaySyncResult {
+  status: RelaySyncStatus;
+  revision?: string;
+  healthRevision?: string;
+  syncedAt?: number;
+  added: string[];
+  removed: string[];
+  updated: string[];
+  total: number;
+  error?: string;
+}
+
+export interface RelayStateSnapshot {
+  url: string;
+  revision?: string;
+  healthRevision?: string;
+  entitlementRevision?: number;
+  currentPlanKey?: string | null;
+  syncedAt?: number;
+  syncStatus: RelaySyncStatus | "idle";
+  models: RelayModel[];
+  agents: { pi: string[]; claude: string[]; codex: string[] };
+  media: { image: string[]; video: string[]; audio: string[]; "3d": string[] };
+}
+
+export interface AccountBillingPeriod {
+  started_at: string | null;
+  ends_at: string | null;
+  renews_at: string | null;
+}
+
+export interface AccountBillingPendingChange {
+  plan_key: string;
+  plan_name: string;
+  effective_at: string;
+  kind?: "upgrade" | "downgrade" | "cancel";
+}
+
+export interface AccountBillingCurrent {
+  id: string;
+  plan_key: string;
+  plan_name: string;
+  managed_by: "stripe" | "admin";
+  price_minor?: number;
+  price?: number;
+  interval?: string;
+  interval_count?: number;
+  status: string;
+  cancel_at_period_end: boolean;
+  period: AccountBillingPeriod;
+  pending_change: AccountBillingPendingChange | null;
+}
+
+export interface AccountBillingFulfillment {
+  state: "synced" | "pending" | "failed";
+  desired_revision: number;
+  applied_revision: number;
+  since: string | null;
+}
+
+export interface AccountBillingPaymentIssue {
+  status: "past_due" | "unpaid" | "incomplete";
+  plan_key: string;
+  plan_name: string;
+}
+
+export interface AccountBillingPaused {
+  plan_key: string;
+  plan_name: string;
+}
+
+export interface AccountBilling {
+  account_status: "active" | "suspended";
+  state: "none" | "active" | "trialing" | "past_due" | "unpaid" | "paused" | "incomplete" | "activating";
+  catalog_revision: string;
+  currency: string;
+  current: AccountBillingCurrent | null;
+  fulfillment: AccountBillingFulfillment | null;
+  payment_issue: AccountBillingPaymentIssue | null;
+  paused: AccountBillingPaused | null;
+  allowed_actions: string[];
+  has_billing_portal: boolean;
+  dashboard_url?: string;
+}
+
+export interface QuotaBucket {
+  id: string;
+  kind: "included" | "credit" | "promotional" | "free_daily";
+  unit: "usd_quota" | "hyper3d_milli_credit";
+  units_per_usd?: number;
+  units_per_credit?: number;
+  total: number;
+  used: number;
+  reserved: number;
+  available: number;
+  total_usd?: number;
+  used_usd?: number;
+  reserved_usd?: number;
+  remaining_usd?: number;
+  total_credits?: number;
+  used_credits?: number;
+  remaining_credits?: number;
+  resets_at: string | null;
+  expires_at: string | null;
+}
+
+export interface AccountQuotas {
+  revision: string;
+  as_of: string;
+  stale: boolean;
+  buckets: QuotaBucket[];
+}
+
+/** Plan charges use the payment currency. Usage and credits are denominated in USD. */
+export function billingMoney(amount: number, currency = "USD"): string {
+  const code = currency.toUpperCase();
+  return `${code === "USD" ? "$" : code + " "}${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
+}
+
+/** Cloud returns one current plan bucket and one bucket per additional grant.
+ * Available amounts already exclude reservations. Only the plan bucket resets.
+ * A stale projection is useful for diagnostics but cannot establish spendable funds. */
+export function usdQuotas(quotas?: AccountQuotas) {
+  let included: { totalUsd: number; usedUsd: number; reservedUsd: number; remainingUsd: number; resetsAt: string | null } | undefined;
+  let creditUsd = 0;
+  let promotionalUsd = 0;
+  for (const bucket of quotas?.stale ? [] : quotas?.buckets ?? []) {
+    if (bucket.unit !== "usd_quota") continue;
+    const perUsd = bucket.units_per_usd || 500_000;
+    const remainingUsd = Math.max(0, bucket.remaining_usd ?? bucket.available / perUsd);
+    if (bucket.kind === "credit") creditUsd += remainingUsd;
+    if (bucket.kind === "promotional") promotionalUsd += remainingUsd;
+    if (bucket.kind === "included" && !included) {
+      included = {
+        totalUsd: bucket.total_usd ?? bucket.total / perUsd,
+        usedUsd: bucket.used_usd ?? bucket.used / perUsd,
+        reservedUsd: bucket.reserved_usd ?? bucket.reserved / perUsd,
+        remainingUsd,
+        resetsAt: bucket.resets_at,
+      };
+    }
+  }
+  const extraUsd = creditUsd + promotionalUsd;
+  const remainingUsd = included || extraUsd > 0 ? (included?.remainingUsd ?? 0) + extraUsd : undefined;
+  return { included, creditUsd, promotionalUsd, extraUsd, remainingUsd };
+}
+
+export interface AccountPlanModel {
+  id: string;
+  name: string;
+  vendor: string;
+  multiplier: number;
+  modalities: { input: string[]; output: string[] };
+  endpoints: string[];
+  routable: boolean;
+  health: RelayModelHealth;
+  pricing?: RelayModelPricing;
+}
+
+export interface AccountPlan {
+  key: string;
+  name: string;
+  subtitle?: string;
+  description: string;
+  tagline?: string;
+  badge?: string | null;
+  sort_order: number;
+  price_minor: number;
+  price: number;
+  currency: string;
+  interval: string;
+  interval_count: number;
+  quota_usd: number;
+  cloud_3d_daily_credits: number;
+  available: boolean;
+  models: AccountPlanModel[];
+}
+
+export interface FreeCloudModel {
+  id: string;
+  name: string;
+  provider: string;
+  capability: "3d";
+  estimated_credits: number;
+}
+
+export interface FreeTierInfo {
+  cloud_3d_daily_credits: number;
+  models: FreeCloudModel[];
+}
+
+export interface CatalogWarning {
+  code: string;
+  message: string;
+  model_id?: string;
+  plan_key?: string;
+}
+
+export interface PlanChangePreview {
+  kind: "upgrade" | "downgrade";
+  current_plan_key: string;
+  target_plan_key: string;
+  target_plan_name: string;
+  immediate_charge_minor: number;
+  currency: string;
+  effective_at: string;
+  new_quota_usd: number;
+  resets_cycle: boolean;
+  /** Sent back with the change: Cloud applies only what was previewed. */
+  quote_token: string;
+}
+
+export interface AccountCatalog {
+  catalog_revision: string;
+  health_revision: string;
+  entitlement_revision: number;
+  current_plan_key: string | null;
+  models: RelayModel[];
 }
 
 /** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
@@ -220,6 +508,17 @@ export interface UpdateActivityStatus {
   targetVersion: string;
   fraction?: number;
   waitingFor?: number;
+  /** True when triggered silently by background auto-update rather than an explicit user action. */
+  background?: boolean;
+}
+
+/** Persisted failure from a background auto-download or exit/installer update attempt. */
+export interface UpdateFailureStatus {
+  phase: "download" | "install";
+  version?: string;
+  reason: string;
+  message: string;
+  at: number;
 }
 
 /** Localized human-facing text with English as the required fallback. */
@@ -228,12 +527,20 @@ export type LocalizedText = {
   [locale: string]: string;
 };
 
+/** One structured release highlight (`title` + `body`) served by `omg release notes`. */
+export interface ReleaseHighlight {
+  title: LocalizedText;
+  body: LocalizedText;
+}
+
 /** One release entry served by `omg release notes`. */
 export interface ReleaseNoteEntry {
   version: string;
   date: string;
   highlights: LocalizedText[];
+  highlightItems?: ReleaseHighlight[];
   notes?: string;
+  notesZhCN?: string;
 }
 
 /** Result payload for `omg release notes`. */
@@ -362,6 +669,16 @@ export interface ChatSummary {
   archivedAt?: string;
   /** A plugin page's own chat (`<plugin>/<page>`), out of the project's list. */
   panel?: string;
+  /** Parent chat that delegated this worker chat (`chat_delegate`), when any. */
+  parent?: ChatParentRef;
+}
+
+/** Durable parent attribution on a delegated worker chat (`chat_delegate`). */
+export interface ChatParentRef {
+  project: string;
+  chat: string;
+  agent?: string;
+  projectName?: string;
 }
 
 /** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
@@ -412,6 +729,14 @@ export interface ChatModel {
   speeds?: ChatModelSpeed[];
   /** The speed tier it runs at when none is chosen, when the agent says. */
   defaultSpeed?: string;
+  /** Optional OhMyGame relay multiplier (e.g. `1`, `1.5`, `0.5`). */
+  multiplier?: number;
+  /** Optional live route health for OhMyGame relay models. */
+  health?: RelayModelHealth;
+  /** Whether the OhMyGame relay model is currently routable. */
+  routable?: boolean;
+  /** Upstream model vendor name (e.g. `Anthropic`, `OpenAI`). */
+  vendor?: string;
 }
 
 /**
@@ -457,6 +782,17 @@ export interface ChatTodo {
 /** The person's answers to a questions item, by question id: the options' labels picked, or what they wrote. */
 export type ChatQuestionAnswers = Record<string, string[]>;
 
+/** Durable delegated worker reference persisted on `ChatHelperMeta` when a helper tracks an OhMyGame worker chat. */
+export interface ChatDelegateRef {
+  project: string;
+  chat: string;
+  agent: string;
+  model?: string;
+  effort?: string;
+  jobId?: string;
+  projectName?: string;
+}
+
 /** Durable helper metadata persisted on `ChatStep` when `action === "helper"`. */
 export interface ChatHelperMeta {
   /** `"tracked"` reports real start and completion; `"launch"` only confirms asynchronous dispatch (e.g. ACP `invoke_subagent`). */
@@ -469,6 +805,8 @@ export interface ChatHelperMeta {
   steps?: number;
   /** ISO timestamp when this helper reached its terminal state. */
   finishedAt?: string;
+  /** Present when this helper tracks an OhMyGame delegated child chat (`chat_delegate`). */
+  delegate?: ChatDelegateRef;
 }
 
 /** One bounded recent inner action observed inside a running helper. */
@@ -608,6 +946,13 @@ export interface ChatErrorDiagnostics {
   retries?: number;
   code?: string;
   detail?: string;
+  meta?: {
+    quotaTotalUsd?: number;
+    quotaUsedUsd?: number;
+    quotaResetsAt?: string;
+    retryAfterSeconds?: number;
+    planKey?: string;
+  };
 }
 
 /**
@@ -695,7 +1040,7 @@ export interface CanvasBoardData {
   /** The files the board's nodes made (their current versions), by asset id; `missing` when the file isn't in the project any more (the record stays, so an undo that puts it back shows it again). */
   assets: Record<string, { path: string; name: string; bytes?: number; mtimeMs?: number; width?: number; height?: number; missing?: true }>;
   /** Each node's latest generation. */
-  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string; jobId?: string; by?: "agent" }>;
+  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; errorCode?: string; errorMeta?: ChatErrorDiagnostics["meta"]; at: string; jobId?: string; by?: "agent" }>;
   /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
   versions: Record<string, { assetId: string; at: string; by?: "agent" }[]>;
   /** The board's document nodes' files, by project-relative path: their Markdown (truncated when very long) or `missing` when the file is gone. */
@@ -801,7 +1146,7 @@ export interface PluginChangedEvent {
   problems: string[];
 }
 
-/** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */
+/** `preview.changed`: runnable game files of a previewed project changed (excluding non-game docs, metadata, and engine/build folders), a moment after the last. */
 export interface PreviewChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
@@ -815,40 +1160,6 @@ export interface ProjectChangedEvent {
   files: string[];
   /** Set when more than 20 files changed in the batch and the rest were omitted. */
   truncated?: true;
-}
-
-/** A pending `<input type="file">` chooser awaiting files selected by the person in the Browser panel. */
-export interface BrowserFileChooserState {
-  /** Monotonic identifier unique across tab recreations (e.g. `fc1`). */
-  id: string;
-  /** Page version (`pageId`) that opened this chooser; submissions must match. */
-  pageId: string;
-  /** Requesting frame's origin (or redacted URL fallback), shown so the person knows which site asks for files. */
-  origin: string;
-  /** True when the control accepts multiple files. */
-  multiple: boolean;
-  /** True when the control requests a folder (`webkitdirectory`). */
-  directory: boolean;
-  /** Raw `accept` attribute hint from the file input, when present. */
-  accept?: string;
-}
-
-/** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
-export interface BrowserChangedEvent {
-  /** The project's folder. */
-  project: string;
-  open: boolean;
-  url?: string;
-  title?: string;
-  canGoBack?: boolean;
-  viewport?: { width: number; height: number };
-  viewportPinned?: boolean;
-  pageId?: string;
-  pages?: number;
-  /** When true, the caller asked to bring the Browser panel to the front so the person sees the page immediately. */
-  show?: boolean;
-  /** Present while a file chooser is open and awaiting files from the Browser panel. */
-  fileChooser?: BrowserFileChooserState;
 }
 
 /**

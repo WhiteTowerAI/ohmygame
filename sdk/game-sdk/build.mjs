@@ -1,7 +1,10 @@
+import { realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = new URL("./", import.meta.url);
+const srcDir = path.resolve(fileURLToPath(new URL("src/", root))) + path.sep;
 const MODULES = ["index", "errors", "identity", "account", "account-protocol", "cloud", "cloud-protocol", "define-game", "host", "multiplayer-client", "multiplayer-protocol", "peers", "rules", "smoothing", "testing"];
 
 /** The modules client.js carries; multiplayer.js imports them from it instead of bundling a copy. */
@@ -35,11 +38,12 @@ export async function buildBrowserSdk() {
   const fromClient = {
     name: "ohmygame-shared-modules",
     setup(build) {
-      build.onResolve({ filter: /^\.\/[a-z-]+\.js$/ }, ({ path, importer }) =>
-        !SHARED.has(importer.split(/[\\/]/).pop().slice(0, -3)) && SHARED.has(path.slice(2, -3))
+      build.onResolve({ filter: /^\.\/[a-z-]+\.js$/ }, ({ path: spec, importer }) => {
+        if (!path.resolve(importer).startsWith(srcDir)) return undefined;
+        return !SHARED.has(path.basename(importer).slice(0, -3)) && SHARED.has(spec.slice(2, -3))
           ? { path: "./client.js", external: true }
-          : undefined,
-      );
+          : undefined;
+      });
     },
   };
   const declare = async (name) => {
@@ -49,9 +53,9 @@ export async function buildBrowserSdk() {
     }).outputText;
   };
   const [esm, multiplayer, iife, defineGame, testing, entry, ...declarations] = await Promise.all([
-    bundle("bundle"),
-    bundle("multiplayer-client", { plugins: [fromClient] }),
-    // Games minify the modules in their own build; the script tag build ships minified.
+    // Static games ship client.js and multiplayer.js directly without a bundler, so minify them.
+    bundle("bundle", { minify: true }),
+    bundle("multiplayer-client", { plugins: [fromClient], minify: true }),
     bundle("bundle-script", { format: "iife", globalName: "OhMyGame", minify: true }),
     // Rules files import defineGame from this copy; it has no dependencies to load on the service.
     bundle("define-game", { bundle: false }),
@@ -80,7 +84,16 @@ export async function browserSdkResources() {
   return { "client.js": esm, "multiplayer.js": multiplayer, "define-game.js": defineGame, "testing.js": testing, ...declarations };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+const isMain = () => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return process.argv[1] === fileURLToPath(import.meta.url);
+  }
+};
+
+if (isMain()) {
   const { esm, multiplayer, iife } = await buildBrowserSdk();
   const directory = new URL("dist/browser/", root);
   await mkdir(directory, { recursive: true });

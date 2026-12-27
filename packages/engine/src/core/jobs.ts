@@ -1,24 +1,69 @@
 import { randomUUID } from "node:crypto";
-import type { CallResult, JobFinishedEvent, JobState } from "@omg/protocol";
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import type { CallResult, JobFinishedEvent, JobProgress, JobState } from "@omg/protocol";
 import { EngineError, errorBody } from "./errors.ts";
 import { approxBytes, type EventLog } from "./events.ts";
+import { samePath } from "./relative.ts";
+
+export type ProgressDetail = number | { fraction?: number; prompt?: true };
+export type ProgressReporter = (message: string, detail?: ProgressDetail) => void;
+
+/** Chat that owns a job (`OMG_CHAT` + canonical owning project root, when known). */
+export interface JobOwner {
+  chat: string;
+  project?: string;
+}
+
+/** Maps a caller working directory to its canonical owning project root without coupling `core/` to `project/`. */
+export type ProjectResolver = (cwd: string) => string;
+
+/** Builds a canonical `JobOwner` from a validated chat id and optional caller cwd. */
+export function jobOwner(chat: string | undefined, cwd: string | undefined, resolveProject?: ProjectResolver): JobOwner | undefined {
+  if (!chat) return undefined;
+  let project: string | undefined;
+  if (cwd) {
+    if (resolveProject) {
+      project = resolveProject(cwd);
+    } else {
+      try {
+        project = realpathSync(cwd);
+      } catch {
+        project = path.resolve(cwd);
+      }
+    }
+  }
+  return { chat, ...(project ? { project } : {}) };
+}
+
+export interface JobStartOptions {
+  generation?: { linked: boolean };
+  owner?: JobOwner;
+}
+
+function ownerMatches(jobOwner: JobOwner | undefined, caller: JobOwner): boolean {
+  if (!jobOwner || jobOwner.chat !== caller.chat) return false;
+  if (jobOwner.project || caller.project) {
+    return Boolean(jobOwner.project && caller.project && samePath(jobOwner.project, caller.project));
+  }
+  return true;
+}
 
 const KEEP_FINISHED_MS = 6 * 60 * 60_000;
 /** Finished jobs kept at most, newest first: each holds its result, and reads like `chat show` return a whole chat. */
 export const KEEP_FINISHED = 200;
 /** Aggregate finished-result memory cap across retained jobs so large reads cannot pin hundreds of megabytes. */
 export const MAX_FINISHED_RESULT_BYTES = 32 * 1024 * 1024;
-/** High-frequency UI input entries get their own tiny cap so scrolling or typing in a panel cannot evict real jobs. */
-const EPHEMERAL_ENTRIES = new Set(["browser_input"]);
-const KEEP_EPHEMERAL_FINISHED = 10;
 
 interface Job {
-  generation?: { chat: string; linked: boolean };
+  generation?: { linked: boolean };
+  owner?: JobOwner;
   state: JobState;
   resultBytes: number;
   controller: AbortController;
   settled: Promise<void>;
   waiters: Set<() => void>;
+  progressListeners: Set<(progress: JobProgress) => void>;
   wake: () => void;
 }
 
@@ -48,30 +93,57 @@ export class Jobs {
 
   start(
     entry: string,
-    work: (signal: AbortSignal, progress: (message: string, fraction?: number) => void, id: string) => Promise<CallResult>,
+    work: (signal: AbortSignal, progress: ProgressReporter, id: string) => Promise<CallResult>,
     about: Pick<JobState, "cwd" | "subject"> = {},
-    generation?: Job["generation"],
+    options?: JobStartOptions,
   ): JobState {
+    return this.startHandle(entry, work, about, options).state;
+  }
+
+  /** Starts a job and returns both its mutable `JobState` and a `settled` promise that resolves once finished. */
+  startHandle(
+    entry: string,
+    work: (signal: AbortSignal, progress: ProgressReporter, id: string) => Promise<CallResult>,
+    about: Pick<JobState, "cwd" | "subject"> = {},
+    options?: JobStartOptions,
+  ): { state: JobState; settled: Promise<void> } {
+    const generation = options?.generation;
+    const owner = options?.owner;
     if (this.#refusing) throw new EngineError("unavailable", this.#refusing);
     this.#prune();
     const controller = new AbortController();
     const state: JobState = { id: randomUUID(), entry, status: "running", ...about, startedAt: new Date(this.now()).toISOString() };
-    const progress = (message: string, fraction?: number) => {
+    const progressListeners = new Set<(progress: JobProgress) => void>();
+    const progress: ProgressReporter = (message, detail) => {
       if (state.status !== "running") return;
-      state.progress = { message, ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }) };
+      const fraction = typeof detail === "number" ? detail : detail?.fraction;
+      const prompt = typeof detail === "object" && detail?.prompt ? true : undefined;
+      state.progress = {
+        message,
+        ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }),
+        ...(prompt ? { prompt: true } : {}),
+      };
       this.events.publish("job.progress", { id: state.id, entry, progress: state.progress });
+      for (const listener of progressListeners) {
+        try {
+          listener(state.progress);
+        } catch {
+          progressListeners.delete(listener);
+        }
+      }
     };
     const waiters = new Set<() => void>();
     let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => (resolveSettled = resolve));
     const wake = () => {
       resolveSettled();
+      progressListeners.clear();
       if (!waiters.size) return;
       const pending = [...waiters];
       waiters.clear();
       for (const notify of pending) notify();
     };
-    const job: Job = { state, resultBytes: 0, controller, settled, waiters, wake, generation };
+    const job: Job = { state, resultBytes: 0, controller, settled, waiters, progressListeners, wake, generation, ...(owner ? { owner } : {}) };
     this.#jobs.set(state.id, job);
     this.events.publish("job.started", { id: state.id, entry, ...about });
     void (async () => {
@@ -95,7 +167,7 @@ export class Jobs {
       wake();
       this.#prune();
     })();
-    return state;
+    return { state, settled };
   }
 
   /** Drops the stored payload of a finished job after it was already delivered synchronously, keeping its summary. */
@@ -106,28 +178,39 @@ export class Jobs {
     job.resultBytes = 0;
   }
 
-  /** Only the originating chat can link an agent's job receipt to its result. */
-  forChat(chat: string, id: string) {
+  /** Only the originating chat (matching both chat ID and canonical owning project) can link an agent's job receipt to its result. */
+  forChat(owner: JobOwner, id: string) {
     const job = this.#jobs.get(id);
-    if (job?.generation?.chat !== chat) return;
+    if (!job?.generation || !ownerMatches(job.owner, owner)) return;
     return { state: job.state, settled: job.settled, generation: job.generation };
   }
 
-  get(id: string): JobState {
+  get(id: string, owner?: JobOwner): JobState {
     let job = this.#jobs.get(id);
     if (job?.state.finishedAt && Date.parse(job.state.finishedAt) < this.now() - KEEP_FINISHED_MS) {
       this.#jobs.delete(id);
       job = undefined;
     }
     if (!job) throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours (the last 200), and none survive an engine restart.`, { next: "omg jobs" });
+    if (owner && !ownerMatches(job.owner, owner)) throw new EngineError("unauthorized", "This job belongs to another chat.");
     return job.state;
   }
 
-  /** Resolves when the job finishes or `ms` passes, whichever is first. */
-  async wait(id: string, ms: number): Promise<JobState> {
-    const state = this.get(id);
+  /** Resolves when the job finishes, `ms` passes, or `options.signal` aborts. Notifies `onProgress` for active/live progress while waiting. */
+  async wait(id: string, ms: number, options?: { onProgress?: (progress: JobProgress) => void; signal?: AbortSignal; owner?: JobOwner }): Promise<JobState> {
+    const state = this.get(id, options?.owner);
     const job = this.#jobs.get(id);
-    if (!job || state.status !== "running" || ms <= 0) return state;
+    if (!job || state.status !== "running" || ms <= 0 || options?.signal?.aborted) return state;
+    let activeListener = options?.onProgress;
+    if (activeListener && state.progress) {
+      try {
+        activeListener(state.progress);
+      } catch {
+        // A failing caller listener must never abort waiting or stay subscribed.
+        activeListener = undefined;
+      }
+      if (state.status !== "running" || options?.signal?.aborted) return state;
+    }
     await new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
@@ -135,18 +218,22 @@ export class Jobs {
         done = true;
         clearTimeout(timer);
         job.waiters.delete(finish);
+        if (activeListener) job.progressListeners.delete(activeListener);
+        options?.signal?.removeEventListener("abort", finish);
         resolve();
       };
       const timer = setTimeout(finish, ms);
       job.waiters.add(finish);
+      if (activeListener) job.progressListeners.add(activeListener);
+      options?.signal?.addEventListener("abort", finish, { once: true });
     });
     return job.state;
   }
 
   /** `why`: said to whoever waits for it instead of only that it was cancelled. */
-  cancel(id: string, why?: string): JobState {
+  cancel(id: string, why?: string, owner?: JobOwner): JobState {
+    const state = this.get(id, owner);
     const job = this.#jobs.get(id);
-    const state = this.get(id);
     if (job && state.status === "running") {
       Object.assign(state, { status: "cancelled", finishedAt: new Date(this.now()).toISOString(), ...(why ? { error: { code: "cancelled", message: why, retryable: true } } : {}) });
       try {
@@ -161,9 +248,12 @@ export class Jobs {
     return state;
   }
 
-  list(): JobState[] {
+  list(owner?: JobOwner): JobState[] {
     this.#prune();
-    return [...this.#jobs.values()].map((job) => job.state).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    return [...this.#jobs.values()]
+      .filter((job) => !owner || ownerMatches(job.owner, owner))
+      .map((job) => job.state)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
   get running(): number {
@@ -180,17 +270,11 @@ export class Jobs {
   #prune(): void {
     const cutoff = this.now() - KEEP_FINISHED_MS;
     const finished: [string, number, Job][] = [];
-    const ephemeral: [string, number][] = [];
     for (const [id, job] of this.#jobs) {
       if (!job.state.finishedAt) continue;
       const at = Date.parse(job.state.finishedAt);
       if (at < cutoff) this.#jobs.delete(id);
-      else if (EPHEMERAL_ENTRIES.has(job.state.entry)) ephemeral.push([id, at]);
       else finished.push([id, at, job]);
-    }
-    if (ephemeral.length > KEEP_EPHEMERAL_FINISHED) {
-      ephemeral.sort((a, b) => b[1] - a[1]);
-      for (const [id] of ephemeral.slice(KEEP_EPHEMERAL_FINISHED)) this.#jobs.delete(id);
     }
     if (finished.length > KEEP_FINISHED) {
       finished.sort((a, b) => b[1] - a[1]);

@@ -19,7 +19,7 @@ import { ProjectWatch } from "./watch.ts";
 import { fileEntries, hasRenameConflict, insideProjectFile } from "./edit.ts";
 import { gitEntries, gitIgnored } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
-import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, startFrom, streamTempArchive } from "./archive.ts";
+import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, SHARE_STATE_FILE, startFrom, streamTempArchive } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
@@ -46,11 +46,11 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
   web: { summary: "a small playable web game to replace", template: DEFAULT_TEMPLATE },
   general: {
     summary: "a game whose engine isn't chosen yet",
-    notes: "This game's engine isn't chosen yet. Before building it, suggest an engine or framework that suits what the person wants, and say why; a web game plays in OhMyGame's preview and shares as a link, so it is the easiest. Start once they agree.",
+    notes: "This project starts without a chosen engine. Follow the person's engine or platform preference; if the choice is still open, suggest a fitting option and explain the trade-offs (web games run in OhMyGame's preview and share as a link). Start once the choice is clear or delegated.",
   },
   assets: {
     summary: "assets made on the canvas, without a game",
-    notes: "This project is for assets, not a game: images, sprites, video, audio and 3D models, made with `omg gen` and kept on the canvas (`omg canvas`). Don't make a game here unless the person asks for one.",
+    notes: "This project is an asset workspace (images, sprites, video, audio, and 3D models) using OhMyGame's generation and canvas tools. Don't build a game here unless asked.",
   },
   plugin: {
     summary: "an OhMyGame plugin to make, in plugin/",
@@ -135,8 +135,10 @@ export interface ProjectModuleOptions {
 
 export function projectModule(options: ProjectModuleOptions = {}): EngineModule {
   const moveToTrash = options.trash ?? trashFolder;
-  return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish }) => {
+  return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish, plugins }) => {
     const registry = ProjectRegistry.for(home);
+    const stopRegistry = registry.onChange((event) => publish("projects.changed", event));
+    const examplesSource = () => config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL;
     const watching = new ProjectWatch((data: ProjectChangedEvent) => publish("project.changed", data), log);
     onRelease((root) => {
       watching.forget(root);
@@ -149,14 +151,14 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     uploadSweep.unref();
     // GET /v1/example-cover?id=<example>: the covers the new-project dialog shows.
     route("example-cover", async (url, response) => {
-      const cover = coverOf(url.searchParams.get("id") ?? "");
+      const cover = coverOf(url.searchParams.get("id") ?? "", examplesSource());
       const bytes = cover ? await readFile(cover).catch(() => undefined) : undefined;
       if (!bytes) {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
         response.end("No such example");
         return;
       }
-      response.writeHead(200, { "content-type": "image/webp", "cache-control": "max-age=86400" });
+      response.writeHead(200, { "content-type": "image/webp", "cache-control": "no-cache" });
       response.end(bytes);
     });
     // GET /v1/files?root=<project>&path=<file>[&checkpoint=<id>&side=before|after]: files of known projects, for <img>
@@ -202,7 +204,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     });
     /** The game's files as `omg share publish` sends them (built first under the shared per-project build lock), packed at `out`. */
     const exportWeb = async (root: string, out: string, context: CallContext) => {
-      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true });
+      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true, plugins: plugins.snapshot() });
       const contents = await gameContents(root, built?.web);
       if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
       const { bytes } = await writeZip(contents.folder, contents.files, out, { maxBytes: Number.MAX_SAFE_INTEGER, purpose: "exporting", signal: context.signal });
@@ -369,7 +371,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         name: "project_new",
         command: ["new"],
         summary: "Make a new web game project to start from",
-        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from. --kind general or assets makes a project with no game yet, and notes for agents in AGENTS.md. The folder must not exist yet, or be empty.`,
+        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from (duplicating a project already registered on this computer also leaves out its share link and chat history, while importing an external folder or \`omg export --chats\` ZIP preserves chats). --kind general or assets makes a project with no game yet, and notes for agents in AGENTS.md. The folder must not exist yet, or be empty.`,
         risk: "write",
         scope: "global",
         positional: ["folder"],
@@ -384,9 +386,10 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         async run(input, context) {
           if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
           const start = input.kind ? STARTS[input.kind] : undefined;
-          const example = input.example ? exampleCatalog().examples.find((candidate) => candidate.id === input.example) : undefined;
-          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
-          const templates = await allTemplates(home);
+          const availableExamples = input.example ? exampleCatalog(examplesSource()).examples : [];
+          const example = input.example ? availableExamples.find((candidate) => candidate.id === input.example) : undefined;
+          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${availableExamples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
+          const templates = await allTemplates(home, plugins.snapshot());
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
           if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
@@ -444,9 +447,17 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const next = `Next: cd ${shellPath(shown)}, then omg play`;
           if (input.from) {
             const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.from));
+            const realSource = await realpath(source).catch(() => source);
+            // Keep `.ohmygame/share.json` and `.ohmygame/chats/` when importing an external folder or archive so a
+            // previously published or migrated game stays intact, while omitting both when duplicating a project
+            // already registered on this machine (preventing shared publish links, cloned native agent sessions, and duplicate chat IDs).
+            const duplicatingRegistered = await registry.has(realSource);
             let copied: string[];
             try {
-              copied = await startFrom(source, root, context.progress, home, context.signal);
+              copied = await startFrom(source, root, context.progress, home, context.signal, {
+                includeShare: !duplicatingRegistered,
+                includeChats: !duplicatingRegistered,
+              });
             } catch (cause) {
               // Only what this made: the folder was empty or not there.
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
@@ -455,16 +466,43 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               // A page's upload (PUT /v1/uploads) is used once.
               if (samePath(path.dirname(source), path.join(home, UPLOADS))) await rm(source, { force: true });
             }
+            if (copied.includes(SHARE_STATE_FILE)) {
+              const readShareGameId = async (dir: string): Promise<string | undefined> => {
+                const raw = await readFile(path.join(dir, ...SHARE_STATE_FILE.split("/")), "utf8").catch(() => undefined);
+                if (!raw) return undefined;
+                try {
+                  const parsed = JSON.parse(raw) as { version?: unknown; gameId?: unknown };
+                  return parsed.version === 1 && typeof parsed.gameId === "string" && parsed.gameId ? parsed.gameId : undefined;
+                } catch {
+                  return undefined;
+                }
+              };
+              const importedGameId = await readShareGameId(root);
+              if (importedGameId) {
+                const existing = await registry.list();
+                for (const project of existing) {
+                  if (project.missing) continue;
+                  if ((await readShareGameId(project.root)) === importedGameId) {
+                    await rm(path.join(root, ...SHARE_STATE_FILE.split("/")), { force: true }).catch(() => {});
+                    copied = copied.filter((file) => file !== SHARE_STATE_FILE);
+                    break;
+                  }
+                }
+              }
+            }
             const made = !copied.includes(PROJECT_FILE);
             if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
             const playable = copied.includes("index.html") || copied.includes("package.json") || !made;
             await remember(await realpath(root), true);
-            const notes = [`Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`, ...(playable ? [] : ["It has no index.html at the top, so there is nothing to play yet."]), next];
+            const notes = [
+              `Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`,
+              ...(playable ? [next] : ["It has no index.html at the top, so there is nothing to play yet.", `Next: cd ${shellPath(shown)}`]),
+            ];
             return { text: notes.join("\n"), data: { root: await realpath(root), from: source, files: copied.length } };
           }
           if (example) {
             try {
-              await copyExample(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example, root, context.progress);
+              await copyExample(home, examplesSource(), example, root, context.progress);
             } catch (cause) {
               // Only what this made: the folder was empty or not there.
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
@@ -483,7 +521,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               await initSkillStudioBase(root);
               const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
               const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
-              const takenSkills = new Set(listSkills(home).map((each) => each.name));
+              const takenSkills = new Set(listSkills(home, undefined, plugins.snapshot()).map((each) => each.name));
               const validSkillSlug = (candidate: string) => SKILL_NAME.test(candidate) && candidate.length <= SKILL_NAME_MAX && candidate !== "ohmygame" && candidate !== "skill";
               const baseSlug = !autoPlaced && validSkillSlug(word) ? word : "my-skill";
               let skillName = baseSlug;
@@ -502,7 +540,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                 const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
                 const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
                 const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
-                const takenPlugins = knownPluginNames(home);
+                const takenPlugins = knownPluginNames(home, plugins.snapshot());
                 const validSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin";
                 const freeSlug = (candidate: string) => validSlug(candidate) && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
                 const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
@@ -622,7 +660,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const examples = exampleCatalog().examples;
+          const examples = exampleCatalog(examplesSource()).examples;
           if (!examples.length) return { text: "This engine came without examples.", data: { examples } };
           const width = Math.max(...examples.map((example) => example.id.length));
           return { text: examples.map((example) => `${example.id.padEnd(width)}  ${example.name}  ${example.description}`).join("\n"), data: { examples } };
@@ -639,7 +677,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const templates = (await allTemplates(home)).map(({ name, title, description, plugin, icon }) => ({ name, title, description, ...(plugin ? { plugin } : {}), ...(icon ? { icon } : {}), default: name === DEFAULT_TEMPLATE }));
+          const templates = (await allTemplates(home, plugins.snapshot())).map(({ name, title, description, plugin, icon }) => ({ name, title, description, ...(plugin ? { plugin } : {}), ...(icon ? { icon } : {}), default: name === DEFAULT_TEMPLATE }));
           const width = Math.max(...templates.map((template) => template.name.length));
           return { text: templates.map((template) => `${template.name.padEnd(width)}  ${wordsIn(template.title)}${template.default ? " (default)" : ""}  ${wordsIn(template.description)}`).join("\n"), data: { templates } };
         },
@@ -1002,6 +1040,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     // A project made just before the engine stops is still written down.
     return {
       stop: async () => {
+        stopRegistry();
         clearInterval(uploadSweep);
         for (const ticket of exportTickets.keys()) dropExportTicket(ticket);
         watching.close();

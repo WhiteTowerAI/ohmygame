@@ -279,7 +279,7 @@ export interface CoalescedLoader {
  * one trailing refresh if new invalidations arrived while it ran. Passes `active()` so callers skip state writes
  * after `dispose()`.
  */
-export function createCoalescedLoader(run: (active: () => boolean) => Promise<void>): CoalescedLoader {
+export function createCoalescedLoader(run: (active: () => boolean) => Promise<unknown>): CoalescedLoader {
   const state: { inFlight?: Promise<void>; pending: boolean; disposed: boolean } = {
     pending: false,
     disposed: false,

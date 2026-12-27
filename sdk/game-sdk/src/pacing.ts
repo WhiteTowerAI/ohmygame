@@ -20,6 +20,8 @@ const clock = () => (typeof performance === "undefined" ? Date.now() : performan
 export class TickClock {
   private arrivals: number[] = [];
   private trips: number[] = [];
+  private cachedTrip?: number;
+  private cachedPhase?: { tick: number; arrival: number | undefined };
 
   constructor(private readonly tickMs: () => number) {}
 
@@ -27,18 +29,21 @@ export class TickClock {
   arrived(at: number = clock()): void {
     this.arrivals.push(at);
     while (this.arrivals.length > 1 && this.arrivals[0]! < at - ARRIVAL_WINDOW_MS) this.arrivals.shift();
+    this.cachedPhase = undefined;
   }
 
   /** The service answered a ping this page sent at `sentAt`. */
   pong(sentAt: unknown, now: number = clock()): void {
     if (typeof sentAt !== "number" || !Number.isFinite(sentAt) || sentAt > now) return;
-    this.trips.push(now - sentAt);
+    const trip = now - sentAt;
+    if (trip > 10_000) return;
+    this.trips.push(trip);
     if (this.trips.length > TRIP_SAMPLES) this.trips.shift();
+    this.cachedTrip = [...this.trips].sort((a, b) => a - b)[Math.floor(this.trips.length / 2)];
   }
 
   get roundTrip(): number | undefined {
-    if (!this.trips.length) return undefined;
-    return [...this.trips].sort((a, b) => a - b)[Math.floor(this.trips.length / 2)];
+    return this.cachedTrip;
   }
 
   /**
@@ -46,20 +51,28 @@ export class TickClock {
    * little before one of its ticks; undefined while the tick or the round trip is unknown.
    */
   nextSend(earliest: number): number | undefined {
-    const trip = this.roundTrip;
+    const trip = this.cachedTrip;
     const tick = this.tickMs();
     if (trip === undefined || this.arrivals.length < 3) return undefined;
-    // The circular mean of arrival times on the tick's cycle: robust to the odd message that
-    // is not a tick, and to the wrap-around a plain average of times modulo the tick gets wrong.
-    let sin = 0;
-    let cos = 0;
-    for (const at of this.arrivals) {
-      const angle = (2 * Math.PI * at) / tick;
-      sin += Math.sin(angle);
-      cos += Math.cos(angle);
+    let arrival: number | undefined;
+    if (this.cachedPhase && this.cachedPhase.tick === tick) {
+      arrival = this.cachedPhase.arrival;
+    } else {
+      // The circular mean of arrival times on the tick's cycle: robust to the odd message that
+      // is not a tick, and to the wrap-around a plain average of times modulo the tick gets wrong.
+      let sin = 0;
+      let cos = 0;
+      for (const at of this.arrivals) {
+        const angle = (2 * Math.PI * at) / tick;
+        sin += Math.sin(angle);
+        cos += Math.cos(angle);
+      }
+      arrival = Math.hypot(sin, cos) < 0.5 * this.arrivals.length
+        ? undefined
+        : ((Math.atan2(sin, cos) / (2 * Math.PI)) * tick + tick) % tick;
+      this.cachedPhase = { tick, arrival };
     }
-    if (Math.hypot(sin, cos) < 0.5 * this.arrivals.length) return undefined; // too scattered to tell
-    const arrival = ((Math.atan2(sin, cos) / (2 * Math.PI)) * tick + tick) % tick;
+    if (arrival === undefined) return undefined;
     // A tick message arrives half a trip after its tick; a send reaches the service half a
     // trip after it leaves. So send a whole trip before the arrival, and a margin earlier.
     const margin = Math.min(20, Math.max(8, tick * 0.15));
@@ -69,6 +82,9 @@ export class TickClock {
 
   reset(): void {
     this.arrivals = [];
+    this.trips = [];
+    this.cachedTrip = undefined;
+    this.cachedPhase = undefined;
   }
 }
 

@@ -12,14 +12,8 @@
   },
   "homepage": "https://www.bilibili.com/toy/publish/sdk",
   "try": [
-    {
-      "en": "Pack this game for Bilibili Toy, fix any issues, and create a preview link.",
-      "zh-CN": "把这个游戏打包检查后生成 B 站 Toy 预览链接。"
-    },
-    {
-      "en": "Integrate the Bilibili Toy SDK (cloud save and leaderboard) with local fallback.",
-      "zh-CN": "给这个游戏接入 B 站 Toy SDK（云存档和排行榜），并做好本地降级。"
-    }
+    {"en": "Pack this game for Bilibili Toy, fix any packaging issues, and create a preview link (don't submit for review yet).", "zh-CN": "为 B 站 Toy 打包这个游戏，修复打包问题并生成预览链接（暂不提交审核）。"},
+    {"en": "Integrate Bilibili Toy cloud saves and leaderboards, keeping local saves working offline.", "zh-CN": "接入 B 站 Toy 云存档和排行榜，离线时保留本地存档并提示排行榜暂不可用。"}
   ],
   "icon": "assets/icon.svg",
   "categories": ["publishing"],

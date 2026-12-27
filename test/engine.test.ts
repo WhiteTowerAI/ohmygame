@@ -55,7 +55,8 @@ import { archiveCacheDir, clearStaleArchives, sanitizeExportName } from "../pack
 import { ensurePlayable } from "../packages/engine/src/project/web.ts";
 import { findProgram, versionedSubdirs } from "../packages/engine/src/chat/driver.ts";
 import { runProgram } from "../packages/engine/src/plugins/programs.ts";
-import { Config } from "../packages/engine/src/core/config.ts";
+import { authKeyProblem, Config, normalizeServiceUrl, serviceUrlProblem } from "../packages/engine/src/core/config.ts";
+import { Cloud } from "../packages/engine/src/share/cloud.ts";
 import { cliStatus, isTransientMacApp } from "../packages/engine/src/mcp/clients.ts";
 import { McpOAuth, probeMcpServer } from "../packages/engine/src/mcp/probe.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
@@ -194,6 +195,27 @@ describe("jobs", () => {
     expect(body).toMatchObject({ ok: true, result: { data: { jobs: expect.arrayContaining([expect.objectContaining({ entry: "test_echo", status: "succeeded", subject: "x" })]) } } });
   });
 
+  test("a throwing progress listener never aborts a running job", async () => {
+    const isolated = new Jobs(new EventLog());
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const started = isolated.start("test_prompt", async (_signal, progress) => {
+      progress("step 1", { prompt: true });
+      await gate;
+      progress("step 2", { prompt: true });
+      return { text: "still succeeded" };
+    });
+    const waiting = isolated.wait(started.id, 5_000, {
+      onProgress: () => {
+        throw new Error("socket write after end");
+      },
+    });
+    release();
+    const final = await waiting;
+    expect(final.status).toBe("succeeded");
+    expect(final.result).toEqual({ text: "still succeeded" });
+  });
+
   test("GET /v1/jobs strips results, byte budget evicts oldest non-generation jobs, and get() enforces expiration", async () => {
     await call("test_echo", { message: "payload-should-not-leak" });
     const { jobs: listed } = (await request("/v1/jobs")).body as unknown as { jobs: { entry: string; result?: unknown }[] };
@@ -204,10 +226,19 @@ describe("jobs", () => {
     const bounded = new Jobs(new EventLog(), () => now, 8 * 1024);
     const oldRead = bounded.start("chat_show", async () => ({ text: "a".repeat(3_000) }));
     now += 100;
-    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { chat: "c1", linked: false });
+    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { generation: { linked: false }, owner: { chat: "c1", project: "/work/a" } });
     now += 100;
     const newerRead = bounded.start("canvas_board", async () => ({ text: "b".repeat(2_500) }));
     await Promise.all([bounded.wait(oldRead.id, 1_000), bounded.wait(gen.id, 1_000), bounded.wait(newerRead.id, 1_000)]);
+    // Same chat ID in another project (or missing project) cannot list, read, cancel, or link another project's job.
+    expect(bounded.forChat({ chat: "c1", project: "/work/a" }, gen.id)?.state.id).toBe(gen.id);
+    expect(bounded.forChat({ chat: "c1", project: "/work/b" }, gen.id)).toBeUndefined();
+    expect(bounded.forChat({ chat: "c1", project: "/work/a/nested" }, gen.id)).toBeUndefined();
+    expect(bounded.forChat({ chat: "c1" }, gen.id)).toBeUndefined();
+    expect(bounded.list({ chat: "c1", project: "/work/b" })).toEqual([]);
+    expect(bounded.list({ chat: "c1" })).toEqual([]);
+    expect(() => bounded.get(gen.id, { chat: "c1", project: "/work/b" })).toThrow(/another chat/);
+    expect(() => bounded.get(gen.id, { chat: "c1" })).toThrow(/another chat/);
     // Oldest non-generation result is evicted first when aggregate retained bytes exceed the cap.
     expect(() => bounded.get(oldRead.id)).toThrow(/No job/);
     expect(bounded.get(gen.id).status).toBe("succeeded");
@@ -1586,11 +1617,23 @@ rl.on("line", (line) => {
 
       // Stateful custom Streamable HTTP server: automatically runs initialize + notifications/initialized when rejected with 400 and reuses Mcp-Session-Id.
       config.set("search.provider", "custom");
+      // Setting a custom key before configuring search.customUrl preserves the key on initial URL assignment.
+      search.setKey("custom", "initial-secret");
       config.set("search.customUrl", `${base}/custom-stateful`);
+      expect(search.keys().custom).toBe("initial-secret");
       const customResult = await search.search("shaders", "omg", 5, new AbortController().signal);
       expect(customResult).toMatchObject({ provider: "custom", content: "Custom: shaders" });
       expect(customMethods).toEqual(["tools/list", "initialize", "notifications/initialized", "tools/list", "tools/call"]);
       expect(customSessions).toEqual([undefined, undefined, "sess-42", "sess-42", "sess-42"]);
+
+      // Changing path on the same origin keeps the custom key; moving to another origin or unsetting clears it so the token never leaks.
+      config.set("search.customUrl", `${base}/custom-v2`);
+      expect(search.keys().custom).toBe("initial-secret");
+      config.set("search.customUrl", "https://other.example.test/mcp");
+      expect(search.keys().custom).toBeUndefined();
+      search.setKey("custom", "second-secret");
+      config.set("search.customUrl", undefined);
+      expect(search.keys().custom).toBeUndefined();
     } finally {
       for (const stream of openStreams) stream.end();
       if (prevExa === undefined) delete process.env.OMG_SEARCH_EXA_URL;
@@ -2309,6 +2352,71 @@ setTimeout(() => {
       dummy.kill();
       await new Promise<void>((resolve) => (dummy.exitCode !== null || dummy.signalCode !== null ? resolve() : dummy.once("exit", () => resolve())));
       rmSync(pidReuseHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("service URL settings normalize bare domains, reject malformed inputs/secret auth keys, and redact sb_secret_ keys", async () => {
+    expect(normalizeServiceUrl("cloud.example.test")).toBe("https://cloud.example.test");
+    expect(normalizeServiceUrl("  cloud.example.test/  ")).toBe("https://cloud.example.test");
+    expect(normalizeServiceUrl("localhost:8787/")).toBe("http://localhost:8787");
+    expect(normalizeServiceUrl("127.0.0.1:4399")).toBe("http://127.0.0.1:4399");
+    expect(serviceUrlProblem("cloud.url", "cloud.example.test")).toBeUndefined();
+    expect(serviceUrlProblem("cloud.url", "not a valid host")).toContain("http(s) URL");
+    expect(serviceUrlProblem("games.url", "localhost:8787", { httpsOnly: true })).toContain("https://");
+
+    const setCloud = await call("config_set", { key: "cloud.url", value: "cloud.example.test/" });
+    expect(setCloud.body).toMatchObject({ ok: true, result: { data: { value: "https://cloud.example.test" } } });
+    expect((await call("config_set", { key: "cloud.url", value: "not a url" })).body).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input" },
+    });
+    expect((await call("config_set", { key: "games.url", value: "localhost:8787" })).body).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input" },
+    });
+    expect((await call("config_set", { key: "auth.key", value: "sb_secret_fake1234567890abcdef" })).body).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input", message: expect.stringContaining("sb_secret_") },
+    });
+    const serviceRoleJwt = [
+      Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url"),
+      Buffer.from(JSON.stringify({ role: "service_role" })).toString("base64url"),
+      "sig",
+    ].join(".");
+    expect(authKeyProblem(serviceRoleJwt)).toContain("service_role");
+    expect(authKeyProblem("sb_publishable_test")).toBeUndefined();
+    await call("config_unset", { key: "cloud.url" });
+
+    const legacyHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cfg-url-")));
+    try {
+      writeFileSync(
+        path.join(legacyHome, "config.json"),
+        JSON.stringify({
+          version: 1,
+          "cloud.url": "cloud.example.test",
+          "auth.url": "auth.example.test/",
+          "auth.key": "sb_secret_legacy1234567890abcdef",
+        }),
+      );
+      const legacyCfg = new Config(legacyHome);
+      expect(legacyCfg.get("cloud.url")).toEqual({ value: "https://cloud.example.test", from: "file" });
+      expect(legacyCfg.get("auth.url")).toEqual({ value: "https://auth.example.test", from: "file" });
+      expect(redact("leaked sb_secret_legacy1234567890abcdef in log")).toBe("leaked [removed] in log");
+
+      const legacyAccount = new Account(legacyHome, legacyCfg);
+      await expect(legacyAccount.sendCode("pat@example.com")).rejects.toMatchObject({
+        code: "invalid_input",
+        retryable: false,
+      });
+
+      writeFileSync(path.join(legacyHome, "config.json"), JSON.stringify({ version: 1, "cloud.url": "bad host name" }));
+      const brokenCloud = new Cloud(new Config(legacyHome), legacyAccount);
+      await expect(brokenCloud.community(10)).rejects.toMatchObject({
+        code: "invalid_input",
+        retryable: false,
+      });
+    } finally {
+      rmSync(legacyHome, { recursive: true, force: true, maxRetries: 20 });
     }
   });
 });

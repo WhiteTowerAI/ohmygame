@@ -154,14 +154,12 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
     }
 }
 
-/// Fetches the live catalog JSON from the engine and updates the on-disk cache.
+/// Fetches the live catalog JSON from the engine. The engine is the sole authoritative writer of `catalog.json`.
 fn fetch_catalog(start: bool, home: &Path) -> Result<Value, CliError> {
     let endpoint = engine::connect(home, start)?;
     // The first run may still be loading commands, e.g. plugins'.
     let settle = Duration::from_secs(90);
-    let value = Client::new(endpoint, settle).catalog(settle)?;
-    let _ = write_cache(home, &value);
-    Ok(value)
+    Client::new(endpoint, settle).catalog(settle)
 }
 
 /// The catalog, refreshed from the engine when the cached one lacks what we need.
@@ -178,12 +176,6 @@ fn catalog_for(start: bool, home: &Path, has: impl Fn(&Catalog) -> bool) -> Resu
 fn load_cached(home: &Path) -> Option<Catalog> {
     let text = fs::read_to_string(home.join(CATALOG_FILE)).ok()?;
     serde_json::from_str::<Catalog>(&text).ok().filter(|catalog| catalog.protocol_version == PROTOCOL_VERSION && catalog.engine_version == VERSION)
-}
-
-fn write_cache(home: &Path, value: &Value) -> std::io::Result<()> {
-    let file = home.join(CATALOG_FILE);
-    let temporary = home.join(format!("{CATALOG_FILE}.{}.tmp", std::process::id()));
-    engine::write_replacing(&temporary, &file, &value.to_string())
 }
 
 enum Match<'a> {
@@ -212,7 +204,13 @@ fn resolve<'a>(catalog: &'a Catalog, words: &[String]) -> Match<'a> {
 }
 
 fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Result<Exit, CliError> {
-    let catalog = match catalog_for(!globals.no_start, home, |catalog| matches!(resolve(catalog, words), Match::Entry(..))) {
+    // Allow exact group help (e.g. `omg plugin --help`) to use a valid cached catalog without an HTTP settle,
+    // while unknown subcommands under a known prefix still refresh from the live engine.
+    let catalog = match catalog_for(!globals.no_start, home, |catalog| match resolve(catalog, words) {
+        Match::Entry(..) => true,
+        Match::Group(_, depth) => words.len() == depth,
+        Match::None => false,
+    }) {
         Ok(catalog) => catalog,
         // An unreachable engine with a usable cache still gives group help and suggestions.
         Err(error) => match load_cached(home) {
@@ -270,7 +268,8 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     if cfg!(windows) && entry.name == "project_rename" {
         let _ = std::env::set_current_dir(home);
     }
-    let mut reply = client.call(&entry.name, &input, globals.yes, globals.wait);
+    let mut note = |message: &str| out.note(message);
+    let mut reply = client.call(&entry.name, &input, globals.yes, globals.wait, (!out.json).then_some(&mut note as &mut dyn FnMut(&str)));
     // One retry where it is safe: the engine restarted, or the call never left.
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
@@ -281,13 +280,17 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     };
     if retry {
         client.set_endpoint(engine::reconnect(home, !globals.no_start)?);
-        reply = client.call(&entry.name, &input, globals.yes, globals.wait);
+        reply = client.call(&entry.name, &input, globals.yes, globals.wait, (!out.json).then_some(&mut note as &mut dyn FnMut(&str)));
     }
+    let stopped_engine = match &reply {
+        Reply::Answer(_, body) => body["result"]["data"]["stopped"].as_bool().unwrap_or(true),
+        _ => false,
+    };
     // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
     let exit = answer(out, reply, &entry.risk)?;
     // `omg stop` returns once the engine is gone, so what comes next (deleting its home, replacing the install) finds
-    // nothing of it still open.
-    if entry.name == "engine_stop" && exit == Exit::Ok {
+    // nothing of it still open. `--if-update-ready` leaves the engine running (`stopped: false`) when not eligible.
+    if entry.name == "engine_stop" && exit == Exit::Ok && stopped_engine {
         engine::wait_stopped(home);
     }
     Ok(if exit == Exit::Running && globals.wait.is_zero() { Exit::Ok } else { exit })
@@ -332,10 +335,11 @@ fn job(out: &Output, globals: &Globals, home: &Path, rest: &[String]) -> Result<
     // Several jobs share one wait: they run side by side, so waiting for each in turn costs the longest.
     let deadline = Instant::now() + globals.wait;
     let mut exits = Vec::new();
+    let mut note = |message: &str| out.note(message);
     for id in ids {
         let reply = match action {
-            "wait" => client.job(id, deadline.saturating_duration_since(Instant::now())),
-            "get" => client.job(id, Duration::ZERO),
+            "wait" => client.job(id, deadline.saturating_duration_since(Instant::now()), (!out.json).then_some(&mut note as &mut dyn FnMut(&str))),
+            "get" => client.job(id, Duration::ZERO, None),
             _ => client.cancel(id),
         };
         exits.push(answer(out, reply, "read")?);

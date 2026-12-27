@@ -882,16 +882,22 @@ export function stateChanges(before: unknown, after: unknown): StateChange[] {
 function collectChanges(before: unknown, after: unknown, path: StatePath, changes: StateChange[]): void {
   if (before === after) return;
   if (isRecord(before) && isRecord(after)) {
+    const items: StateChange[] = path.length > 0 ? [] : changes;
     for (const key in after) {
       const value = after[key];
       if (value === undefined) continue;
       path.push(key);
-      if (before[key] === undefined || !Object.hasOwn(before, key)) changes.push([[...path], value]);
-      else collectChanges(before[key], value, path, changes);
+      if (before[key] === undefined || !Object.hasOwn(before, key)) items.push([[...path], value]);
+      else collectChanges(before[key], value, path, items);
       path.pop();
     }
     for (const key in before)
-      if (before[key] !== undefined && (after[key] === undefined || !Object.hasOwn(after, key))) changes.push([[...path, key]]);
+      if (before[key] !== undefined && (after[key] === undefined || !Object.hasOwn(after, key))) items.push([[...path, key]]);
+    if (path.length > 0) {
+      // For dense nested object updates (e.g., many keyed entities moving at once), send the whole object if smaller.
+      if (items.length > 4 && jsonSize(after) < jsonSize(items)) changes.push([[...path], after]);
+      else for (const item of items) changes.push(item);
+    }
     return;
   }
   if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {

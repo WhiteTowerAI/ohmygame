@@ -592,7 +592,14 @@ function ProjectModelsPanel({ project, compact = false }: { project: Project; co
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "providers.changed" || event.type === "plugin.changed") void load();
+        if (
+          event.type === "providers.changed" ||
+          event.type === "plugin.changed" ||
+          event.type === "catalog.changed" ||
+          event.type === "relay.catalog.changed"
+        ) {
+          void load();
+        }
       }),
     [project.root],
   );

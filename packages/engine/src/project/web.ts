@@ -2,15 +2,18 @@
 // Godot plugin makes in .ohmygame/build/web. The preview, `omg play` and `omg share publish` use that folder, and build it
 // first when the project changed since the last build.
 import { existsSync } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { entryPrefix, installedPlugins, readManifest } from "../plugins/manifest.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
+import { parseJson } from "../core/stored.ts";
+import { entryPrefix, type WebMatch } from "../plugins/manifest.ts";
+import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
 import { builtFolder, buildGame, hasPendingInstall, needsBuildInstall } from "../share/pack.ts";
-import { projectFiles } from "./contents.ts";
-import { relativePath } from "../core/relative.ts";
+import { isPreviewSourceFile, projectFiles } from "./contents.ts";
+import { chosenDesign, projectPlugins } from "./paths.ts";
 
 export interface WebBuild {
   plugin: string;
@@ -22,35 +25,121 @@ export interface WebBuild {
   folder: string;
 }
 
-/** The web build an installed plugin makes for the project at `root`, if one does. */
-export async function webBuildOf(home: string, catalog: EntryCatalog, root: string): Promise<WebBuild | undefined> {
-  const plugins = path.join(home, "plugins");
-  const active = new Set(installedPlugins(home));
-  for (const name of (await readdir(plugins).catch(() => [] as string[])).sort()) {
-    if (!active.has(name)) continue;
-    const manifest = await readManifest(path.join(plugins, name)).catch(() => undefined);
-    if (!manifest?.web || !existsSync(path.join(root, manifest.web.when))) continue;
+const MAX_WEB_MATCH_BYTES = 1024 * 1024;
+
+interface WebMatchCheck {
+  ok: boolean;
+  target: string;
+  actual?: string;
+  invalidJson?: boolean;
+}
+
+async function evalWebMatch(root: string, rootReal: string, when: string, match: WebMatch): Promise<WebMatchCheck> {
+  const rel = match.file ?? when;
+  const target = match.json ? `${rel}'s ${match.json}` : rel;
+  const resolved = await realpath(path.join(root, rel)).catch(() => undefined);
+  if (!resolved || !isWithinPath(rootReal, resolved)) return { ok: false, target };
+  const info = await stat(resolved).catch(() => undefined);
+  if (!info?.isFile() || info.size > MAX_WEB_MATCH_BYTES) return { ok: false, target };
+  const text = await readFile(resolved, "utf8").catch(() => undefined);
+  if (text === undefined) return { ok: false, target };
+  const prefixes = Array.isArray(match.prefix) ? match.prefix : [match.prefix];
+  if (match.json) {
+    let cursor: unknown;
+    try {
+      cursor = parseJson(text);
+    } catch {
+      return { ok: false, target: rel, invalidJson: true };
+    }
+    for (const key of match.json.split(".")) {
+      if (!cursor || typeof cursor !== "object" || Array.isArray(cursor) || !Object.hasOwn(cursor, key)) {
+        cursor = undefined;
+        break;
+      }
+      cursor = (cursor as Record<string, unknown>)[key];
+    }
+    if (typeof cursor !== "string" || !cursor) return { ok: false, target };
+    return { ok: prefixes.some((prefix) => cursor.startsWith(prefix)), target, actual: cursor };
+  }
+  const ok = text.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim();
+    return prefixes.some((prefix) => trimmed.startsWith(prefix));
+  });
+  return { ok, target };
+}
+
+const formatExpected = (prefix: string | string[]) => (Array.isArray(prefix) ? prefix : [prefix]).map((item) => `${item}*`).join(" or ");
+
+/** The web build an active, version-compatible plugin makes for the project at `root`, if one does. */
+export async function webBuildOf(home: string, catalog: EntryCatalog, root: string, snapshot?: PluginSnapshot): Promise<WebBuild | undefined> {
+  const active = (snapshot ?? readPluginSnapshot(home)).active;
+  const starred = projectPlugins(root);
+  const rootReal = await realpath(root).catch(() => path.resolve(root));
+  const matched: { build: WebBuild; specific: boolean; starIndex: number; loaded: boolean }[] = [];
+  const rejected: { plugin: string; match: WebMatch; check: WebMatchCheck }[] = [];
+  for (const { manifest } of active) {
+    if (!manifest.web || !existsSync(path.join(root, manifest.web.when))) continue;
     const entry = `${entryPrefix(manifest.name)}_${manifest.web.build}`;
-    const command = catalog.get(entry)?.descriptor.command ?? [manifest.name, ...manifest.web.build.split("_")];
-    return { plugin: manifest.name, entry, command: `omg ${command.join(" ")}`, folder: path.join(root, manifest.web.folder) };
+    const loadedEntry = catalog.get(entry);
+    const command = loadedEntry?.descriptor.command ?? [manifest.name, ...manifest.web.build.split("_")];
+    const build: WebBuild = { plugin: manifest.name, entry, command: `omg ${command.join(" ")}`, folder: path.join(root, manifest.web.folder) };
+    if (manifest.web.match) {
+      const check = await evalWebMatch(root, rootReal, manifest.web.when, manifest.web.match);
+      if (!check.ok) {
+        rejected.push({ plugin: manifest.name, match: manifest.web.match, check });
+        continue;
+      }
+      matched.push({ build, specific: true, starIndex: starred.indexOf(manifest.name), loaded: Boolean(loadedEntry) });
+    } else {
+      matched.push({ build, specific: false, starIndex: starred.indexOf(manifest.name), loaded: Boolean(loadedEntry) });
+    }
+  }
+  if (matched.length) {
+    matched.sort(
+      (a, b) =>
+        Number(b.specific) - Number(a.specific) ||
+        (a.starIndex >= 0 ? a.starIndex : Infinity) - (b.starIndex >= 0 ? b.starIndex : Infinity) ||
+        Number(b.loaded) - Number(a.loaded) ||
+        a.build.plugin.localeCompare(b.build.plugin),
+    );
+    return matched[0]!.build;
+  }
+  if (rejected.length && !existsSync(path.join(root, "index.html")) && !(await builtFolder(root))) {
+    const first = rejected[0]!.check;
+    const sameTarget = rejected.every((each) => each.check.target === first.target);
+    const expectations = rejected
+      .map((each) => `${each.plugin} expects ${sameTarget ? "" : `${each.check.target} `}${formatExpected(each.match.prefix)}`)
+      .join("; ");
+    if (first.invalidJson) throw new EngineError("invalid_input", `${first.target} is not valid JSON (${expectations}).`);
+    if (sameTarget && first.actual !== undefined) {
+      throw new EngineError("invalid_input", `${first.target} is "${first.actual}", which doesn't match any installed plugin (${expectations}).`);
+    }
+    if (sameTarget && rejected.every((each) => Boolean(each.match.json))) {
+      throw new EngineError("invalid_input", `${first.target} is missing (${expectations}).`);
+    }
+    throw new EngineError(
+      "invalid_input",
+      sameTarget ? `${first.target} doesn't match any installed plugin (${expectations}).` : `This project doesn't match any installed web-build plugin (${expectations}).`,
+    );
   }
   return undefined;
 }
 
-/** True when the build is there and no project file changed after it (dot-folders, like Godot's .godot, don't count). */
+/** True when the build is there and no preview/build source file changed after it (non-game docs, dot-folders, and caches don't count). */
 export async function webBuildFresh(root: string, build: Pick<WebBuild, "folder">): Promise<boolean> {
   // Whole milliseconds, as modifiedAt has them: a time set with utimes can come back as 556.999 for 557.
   const built = await stat(path.join(build.folder, "index.html")).catch(() => undefined);
   if (!built) return false;
   const inside = path.relative(root, build.folder).split(path.sep).join("/");
   // Every file: a change past the first MAX_FILES would leave the old build playing.
-  const { files } = await projectFiles(root, Infinity);
-  return files.every((file) => file.path.split("/").some((part) => part.startsWith(".")) || file.path.startsWith(`${inside}/`) || Date.parse(file.modifiedAt) <= Math.ceil(built.mtimeMs));
+  const [design, { files }] = await Promise.all([chosenDesign(root).catch(() => undefined), projectFiles(root, Infinity)]);
+  const builtAt = Math.ceil(built.mtimeMs);
+  return files.every((file) => !isPreviewSourceFile(file.path, { design, buildFolder: inside }) || Date.parse(file.modifiedAt) <= builtAt);
 }
 
 /** Builds the project's web build when it is stale; returns it, or undefined for a game that plays from its folder. */
-async function ensureWebBuild(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<WebBuild | undefined> {
-  const build = await webBuildOf(home, catalog, root);
+async function ensureWebBuild(home: string, catalog: EntryCatalog, root: string, context: CallContext, snapshot?: PluginSnapshot): Promise<WebBuild | undefined> {
+  const build = await webBuildOf(home, catalog, root, snapshot);
   if (!build || (await webBuildFresh(root, build))) return build;
   const entry = catalog.get(build.entry);
   if (!entry) throw new EngineError("unavailable", `This game is built by the ${build.plugin} plugin, which didn't load. omg plugin list says why.`);
@@ -68,7 +157,7 @@ interface InFlightBuild {
   install: boolean;
   installing: boolean;
   controller: AbortController;
-  waiters: Set<(message: string, fraction?: number) => void>;
+  waiters: Set<CallContext["progress"]>;
   lastProgress?: string;
 }
 
@@ -95,7 +184,7 @@ function waitForSettlement(promise: Promise<unknown>, signal: AbortSignal): Prom
 function attachBuild(entry: InFlightBuild, context: CallContext): Promise<PlayableBuild> {
   if (context.signal.aborted) return Promise.reject(new EngineError("cancelled", "Build cancelled"));
   if (entry.lastProgress) context.progress(entry.lastProgress);
-  const report = (message: string, fraction?: number) => context.progress(message, fraction);
+  const report: CallContext["progress"] = (message, detail) => context.progress(message, detail);
   entry.waiters.add(report);
   return new Promise<PlayableBuild>((resolve, reject) => {
     const leave = () => {
@@ -128,10 +217,10 @@ async function ensurePlayableOnce(
   catalog: EntryCatalog,
   root: string,
   context: CallContext,
-  options: { rebuild?: boolean; install?: boolean },
+  options: { rebuild?: boolean; install?: boolean; plugins?: PluginSnapshot },
   onBuild?: () => void,
 ): Promise<PlayableBuild> {
-  const plugin = await ensureWebBuild(home, catalog, root, context);
+  const plugin = await ensureWebBuild(home, catalog, root, context, options.plugins);
   if (plugin) return { folder: plugin.folder, plugin: true, web: plugin };
   const built = await builtFolder(root);
   if (!built || (!options.rebuild && !hasPendingInstall(root) && (await webBuildFresh(root, built)))) return built;
@@ -155,7 +244,7 @@ export async function ensurePlayable(
   catalog: EntryCatalog,
   root: string,
   context: CallContext,
-  options: { rebuild?: boolean; install?: boolean } = {},
+  options: { rebuild?: boolean; install?: boolean; plugins?: PluginSnapshot } = {},
 ): Promise<PlayableBuild> {
   if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
   const key = await realpath(root).catch(() => path.resolve(root));

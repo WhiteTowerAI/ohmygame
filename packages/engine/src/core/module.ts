@@ -1,9 +1,10 @@
-import type { Jobs } from "./jobs.ts";
+import type { JobOwner, Jobs, ProgressReporter } from "./jobs.ts";
 import type { EntryCatalog } from "./catalog.ts";
-import type { CallResult, ChatStatusEvent, EngineEvent, EntryDescriptor, EventType } from "@omg/protocol";
+import type { CallResult, ChatStatusEvent, EngineEvent, EntryDescriptor, EventType, JobState } from "@omg/protocol";
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "../account/module.ts";
 import type { LanAccess } from "../lan/module.ts";
+import type { PluginInventory } from "../plugins/inventory.ts";
 import type { AskInChat, PageCalls } from "./consent.ts";
 import type { RouteHandler } from "./server.ts";
 
@@ -42,7 +43,12 @@ export interface ModuleContext {
    * Runs work the engine starts by itself as a job, as a call is: listed, cancellable, keeping the engine up, and
    * waited for by an update. Throws while the engine takes no new work (an update is being put in place).
    */
-  job(entry: string, about: { cwd?: string; subject?: string }, work: (signal: AbortSignal) => Promise<CallResult>): void;
+  job(
+    entry: string,
+    about: { cwd?: string; subject?: string },
+    work: (signal: AbortSignal, progress: ProgressReporter, id: string) => Promise<CallResult>,
+    options?: { owner?: JobOwner },
+  ): { state: JobState; settled: Promise<void> };
   /** Hears every call as it starts (after its input is checked), with the caller's folder. */
   onCall(listener: (entry: EntryDescriptor, cwd: string | undefined) => void): void;
   /** Adds a `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */
@@ -65,6 +71,8 @@ export interface ModuleContext {
   lan: LanAccess;
   /** The signed-in account, for calling the cloud. */
   account: AccountAccess;
+  /** Shared read-only inventory of installed plugins, offline seeds, compatibility, and declared ACP agents. */
+  plugins: PluginInventory;
   /** Adds checks to `omg doctor`, run each time it is asked. */
   check(source: () => Check[] | Promise<Check[]>): void;
   /**

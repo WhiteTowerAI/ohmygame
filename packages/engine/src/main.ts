@@ -1,6 +1,5 @@
 // `omg serve` runs this: `node main.ts serve [--home dir] [--port n] [--idle-timeout minutes]`.
 import { mcpModule } from "./mcp/module.ts";
-import { browserModule } from "./browser/module.ts";
 import { searchModule } from "./search/module.ts";
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, renameSync, statSync } from "node:fs";
@@ -69,7 +68,7 @@ async function main(): Promise<void> {
       process.exit(signal === "SIGINT" ? 130 : 143);
     }
     shuttingDown = true;
-    void running?.close();
+    void running?.close("signal");
   };
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => requestShutdown(signal));
   const onFatal = (kind: string, cause: unknown) => {
@@ -82,7 +81,7 @@ async function main(): Promise<void> {
       void telemetry.flush(1_500).finally(() => process.exit(1));
       return;
     }
-    void Promise.race([Promise.allSettled([running.close(), telemetry.flush(1_500)]), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]).finally(() => process.exit(1));
+    void Promise.race([Promise.allSettled([running.close("crash"), telemetry.flush(1_500)]), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]).finally(() => process.exit(1));
   };
   process.on("uncaughtException", (cause) => onFatal("uncaughtException", cause));
   process.on("unhandledRejection", (cause) => onFatal("unhandledRejection", cause));
@@ -96,7 +95,7 @@ async function main(): Promise<void> {
       ...(path.resolve(home) === path.join(os.homedir(), ".ohmygame") ? { firstPort: DEFAULT_PORT } : {}),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
-      modules: [projectModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), browserModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), pi: piDriver(), claude: claudeDriver(), codex: codexDriver() }, more: pluginAgents })],
+      modules: [projectModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), pi: piDriver(), claude: claudeDriver(), codex: codexDriver() }, more: pluginAgents })],
     });
     running = engine;
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);

@@ -55,6 +55,7 @@ import {
   DownloadIcon,
   DownloadMinimalisticIcon,
   EyeIcon,
+  EyeOffIcon,
   FileIcon,
   FileTextIcon,
   FireIcon,
@@ -89,6 +90,7 @@ import {
   MonitorIcon,
   MoonIcon,
   MusicNoteIcon,
+  PaintBrushIcon,
   PaletteIcon,
   PaperclipIcon,
   PauseIcon,
@@ -321,6 +323,7 @@ export const Download = icon(DownloadIcon);
 export const Duplicate = icon(DocumentsIcon);
 export const ExternalLink = icon(SquareArrowRightUpIcon);
 export const Eye = icon(EyeIcon);
+export const EyeOff = icon(EyeOffIcon);
 export const FileCode2 = icon(CodeFileIcon);
 export const FileDocument = icon(DocumentTextIcon);
 export const FilePlain = icon(FileIcon);
@@ -366,6 +369,7 @@ export const MoreHorizontal = icon(MenuDotsBoldIcon);
 export const MousePointer2 = icon(CursorIcon);
 export const Music2 = icon(MusicNoteIcon);
 export const Package = icon(BoxMinimalisticIcon);
+export const PaintBrush = icon(PaintBrushIcon);
 export const Palette = icon(PaletteIcon);
 export const PanelToggle = icon(SidebarMinimalisticIcon);
 export const Paperclip = icon(PaperclipIcon);

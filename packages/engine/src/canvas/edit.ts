@@ -406,7 +406,9 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       if (edit.description !== undefined && typeof edit.description !== "string") throw fail("description must be text");
       if (edit.parentId !== undefined && typeof edit.parentId !== "string") throw fail("parentId must be a group id");
       const explicitPos = edit.position !== undefined ? validatePosition(edit.position) : undefined;
-      let data = await resolveReferences(edit.type, mergePatch(defaults(edit.type), isObject(edit.data) ? edit.data : {}));
+      const base = defaults(edit.type);
+      if (isObject(edit.data) && isObject(edit.data.params) && isObject(base.params)) base.params = {};
+      let data = await resolveReferences(edit.type, mergePatch(base, isObject(edit.data) ? edit.data : {}));
       if (edit.path && edit.type === "asset") data = { ...data, ...(await media(edit.path)) };
       else if (edit.path && (edit.type === "file" || edit.type === "document")) data = { ...data, path: edit.path };
       else if (edit.path) throw fail(`Only asset, file and document nodes take a path; give a ${edit.type} node's inputs with connect`);

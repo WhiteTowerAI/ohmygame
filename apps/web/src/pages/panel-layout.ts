@@ -1,11 +1,14 @@
 // Pure panel layout data and transitions: four areas (left, center, right, bottom) of tabs, kept per project.
 
-export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin" | "skill" | "lab";
+export const BUILT_INS = ["chat", "game", "canvas", "design", "playtest", "assets", "files", "plugin", "skill", "lab"] as const;
+export type BuiltIn = (typeof BUILT_INS)[number];
+const BUILT_IN_IDS = new Set<string>(BUILT_INS);
 /** A built-in panel, a plugin project's own page (`page:<id>`), or an installed plugin's (`plugin:<name>:<page>`). */
 export type PanelId = BuiltIn | `page:${string}` | `plugin:${string}`;
 
 export const isOwnPagePanel = (id: string): id is `page:${string}` => id.startsWith("page:");
 export const isPluginPanel = (id: string): id is `plugin:${string}` => id.startsWith("plugin:");
+const isValidPanelId = (id: unknown): id is PanelId => typeof id === "string" && (BUILT_IN_IDS.has(id) || isOwnPagePanel(id) || isPluginPanel(id));
 export const ownPageId = (id: `page:${string}`): string => id.slice("page:".length);
 
 /** The plugin and page a plugin panel's id names; its title is the plugin's name until the pages are listed. */
@@ -99,7 +102,24 @@ export function parseLayout(raw: string | null | undefined): Layout | undefined 
   try {
     const saved = JSON.parse(raw ?? "{}") as { version?: number; layout?: Layout };
     const layout = saved.layout;
-    return saved.version === LAYOUT_VERSION && layout && AREAS.every((area) => Array.isArray(layout[area]?.panels) && typeof layout[area].size === "number") ? layout : undefined;
+    if (saved.version !== LAYOUT_VERSION || !layout || !AREAS.every((area) => Array.isArray(layout[area]?.panels) && typeof layout[area].size === "number")) {
+      return undefined;
+    }
+    // Drop removed/unknown built-in panel ids (e.g. legacy "browser") and repair `active` so saved layouts stay valid.
+    const seen = new Set<PanelId>();
+    const cleaned = Object.fromEntries(
+      AREAS.map((area) => {
+        const panels: PanelId[] = [];
+        for (const id of layout[area].panels) {
+          if (!isValidPanelId(id) || seen.has(id)) continue;
+          seen.add(id);
+          panels.push(id);
+        }
+        const active = layout[area].active && panels.includes(layout[area].active) ? layout[area].active : panels[0];
+        return [area, { panels, ...(active ? { active } : {}), size: layout[area].size }];
+      }),
+    ) as Layout;
+    return seen.size ? cleaned : undefined;
   } catch {
     return undefined;
   }

@@ -101,8 +101,12 @@ export interface Project {
   addedAt: string;
   lastUsedAt: string;
   cover?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `cover`, matching `/v1/files`'s `?v=` immutable cache check. */
+  coverVersion?: string;
   /** Its own icon (`omg project icon`): the sidebar shows it before the cover. */
   icon?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `icon`, matching `/v1/files`'s `?v=` immutable cache check. */
+  iconVersion?: string;
   /** The library icon and background it chose (`omg project icon --symbol`). */
   symbol?: { icon?: string; tone?: number };
   /** It makes a plugin (a plugin project). */

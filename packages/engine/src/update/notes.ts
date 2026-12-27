@@ -1,6 +1,6 @@
 // `omg release notes`: serves curated multilingual highlights and optional full changelog notes
 // from the bundled `release-notes.json` (in packaged installs) or directly from root `CHANGELOG.md`
-// + `highlights.json` when running from a source checkout.
+// + `CHANGELOG.zh-CN.md` when running from a source checkout.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { ReleaseNotesResult } from "@omg/protocol";
@@ -24,7 +24,7 @@ function engineResourceDir(root: string): string {
 function findRepoRoot(from = import.meta.dirname): string | undefined {
   let dir = path.resolve(from);
   for (let depth = 0; depth < 6; depth++) {
-    if (existsSync(path.join(dir, "CHANGELOG.md")) && existsSync(path.join(dir, "packages", "engine", "src", "update", "highlights.json"))) {
+    if (existsSync(path.join(dir, "CHANGELOG.md")) && existsSync(path.join(dir, "packages", "engine", "package.json"))) {
       return dir;
     }
     const parent = path.dirname(dir);
@@ -56,8 +56,9 @@ export function loadReleaseNotes(root: string | undefined, currentVersion: strin
   if (!repo) return undefined;
   try {
     const changelog = readFileSync(path.join(repo, "CHANGELOG.md"), "utf8");
-    const highlights = JSON.parse(readFileSync(path.join(repo, "packages", "engine", "src", "update", "highlights.json"), "utf8")) as unknown;
-    return buildReleaseNotesBundle({ appVersion: currentVersion, changelog, highlights, strict: false });
+    const zhFile = path.join(repo, "CHANGELOG.zh-CN.md");
+    const changelogZhCN = existsSync(zhFile) ? readFileSync(zhFile, "utf8") : undefined;
+    return buildReleaseNotesBundle({ appVersion: currentVersion, changelog, changelogZhCN, strict: false });
   } catch {
     return undefined;
   }
@@ -75,6 +76,8 @@ function formatText(result: ReleaseNotesResult, details: boolean): string {
     if (details && release.notes) {
       if (release.highlights.length) lines.push("");
       lines.push(release.notes);
+    } else if (details) {
+      lines.push(`Full notes: ${RELEASES_URL}/tag/v${release.version}`);
     }
     return lines.join("\n");
   });
@@ -105,8 +108,9 @@ export function releaseNotesEntry(options: { root: string | undefined; version?:
       let key = currentVersion;
       try {
         const cl = statSync(path.join(repo, "CHANGELOG.md")).mtimeMs;
-        const hl = statSync(path.join(repo, "packages", "engine", "src", "update", "highlights.json")).mtimeMs;
-        key = `${currentVersion}:${cl}:${hl}`;
+        const zhFile = path.join(repo, "CHANGELOG.zh-CN.md");
+        const zh = existsSync(zhFile) ? String(statSync(zhFile).mtimeMs) : "missing";
+        key = `${currentVersion}:${cl}:${zh}`;
       } catch {
         // Ignore stat error.
       }

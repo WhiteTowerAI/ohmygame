@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { ProjectsChangedEvent } from "@omg/protocol";
 import { ASSETS_FILE, CANVAS_FOLDER, IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
 import { mapConcurrent } from "../core/files.ts";
 import { isInsidePath } from "../core/relative.ts";
@@ -49,8 +50,12 @@ export interface ProjectListing extends ProjectRecord {
   missing: boolean;
   /** The picture ohmygame.json names (`omg project cover`), else the last screenshot of the latest playtest, else the most recent image on its canvas. */
   cover?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `cover`, matching `/v1/files`'s `?v=` immutable cache check. */
+  coverVersion?: string;
   /** The picture ohmygame.json names as its icon (`omg project icon`); the sidebar shows it before the cover. */
   icon?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `icon`, matching `/v1/files`'s `?v=` immutable cache check. */
+  iconVersion?: string;
   /** The library icon and background it chose (`omg project icon --symbol`), shown where it has no picture. */
   symbol?: { icon?: string; tone?: number };
   /** It makes a plugin: its ohmygame.json names the plugin's folder (a plugin project, `omg new --kind plugin`). */
@@ -180,9 +185,20 @@ export class ProjectRegistry {
   /** The file is there but this version can't read it: never write over it. */
   #unreadable = false;
   #writing: Promise<void> = Promise.resolve();
+  readonly #listeners = new Set<(event: ProjectsChangedEvent) => void>();
 
   constructor(home: string) {
     this.#file = path.join(home, FILE);
+  }
+
+  /** Subscribes to project list membership changes (`added` / `removed`); returns an unsubscribe function. */
+  onChange(listener: (event: ProjectsChangedEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  }
+
+  #notify(event: ProjectsChangedEvent): void {
+    for (const listener of this.#listeners) listener(event);
   }
 
   #load(): Promise<Map<string, ProjectRecord>> {
@@ -225,14 +241,16 @@ export class ProjectRegistry {
   async record(root: string, options: { force?: boolean } = {}): Promise<void> {
     const settings = await readProjectSettings(root);
     if (isSandboxProject(settings)) return;
+    const plugin = (await chosenPlugin(root, settings)) ? (true as const) : undefined;
+    const skill = !plugin && (await chosenSkill(root, settings)) ? (true as const) : undefined;
     const records = await this.#load();
     const now = new Date();
     const known = records.get(root);
-    const plugin = (await chosenPlugin(root, settings)) ? (true as const) : undefined;
-    const skill = !plugin && (await chosenSkill(root, settings)) ? (true as const) : undefined;
     if (known && !options.force && known.plugin === plugin && known.skill === skill && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
+    const added = !known;
     records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString(), ...(plugin ? { plugin } : {}), ...(skill ? { skill } : {}) });
     await this.#save(records);
+    if (added) this.#notify({ added: [root] });
   }
 
   /** Set when projects.json couldn't be read: changes are kept in memory only. */
@@ -257,6 +275,10 @@ export class ProjectRegistry {
           ? undefined
           : ((await chosenCover(record.root, settings)) ?? (kind !== "game" ? undefined : ((await latestShot(record.root)) ?? (await latestCanvasCover(record.root)))));
         const icon = missing ? undefined : await chosenIcon(record.root, settings);
+        const [coverVersion, iconVersion] =
+          icon && icon === cover
+            ? await pictureVersion(cover).then((version) => [version, version] as const)
+            : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
         const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
         const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
         const skillInfo = skillFolder ? readSkillInfo(skillFolder, settings) : undefined;
@@ -267,7 +289,9 @@ export class ProjectRegistry {
           ...(title ? { title } : {}),
           missing,
           ...(cover ? { cover } : {}),
+          ...(coverVersion ? { coverVersion } : {}),
           ...(icon ? { icon } : {}),
+          ...(iconVersion ? { iconVersion } : {}),
           ...(symbol ? { symbol } : {}),
           ...(plugin ? { plugin: true as const } : {}),
           ...(pluginInfo ? { pluginInfo } : {}),
@@ -286,7 +310,10 @@ export class ProjectRegistry {
   /** Takes `root` off the list; its folder isn't touched. */
   async forget(root: string): Promise<void> {
     const records = await this.#load();
-    if (records.delete(root)) await this.#save(records);
+    if (records.delete(root)) {
+      await this.#save(records);
+      this.#notify({ removed: [root] });
+    }
   }
 
   /** The project's folder is now `to`: same project, used now. */
@@ -309,9 +336,18 @@ export class ProjectRegistry {
     const records = await this.#load();
     const gone = [...records.keys()].filter((root) => !existsSync(path.join(root, PROJECT_FILE)));
     for (const root of gone) records.delete(root);
-    if (gone.length) await this.#save(records);
+    if (gone.length) {
+      await this.#save(records);
+      this.#notify({ removed: gone });
+    }
     return gone.length;
   }
+}
+
+async function pictureVersion(file: string | undefined): Promise<string | undefined> {
+  if (!file) return undefined;
+  const info = await stat(file).catch(() => undefined);
+  return info?.isFile() ? `${Math.trunc(info.mtimeMs)}-${info.size}` : undefined;
 }
 
 const PLAYTEST_SHOT = /^(\d+)(?:-p(\d+))?\.(jpe?g|png)$/i;

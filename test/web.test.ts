@@ -2,12 +2,12 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { freshId } from "../apps/web/src/fresh-id.ts";
 import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
@@ -16,31 +16,33 @@ import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
-import { parseHttpUrl, parseInline } from "../apps/web/src/markdown-inline.ts";
+import { parseHttpUrl, parseInline, parseLocalUrl, splitPlainTextUrls } from "../apps/web/src/markdown-inline.ts";
 import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
-import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { foldDelegateWaits, foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
 import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, resetChatDraftsForTest, writeChatDraft } from "../apps/web/src/pages/chat-drafts.ts";
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
-import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
+import { fakeCloud } from "./fakes.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
-import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { findAppBrowser, homeCookie, installedChromiumPaths, isHeadlessBrowser, openAppBrowser, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { writeProgram } from "./fakes.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
 import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -177,6 +179,66 @@ describe("web UI", () => {
     for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-msdt:/id", "data:text/html,hi", "mailto:test@example.com", "not a url"]) {
       expect(openBrowser(bad)).toBe(false);
     }
+  });
+
+  test("findAppBrowser and openAppBrowser validate URLs, exclude headless shells, and pass --app=<url>", async () => {
+    expect(isHeadlessBrowser("/cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("C:\\ms-playwright\\chromium_headless_shell-1234\\chrome-headless-shell.exe")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("/opt/headless_shell")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium")).toBe(false);
+
+    // Platform candidate lists respect injected HOME on macOS and mixed-case env keys on Windows.
+    const macPaths = installedChromiumPaths("darwin", { HOME: "/Users/pat" });
+    expect(macPaths).toContain("/Users/pat/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    const winPaths = installedChromiumPaths("win32", { ProgramFiles: "C:\\Program Files", LocalAppData: "C:\\Users\\Pat\\AppData\\Local" });
+    expect(winPaths).toContain(path.win32.join("C:\\Program Files", "BraveSoftware/Brave-Browser/Application/brave.exe"));
+    expect(winPaths).toContain(path.win32.join("C:\\Users\\Pat\\AppData\\Local", "Chromium/Application/chrome.exe"));
+
+    const bin = path.join(home, "app-browser-bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(home, "app-browser-args.json");
+    const fakeBrowser = writeProgram(
+      path.join(bin, "fake-chrome"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(told)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+
+    // Explicit non-existent or directory OMG_BROWSER returns undefined instead of opening a different browser.
+    expect(findAppBrowser({ OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: bin })).toBeUndefined();
+    expect(findAppBrowser({ OMG_BROWSER: bin, PATH: bin })).toBeUndefined();
+    if (process.platform !== "win32") {
+      const nonExec = path.join(bin, "not-exec-chrome");
+      writeFileSync(nonExec, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+      expect(findAppBrowser({ OMG_BROWSER: nonExec, PATH: bin })).toBeUndefined();
+    }
+
+    // Runnable OMG_BROWSER override (both full path and bare name on PATH) resolves cleanly.
+    expect(findAppBrowser({ OMG_BROWSER: fakeBrowser, PATH: "" })).toBe(fakeBrowser);
+    expect(findAppBrowser({ OMG_BROWSER: path.basename(fakeBrowser), PATH: bin })).toBe(fakeBrowser);
+
+    // Linux PATH discovery skips headless shell overrides and prefers PATH entries ahead of /usr/bin defaults.
+    if (process.platform !== "win32") {
+      const linuxChromium = writeProgram(path.join(bin, "chromium"), "process.exit(0);");
+      expect(
+        findAppBrowser({ OMG_BROWSER: "/cache/chromium_headless_shell-99/chrome-headless-shell", PATH: bin }, "linux"),
+      ).toBe(linuxChromium);
+      expect(findAppBrowser({ OMG_BROWSER: "/usr/bin/chromium-headless-shell", PATH: bin }, "linux")).toBe(linuxChromium);
+    }
+
+    // Rejects non-http(s) URLs before launching.
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "mailto:test@example.com", "not a url"]) {
+      expect(await openAppBrowser(bad, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(false);
+    }
+    expect(existsSync(told)).toBe(false);
+
+    // Launches with exact --app=<url> preserving the login fragment.
+    const target = "http://127.0.0.1:4399/login#secret-code-123";
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(true);
+    for (let wait = 0; !existsSync(told) && wait < 50; wait++) await new Promise((r) => setTimeout(r, 50));
+    expect(JSON.parse(readFileSync(told, "utf8"))).toEqual([`--app=${target}`]);
+
+    // Missing executable returns false cleanly instead of reporting success.
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: "" } })).toBe(false);
   });
 
   test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {
@@ -385,7 +447,12 @@ describe("web UI", () => {
       "",
     ]);
 
-    // Matching ?v= (including revision derived from project_assets) returns immutable caching.
+    // Matching ?v= (including revision derived from project_assets and project_list) returns immutable caching.
+    await tokenClient(game).run("project_cover", { image: "assets/ship 1.png" });
+    await tokenClient(game).run("project_icon", { image: "assets/ship 1.png" });
+    const listedProjects = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const listedGame = listedProjects.find((item) => item.root === realpathSync(game))!;
+    expect([listedGame.coverVersion, listedGame.iconVersion]).toEqual([expectedVersion, expectedVersion]);
     const listed = ((await tokenClient(game).run("project_assets", {})).data as { assets: { path: string; size: number; modifiedAt: string }[] }).assets;
     const shipAsset = listed.find((asset) => asset.path === "assets/ship 1.png")!;
     expect(`${Date.parse(shipAsset.modifiedAt)}-${shipAsset.size}`).toBe(expectedVersion);
@@ -397,13 +464,20 @@ describe("web UI", () => {
       "png",
     ]);
 
-    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable.
+    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable, and project_list exposes the new revision.
     writeFileSync(shipPath, "png-updated");
     const bumped = new Date(Math.trunc(info.mtimeMs) + 2000);
     utimesSync(shipPath, bumped, bumped);
+    const updatedInfo = statSync(shipPath);
+    const updatedVersion = `${Math.trunc(updatedInfo.mtimeMs)}-${updatedInfo.size}`;
     const stale = await files(game, "assets/ship 1.png", { v: expectedVersion });
     expect([stale.status, stale.headers.get("cache-control"), await stale.text()]).toEqual([200, "private, no-cache", "png-updated"]);
     expect(stale.headers.get("etag")).not.toBe(expectedEtag);
+    const listedAfterUpdate = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const updatedGame = listedAfterUpdate.find((item) => item.root === realpathSync(game))!;
+    expect([updatedGame.coverVersion, updatedGame.iconVersion]).toEqual([updatedVersion, updatedVersion]);
+    const refreshed = await files(game, "assets/ship 1.png", { v: updatedVersion });
+    expect([refreshed.status, refreshed.headers.get("cache-control")]).toEqual([200, "private, max-age=31536000, immutable"]);
 
     const clip = await files(game, "assets/intro.mov");
     expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
@@ -711,6 +785,48 @@ describe("web UI", () => {
       { kind: "webLink", href: "https://b.test", children: [{ kind: "text", text: "see https://a.test" }] },
     ]);
 
+    // Scheme-less loopback host:port URLs work in prose, explicit Markdown links, autolinks, and plain command output,
+    // without turning non-HTTP schemes, usernames, subdomains, missing/invalid ports, or inline code spans into links.
+    expect(parseLocalUrl("localhost:5173")).toBe("http://localhost:5173");
+    expect(parseLocalUrl("localhost:80")).toBe("http://localhost:80");
+    expect(parseLocalUrl("localhost:80/app")).toBe("http://localhost:80/app");
+    expect(parseLocalUrl("LOCALHOST:4173/demo?x=1#top")).toBe("http://localhost:4173/demo?x=1#top");
+    expect(parseLocalUrl("127.0.0.1:80/play")).toBe("http://127.0.0.1:80/play");
+    expect(parseLocalUrl("127.0.0.1:3000/play")).toBe("http://127.0.0.1:3000/play");
+    expect(parseLocalUrl("[::1]:80/")).toBe("http://[::1]:80/");
+    expect(parseLocalUrl("[::1]:8080/app")).toBe("http://[::1]:8080/app");
+    for (const invalidLocal of ["localhost", "localhost/demo", "localhost:0", "localhost:70000", "localhost:abc", "127.0.0.1", "example.com:8080", "javascript:alert(1)"]) {
+      expect(parseLocalUrl(invalidLocal)).toBeUndefined();
+    }
+    expect(parseInline("打开 localhost:5173/demo，或看 (127.0.0.1:3000/play) 和 [::1]:8080。")).toEqual([
+      { kind: "text", text: "打开 " },
+      { kind: "webLink", href: "http://localhost:5173/demo", children: [{ kind: "text", text: "localhost:5173/demo" }] },
+      { kind: "text", text: "，或看 (" },
+      { kind: "webLink", href: "http://127.0.0.1:3000/play", children: [{ kind: "text", text: "127.0.0.1:3000/play" }] },
+      { kind: "text", text: ") 和 " },
+      { kind: "webLink", href: "http://[::1]:8080", children: [{ kind: "text", text: "[::1]:8080" }] },
+      { kind: "text", text: "。" },
+    ]);
+    expect(parseInline("[demo](localhost:5173/app) and <127.0.0.1:4173>")).toEqual([
+      { kind: "webLink", href: "http://localhost:5173/app", children: [{ kind: "text", text: "demo" }] },
+      { kind: "text", text: " and " },
+      { kind: "webLink", href: "http://127.0.0.1:4173", children: [{ kind: "text", text: "127.0.0.1:4173" }] },
+    ]);
+    for (const untouched of ["ws://localhost:5173", "user@localhost:5173", "foo.localhost:5173", "bar-localhost:5173", "bind:localhost:5173", "localhost"]) {
+      expect(parseInline(untouched)).toEqual([{ kind: "text", text: untouched }]);
+    }
+    expect(parseInline("`localhost:5173`")).toEqual([{ kind: "code", text: "localhost:5173" }]);
+    expect(splitPlainTextUrls("  ➜  Local:   http://localhost:5173/\n  ➜  Alt:     localhost:4173/demo?v=1\nServing (http://127.0.0.1:8000/).")).toEqual([
+      { kind: "text", text: "  ➜  Local:   " },
+      { kind: "webLink", text: "http://localhost:5173/", href: "http://localhost:5173/" },
+      { kind: "text", text: "\n  ➜  Alt:     " },
+      { kind: "webLink", text: "localhost:4173/demo?v=1", href: "http://localhost:4173/demo?v=1" },
+      { kind: "text", text: "\nServing (" },
+      { kind: "webLink", text: "http://127.0.0.1:8000/", href: "http://127.0.0.1:8000/" },
+      { kind: "text", text: ")." },
+    ]);
+    expect(splitPlainTextUrls("plain output without links")).toEqual([{ kind: "text", text: "plain output without links" }]);
+
     // Every incomplete streaming prefix of links, images, and code spans avoids premature active links.
     const hasInteractiveNode = (nodes: ReturnType<typeof parseInline>): boolean =>
       nodes.some((node) => node.kind === "webLink" || node.kind === "link" || node.kind === "image" || ("children" in node && hasInteractiveNode(node.children)));
@@ -754,6 +870,9 @@ describe("web UI", () => {
     parseInline("[x](".repeat(4000) + ")");
     parseInline("https://example.test/a" + ")".repeat(2000));
     parseInline("*a ".repeat(1500));
+    parseInline("1,".repeat(4000));
+    parseInline("l,".repeat(4000));
+    splitPlainTextUrls("1,".repeat(4000));
     expect(performance.now() - startedAt).toBeLessThan(100);
   });
 
@@ -764,6 +883,24 @@ describe("web UI", () => {
     expect(previewErrorFile("/src/Main.js?t=1:12", files)).toBe("src/Main.js");
     expect(previewErrorFile("/dist/bundle.js:1", files)).toBeUndefined();
     expect(previewErrorFile("https://cdn.example/lib.js:1", files)).toBeUndefined();
+
+    // Project HTML subpage resolution respects the active served root and blocks engine/git internals.
+    expect(previewPagePath("demos/boss.html")).toBe("demos/boss.html");
+    expect(previewPagePath("reports/result.HTM")).toBe("reports/result.HTM");
+    expect(previewPagePath("src/main.ts")).toBeUndefined();
+    expect(previewPagePath("../outside.html")).toBeUndefined();
+    expect(previewPagePath(".git/index.html")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/chats/1/files/a.html")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/build/web/index.html")).toBeUndefined();
+    expect(previewPagePath("dist/report.html", "dist")).toBe("report.html");
+    expect(previewPagePath("dist/nested/demo.html", "dist")).toBe("nested/demo.html");
+    expect(previewPagePath("Dist/report.html", "dist")).toBeUndefined();
+    expect(previewPagePath("src/demo.html", "dist")).toBeUndefined();
+    expect(previewPagePath("dist-extra/demo.html", "dist")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/build/web/demo.html", ".ohmygame/build/web")).toBe("demo.html");
+    expect(previewPageUrl("http://localhost:51234/", "demos/my stage/演示.html")).toBe("http://localhost:51234/demos/my%20stage/%E6%BC%94%E7%A4%BA.html");
+    expect(previewPageUrl("http://localhost:51234/", undefined)).toBe("http://localhost:51234/");
+    expect(previewPageUrl(undefined, "demos/boss.html")).toBeUndefined();
 
     // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
     expect(slugOf("我的游戏.zip")).toBe("my-game");
@@ -927,7 +1064,7 @@ describe("web UI", () => {
     const customGame = {
       ...defaultLayout("game"),
       center: { panels: ["files" as const, "game" as const], active: "files" as const, size: 0 },
-      right: { panels: ["browser" as const], active: "browser" as const, size: 320 },
+      right: { panels: ["design" as const], active: "design" as const, size: 320 },
     };
     expect(resolveLayout(customGame, customGame, defaultLayout("game"), true)).toEqual(defaultLayout("game"));
     expect(resolveLayout(undefined, customGame, defaultLayout("canvas"), true)).toEqual(defaultLayout("canvas"));
@@ -935,8 +1072,36 @@ describe("web UI", () => {
     // An imported game project (`made = false`) inherits a compatible game layout, but ignores an assets layout missing `game`.
     const inherited = resolveLayout(undefined, customGame, defaultLayout("game"), false);
     expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
-    expect(inherited.right.panels).toEqual(["browser"]);
+    expect(inherited.right.panels).toEqual(["design"]);
     expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Legacy saved layouts containing the removed "browser" panel drop it cleanly and repair `active`.
+    const legacySaved = JSON.stringify({
+      version: LAYOUT_VERSION,
+      layout: {
+        left: { panels: ["chat"], active: "chat", size: 380 },
+        center: { panels: ["game", "browser"], active: "browser", size: 0 },
+        right: { panels: ["browser"], active: "browser", size: 320 },
+        bottom: { panels: [], size: 240 },
+      },
+    });
+    const parsedLegacy = parseLayout(legacySaved);
+    expect(parsedLegacy?.center).toEqual({ panels: ["game"], active: "game", size: 0 });
+    expect(parsedLegacy?.right).toEqual({ panels: [], size: 320 });
+    expect(visiblePanels(parsedLegacy!)).toEqual(["chat", "game"]);
+    expect(
+      parseLayout(
+        JSON.stringify({
+          version: LAYOUT_VERSION,
+          layout: {
+            left: { panels: [], size: 380 },
+            center: { panels: ["browser"], active: "browser", size: 0 },
+            right: { panels: [], size: 280 },
+            bottom: { panels: [], size: 240 },
+          },
+        }),
+      ),
+    ).toBeUndefined();
 
     // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
     // never reshuffling when an older project's lastUsedAt moves ahead.
@@ -1023,6 +1188,90 @@ describe("web UI", () => {
       expect(totals.coalescedY).toBe(50);
     } finally {
       await browser.close();
+    }
+  });
+
+  test("desktop context-menu guard suppresses blank chrome menus while preserving editable fields, active selections, and custom menus", async () => {
+    const html = `<!doctype html>
+      <style>body { margin: 0; font: 16px/24px sans-serif; } #blank { width: 200px; height: 60px; } #prose { display: inline-block; margin: 16px; }</style>
+      <div id="blank"></div>
+      <p id="prose">Select this sentence to copy it.</p>
+      <button id="btn" type="button">Action</button>
+      <input id="text-input" type="text" value="hello" />
+      <input id="disabled-input" type="text" value="locked" disabled />
+      <input id="chk" type="checkbox" />
+      <textarea id="area">notes</textarea>
+      <div id="editable" contenteditable="true">rich text</div>
+      <div id="custom">Custom menu target</div>
+      <iframe id="child" srcdoc="<div id='inner' style='width:120px;height:60px'>frame</div><script>window.seen=[];window.addEventListener('contextmenu',(e)=>window.seen.push(e.defaultPrevented));</script>"></iframe>
+      <script>
+        window.customOpened = 0;
+        window.seen = [];
+        document.getElementById("custom").addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          window.customOpened++;
+        });
+        window.addEventListener("contextmenu", (event) => {
+          window.seen.push({ target: event.target && event.target.id, prevented: event.defaultPrevented });
+        });
+      </script>`;
+    writeFileSync(path.join(home, "app", "index.html"), html);
+    const guard = readFileSync(path.join(import.meta.dirname, "../apps/desktop/src/context-menu.js"), "utf8");
+    const engines: ("chromium" | "webkit")[] = findWebKit() ? ["chromium", "webkit"] : ["chromium"];
+    for (const kind of engines) {
+      const browser = await launchBrowser(kind);
+      try {
+        const page = await browser.newPage();
+        await page.addInitScript({ content: guard });
+        await page.goto(`${engine.url}/`);
+        await page.waitForSelector("#child");
+
+        const rightClickPrevented = async (selector: string) => {
+          const box = (await page.locator(selector).boundingBox())!;
+          const before = await page.evaluate<number>("window.seen.length");
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
+          const seen = await page.evaluate<{ target: string; prevented: boolean }[]>("window.seen");
+          expect(seen.length).toBeGreaterThan(before);
+          return seen.at(-1)!.prevented;
+        };
+
+        // Blank chrome, non-text controls, disabled inputs, and unselected text stay clean.
+        expect(await rightClickPrevented("#blank")).toBe(true);
+        expect(await rightClickPrevented("#btn")).toBe(true);
+        expect(await rightClickPrevented("#chk")).toBe(true);
+        expect(await rightClickPrevented("#disabled-input")).toBe(true);
+        expect(await rightClickPrevented("#prose")).toBe(true);
+
+        // Editable controls keep the native Cut/Copy/Paste/Spellcheck menu.
+        expect(await rightClickPrevented("#text-input")).toBe(false);
+        expect(await rightClickPrevented("#area")).toBe(false);
+        expect(await rightClickPrevented("#editable")).toBe(false);
+
+        // Selecting text keeps native Copy / Look Up on the selection, while blank space elsewhere stays suppressed.
+        await page.evaluate(`(() => {
+          const node = document.getElementById("prose").firstChild;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        })()`);
+        expect(await rightClickPrevented("#prose")).toBe(false);
+        expect(await rightClickPrevented("#blank")).toBe(true);
+
+        // Custom in-app context menus continue to fire normally.
+        expect(await rightClickPrevented("#custom")).toBe(true);
+        expect(await page.evaluate("window.customOpened")).toBe(1);
+
+        // Subframes are never suppressed even if the script were injected into one.
+        const frame = page.frameLocator("#child");
+        const innerBox = (await frame.locator("#inner").boundingBox())!;
+        const frameProbe = page.frames().find((entry) => entry !== page.mainFrame())!;
+        await page.mouse.click(innerBox.x + innerBox.width / 2, innerBox.y + innerBox.height / 2, { button: "right" });
+        expect(await frameProbe.evaluate<boolean[]>("window.seen")).toEqual([false]);
+      } finally {
+        await browser.close();
+      }
     }
   });
 
@@ -1189,8 +1438,17 @@ describe("web UI", () => {
     }
   }, 60_000);
 
-  test("Home loads only its entry and active locale chunk, then lazily fetches route and language chunks on demand", async () => {
+  test("Home loads only its entry and active locale chunk, keeps the sidebar mounted across routes, and lazily fetches route and language chunks on demand", async () => {
     buildWeb();
+    const quickGame = path.join(home, "quick-access-game");
+    mkdirSync(quickGame, { recursive: true });
+    // Minimal 1x1 transparent PNG so Quick Access renders a real versioned <img> icon.
+    writeFileSync(
+      path.join(quickGame, "icon.png"),
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64"),
+    );
+    await tokenClient(quickGame).run("project_init", {});
+    await tokenClient(quickGame).run("project_icon", { image: "icon.png" });
     const cookie = await signIn();
     const putUi = await fetch(`${engine.url}/v1/ui`, {
       method: "PUT",
@@ -1205,13 +1463,21 @@ describe("web UI", () => {
     try {
       const context = await browser.newContext({ locale: "en-US" });
       const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
       await page.addInitScript({
         content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
       });
       const fetched: string[] = [];
+      const iconRequestsAfterHome: string[] = [];
+      let trackIconRequests = false;
       page.on("request", (req) => {
-        const pathname = new URL(req.url()).pathname;
-        if (pathname.startsWith("/assets/") && pathname.endsWith(".js")) fetched.push(path.basename(pathname));
+        const parsed = new URL(req.url());
+        if (parsed.pathname.startsWith("/assets/") && parsed.pathname.endsWith(".js")) fetched.push(path.basename(parsed.pathname));
+        if (trackIconRequests && parsed.pathname === "/v1/files" && parsed.searchParams.get("path") === "icon.png") {
+          iconRequestsAfterHome.push(parsed.search);
+        }
       });
 
       await page.goto(openUrl);
@@ -1224,6 +1490,50 @@ describe("web UI", () => {
       for (const deferred of ["zh-CN-", "settings-", "plugins-", "skills-", "community-", "onboarding-", "chat-composer-", "new-game-dialog-"]) {
         expect(fetched.some((name) => name.startsWith(deferred)), `Home should not eagerly fetch ${deferred}`).toBe(false);
       }
+
+      // Quick access renders a versioned eager <img> and keeps both sidebar and icon DOM mounted across route switches.
+      await page.waitForFunction(`(() => { const img = document.querySelector(".sidebar-project-list img"); return Boolean(img && img.complete && img.naturalWidth > 0); })()`);
+      const iconAttrs = await page.evaluate(`(() => {
+        const sidebar = document.querySelector("nav.sidebar");
+        const img = document.querySelector(".sidebar-project-list img");
+        window.__omgSidebar = sidebar;
+        window.__omgQuickIcon = img;
+        return {
+          src: img?.getAttribute("src") ?? "",
+          loading: img?.getAttribute("loading"),
+          decoding: img?.getAttribute("decoding"),
+        };
+      })()`) as { src: string; loading: string | null; decoding: string | null };
+      expect(iconAttrs.src).toContain("/v1/files?");
+      expect(iconAttrs.src).toContain("&v=");
+      expect(iconAttrs.loading).toBeNull();
+      expect(iconAttrs.decoding).toBeNull();
+
+      trackIconRequests = true;
+      await page.locator('nav.sidebar a[href="/projects"]').click();
+      await page.waitForSelector(".projects-import-region");
+      // Force scroll overflow on Projects, then verify navigating to Skills resets .sidebar-page scrollTop to 0.
+      await page.evaluate(`(() => {
+        const region = document.querySelector(".projects-import-region");
+        const scroller = document.querySelector("main.sidebar-page");
+        if (region) region.style.minHeight = "2400px";
+        if (scroller) scroller.scrollTop = 320;
+      })()`);
+      await page.locator('nav.sidebar a[href="/skills"]').click();
+      await page.waitForSelector(".skills-page");
+      expect(await page.evaluate(`document.querySelector("main.sidebar-page")?.scrollTop ?? -1`)).toBe(0);
+      await page.locator('nav.sidebar a[href="/plugins"]').click();
+      await page.waitForSelector(".plugins-page");
+      await page.locator('nav.sidebar a[href="/"]').first().click();
+      await page.waitForSelector(".home-page");
+
+      const preserved = await page.evaluate(`({
+        sameSidebar: window.__omgSidebar === document.querySelector("nav.sidebar"),
+        sameIcon: window.__omgQuickIcon === document.querySelector(".sidebar-project-list img"),
+      })`) as { sameSidebar: boolean; sameIcon: boolean };
+      expect(preserved).toEqual({ sameSidebar: true, sameIcon: true });
+      expect(iconRequestsAfterHome).toEqual([]);
+      trackIconRequests = false;
 
       // Navigating to Settings lazily loads the settings chunk and renders localized content.
       await page.evaluate(`history.pushState(null, "", "/settings/general"); dispatchEvent(new PopStateEvent("popstate"));`);
@@ -1404,6 +1714,132 @@ void initLanguage().then(() => {
     }
   });
 
+  test("plans discard stale previews and billing responses, recover a decline and settle Stripe returns per user", async () => {
+    const web = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "plans.ts");
+    const cloud = await fakeCloud();
+    await cloud.close();
+    const pro = cloud.plans[1]!;
+    cloud.plans[0]!.price = 80; // Higher than Pro on the public list, but the subscriber pays $20.
+    cloud.plans.push(
+      { ...pro, key: "annual", name: "Annual", interval: "year" },
+      { ...pro, key: "quarter", name: "Quarter", interval_count: 3 },
+      { ...pro, key: "eur", name: "Euro", currency: "EUR" },
+    );
+    writeFileSync(entry, `
+import { createElement } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
+import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
+import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
+import * as store from ${JSON.stringify(path.join(web, "src/relay-store.ts"))};
+
+const billing = ${JSON.stringify(cloud.billing)};
+const plans = ${JSON.stringify(cloud.plans)};
+const calls = [];
+const held = new Map();
+function hold(entry) {
+  let resume;
+  const wait = new Promise(resolve => { resume = resolve; });
+  held.set(entry, wait);
+  return resume;
+}
+let now = Date.now();
+Date.now = () => now;
+window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
+Object.assign(window, { store, calls, hold, billing, userId: "A", decline: true });
+engine.run = async (entry, input) => {
+  calls.push([entry, input]);
+  if (held.has(entry)) {
+    const wait = held.get(entry);
+    held.delete(entry);
+    await wait;
+  }
+  if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
+  if (entry === "account_plans") return { data: { plans } };
+  if (entry === "account_plan_change_preview") return { data: {
+    kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
+    immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
+  } };
+  if (entry === "account_plan_change" && window.decline) throw { body: { reason: "subscription_payment_issue" } };
+  if (entry === "account_billing") return { data: { opened: true } };
+  const change = entry.startsWith("account_plan_change");
+  return { data: { billing: { ...billing, catalog_revision: change ? entry : "read" }, dashboardUrl: "https://" + (change ? "new" : "old") + ".example" } };
+};
+function App() {
+  window.snapshot = store.useRelayStore();
+  return createElement(PlansDialogHost);
+}
+await initLanguage();
+createRoot(document.getElementById("root")).render(createElement(App));
+store.openPlansDialog();
+`);
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")], { cwd: web, stdio: "pipe" });
+    writeFileSync(path.join(home, "app", "index.html"),
+      `<!doctype html><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script><div id="root"></div><script type="module" src="/assets/plans.js"></script>`);
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US" });
+      page.setDefaultTimeout(4_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.goto(engine.url);
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const upgrade = button("Upgrade to Pro");
+      const confirm = button("Pay $60 and upgrade");
+      await upgrade.waitFor();
+      expect(await page.locator(".settings-plan-card.is-current .settings-plan-amount").textContent()).toBe("$20");
+      expect(await page.getByRole("button", { name: /^(Upgrade|Downgrade) to /, disabled: false }).count()).toBe(1);
+      await page.evaluate('window.resume = hold("account_plan_change_preview"); void 0');
+      await upgrade.click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.evaluate("resume(); store.openPlansDialog()");
+      await upgrade.click();
+      await confirm.click();
+      await button("Manage billing").click();
+      expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_subscription" && input.refresh)')).toBe(true);
+      await page.evaluate("returnFromStripe()");
+      await page.waitForFunction('calls.some(([entry]) => entry === "account_reconcile")');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('calls.filter(([entry]) => entry === "account_reconcile").length')).toBe(1);
+      await button("Back").click();
+
+      for (const [entryName, change] of [["account_plan_change", 'store.applyPlanChange("pro", "quote")'], ["account_plan_change_cancel", "store.cancelPlanChange()"]]) {
+        await page.evaluate(`(async () => {
+          window.decline = false;
+          const release = hold("account_subscription");
+          const old = store.refreshAccountBilling("A", { refresh: true });
+          await ${change};
+          release();
+          await old;
+        })()`);
+        await page.waitForFunction(`snapshot.billing.catalog_revision === "${entryName}"`);
+        expect(await page.evaluate("[snapshot.plansUrl, snapshot.billingUrl, snapshot.billingLoading]")).toEqual(["https://new.example/plans", "https://new.example/billing", false]);
+      }
+
+      await page.evaluate(`
+        store.openStripe("A", { opened: true });
+        window.releaseChange = hold("account_plan_change_cancel");
+        window.changing = store.cancelPlanChange();
+        window.resume = hold("account_plan_change_preview");
+        void 0;
+      `);
+      await upgrade.click();
+      await page.evaluate('window.userId = "B"; billing.state = "activating"; billing.fulfillment.state = "failed"; window.dispatchEvent(new Event("focus"))');
+      await page.getByText("Subscription sync failed", { exact: true }).waitFor();
+      await page.evaluate('resume(); releaseChange(); changing');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('[snapshot.userId, snapshot.billing.catalog_revision, calls.filter(([entry]) => entry === "account_reconcile").length]')).toEqual(["B", "read", 1]);
+      expect(await confirm.count()).toBe(0);
+      expect(await page.evaluate('store.classifyRelayError("personal_exhausted", 429, undefined, "ohmygame/cloud-voxa3d/mesh")')).toEqual({ kind: "personal_exhausted" });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("PublishDialog preserves edited title and description across window focus, profile updates, and cover refreshes", async () => {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const entry = path.join(home, "publish-entry.ts");
@@ -1420,8 +1856,16 @@ import { createElement as h, useRef } from ${JSON.stringify(reactPath)};
 import { createRoot } from ${JSON.stringify(reactDomClientPath)};
 import { PublishDialog } from ${JSON.stringify(sharePath)};
 import { useUser } from ${JSON.stringify(accountPath)};
-import { projectClient } from ${JSON.stringify(enginePath)};
+import { engine, projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+// A focus during an in-flight account refresh shares the same request.
+const run = engine.run.bind(engine);
+engine.run = (entry, ...args) => {
+  const result = run(entry, ...args);
+  if (entry === "account_whoami") window.whoami = result;
+  return result;
+};
 
 function Harness() {
   const user = useUser();
@@ -1543,10 +1987,12 @@ void initLanguage().then(() => {
       // Edit both fields, then trigger repeated window focus events (previously wiped both fields back to share.json).
       await nameInput.fill("Fly v2");
       await descInput.fill("Brand new description");
-      const whoamiBeforeFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await page.waitForFunction(() => true);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeFocus);
+      const refocus = async () => {
+        const before = whoamiCalls;
+        await page.evaluate('window.dispatchEvent(new Event("focus")); window.whoami');
+        expect(whoamiCalls).toBeGreaterThan(before);
+      };
+      await refocus();
       // Unchanged account_whoami payload must not churn the user object reference or re-run share preview.
       expect(await page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("1");
       expect(previewCalls).toBe(1);
@@ -1555,9 +2001,7 @@ void initLanguage().then(() => {
 
       // Even a genuine user profile change (display name updated) must still keep the user's draft intact.
       currentUserName = "Alice Renamed";
-      const whoamiBeforeRenameFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeRenameFocus);
+      await refocus();
       await expect.poll(() => page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("2");
       expect(previewCalls).toBe(1);
       expect(await nameInput.inputValue()).toBe("Fly v2");
@@ -1580,6 +2024,514 @@ void initLanguage().then(() => {
       await browser.close();
     }
   });
+
+  test("faulty published games read once, show sidebar/button yellow dots and bottom-right notice, and style faulty cards only in My games", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "faults-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const appPath = path.join(webRoot, "src/app.tsx");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { App } from ${JSON.stringify(appPath)};
+import ${JSON.stringify(appCssPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(ToastProvider, null, h(App)));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/faults-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/faults-entry.js"></script></body></html>`,
+    );
+
+    let creatorCalls = 0;
+    const unpublishedIds: string[] = [];
+    const myGames = [
+      {
+        id: "game-broken",
+        title: "Broken Orbit",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/broken-orbit",
+        playUrl: "https://play.ohmygame.ai/broken-orbit/",
+        views: 12,
+        likes: 3,
+        publishedAt: "2026-12-20T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-broken-2",
+        title: "Lost Nebula",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/lost-nebula",
+        playUrl: "https://play.ohmygame.ai/lost-nebula/",
+        views: 5,
+        likes: 1,
+        publishedAt: "2026-12-19T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-ok",
+        title: "Healthy Comet",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/healthy-comet",
+        playUrl: "https://play.ohmygame.ai/healthy-comet/",
+        views: 40,
+        likes: 9,
+        publishedAt: "2026-12-21T00:00:00.000Z",
+        deploymentStatus: "ready",
+        listed: true,
+      },
+    ];
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        localStorage.setItem("omg.onboarding", "done");
+        localStorage.setItem("omg.letterSeen", "beta6");
+        localStorage.setItem("omg.whatsNew.lastSeenVersion", "0.0.0-test");
+      });
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/ui*", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            choices: {
+              "omg.onboarding": "done",
+              "omg.letterSeen": "beta6",
+              "omg.whatsNew.lastSeenVersion": "0.0.0-test",
+            },
+          }),
+        }),
+      );
+      await page.route("**/v1/catalog*", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ entries: [] }) }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const call = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (call === "account_whoami") return ok({ user: { id: "user-1", name: "Alice" } });
+        if (call === "community_creator") {
+          creatorCalls += 1;
+          return ok({ author: { id: "user-1", name: "Alice" }, likes: 12, mine: true, games: myGames });
+        }
+        if (call === "community") return ok({ games: myGames });
+        if (call === "unshare") {
+          const payload = route.request().postDataJSON() as { game?: string } | undefined;
+          if (payload?.game) unpublishedIds.push(payload.game);
+          return ok({ gameId: payload?.game });
+        }
+        if (call === "project_list") return ok({ projects: [] });
+        if (call === "plugin_list") return ok({ plugins: [] });
+        if (call === "config_get") return ok({});
+        if (call === "status") return ok({ engineVersion: "0.0.0-test" });
+        return ok({});
+      });
+
+      await page.goto(`${engine.url}/community`);
+      await expect.poll(() => creatorCalls, { timeout: 10_000 }).toBe(1);
+
+      // Sidebar "Community" and Community header "My games" show yellow dots; bottom-right notice renders.
+      await page.waitForSelector('[data-sidebar-entry="community"] .sidebar-item-dot', { timeout: 10_000 });
+      await page.waitForSelector(".community-filters-end .community-fault-dot", { timeout: 10_000 });
+      await page.waitForSelector(".community-fault-notice", { timeout: 10_000 });
+
+      // Public Community feed never renders faulty card styling or badges.
+      await page.waitForSelector(".community-card", { timeout: 10_000 });
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(0);
+
+      // Clicking "Go to My games" dismisses the popup and reuses the single initial read without refetching.
+      await page.getByRole("button", { name: enLocale.community.goToMyGames }).click();
+      await page.waitForSelector(".community-fault-banner", { timeout: 10_000 });
+      expect(await page.locator(".community-fault-notice").count()).toBe(0);
+      expect(creatorCalls).toBe(1);
+
+      // Only the degraded games get faulty styling inside My games.
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(2);
+
+      // One-click unpublish opens a secondary confirmation dialog; Cancel leaves games untouched.
+      const unpublishAllBtn = page.locator(".community-fault-banner-action");
+      await unpublishAllBtn.click();
+      const dialog = page.getByRole("dialog");
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await dialog.textContent()).toContain("Broken Orbit");
+      expect(await dialog.textContent()).toContain("Lost Nebula");
+      await dialog.getByRole("button", { name: enLocale.common.cancel }).click();
+      expect(unpublishedIds).toEqual([]);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+
+      // Confirming unpublishes all faulty games, clears the banner and sidebar dot, and keeps healthy games.
+      await unpublishAllBtn.click();
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      await dialog.getByRole("button", { name: "Unpublish 2 games" }).click();
+      await expect.poll(() => unpublishedIds, { timeout: 10_000 }).toEqual(["game-broken", "game-broken-2"]);
+      await expect.poll(() => page.locator(".community-fault-banner").count(), { timeout: 10_000 }).toBe(0);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator('[data-sidebar-entry="community"] .sidebar-item-dot').count()).toBe(0);
+      expect(await page.locator(".community-card").count()).toBe(1);
+      expect(await page.locator(".community-card").textContent()).toContain("Healthy Comet");
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "strict-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const projectPath = path.join(webRoot, "src/pages/project.tsx");
+    const pluginBuilderPath = path.join(webRoot, "src/pages/plugin-builder.tsx");
+    const skillBuilderPath = path.join(webRoot, "src/pages/skill-builder.tsx");
+    const modelPickerPath = path.join(webRoot, "src/pages/model-picker.tsx");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { StrictMode, createElement as h, useEffect, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { Project } from ${JSON.stringify(projectPath)};
+import { useProjectPlugin } from ${JSON.stringify(pluginBuilderPath)};
+import { useProjectSkill } from ${JSON.stringify(skillBuilderPath)};
+import { useAgentModels } from ${JSON.stringify(modelPickerPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const pluginClient = projectClient("/tmp/strict-plugin");
+window.modelSignals = [];
+const modelClient = {
+  run(name, input, options) {
+    window.modelSignals.push(options.signal);
+    return pluginClient.run(name, input, options);
+  },
+};
+
+function StrictProbe() {
+  const [mountCount, setMountCount] = useState(0);
+  const [skillActive, setSkillActive] = useState(true);
+  const skillClient = projectClient("/tmp/strict-skill");
+  const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
+  const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
+  const { models, load } = useAgentModels(modelClient);
+
+  useEffect(() => {
+    setMountCount((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    load(["pi"]);
+  }, [load]);
+
+  const piModels = models.pi;
+  const piText = Array.isArray(piModels) ? piModels.map((m) => m.id).join(",") : String(piModels ?? "none");
+  const pluginTitle = pluginState.plugin && pluginState.plugin.problem === undefined ? String(pluginState.plugin.displayName ?? pluginState.plugin.name) : "none";
+  const skillName = skillState.studio ? (skillState.studio.skills[0]?.name ?? "empty") : skillState.studio === null ? "null" : "loading";
+
+  return h(
+    "div",
+    { "data-testid": "strict-probe" },
+    h("span", { "data-testid": "strict-mounts" }, String(mountCount)),
+    h("span", { "data-testid": "probe-plugin" }, pluginTitle),
+    h("span", { "data-testid": "probe-skill" }, skillName),
+    h("span", { "data-testid": "probe-models" }, piText),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "trigger-plugin-log",
+        onClick: () => window.dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin: "demo-plugin" } })),
+      },
+      "Log",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "toggle-skill-active",
+        onClick: () => setSkillActive((current) => !current),
+      },
+      "ToggleSkill",
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    h(
+      StrictMode,
+      null,
+      h(
+        ToastProvider,
+        null,
+        h(StrictProbe),
+        h(Project, { name: "strict-demo", paid: new Set() }),
+      ),
+    ),
+  );
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        'process.env.NODE_ENV="development"',
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, env: { ...process.env, NODE_ENV: "development" }, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/strict-entry.js"></script></body></html>`,
+    );
+
+    let filesCalls = 0;
+    let assetsCalls = 0;
+    let gitCalls = 0;
+    let pluginCalls = 0;
+    let skillCalls = 0;
+    let deviceCalls = 0;
+    let releaseFirstFiles!: () => void;
+    const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
+    let releaseSlowSkill!: () => void;
+    const slowSkillGate = new Promise<void>((resolve) => (releaseSlowSkill = resolve));
+    let slowSkillStarted!: () => void;
+    const slowSkillReady = new Promise<void>((resolve) => (slowSkillStarted = resolve));
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
+      });
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/ui*", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ values: {} }) }),
+      );
+      await page.route("**/v1/files*", (route) =>
+        route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) =>
+          route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (entryName === "project_list") {
+          return ok({
+            projects: [{ name: "strict-demo", root: "/tmp/strict-demo", missing: false, addedAt: "2026-12-23T00:00:00Z", lastUsedAt: "2026-12-23T00:00:00Z" }],
+          });
+        }
+        if (entryName === "preview") return ok({ url: "about:blank", lanUrl: "http://192.168.1.9:4321", page: true });
+        if (entryName === "project_files") {
+          const call = ++filesCalls;
+          if (call === 1) {
+            // Delay the first StrictMode-mount request so it resolves after the remount's fresh loader.
+            await firstFilesGate;
+            return ok({ files: [{ path: "stale-first.ts", size: 10 }], folders: [] });
+          }
+          const files = [
+            { path: "index.html", size: 120 },
+            { path: "main.ts", size: 480 },
+            ...(call > 2 ? [{ path: "refreshed.ts", size: 64 }] : []),
+          ];
+          return ok({ files, folders: [] });
+        }
+        if (entryName === "project_assets") {
+          const call = ++assetsCalls;
+          return ok({
+            assets: [
+              { path: "hero.png", kind: "image", size: 256, modifiedAt: "2026-12-23T00:00:00Z", inGame: true },
+              ...(call > 1 ? [{ path: "boss.png", kind: "image", size: 512, modifiedAt: "2026-12-23T00:01:00Z", inGame: true }] : []),
+            ],
+          });
+        }
+        if (entryName === "file_changes") {
+          gitCalls++;
+          return ok({ available: true, changes: [{ path: "main.ts", change: "modified" }] });
+        }
+        if (entryName === "device_list") {
+          deviceCalls++;
+          return ok({
+            devices: [{ id: "dev-1", name: "Pixel Phone", lastSeenAt: "2026-12-23T00:00:00Z" }],
+            url: "http://192.168.1.9:4321",
+          });
+        }
+        if (entryName === "project_plugin") {
+          const cwd = decodeURIComponent(route.request().headers()["x-omg-cwd"] ?? "");
+          if (cwd !== "/tmp/strict-plugin") return ok({ plugin: null });
+          const call = ++pluginCalls;
+          return ok({
+            plugin: {
+              name: "demo-plugin",
+              displayName: call <= 2 ? "Demo Plugin v1" : "Demo Plugin v2",
+              description: "Demo",
+              version: "0.1.0",
+              folder: "/tmp/strict-plugin/plugin",
+              relative: "plugin",
+              linked: false,
+              scope: "studio",
+              pages: [],
+              entries: [],
+              uses: [],
+              secrets: [],
+              programs: [],
+              skills: [],
+              templates: [],
+              errorCount: 0,
+            },
+          });
+        }
+        if (entryName === "project_skill") {
+          const call = ++skillCalls;
+          if (call === 3) {
+            slowSkillStarted();
+            await slowSkillGate;
+          }
+          return ok({
+            studio: {
+              folder: "/tmp/strict-skill/skills",
+              relative: "skills",
+              skills: [{ name: call <= 2 ? "demo-skill-v1" : "stale-skill", path: "skills/demo/SKILL.md", description: "Demo", linked: false }],
+            },
+          });
+        }
+        if (entryName === "chat_models") {
+          return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
+        }
+        if (entryName === "playtest_list") return ok({ playtests: [] });
+        if (entryName === "chats") return ok({ chats: [], agents: [] });
+        if (entryName === "skill_list") return ok({ skills: [] });
+        if (entryName === "account_whoami") return ok({ signedIn: false });
+        if (entryName === "agents") return ok({ agents: [] });
+        if (entryName === "plugin_list") return ok({ plugins: [] });
+        return ok({});
+      });
+
+      await page.goto(`${engine.url}/p/strict-demo`);
+
+      // Confirm dev React StrictMode actually replayed mount effects twice.
+      await expect.poll(async () => ({ mounts: await page.getByTestId("strict-mounts").textContent(), errors: [...pageErrors] }), { timeout: 5_000 }).toEqual({
+        mounts: "2",
+        errors: [],
+      });
+
+      // Open Code panel via `+` picker: files and Git changes load under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.files }).click();
+      await page.waitForSelector(".code-view");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("index.html");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("main.ts");
+      await expect.poll(() => gitCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.locator(".git-change-count").textContent()).toBe("1");
+
+      // Release the delayed first-mount `project_files` response: its disposed loader must not overwrite live files.
+      releaseFirstFiles();
+      await page.waitForTimeout(50);
+      expect(await page.locator(".code-view").textContent()).not.toContain("stale-first.ts");
+      expect(await page.locator(".code-view").textContent()).toContain("main.ts");
+
+      // Manual refresh in Code panel still triggers the active coalesced loader.
+      await page.getByRole("button", { name: enLocale.files.refresh }).click();
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("refreshed.ts");
+
+      // Open Assets panel via `+` picker: assets load and refresh under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.assets }).click();
+      await page.waitForSelector(".assets-pane");
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("hero.png");
+      await page.getByRole("button", { name: enLocale.assets.refresh }).click();
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("boss.png");
+
+      // PhonePreviewQrDialog restores `mountedRef.current = true` across StrictMode replay and loads devices.
+      await page.getByRole("tab", { name: enLocale.panels.game }).click();
+      await page.getByRole("button", { name: enLocale.game.more }).click();
+      await page.getByRole("menuitem", { name: enLocale.game.playOnPhone }).click();
+      await expect.poll(() => deviceCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.getByRole("dialog").textContent()).toContain("Pixel Phone");
+      await page.keyboard.press("Escape");
+
+      // Studio hooks keep live coalesced reloads alive after StrictMode replay, and Skill deactivation ignores stale results.
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v1");
+      await page.getByTestId("trigger-plugin-log").click();
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v2");
+
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("demo-skill-v1");
+      // Toggle off -> on (starts slow call #3) -> off before call #3 resolves; stale response must not overwrite `null`.
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      await page.getByTestId("toggle-skill-active").click();
+      await slowSkillReady;
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      releaseSlowSkill();
+      await page.waitForTimeout(50);
+      expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
+
+      // StrictMode aborts the first load before it necessarily reaches Playwright's route.
+      // Observe both attempts at the client and verify that the replay renders its response.
+      expect(await page.evaluate("modelSignals.map(signal => signal.aborted)")).toEqual([true, false]);
+      await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  });
 });
 
 test("en and zh-CN locale trees have exact key parity including errorBoundary strings", () => {
@@ -1595,6 +2547,10 @@ test("en and zh-CN locale trees have exact key parity including errorBoundary st
     expect(enLocale.errorBoundary[key].length).toBeGreaterThan(0);
     expect(zhCNLocale.errorBoundary[key].length).toBeGreaterThan(0);
   }
+  expect(enLocale.canvas.format).toBe("Format");
+  expect(enLocale.canvas.voice).toBe("Voice");
+  expect(zhCNLocale.canvas.format).toBe("格式");
+  expect(zhCNLocale.canvas.voice).toBe("音色");
 });
 
 test("generation steps fold only waits for known jobs and keep the error and command available", () => {
@@ -1619,6 +2575,44 @@ test("generation steps fold only waits for known jobs and keep the error and com
     const tools = [tool, wait(target)];
     expect(foldGenerationWaits(tools)).toEqual(tools);
   }
+});
+
+test("foldDelegateWaits folds only waits belonging exclusively to delegated workers in the same turn", () => {
+  const jobA = "11111111-1111-4111-8111-111111111111";
+  const jobB = "22222222-2222-4222-8222-222222222222";
+  const genJob = "33333333-3333-4333-8333-333333333333";
+  const user: ChatItem = { kind: "user", id: "1", at: "", text: "run parallel workers" };
+  const helperA: ChatItem = {
+    kind: "tool", id: "2", at: "", status: "running", title: "Worker A",
+    step: { action: "helper", target: "Prototype A", helper: { mode: "tracked", role: "codex", delegate: { project: "/tmp/a", chat: "aaaa1111", agent: "codex", jobId: jobA } } },
+  };
+  const helperB: ChatItem = {
+    kind: "tool", id: "3", at: "", status: "running", title: "Worker B",
+    step: { action: "helper", target: "Prototype B", helper: { mode: "tracked", role: "codex", delegate: { project: "/tmp/b", chat: "bbbb2222", agent: "codex", jobId: jobB } } },
+  };
+  const rawLaunch: ChatItem = {
+    kind: "tool", id: "4", at: "", status: "done", title: "Used OhMyGame: chat_delegate",
+    step: { action: "mcp", server: "ohmygame", name: "chat_delegate", waitForJobs: [jobA] },
+  };
+  const batchWait: ChatItem = {
+    kind: "tool", id: "5", at: "", status: "done", title: "Wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA, jobB] }),
+  };
+  const mixedWait: ChatItem = {
+    kind: "tool", id: "6", at: "", status: "done", title: "Mixed wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA, genJob] }),
+  };
+  const compoundCmd: ChatItem = {
+    kind: "tool", id: "7", at: "", status: "done", title: "Compound",
+    step: shellStep(`omg job wait ${jobA} && ls`),
+  };
+  const nextUser: ChatItem = { kind: "user", id: "8", at: "", text: "next turn" };
+  const nextTurnWait: ChatItem = {
+    kind: "tool", id: "9", at: "", status: "done", title: "Later wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA] }),
+  };
+  const folded = foldDelegateWaits([user, helperA, helperB, rawLaunch, batchWait, mixedWait, compoundCmd, nextUser, nextTurnWait]);
+  expect(folded.map((item) => item.id)).toEqual(["1", "2", "3", "6", "7", "8", "9"]);
 });
 
 test("focus modality stays off until real keyboard navigation and clears on pointer input", () => {
@@ -2110,6 +3104,22 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
 });
 
+test("newDocumentPath names a canvas document as typed, and keeps the default names when nothing was typed", () => {
+  expect(newDocumentPath("战斗设计", false)).toBe("docs/战斗设计.md");
+  expect(newDocumentPath(" Combat Design.md ", false)).toBe("docs/Combat Design.md");
+  expect(newDocumentPath("docs/combat", false)).toBe("docs/combat.md");
+  expect(newDocumentPath("docs\\Combat.md", false)).toBe("docs/Combat.md");
+  expect(newDocumentPath("combat.markdown", false)).toBe("docs/combat.md");
+  expect(newDocumentPath(".markdown", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("COM0", false)).toBe("docs/_COM0.md");
+  expect(newDocumentPath("LPT0", false)).toBe("docs/_LPT0.md");
+  expect(newDocumentPath("CONIN$", false)).toBe("docs/_CONIN$.md");
+  expect(newDocumentPath("CONOUT$", false)).toBe("docs/_CONOUT$.md");
+  expect(newDocumentPath("../..", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("  ", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("", true)).toBe("docs/design.md");
+});
+
 test("canvas remembered generation settings keep per-kind choices and filter incompatible models/params (#51)", () => {
   const memory = new GenerationMemory();
   const imageModels: ModelSchemaLike[] = [
@@ -2196,6 +3206,80 @@ test("canvas remembered generation settings keep per-kind choices and filter inc
       imageModels[1]!.settings,
     ),
   ).toEqual({ seed: 42.5, aspectRatio: "1:1" });
+
+  // Optional choice settings (not required and no default, e.g. optional audio voice) clear to `null` on deselection and drop from memory,
+  // while required or defaulted choice settings (e.g. required speech voice, audio format) stay selected.
+  const audioModels: ModelSchemaLike[] = [
+    {
+      provider: "ohmygame",
+      id: "seed-audio",
+      default: true,
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: false },
+      },
+    },
+    {
+      provider: "ohmygame",
+      id: "speak",
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: true },
+      },
+    },
+  ];
+  const audioSettings = audioModels[0]!.settings;
+  const speakSettings = audioModels[1]!.settings;
+  const formatShape = shapeOf(audioSettings.format!) as { choices: { value: string | number; label: string }[] };
+  const voiceShape = shapeOf(audioSettings.voice!) as { choices: { value: string | number; label: string }[] };
+
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Sam", [])).toBeNull();
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Sam", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "mp3", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "wav", [])).toBeUndefined();
+
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav", voice: "Pat" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+  });
+
+  // Optimistic edit clears `params.voice` via RFC 7396 null patch while keeping sibling params.
+  const audioBoard: CanvasBoardData = {
+    boards: [{ id: "b1", name: "Main" }],
+    board: {
+      id: "b1",
+      name: "Main",
+      nodes: [
+        { id: "sfx", type: "audio", position: { x: 0, y: 0 }, data: { prompt: "bell", model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } } },
+      ],
+      edges: [],
+    },
+    assets: {},
+    runs: {},
+    versions: {},
+    documents: {},
+    tables: {},
+    files: {},
+    issues: [],
+  };
+  const clearedAudio = applyOptimisticEdits(audioBoard, [{ op: "update", id: "sfx", data: { params: { voice: null } } }])!;
+  expect(clearedAudio.board!.nodes[0]!.data.params).toEqual({ format: "wav" });
 });
 
 test("cloneNodeForDuplicate preserves authored fields while stripping transient runtime fields and external node links (#230)", () => {
@@ -2256,6 +3340,15 @@ test("cloneNodeForDuplicate preserves authored fields while stripping transient 
   // Deep-cloned: mutating the copy never mutates the original node.
   (cloned.data.params as Record<string, unknown>).resolution = "4K";
   expect((imageNode.data.params as Record<string, unknown>).resolution).toBe("2K");
+
+  // Cleared default params (partial or empty `params` object) stay explicit on the `add` payload instead of being dropped.
+  const clearedImage: CanvasNode = {
+    id: "image-cleared",
+    type: "image",
+    position: { x: 0, y: 0 },
+    data: { prompt: "minimal", params: {} },
+  };
+  expect(cloneNodeForDuplicate(clearedImage, { x: 40, y: 40 }).data.params).toEqual({});
 
   // Multi-node remap preserves internal wires between duplicated siblings while still stripping external ones.
   const remapped = cloneNodeForDuplicate(imageNode, { x: 300, y: 400 }, {
@@ -2441,6 +3534,21 @@ test("chat drafts persist text + planning per chat across reloads and guard asyn
     deleteChatDraft(keyA);
     expect(readChatDraft(keyA)).toEqual({ text: "", planning: false });
 
+    // Panel-scoped chats (such as Skill Lab candidate/baseline) stay isolated from main project chats.
+    const mainNew = chatDraftKey("/proj", undefined);
+    const labNew = chatDraftKey("/proj", undefined, "ohmygame/skill-lab");
+    const baselineNew = chatDraftKey("/proj", undefined, "ohmygame/skill-lab-baseline");
+    expect(mainNew).toBe("/proj:new");
+    expect(labNew).not.toBe(mainNew);
+    expect(baselineNew).not.toBe(labNew);
+    writeChatDraft(mainNew, { text: "Main prompt", planning: true });
+    writeChatDraft(labNew, { text: "Candidate prompt" });
+    writeChatDraft(baselineNew, { text: "Baseline prompt" });
+    resetChatDraftsForTest();
+    expect(readChatDraft(mainNew)).toEqual({ text: "Main prompt", planning: true });
+    expect(readChatDraft(labNew)).toEqual({ text: "Candidate prompt", planning: false });
+    expect(readChatDraft(baselineNew)).toEqual({ text: "Baseline prompt", planning: false });
+
     // Bounded LRU keeps at most 50 drafts.
     for (let i = 0; i < 60; i++) writeChatDraft(chatDraftKey("/proj", `c${i}`), { text: `msg ${i}` });
     resetChatDraftsForTest();
@@ -2479,23 +3587,44 @@ test("resolveUpdateState never masks a newer available release with an older dow
   expect(resolveUpdateState({ updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0" } })).toEqual({ state: "downloading", version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42 } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42, background: true } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0" } })).toEqual({ state: "verifying", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0", background: true } })).toEqual({ state: "verifying", version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "waiting", targetVersion: "0.3.0", waitingFor: 2 } })).toEqual({ state: "waiting", count: 2, version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateFailure: { phase: "download", version: "0.3.0", reason: "disk_full", message: "Not enough disk space.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Not enough disk space.", download: true, reason: "disk_full", version: "0.3.0", background: true });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateDownloaded: "0.3.0",
+      updateFailure: { phase: "install", version: "0.3.0", reason: "install_incomplete", message: "Did not finish.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Did not finish.", download: false, reason: "install_incomplete", version: "0.3.0", background: true });
 });
 
-test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, downgrades, and beta.6 coexistence", () => {
+test("resolveWhatsNewPlan handles upgrades, multi-version jumps, mixed hotfixes, missing notes, downgrades, and beta.6 coexistence", () => {
   const releases = [
-    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [] },
-    { version: "0.0.0-beta.6.2", date: "2026-12-19", highlights: [{ en: "Skill Studio", "zh-CN": "技能工作室" }] },
+    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [], highlightItems: [] },
+    {
+      version: "0.0.0-beta.6.2",
+      date: "2026-12-19",
+      highlights: [{ en: "Skill Studio: Build Skills", "zh-CN": "技能工作室：构建技能" }],
+      highlightItems: [{ title: { en: "Skill Studio", "zh-CN": "技能工作室" }, body: { en: "Build Skills", "zh-CN": "构建技能" } }],
+    },
     { version: "0.0.0-beta.6.1", date: "2026-12-17", highlights: [{ en: "Canvas groups", "zh-CN": "画布分组" }] },
     { version: "0.0.0-beta.6", date: "2026-12-17", highlights: [{ en: "One engine", "zh-CN": "统一引擎" }] },
   ];
-  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases, truncated: false };
+  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases };
 
-  // Source checkout stays quiet unless forceShow is enabled.
+  // Source checkout stays quiet unless forceShow is enabled (and forceShow never opens an empty all-hotfix modal).
   expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({ kind: "none" });
   expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null, forceShow: true })).toMatchObject({ kind: "modal", version: "0.0.0-beta.6.2" });
+  expect(resolveWhatsNewPlan({ ...base, releases: [releases[0]!], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: null, forceShow: true })).toEqual({ kind: "none" });
 
   // Pending beta.6 letter takes priority so two dialogs never stack.
   expect(resolveWhatsNewPlan({ ...base, letterSeen: null, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null })).toEqual({ kind: "none" });
@@ -2505,7 +3634,6 @@ test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, 
     kind: "modal",
     version: "0.0.0-beta.6.2",
     releases: [releases[1]!],
-    hasMore: false,
   });
 
   // Multi-version jump aggregates unread releases cleanly.
@@ -2513,8 +3641,18 @@ test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, 
     kind: "modal",
     version: "0.0.0-beta.6.2",
     releases: [releases[1]!, releases[2]!, releases[3]!],
-    hasMore: false,
   });
+
+  // Mixed upgrade (micro-hotfix on top of a feature release) filters out empty hotfix headings while advancing to currentVersion.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.3",
+    releases: [releases[1]!],
+  });
+
+  // Missing or empty release notes must stay quiet instead of emitting a false hotfix toast.
+  expect(resolveWhatsNewPlan({ ...base, releases: [], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.4", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
 
   // Same version, downgrade, or corrupt stored value stays quiet.
   expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
@@ -2587,7 +3725,12 @@ test("chat scroll decouples auto-follow from Back to latest with hysteresis, jum
   jumping = onChatScroll(jumping, at(1240)); // gap = 20 <= 28 -> landed
   expect(jumping).toMatchObject({ following: true, jumping: false, behind: false });
 
-  // Resize sync: streaming growth reveals the button when unpinned; collapsing content hides it and re-pins; hidden tabs do nothing.
+  // Resize sync: streaming growth reveals the button when unpinned; modest upward unpin (10-25 px) must never snap back to bottom; collapsing to fit viewport re-pins; hidden tabs do nothing.
+  let nearUnpinned = onChatScroll(initialChatScrollState(1260), at(1248)); // gap = 12 > 8 -> unpinned
+  expect(nearUnpinned).toMatchObject({ following: false, behind: false });
+  nearUnpinned = onChatResize(nearUnpinned, at(1248, 2008)); // gap = 20 <= 28 -> must stay unpinned
+  expect(nearUnpinned).toMatchObject({ following: false, behind: false });
+
   let unpinned = { following: false, jumping: false, behind: false, prevScrollTop: 1200 };
   unpinned = onChatResize(unpinned, at(1200, 2200)); // gap grew from 60 to 260 >= 180
   expect(unpinned).toMatchObject({ following: false, behind: true });
@@ -2624,13 +3767,20 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }>("../apps/web/src/markdown.tsx");
     const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
     const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
-    const { publisherHandle, skillRepoLink } = await loadTsx<{
+    const { isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+      isMotionVideo: (url: string) => boolean;
+      MarketCover: (props: { cover?: string; motion?: string; large?: boolean }) => unknown;
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
+      SkillThumb: (props: { cover?: string; motion?: string; categories?: readonly string[]; variant?: "wide" | "square" }) => unknown;
     }>("../apps/web/src/pages/skill-discover.tsx");
-    const { matchesPluginQuery } = await loadTsx<{
+    const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
+      withOfficialAlternatives: (installed: Record<string, unknown>[], market: Record<string, unknown>[]) => Record<string, unknown>[];
     }>("../apps/web/src/pages/plugins.tsx");
+    const { classifyPluginIcon } = await loadTsx<{
+      classifyPluginIcon: (icon: string | undefined) => "full" | "inset" | "mark";
+    }>("../apps/web/src/plugin-tile.tsx");
 
     // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
     const full = new TextEncoder().encode("你好世界🎮");
@@ -2680,6 +3830,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(rendered).toContain('<a href="#docs/design.md" title="docs/design.md"><img src="/v1/files?');
     expect(rendered).not.toContain("<button");
 
+    // Chat Markdown maps h1–h2 to h3 and h3+ to h4; document mode (`levels`) keeps h1–h4 distinct.
+    const headings = "# One\n\n## Two\n\n### Three\n\n#### Four";
+    const chatHeadings = renderToStaticMarkup(createElement(Markdown, { text: headings }));
+    expect(chatHeadings).toContain("<h3>One</h3><h3>Two</h3><h4>Three</h4><h4>Four</h4>");
+    const docHeadings = renderToStaticMarkup(createElement(Markdown, { text: headings, levels: true }));
+    expect(docHeadings).toContain("<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4>");
+
     // Provider query parameter parsing.
     expect(parseProviderKind("?kind=video")).toBe("video");
     expect(parseProviderKind("?kind=3D")).toBe("3d");
@@ -2701,6 +3858,21 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
     expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
 
+    // Skill cover/motion helpers classify query-string video URLs and keep static cover mounted under motion overlay.
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.mp4?v=2")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.WEBM#t=0.5")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.gif?v=2")).toBe(false);
+    const thumbHtml = renderToStaticMarkup(
+      createElement(SkillThumb, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.mp4?v=1", variant: "wide" }),
+    );
+    expect(thumbHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(thumbHtml).toContain('<video class="skills-market-motion" src="https://skills.ohmygame.ai/m.mp4?v=1"');
+    const coverHtml = renderToStaticMarkup(
+      createElement(MarketCover, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.webp?v=3" }),
+    );
+    expect(coverHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(coverHtml).toContain('<img class="skills-market-motion" src="https://skills.ohmygame.ai/m.webp?v=3"');
+
     // Plugin search matches id, name, title/displayName, description, repository, source, and categories.
     const plugin = {
       id: "alice/pixel-forge",
@@ -2718,6 +3890,20 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
+    const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#000"/></svg>'))).toBe("full");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="#5b6cff"/></svg>'))).toBe("inset");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><path d="M0 0h24v24z" fill="#478CBF"/></svg>'))).toBe("mark");
+    expect(classifyPluginIcon(undefined)).toBe("mark");
+
+    const folder = { name: "pixel-forge", version: "0.1.0", source: "/local/pixel-forge" };
+    const official = { name: folder.name, id: "ohmygame/pixel-forge", version: "0.1.5" };
+    expect(withOfficialAlternatives([folder], [plugin, official])).toEqual([{ ...folder, officialAlternative: official }]);
+    expect(withOfficialAlternatives([folder], [plugin])).toEqual([folder]);
+    for (const other of [{ ...folder, dev: true }, { ...folder, builtIn: true }, { ...folder, source: folder.name }, { ...folder, source: plugin.source }, { ...folder, source: "alice/pixel-forge" }])
+      expect(withOfficialAlternatives([other], [official])).toEqual([other]);
 
     // Assets panel pure helpers: sort parsing & persisted choices, stable tie-breakers, source classification, and time-range filtering.
     type AssetLike = { path: string; size: number; modifiedAt: string; origin?: "generated" | "uploaded" | "source" };
@@ -2837,10 +4023,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
 
-    // @-mention filtering: New Game (`projectScoped: false`) keeps unstarred skill-only plugins through mentionMenuRows;
-    // project scope hides unstarred skill-only plugins; media-only and UI-only plugins stay excluded in both scopes.
+    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins.
     const { fetchMentions } = await loadTsx<{
-      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }, options?: { projectScoped?: boolean }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
     }>("../apps/web/src/pages/chat.tsx");
     const { mentionMenuRows } = await loadTsx<{
       mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
@@ -2865,13 +4050,6 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const projectMentions = await fetchMentions(fakeClient);
     expect(mentionMenuRows(projectMentions, "", () => {}).map((row) => row.key)).toEqual([
       "plugin:starred-kit",
-      "plugin:cli-tool",
-      "skill:pixel",
-    ]);
-    const newGameMentions = await fetchMentions(fakeClient, { projectScoped: false });
-    expect(mentionMenuRows(newGameMentions, "", () => {}).map((row) => row.key)).toEqual([
-      "plugin:starred-kit",
-      "plugin:skill-kit",
       "plugin:cli-tool",
       "skill:pixel",
     ]);
@@ -3051,6 +4229,17 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         step: { action: "mcp", server: "ohmygame", name: "canvas_gen" },
       }).label,
     ).toBe("Canvas generation failed");
+    // Historical browser CLI steps keep safe localized titles without leaking raw command arguments.
+    const legacyBrowserLabel = stepLine({
+      id: "t-legacy-browser-cli",
+      at: "2026-12-20T00:00:00Z",
+      kind: "tool",
+      title: "Ran command",
+      status: "done",
+      step: shellStep("omg browser act type e2 --text SECRET_VALUE"),
+    }).label;
+    expect(legacyBrowserLabel).not.toContain("SECRET_VALUE");
+    expect(legacyBrowserLabel).toBe("Interacted with the browser page");
 
     // Agent-switch items sit between turns as their own divider instead of merging into the previous turn's entries
     // (which would otherwise break splitTurn and collapse the previous turn's final reply into work-activity).
@@ -3099,13 +4288,16 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 
     // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
     // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
-    const { createFrameScheduler } = await loadTsx<{
+    const { createFrameScheduler, parseModel } = await loadTsx<{
       createFrameScheduler: (options: {
         onFrame(deltaSeconds: number): boolean;
         requestFrame?: (cb: (now: number) => void) => number;
         cancelFrame?: (id: number) => void;
         now?: () => number;
       }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
+      parseModel: (bytes: ArrayBuffer, folder: string, resolve: (relative: string) => string) => Promise<{
+        scene: { traverse(fn: (obj: { isMesh?: boolean; geometry?: { attributes?: { position?: { count: number } }; index?: { array: ArrayLike<number> } } }) => void): void };
+      }>;
     }>("../apps/web/src/pages/model-scene.ts");
     let nextRafId = 1;
     let clockMs = 1000;
@@ -3164,6 +4356,76 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     scheduler.dispose();
     scheduler.wake();
     expect(pendingRafs.size).toBe(0);
+
+    // 3D model parser decodes EXT_meshopt_compression GLB buffers (e.g. gltfpack / Tripo Studio exports).
+    const meshoptPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const meshoptIndices = new Uint8Array(18); // meshopt TRIANGLES v1: 0xe1 header, 0xf0 fresh triangle [0,1,2], 16-byte tail
+    meshoptIndices[0] = 0xe1;
+    meshoptIndices[1] = 0xf0;
+    const binLen = (meshoptPositions.byteLength + meshoptIndices.byteLength + 3) & ~3;
+    const binChunk = new Uint8Array(binLen);
+    binChunk.set(new Uint8Array(meshoptPositions.buffer), 0);
+    binChunk.set(meshoptIndices, meshoptPositions.byteLength);
+    const gltfJson = Buffer.from(
+      JSON.stringify({
+        asset: { version: "2.0" },
+        extensionsUsed: ["EXT_meshopt_compression"],
+        extensionsRequired: ["EXT_meshopt_compression"],
+        scene: 0,
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+        buffers: [{ byteLength: binLen }, { byteLength: 6, extensions: { EXT_meshopt_compression: { fallback: true } } }],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: meshoptPositions.byteLength },
+          {
+            buffer: 1,
+            byteOffset: 0,
+            byteLength: 6,
+            extensions: {
+              EXT_meshopt_compression: {
+                buffer: 0,
+                byteOffset: meshoptPositions.byteLength,
+                byteLength: meshoptIndices.byteLength,
+                byteStride: 2,
+                count: 3,
+                mode: "TRIANGLES",
+              },
+            },
+          },
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] },
+          { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" },
+        ],
+      }),
+    );
+    const jsonPad = (gltfJson.byteLength + 3) & ~3;
+    const glb = new ArrayBuffer(12 + 8 + jsonPad + 8 + binLen);
+    const glbView = new DataView(glb);
+    const glbBytes = new Uint8Array(glb);
+    glbView.setUint32(0, 0x46546c67, true); // "glTF"
+    glbView.setUint32(4, 2, true);
+    glbView.setUint32(8, glb.byteLength, true);
+    glbView.setUint32(12, jsonPad, true);
+    glbView.setUint32(16, 0x4e4f534a, true); // "JSON"
+    glbBytes.set(gltfJson, 20);
+    glbBytes.fill(0x20, 20 + gltfJson.byteLength, 20 + jsonPad);
+    const binHeader = 20 + jsonPad;
+    glbView.setUint32(binHeader, binLen, true);
+    glbView.setUint32(binHeader + 4, 0x004e4942, true); // "BIN\0"
+    glbBytes.set(binChunk, binHeader + 8);
+    const parsedMeshopt = await parseModel(glb, "", (relative) => relative);
+    const decodedMeshes: { vertices: number; indices: number[] }[] = [];
+    parsedMeshopt.scene.traverse((obj) => {
+      if (obj.isMesh) {
+        decodedMeshes.push({
+          vertices: obj.geometry?.attributes?.position?.count ?? 0,
+          indices: obj.geometry?.index ? Array.from(obj.geometry.index.array) : [],
+        });
+      }
+    });
+    expect(decodedMeshes).toEqual([{ vertices: 3, indices: [0, 1, 2] }]);
 
     // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers.
     const { stillCacheKey } = await loadTsx<{
@@ -3271,7 +4533,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { parseTurnError, shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut, splitRecommendedLabel } = await loadTsx<{
       parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
         category: string;
         status?: number;
@@ -3280,8 +4542,17 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         cleanMessage?: string;
         prettyRaw: string;
       };
+      sameTurnFileVersions: (
+        turn: { user?: { images?: string[] }; entries: unknown[] },
+        prev: ReadonlyMap<string, string> | undefined,
+        next: ReadonlyMap<string, string> | undefined,
+      ) => boolean;
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
+      splitRecommendedLabel: (raw: string) => { label: string; badge?: string };
     }>("../apps/web/src/pages/chat-thread.tsx");
+    const { scrollAffects } = await loadTsx<{
+      scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
+    }>("../apps/web/src/ui/overlay.tsx");
     const { hasTurnErrorNote } = await loadTsx<{
       hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
     }>("../apps/web/src/pages/chat.tsx");
@@ -3401,6 +4672,56 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Generating sprite", steps: 2 });
     helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "h1", progress: null }, "c1");
     expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toBeUndefined();
+    // Launch-only background helper (`done` + `mode: "launch"`) upgrades back to `running` + `mode: "tracked"` and accepts live progress.
+    helperStore.upsert(mkTool("bg1", "done", { action: "helper", name: "start", target: "Bg audit", helper: { mode: "launch" } }));
+    helperStore.upsert(mkTool("bg1", "running", { action: "helper", target: "Bg audit", helper: { mode: "tracked", role: "reviewer" } }));
+    helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "bg1", progress: { state: "running", activityTitle: "Scanning files", steps: 1 } }, "c1");
+    expect(helperStore.getSnapshot().find((item) => item.id === "bg1")).toMatchObject({
+      status: "running",
+      step: { helper: { mode: "tracked", role: "reviewer" } },
+      helperProgress: { activityTitle: "Scanning files", steps: 1 },
+    });
+    // Server snapshot `helperProgress` survives an in-flight `chat.item` running update that lacks `helperProgress`.
+    const snapStore = new ChatItemsStoreImpl();
+    const syncEpoch = snapStore.beginSync();
+    snapStore.upsert(mkTool("s-live", "running", { action: "helper", target: "Live sync", helper: { mode: "tracked" } }));
+    snapStore.mergeFromServer(
+      [{ ...mkTool("s-live", "running", { action: "helper", target: "Live sync", helper: { mode: "tracked" } }), helperProgress: { state: "running", activityTitle: "Reading code", steps: 4 } }],
+      syncEpoch,
+    );
+    expect((snapStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Reading code", steps: 4 });
+    // Actual rendered HelperRow & HelperGroup: reserve checkmarks strictly for confirmed completed tracked helpers.
+    const { HelperGroup, HelperRow } = await loadTsx<{
+      HelperGroup: (props: { helpers: (ChatItem & { kind: "tool" })[]; live?: boolean; root: string }) => unknown;
+      HelperRow: (props: { helper: ChatItem & { kind: "tool" }; grouped?: boolean; root: string }) => unknown;
+    }>("../apps/web/src/pages/chat-thread.tsx");
+    const doneTrackedHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-ok", "done", { action: "helper", target: "Audit UI", helper: { mode: "tracked", outcome: "completed" } }), root: "" }));
+    expect(doneTrackedHtml).toContain("helper-row-status");
+    const launchHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-launch", "done", { action: "helper", name: "start", target: "Quick Echo", helper: { mode: "launch" } }), root: "" }));
+    expect(launchHtml).toContain("Started a helper: Quick Echo");
+    expect(launchHtml).not.toContain("helper-row-status");
+    const unknownHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-unk", "done", { action: "helper", target: "Bg task", helper: { mode: "tracked", outcome: "unknown" } }), root: "" }));
+    expect(unknownHtml).toContain("Helper still running in background");
+    expect(unknownHtml).not.toContain("helper-row-status");
+    const stoppedHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-stop", "failed", { action: "helper", target: "Stopped task", helper: { mode: "tracked", outcome: "interrupted" } }), root: "" }));
+    expect(stoppedHtml).toContain("Helper stopped");
+    const startingOneGroupHtml = renderToStaticMarkup(
+      createElement(HelperGroup, {
+        helpers: [
+          mkTool("g-1", "running", { action: "helper", name: "start", target: "One", helper: { mode: "launch" } }),
+          mkTool("g-2", "done", { action: "helper", name: "start", target: "Two", helper: { mode: "launch" } }),
+        ],
+        live: true,
+        root: "",
+      }),
+    );
+    expect(startingOneGroupHtml).toContain("Starting 1 helper");
+    expect(
+      stepsSummary([
+        mkTool("u1", "done", { action: "helper", target: "Art", helper: { mode: "tracked", outcome: "unknown" } }),
+        mkTool("u2", "done", { action: "helper", target: "Audio", helper: { mode: "tracked", outcome: "unknown" } }),
+      ]),
+    ).toBe("2 helpers still running in background");
     expect(
       stepsSummary([
         mkTool("h1", "done", { action: "helper", target: "Art" }),
@@ -3460,6 +4781,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     ).toBe("2 个助手完成了任务");
     expect(
       stepsSummary([
+        mkTool("u1", "done", { action: "helper", target: "美术", helper: { mode: "tracked", outcome: "unknown" } }),
+        mkTool("u2", "done", { action: "helper", target: "音效", helper: { mode: "tracked", outcome: "unknown" } }),
+      ]),
+    ).toBe("2 个助手仍在后台运行");
+    expect(
+      stepsSummary([
         mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
         mkTool("s2", "done", { action: "helper", name: "start", target: "UI" }),
       ]),
@@ -3508,9 +4835,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }
     vi.stubGlobal("HTMLElement", FakeEl);
     let modalOpen = false;
+    let popoverOpen = false;
     const cardsInDoc: FakeEl[] = [];
     const fakeDoc: FakeEl["ownerDocument"] = {
-      querySelector: (sel) => (sel === '[aria-modal="true"]' && modalOpen ? new FakeEl("div", fakeDoc) : null),
+      querySelector: (sel) =>
+        (sel === '[aria-modal="true"]' && modalOpen) || (sel === ".ui-popover, .model-picker" && popoverOpen)
+          ? new FakeEl("div", fakeDoc)
+          : null,
       querySelectorAll: (sel) => (sel === ".questionnaire-card" ? cardsInDoc : []),
       defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
     };
@@ -3551,12 +4882,52 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     modalOpen = true;
     expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(false);
     modalOpen = false;
+    // Open non-modal popovers or model picker must also block card hotkeys (y/a/n/1-9/Enter/Escape).
+    popoverOpen = true;
+    expect(shouldHandleCardShortcut(makeKey({ key: "y" }), mainCard as unknown as HTMLElement)).toBe(false);
+    popoverOpen = false;
     // With two visible cards, body-level shortcuts are ambiguous and rejected while in-pane shortcuts target only that pane.
     const labCard = labPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
     cardsInDoc.push(labCard);
     expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
+
+    // splitRecommendedLabel extracts trailing recommendation markers for badges while keeping bare markers intact.
+    expect(splitRecommendedLabel("Interactive demo (Recommended)")).toEqual({ label: "Interactive demo", badge: "Recommended" });
+    expect(splitRecommendedLabel("交互式首屏（推荐）")).toEqual({ label: "交互式首屏", badge: "推荐" });
+    expect(splitRecommendedLabel("标准模式 (推荐)")).toEqual({ label: "标准模式", badge: "推荐" });
+    expect(splitRecommendedLabel("(Recommended)")).toEqual({ label: "(Recommended)" });
+    expect(splitRecommendedLabel("Plain option")).toEqual({ label: "Plain option" });
+
+    // scrollAffects only triggers for strict ancestors (or window/document), ignoring sibling transcript scrollers and self.
+    const transcriptScroller = mainPane.append(new FakeEl("div", fakeDoc, { classes: ["agent-body"] }));
+    const popoverList = body.append(new FakeEl("div", fakeDoc, { classes: ["model-picker-list"] }));
+    expect(scrollAffects(transcriptScroller as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(popoverList as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(composerInput as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(mainPane as unknown as EventTarget, composerInput as unknown as Element)).toBe(true);
+    expect(scrollAffects(body as unknown as EventTarget, composerInput as unknown as Element)).toBe(true);
+    expect(scrollAffects(null, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(mainPane as unknown as EventTarget, null)).toBe(false);
+
+    // sameTurnFileVersions keeps historical Turn memoization intact when unrelated project files change.
+    const turnWithMedia = {
+      user: { images: ["assets/ref.png"] },
+      entries: [[{ files: ["assets/out.png"], step: { action: "read", target: "assets/in.png" } }]],
+    };
+    const v1 = new Map([
+      ["assets/ref.png", "100-10"],
+      ["assets/out.png", "200-20"],
+      ["assets/in.png", "300-30"],
+      ["src/game.ts", "400-40"],
+    ]);
+    const vUnrelated = new Map(v1);
+    vUnrelated.set("src/game.ts", "401-42");
+    const vMediaChanged = new Map(v1);
+    vMediaChanged.set("assets/out.png", "201-25");
+    expect(sameTurnFileVersions(turnWithMedia, v1, vUnrelated)).toBe(true);
+    expect(sameTurnFileVersions(turnWithMedia, v1, vMediaChanged)).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
@@ -3644,7 +5015,7 @@ test("command-search ranks multi-token and fuzzy queries, merges highlight range
 });
 
 test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, survives idle off, and preserves seenWaiting on resync", async () => {
-  const { createRunAlertTracker, sameAlertPath } = await import("../apps/web/src/run-alert-state.ts");
+  const { alertChatKey, createRunAlertTracker, sameAlertPath, selectProjectChatNotice } = await import("../apps/web/src/run-alert-state.ts");
   const routeOf = (root: string) => `/p/${encodeURIComponent(pathName(root))}`;
 
   expect(sameAlertPath("/p/My%20Game/", "/p/My Game")).toBe(true);
@@ -3693,7 +5064,7 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   expect(background.badgeCount()).toBe(1);
   background.onStatus({ chat: "c2", project, status: "off" }, { eventId: 50, lookingAt: "/" });
   expect(background.badgeCount()).toBe(1);
-  expect(background.unread.has("c2")).toBe(true);
+  expect(background.unread.has(alertChatKey(project, "c2"))).toBe(true);
 
   // Renaming the project updates unread's target route so visiting the new route clears the badge.
   const renamed = "/work/Space Quest";
@@ -3705,19 +5076,21 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   background.onStatus({ chat: "c3", project: renamed, status: "working" }, { eventId: 51 });
   expect(background.onStatus({ chat: "c3", project: renamed, status: "waiting" }, { eventId: 52, lookingAt: "/" }).kind).toBe("question");
   expect(background.badgeCount()).toBe(1);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
   expect(background.clearPath(routeOf(renamed))).toBe(true);
   expect(background.badgeCount()).toBe(0);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
 
   background.onResync();
+  // Resync retains working/waiting provisionally until hydrate reconciles them, avoiding false idle flickers.
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
   background.hydrate(
     [{ chat: "c3", project: renamed, status: "working" }],
     [{ chat: "c3", project: renamed, status: "waiting" }],
     "/",
   );
   expect(background.badgeCount()).toBe(0);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
 
   // A new question after resuming `working` raises the badge again, survives hydration with its eventId intact,
   // and cannot be cleared by a delayed older acknowledgement.
@@ -3738,6 +5111,193 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   focused.onStatus({ chat: "c4", project: renamed, status: "working" }, { historical: true, eventId: 55, lookingAt: routeOf(renamed) });
   focused.onStatus({ chat: "c4", project: renamed, status: "waiting" }, { historical: true, eventId: 56, lookingAt: routeOf(renamed) });
   expect(focused.badgeCount()).toBe(0);
+
+  // 4. Identical chat IDs in two distinct projects remain completely isolated across live events, items, hydration, and renames.
+  const dual = createRunAlertTracker(routeOf);
+  const projA = "/work/my-game-44";
+  const projB = "/work/breakwater-tactics";
+  dual.onStatus({ chat: "88f3ca84", project: projA, status: "working" }, { eventId: 60, lookingAt: "/" });
+  // Starting B's agent emits `idle` then `working` with the same chat ID: A must remain working throughout.
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "idle" }, { eventId: 61, lookingAt: "/" });
+  expect([...dual.working.values()]).toEqual([projA]);
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "working" }, { eventId: 62, lookingAt: "/" });
+  expect(new Set(dual.working.values())).toEqual(new Set([projA, projB]));
+  // B fails independently; A remains working and its later completion is classified as finished (not failed).
+  dual.onItem({ chat: "88f3ca84", project: projB, item: { id: "9", at: "2026-12-26T08:00:00Z", kind: "note", text: "boom", about: "error" } });
+  expect(dual.onStatus({ chat: "88f3ca84", project: projB, status: "idle" }, { eventId: 63, lookingAt: "/" }).kind).toBe("failed");
+  expect([...dual.working.values()]).toEqual([projA]);
+  expect(dual.onStatus({ chat: "88f3ca84", project: projA, status: "idle" }, { eventId: 64, lookingAt: "/" }).kind).toBe("finished");
+  expect(dual.working.size).toBe(0);
+  expect(dual.badgeCount()).toBe(2);
+
+  // Live waiting on a chat that already has an unread completion replaces unread so badgeCount never double-counts.
+  expect(dual.onStatus({ chat: "88f3ca84", project: projA, status: "waiting" }, { eventId: 65, lookingAt: "/" }).kind).toBe("question");
+  expect(dual.badgeCount()).toBe(2);
+
+  // Hydrating both projects with the same chat ID preserves both and clears stale unread entries.
+  dual.hydrate(
+    [
+      { chat: "88f3ca84", project: projA, status: "working" },
+      { chat: "88f3ca84", project: projB, status: "working" },
+    ],
+    [],
+    "/",
+    100,
+  );
+  expect(new Set(dual.working.values())).toEqual(new Set([projA, projB]));
+  expect(dual.unread.size).toBe(0);
+
+  // Renaming a working project moves its composite working key cleanly.
+  const projARenamed = "/work/blackreef-fps";
+  expect(dual.onProjectRenamed(projA, projARenamed)).toBe(true);
+  expect(new Set(dual.working.values())).toEqual(new Set([projARenamed, projB]));
+
+  // An empty authoritative snapshot rejects delayed older historical replays (no ghost working chat).
+  dual.hydrate([], [], "/", 120);
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "working" }, { historical: true, eventId: 80, lookingAt: "/" });
+  expect(dual.working.size).toBe(0);
+
+  // 5. Same-project multi-chat isolation: viewing chat B on the project route must not swallow chat A's waiting/finished alerts,
+  // and viewing null (Chat panel hidden or New Chat) clears neither chat.
+  const multi = createRunAlertTracker(routeOf);
+  const mp = "/work/frontier-fps";
+  const mpRoute = routeOf(mp);
+  multi.onStatus({ chat: "a", project: mp, status: "working" }, { eventId: 200, lookingAt: mpRoute, viewingChat: "b" });
+  multi.onStatus({ chat: "b", project: mp, status: "working" }, { eventId: 201, lookingAt: mpRoute, viewingChat: "b" });
+  // Chat B finishes while viewed -> observed directly, broadcasts chat-scoped read for "b" only.
+  const bDone = multi.onStatus({ chat: "b", project: mp, status: "idle" }, { eventId: 202, lookingAt: mpRoute, viewingChat: "b" });
+  expect(bDone.kind).toBeUndefined();
+  expect(bDone.readBroadcast).toEqual({ where: mpRoute, chat: "b", id: 202 });
+  // Chat A asks a question in the background while user is looking at chat B -> alerts and increments badge.
+  const aAsk = multi.onStatus({ chat: "a", project: mp, status: "waiting" }, { eventId: 203, lookingAt: mpRoute, viewingChat: "b" });
+  expect(aAsk.kind).toBe("question");
+  expect(multi.badgeCount()).toBe(1);
+  // Clearing "b" or null (hidden Chat panel) must leave chat A's unseen waiting alert intact.
+  expect(multi.clearPath(mpRoute, 203, "b")).toBe(false);
+  expect(multi.clearPath(mpRoute, undefined, null)).toBe(false);
+  expect(multi.badgeCount()).toBe(1);
+  // Switching to chat A marks chat A's waiting prompt seen.
+  expect(multi.clearPath(mpRoute, undefined, "a")).toBe(true);
+  expect(multi.badgeCount()).toBe(0);
+  // Chat A resumes and finishes while Chat panel is hidden (`viewingChat: null`) -> becomes unread and alerts.
+  multi.onStatus({ chat: "a", project: mp, status: "working" }, { eventId: 204, lookingAt: mpRoute, viewingChat: null });
+  const aDone = multi.onStatus({ chat: "a", project: mp, status: "idle" }, { eventId: 205, lookingAt: mpRoute, viewingChat: null });
+  expect(aDone.kind).toBe("finished");
+  expect(multi.unread.has(alertChatKey(mp, "a"))).toBe(true);
+  expect(multi.badgeCount()).toBe(1);
+  // Switching to chat A clears its unread completion.
+  expect(multi.clearPath(mpRoute, undefined, "a")).toBe(true);
+  expect(multi.unread.has(alertChatKey(mp, "a"))).toBe(false);
+  expect(multi.badgeCount()).toBe(0);
+
+  // 5b. Hydration replaying `working -> idle` preserves unseen completions AND respects read watermarks.
+  const hydrating = createRunAlertTracker(routeOf);
+  hydrating.onStatus({ chat: "h1", project: mp, status: "working" }, { eventId: 300, lookingAt: "/" });
+  hydrating.onStatus({ chat: "h1", project: mp, status: "idle" }, { eventId: 301, lookingAt: "/" });
+  expect(hydrating.badgeCount()).toBe(1);
+  hydrating.hydrate(
+    [{ chat: "h1", project: mp, status: "working" }],
+    [{ event: { chat: "h1", project: mp, status: "idle" }, id: 301 }],
+    "/",
+    300,
+  );
+  expect(hydrating.unread.has(alertChatKey(mp, "h1"))).toBe(true);
+  expect(hydrating.badgeCount()).toBe(1);
+  // Once acknowledged at event 301, a subsequent hydration replaying that same buffered idle must not resurrect it.
+  expect(hydrating.clearPath(mpRoute, 301, "h1", mp)).toBe(true);
+  hydrating.hydrate(
+    [{ chat: "h1", project: mp, status: "working" }],
+    [{ event: { chat: "h1", project: mp, status: "idle" }, id: 301 }],
+    "/",
+    300,
+  );
+  expect(hydrating.unread.has(alertChatKey(mp, "h1"))).toBe(false);
+  expect(hydrating.badgeCount()).toBe(0);
+
+  // 5c. Distinct projects sharing a folder basename and chat ID do not clear each other's alerts when `projectRoot` is supplied.
+  const sameName = createRunAlertTracker(routeOf);
+  const p1 = "/work/alpha/shared-game";
+  const p2 = "/work/beta/shared-game";
+  const sharedRoute = routeOf(p1);
+  expect(sharedRoute).toBe(routeOf(p2));
+  sameName.onStatus({ chat: "c1", project: p1, status: "working" }, { eventId: 400, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p2, status: "working" }, { eventId: 401, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p1, status: "idle" }, { eventId: 402, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p2, status: "idle" }, { eventId: 403, lookingAt: "/" });
+  expect(sameName.badgeCount()).toBe(2);
+  expect(sameName.clearPath(sharedRoute, 403, "c1", p1)).toBe(true);
+  expect(sameName.unread.has(alertChatKey(p1, "c1"))).toBe(false);
+  expect(sameName.unread.has(alertChatKey(p2, "c1"))).toBe(true);
+  expect(sameName.badgeCount()).toBe(1);
+
+  // 6. Project header chat pill prioritizes waiting > working > unread for background chats, and hides when only the visible chat is active.
+  const unreadSet = new Set([alertChatKey(mp, "c")]);
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "a",
+      currentStatus: "working",
+      chats: [{ id: "a", title: "Main", status: "working" }],
+      unreadChats: new Set(),
+    }),
+  ).toBeUndefined();
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "working" },
+        { id: "d", title: "Needs OK", status: "waiting" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "waiting", chatId: "d", title: "Needs OK", count: 1, background: true });
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "working" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "working", chatId: "a", title: "Main", count: 1, background: true });
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "unread", chatId: "c", title: "Done", count: 1, background: true });
+  // When the Chat panel is hidden and the current chat is idle, a waiting sibling still surfaces with its exact chatId.
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: false,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "waiting" },
+      ],
+      unreadChats: new Set(),
+    }),
+  ).toEqual({ kind: "waiting", chatId: "a", title: "Main", count: 1, background: true });
 });
 
 test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
@@ -3871,18 +5431,34 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(runs).toBe(2);
 
   let disposedRuns = 0;
+  const activeChecks: boolean[] = [];
   let releaseDisposed!: () => void;
   const secondPending = new Promise<void>((resolve) => (releaseDisposed = resolve));
-  const disposedLoader = createCoalescedLoader(async () => {
+  const disposedLoader = createCoalescedLoader(async (active) => {
     disposedRuns++;
+    activeChecks.push(active());
     await secondPending;
+    activeChecks.push(active());
   });
   const p2 = disposedLoader.trigger();
   void disposedLoader.trigger();
   disposedLoader.dispose();
+  // Triggering after disposal is a no-op and never interferes with a fresh replacement loader.
+  await disposedLoader.trigger();
+  let replacementRuns = 0;
+  let replacementActiveAfterAwait = false;
+  const replacementLoader = createCoalescedLoader(async (active) => {
+    replacementRuns++;
+    await Promise.resolve();
+    replacementActiveAfterAwait = active();
+  });
+  await replacementLoader.trigger();
   releaseDisposed();
   await p2;
   expect(disposedRuns).toBe(1);
+  expect(activeChecks).toEqual([true, false]);
+  expect(replacementRuns).toBe(1);
+  expect(replacementActiveAfterAwait).toBe(true);
 
   // Scoped `project.changed` classification skips Assets for pure code edits, skips Files/Git for `.ohmygame/*` media,
   // and conservatively refreshes everything on truncated or empty batches.
@@ -3990,8 +5566,9 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
-    const { isProjectBusy } = await loadWeb<{
+    const { isProjectBusy, notificationTag } = await loadWeb<{
       isProjectBusy: (alerts: { working: ReadonlySet<string>; waiting: ReadonlySet<string>; unread: ReadonlySet<string>; ready: boolean }, root: string) => boolean;
+      notificationTag: (project: string, chat: string) => string;
     }>("../apps/web/src/run-alerts.ts");
     const base = { working: new Set<string>(), waiting: new Set<string>(), unread: new Set<string>(), ready: false };
     expect(isProjectBusy(base, "/p/a")).toBe(true);
@@ -3999,8 +5576,190 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/a"]) }, "/p/a")).toBe(true);
     expect(isProjectBusy({ ...base, ready: true, waiting: new Set(["/p/a"]) }, "/p/a")).toBe(true);
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
+    // Notification tags are deterministic 16-char ASCII hex scoped by `(project, chat)` without leaking paths.
+    const tagA = notificationTag("/work/my-game-44", "88f3ca84");
+    const tagB = notificationTag("/work/breakwater-tactics", "88f3ca84");
+    expect(tagA).toMatch(/^[0-9a-f]{16}$/);
+    expect(tagB).toMatch(/^[0-9a-f]{16}$/);
+    expect(tagA).not.toBe(tagB);
+    expect(notificationTag("/work/my-game-44", "88f3ca84")).toBe(tagA);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
   }
 });
+
+test("followAppearance syncs shell state synchronously via inShell() and only persists menu-initiated omg-zoom events", async () => {
+  const storage = new Map<string, string>([
+    ["omg.appearance", "dark"],
+    ["omg.zoom", "125"],
+    ["omg.appIcon", "blue"],
+  ]);
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const target = new EventTarget();
+  const root = { dataset: { appearance: "dark" } as Record<string, string>, classList: { contains: () => false } };
+  vi.stubGlobal("document", { documentElement: root, head: { append: () => {} }, createElement: () => ({ textContent: "", remove: () => {} }) });
+  vi.stubGlobal("getComputedStyle", () => ({ color: "rgb(0, 0, 0)" }));
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 0;
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    get length() {
+      return storage.size;
+    },
+  });
+  vi.stubGlobal("window", {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+      },
+    },
+  });
+  vi.stubGlobal("addEventListener", target.addEventListener.bind(target));
+  vi.stubGlobal("dispatchEvent", target.dispatchEvent.bind(target));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { followAppearance, zoomChoice } = await loadWeb<{ followAppearance: () => void; zoomChoice: () => number }>("../apps/web/src/appearance.ts");
+    followAppearance();
+    // Syncs each saved preference once synchronously without waiting for any omg-shell event.
+    expect(calls).toEqual([
+      { command: "set_appearance", args: { appearance: "dark" } },
+      { command: "set_zoom", args: { percent: 125 } },
+      { command: "set_app_icon", args: { icon: "blue" } },
+    ]);
+
+    // A delayed startup restoration echo (`persist: false`) must not overwrite the saved zoom.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 100, persist: false } }));
+    expect(zoomChoice()).toBe(125);
+    expect(storage.get("omg.zoom")).toBe("125");
+
+    // A menu-initiated zoom change (`persist: true`) updates the persisted zoom choice.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 150, persist: true } }));
+    expect(zoomChoice()).toBe(150);
+    expect(storage.get("omg.zoom")).toBe("150");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("useNativeGame reconciles focus, retries failed placement, skips capture on tab hide, and surfaces crash/failure recovery", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-native-game-"));
+  const webRoot = path.join(import.meta.dirname, "../apps/web");
+  const entry = path.join(home, "native-game-entry.ts");
+  const reactPath = path.join(webRoot, "node_modules/react/index.js");
+  const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+  const nativeGamePath = path.join(webRoot, "src/native-game.tsx");
+  writeFileSync(
+    entry,
+    `
+import { createElement as h, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { useNativeGame } from ${JSON.stringify(nativeGamePath)};
+
+function Harness() {
+  const box = useRef(null);
+  const [hidden, setHidden] = useState(false);
+  const [reload, setReload] = useState(0);
+  const { status, error } = useNativeGame(box, "http://localhost:54321/", reload);
+  window.__ctrl = { setHidden, bumpReload: () => setReload((n) => n + 1) };
+  return h(
+    "div",
+    { id: "panel", hidden, style: { width: "400px", height: "300px" } },
+    h("div", { ref: box, id: "box", "data-status": status, "data-error": error ?? "", style: { width: "100%", height: "100%" } }),
+  );
+}
+
+createRoot(document.getElementById("root")!).render(h(Harness));
+`,
+  );
+  execFileSync(
+    "bun",
+    ["build", entry, "--target=browser", "--format=esm", "--outdir", path.join(home, "app")],
+    { cwd: webRoot, stdio: "pipe" },
+  );
+  writeFileSync(
+    path.join(home, "app/index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><style>[hidden]{display:none!important}</style></head><body style="margin:0">
+      <div id="root"></div>
+      <script>
+        window.__calls = [];
+        window.__failPlace = false;
+        window.__TAURI_INTERNALS__ = {
+          invoke: async (command, args) => {
+            window.__calls.push({ command, args });
+            if (command === "game_place" && window.__failPlace) {
+              throw new Error("temporary failure");
+            }
+          },
+        };
+      </script>
+      <script type="module" src="/native-game-entry.js"></script>
+    </body></html>`,
+  );
+  const server = createHttpServer((req, res) => {
+    const file = (req.url ?? "/") === "/" ? "index.html" : (req.url ?? "/").replace(/^\/+/, "");
+    const target = path.join(home, "app", file);
+    if (!existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8" });
+    res.end(readFileSync(target));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+    await page.evaluate(`window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: "http://localhost:54321/" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'ready'");
+
+    // Switching tabs (`hidden` -> 0x0) immediately sends `visible: false` without calling `game_capture`.
+    await page.evaluate("window.__calls.length = 0; window.__ctrl.setHidden(true);");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === false)");
+    expect(await page.evaluate("window.__calls.some((c) => c.command === 'game_capture')")).toBe(false);
+
+    // Background process termination (`deferred: true`) clears cache without entering terminal crashed state.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-crashed", { detail: { url: "http://localhost:54321/", reloading: false, deferred: true, reason: "terminated" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'loading'");
+
+    // Showing the tab again retries cleanly after a rejected `game_place` on `omg-window-focus`.
+    // Keep failures enabled until MutationObserver and ResizeObserver settle across animation frames so a second
+    // layout tick cannot consume a single-shot fault before `omg-window-focus` fires.
+    await page.evaluate("window.__calls.length = 0; window.__failPlace = true; window.__ctrl.setHidden(false);");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+    await page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    await page.evaluate(`window.__failPlace = false; window.__calls.length = 0; window.dispatchEvent(new Event("omg-window-focus"))`);
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+
+    // Foreground navigation failure pauses and exposes status="failed"; bumping reload resumes placement.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-failed", { detail: { url: "http://localhost:54321/", error: "Could not connect" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'failed'");
+    expect(await page.evaluate("document.getElementById('box')?.dataset.error")).toBe("Could not connect");
+    await page.evaluate("window.__ctrl.bumpReload()");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.reload === 1 && c.args.visible === true)");
+    expect(await page.evaluate("document.getElementById('box')?.dataset.status")).toBe("loading");
+
+    // Terminal foreground crash-loop pauses with status="crashed" until reload increments.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-crashed", { detail: { url: "http://localhost:54321/", reloading: false, deferred: false, reason: "oom" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'crashed'");
+    await page.evaluate("window.__ctrl.bumpReload()");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.reload === 2 && c.args.visible === true)");
+  } finally {
+    await browser.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);

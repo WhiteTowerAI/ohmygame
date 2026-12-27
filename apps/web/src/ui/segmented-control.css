@@ -30,6 +30,7 @@
 .ui-segmented-md button {
   height: 26px;
   padding: 0 10px;
+  font-size: var(--text-md);
 }
 
 .ui-segmented-sm button {
@@ -38,7 +39,7 @@
   font-size: var(--text-sm);
 }
 
-.ui-segmented button:hover {
+.ui-segmented button:not(:disabled):hover {
   color: var(--color-text);
 }
 
@@ -51,8 +52,4 @@
 .ui-segmented button:disabled {
   opacity: 0.4;
   cursor: default;
-}
-
-.ui-segmented button:disabled:hover {
-  color: var(--color-text-secondary);
 }

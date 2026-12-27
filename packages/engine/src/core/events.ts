@@ -121,6 +121,11 @@ export class EventLog {
     return out;
   }
 
+  /** Number of open SSE event streams currently attached. */
+  get streamCount(): number {
+    return this.#streams.size;
+  }
+
   /** An open stream, ended by `drop`. Returns a function that forgets it. */
   opened(end: () => void): () => void {
     this.#streams.add(end);

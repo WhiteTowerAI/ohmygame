@@ -68,6 +68,8 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   doctor: { key: "status", icon: Cpu },
   jobs_list: { key: "waitJob", icon: Cpu },
   job_wait: { key: "waitJob", icon: Cpu },
+  chat_delegate: { key: "delegateWorker", icon: UsersGroupRounded },
+  chat_delegates: { key: "listDelegates", icon: UsersGroupRounded },
   browser_open: { key: "browserOpen", icon: Globe2 },
   browser_look: { key: "browserLook", icon: Globe2 },
   browser_act: { key: "browserAct", icon: Globe2 },
@@ -99,6 +101,8 @@ const COMMANDS: Record<string, string> = {
   status: "status",
   doctor: "doctor",
   jobs: "jobs_list",
+  "chat delegate": "chat_delegate",
+  "chat delegates": "chat_delegates",
   "browser open": "browser_open",
   "browser look": "browser_look",
   "browser act": "browser_act",
@@ -178,7 +182,8 @@ function targetedPath(key: string, target: string | undefined): { label: string;
   };
 }
 
-function isLaunchHelperStep(step?: ChatStep): boolean {
+/** True when a step only represents an async helper launch (e.g. ACP `invoke_subagent`) rather than tracked execution. */
+export function isLaunchHelperStep(step?: ChatStep): boolean {
   if (!step || step.action !== "helper") return false;
   return step.helper ? step.helper.mode === "launch" : step.name === "start";
 }
@@ -212,12 +217,14 @@ export function helperIcon(step?: ChatStep): IconComponent {
 export function helperActivityLabel(tool: Tool): string | undefined {
   const progress = tool.helperProgress;
   if (!progress) return undefined;
+  if (progress.state === "waiting") {
+    return progress.activityTitle ? t("steps.helperState.waitingDetail", { detail: progress.activityTitle }) : t("steps.helperState.waiting");
+  }
   if (progress.activity) {
     return stepLine({ id: tool.id, at: tool.at, kind: "tool", title: progress.activityTitle ?? "", status: "running", step: progress.activity }).label;
   }
   if (progress.activityTitle) return progress.activityTitle;
   if (progress.state === "starting") return t("steps.helperState.starting");
-  if (progress.state === "waiting") return t("steps.helperState.waiting");
   return undefined;
 }
 
@@ -311,8 +318,6 @@ export function coalesceSteps(steps: Tool[]): { step: Tool; count: number }[] {
     const prev = out.at(-1);
     const kind = step.step?.action;
     const prevKind = prev?.step.step?.action;
-    const entry = step.step ? entryOf(step.step) : undefined;
-    const prevEntry = prev?.step.step ? entryOf(prev.step.step) : undefined;
     const mergeFile =
       (kind === "edit" || kind === "write" || kind === "read") &&
       (prevKind === kind || ((prevKind === "edit" || prevKind === "write") && (kind === "edit" || kind === "write"))) &&
@@ -320,8 +325,7 @@ export function coalesceSteps(steps: Tool[]): { step: Tool; count: number }[] {
       step.step?.target === prev?.step.step?.target &&
       !step.detail &&
       !prev?.step.detail;
-    const mergeBrowserLook = entry === "browser_look" && prevEntry === "browser_look";
-    const mergeable = prev && step.status === "done" && prev.step.status === "done" && (mergeFile || mergeBrowserLook);
+    const mergeable = prev && step.status === "done" && prev.step.status === "done" && mergeFile;
     if (mergeable) {
       const files = [...new Set([...(prev.step.files ?? []), ...(step.files ?? [])])];
       prev.step = { ...step, ...(files.length ? { files } : {}) };
@@ -361,7 +365,10 @@ function categoryOf(tool: Tool): string {
   if (step.action === "web_search") return "web";
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
-  if (step.action === "helper") return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
+  if (step.action === "helper") {
+    if (step.helper?.outcome === "unknown") return "tool:helper_background";
+    return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
+  }
   if (step.action === "mcp") return `tool:${mcpDisplayName(step, false)}`;
   const name = words(step.name ?? "");
   if (name) return `tool:${name}`;
@@ -387,6 +394,9 @@ function phrase(category: string, tools: Tool[]): string {
   }
   if (category === "tool:helper_started") {
     return tools.length > 1 ? t("steps.summary.helpersStarted", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
+  }
+  if (category === "tool:helper_background") {
+    return tools.length > 1 ? t("steps.summary.helpersBackground", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
   }
   if (category === "tool:helper") {
     return tools.length > 1 ? t("steps.summary.helpersDone", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);

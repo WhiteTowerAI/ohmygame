@@ -12,14 +12,16 @@ import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import { listenHttp } from "../core/listen.ts";
+import { relativePath } from "../core/relative.ts";
 import { formatHost, type LanAccess } from "../lan/module.ts";
 import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
 import { BROWSER_HELP, findBrowser } from "./browser.ts";
 import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-service.ts";
+import { editorCaches, isPreviewSourceFile } from "../project/contents.ts";
 import { DEFAULT_EXAMPLES_URL, exampleCatalog, exampleFolder } from "../project/examples.ts";
 import { projectRoot } from "../project/module.ts";
-import { chosenSkill } from "../project/paths.ts";
+import { chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJECT_FILE } from "../project/paths.ts";
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
@@ -47,8 +49,16 @@ interface Listening {
   url: string;
 }
 
-/** Not the game: the engine's and tools' own folders. A plugin's build lands in .ohmygame, so it can't loop. */
-const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules|dist|build|out)(?:[\\/]|$)/;
+interface PreviewWatchState {
+  handle: RootWatchHandle;
+  timer?: NodeJS.Timeout;
+  idleTimer?: NodeJS.Timeout;
+  files: Set<string>;
+  caches: Set<string>;
+  design?: string;
+  used: number;
+}
+
 const SETTLE_MS = 400;
 /** Cap on open preview HTTP servers / recursive watchers across long uptimes; oldest unused previews close first. */
 const MAX_PREVIEWS = 16;
@@ -70,7 +80,7 @@ export class Previews {
   readonly #registry: RootWatchRegistry;
   readonly #watchIdleMs: number;
   /** Each previewed project's folder, sharing a recursive OS watcher via `RootWatchRegistry` so a page showing the game can reload it. */
-  readonly #watchers = new Map<string, { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }>();
+  readonly #watchers = new Map<string, PreviewWatchState>();
   readonly #onChange: (root: string, files: string[]) => void;
   /** A game's manifest.json as its preview serves it (game-service.ts), or undefined for as it is. */
   readonly #manifest: ((root: string, text: string) => Promise<string | undefined>) | undefined;
@@ -188,7 +198,7 @@ export class Previews {
     watching.handle.release();
   }
 
-  #armWatchIdle(root: string, state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }): void {
+  #armWatchIdle(root: string, state: PreviewWatchState): void {
     if (this.#watchIdleMs <= 0) return;
     const remaining = this.#watchIdleMs - (Date.now() - state.used);
     if (remaining <= 0) {
@@ -213,16 +223,25 @@ export class Previews {
     }
     try {
       const edited = editedSince(root, { filesOnly: true });
-      const state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number } = {
+      const state: PreviewWatchState = {
         handle: { release: () => {} },
         files: new Set(),
+        caches: new Set(),
+        design: configuredDesignPathSync(root),
         used: Date.now(),
       };
       state.handle = this.#registry.acquire(root, {
         onEvent: (event, name) => {
-          if (!name || NOT_THE_GAME.test(name) || !edited(event, name)) return;
+          if (!name) return;
+          const normalized = normalizeProjectRelative(name);
+          if (!normalized) return;
+          if (normalized.toLowerCase() === PROJECT_FILE) {
+            state.design = configuredDesignPathSync(root);
+            return;
+          }
+          if (!isPreviewSourceFile(normalized, { caches: state.caches, design: state.design }) || !edited(event, name)) return;
           state.used = Date.now();
-          state.files.add(name.split("\\").join("/"));
+          state.files.add(normalized);
           clearTimeout(state.timer);
           state.timer = setTimeout(() => {
             const files = [...state.files].sort().slice(0, 20);
@@ -236,6 +255,12 @@ export class Previews {
       });
       this.#watchers.set(root, state);
       this.#armWatchIdle(root, state);
+      void editorCaches(root)
+        .then((found) => {
+          if (this.#watchers.get(root) !== state) return;
+          for (const folder of found) state.caches.add(folder);
+        })
+        .catch(() => {});
     } catch {
       // Not watchable (a network drive): the page's reload button still works.
     }
@@ -260,8 +285,9 @@ export class Previews {
         response.end(BRIDGE);
         return;
       }
+      const servedRoot = this.#served.get(root) ?? root;
       const manifest = isStatic ? undefined : this.#manifest;
-      void serveFile(this.#served.get(root) ?? root, request.url ?? "/", response, {
+      void serveFile(servedRoot, request.url ?? "/", response, {
         ...(bridge ? { inject: BRIDGE_TAG } : {}),
         ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
         request,
@@ -359,7 +385,7 @@ function stop({ servers }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, config, activity, lan, publish, check, onRelease, log }) => {
+  return ({ home, catalog, config, activity, lan, publish, check, onRelease, log, plugins }) => {
     // omg doctor: headless playtests need a Chromium; the desktop shell and web UI still work without one.
     check(() => {
       const found = findBrowser();
@@ -403,9 +429,11 @@ export function previewModule(): EngineModule {
           id: Type.String({ minLength: 1, description: "An example id from `omg examples`" }),
         }),
         async run(input, context) {
-          const example = exampleCatalog().examples.find((candidate) => candidate.id === input.id);
-          if (!example) throw new EngineError("not_found", `There is no example ${input.id}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
-          const folder = await exampleFolder(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example.id, example.build ? "play" : "files", (message) => context.progress(message));
+          const source = config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL;
+          const catalogExamples = exampleCatalog(source).examples;
+          const example = catalogExamples.find((candidate) => candidate.id === input.id);
+          if (!example) throw new EngineError("not_found", `There is no example ${input.id}; there are ${catalogExamples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
+          const folder = await exampleFolder(home, source, example.id, example.build ? "play" : "files", (message) => context.progress(message));
           const preview = await previews.openStatic(`example:${example.id}`, folder);
           return {
             text: preview.url,
@@ -432,19 +460,21 @@ export function previewModule(): EngineModule {
             const stopped = await previews.close(root);
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };
           }
-          const build = await ensurePlayable(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
           const servedFolder = await servedFolderOf(root, build);
           const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
+          const servedRelative = servedFolder ? relativePath(root, servedFolder) : "";
+          const served = servedRelative && servedRelative !== "." && !servedRelative.startsWith("..") ? servedRelative : undefined;
           // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
           const page = existsSync(path.join(servedFolder ?? root, "index.html"));
-          if (page) return { text: preview.url, data: { ...preview, page } };
+          if (page) return { text: preview.url, data: { ...preview, ...(served ? { served } : {}), page } };
           // A TapTap Maker project (UrhoX and Lua) never gets one: it runs in Maker Runtime's window, from its plugin.
           if (existsSync(path.join(root, ".maker-mcp", "config.json")))
             return {
               text: `${preview.url} (a TapTap Maker game, which runs in Maker Runtime's window: ${catalog.get("taptap_maker_preview") ? "omg taptap-maker preview start" : "add the TapTap Maker plugin (omg plugin add taptap-maker) to run it"})`,
-              data: { ...preview, page, kind: "taptap-maker" },
+              data: { ...preview, ...(served ? { served } : {}), page, kind: "taptap-maker" },
             };
-          return { text: `${preview.url} (there is no index.html yet)`, data: { ...preview, page } };
+          return { text: `${preview.url} (there is no index.html yet)`, data: { ...preview, ...(served ? { served } : {}), page } };
         },
       }),
     );
@@ -477,7 +507,7 @@ export function previewModule(): EngineModule {
           }
           const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const build = await ensurePlayable(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
           const servedFolder = await servedFolderOf(root, build);
           const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
           const base = new URL(preview.url);

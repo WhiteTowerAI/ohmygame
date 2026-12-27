@@ -78,8 +78,9 @@ let cancelled: (() => void) | undefined;
 async function prompt(session: Session, blocks: Message[]): Promise<Message> {
   if (process.env.FAKE_ACP_REQUIRE_MODEL_SET && !confirmedModels.has(session.id)) throw new Error("plan model not specified; you must specify a valid model");
   const texts = blocks.filter((block) => block.type === "text").map((block) => String(block.text));
-  const told = texts.some((text) => text.startsWith("<instructions from OhMyGame>"));
-  const text = texts.filter((each) => !each.startsWith("<instructions from OhMyGame>")).join("\n");
+  const raw = texts.join("");
+  const told = texts.some((text) => text.trimStart().startsWith("<instructions from OhMyGame>"));
+  const text = texts.filter((each) => !each.trimStart().startsWith("<instructions from OhMyGame>")).join("\n");
   session.messages.push(text);
   session.cost += 0.01;
   save(session);
@@ -88,6 +89,14 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
   const usage = { inputTokens: 1000, cachedReadTokens: 800, outputTokens: 50, totalTokens: 1050 };
   // What it does depends on the message's first line: what the chat adds after (a handoff) isn't the person's words.
   const asked = text.split("\n")[0]!;
+  if (raw === "/usage") {
+    say(id, "Usage: 0 tokens");
+    return { stopReason: "end_turn", usage };
+  }
+  if (raw.startsWith("/goal ")) {
+    say(id, `Goal started: ${asked.slice("/goal ".length)} (told=${told})`);
+    return { stopReason: "end_turn", usage };
+  }
   if (session.mode === "plan" || text.startsWith("[Plan mode")) {
     const toolCall = { toolCallId: `edit-${session.messages.length}`, title: "Write notes.txt", kind: "edit", status: "pending" };
     update(id, { sessionUpdate: "tool_call", ...toolCall });

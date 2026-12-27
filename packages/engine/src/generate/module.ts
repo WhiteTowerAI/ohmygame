@@ -25,7 +25,8 @@ import { insideProjectFile } from "../project/edit.ts";
 import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
 import { disabledProviderOwners } from "../providers/module.ts";
-import { readHiddenModels } from "../providers/custom.ts";
+import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
+import { isOwnModel, recentRelayErrors, relayCatalogFor } from "../gateway/module.ts";
 import { GEN_MEDIA, type GenMedia, recordMediaUsage } from "./usage.ts";
 
 export { GEN_MEDIA, type GenMedia };
@@ -52,26 +53,41 @@ export interface Model {
   default?: boolean;
 }
 
-type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-type SchemaBranch = { properties?: Properties; not?: { required?: string[] } };
-type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
+type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[]; required?: boolean }>;
+type SchemaBranch = { properties?: Record<string, Properties[string] | false>; required?: string[]; not?: { required?: string[] } };
+type Input = { properties?: Properties; required?: string[]; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
 /**
  * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
- * adds or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
+ * adds, requires, or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
  */
 function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
   const input = descriptor.input as Input;
   const properties = { ...input.properties };
+  const required = new Set(input.required ?? []);
   const apply = (branch: SchemaBranch | undefined) => {
     if (!branch) return;
-    for (const key of branch.not?.required ?? []) delete properties[key];
-    for (const [key, value] of Object.entries(branch.properties ?? {})) properties[key] = { ...properties[key], ...value };
+    for (const key of branch.not?.required ?? []) {
+      delete properties[key];
+      required.delete(key);
+    }
+    for (const [key, value] of Object.entries(branch.properties ?? {})) {
+      if (value === false) {
+        delete properties[key];
+        required.delete(key);
+      } else {
+        properties[key] = { ...properties[key], ...value };
+      }
+    }
+    for (const key of branch.required ?? []) required.add(key);
   };
   for (const part of input.allOf ?? []) {
     const when = part.if?.properties;
     if (!when || Object.keys(when).join() !== "model" || id === undefined) continue;
     const matches = when.model!.const === undefined ? Boolean(when.model!.enum?.includes(id)) : when.model!.const === id;
     apply(matches ? part.then : part.else);
+  }
+  for (const key of required) {
+    if (key in properties) properties[key] = { ...properties[key], required: true };
   }
   return properties;
 }
@@ -176,8 +192,33 @@ interface Choice {
   id?: string;
 }
 
+function extractFailureMeta(
+  cause: unknown,
+  home?: string,
+): { errorCode?: string; errorMeta?: import("@omg/protocol").ChatErrorDiagnostics["meta"] } {
+  if (!(cause instanceof EngineError)) return {};
+  const errorCode = cause.reason ?? cause.provider?.code ?? (cause.code === "auth_required" ? "authentication_required" : undefined);
+  const recent =
+    home && (cause.provider?.model || cause.provider?.requestId)
+      ? recentRelayErrors(home).match(cause.provider?.model, cause.provider?.requestId)
+      : undefined;
+  const errorMeta = recent?.meta;
+  return {
+    ...(errorCode ? { errorCode } : {}),
+    ...(errorMeta && Object.keys(errorMeta).length ? { errorMeta } : {}),
+  };
+}
+
 /** Which entry runs `model` (or the default set) for `media`, from `ours`, the models there are. */
-function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: string | undefined, set: Chosen | undefined): Choice {
+function choose(
+  catalog: EntryCatalog,
+  ours: Model[],
+  media: GenMedia,
+  model: string | undefined,
+  set: Chosen | undefined,
+  home?: string,
+  signedIn?: boolean,
+): Choice {
   if (!model && isMediaOff(set?.name)) {
     const where = set!.project ? "Project Settings → Models" : "Settings → Providers";
     const next = set!.project ? `omg project models ${media} --clear` : `omg config unset gen.${media}`;
@@ -195,6 +236,61 @@ function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: st
     const alone = asked.includes("/") ? [] : ours.filter((candidate) => candidate.name.endsWith(`/${asked}`));
     const found = ours.find((candidate) => candidate.name === asked) ?? (alone.length === 1 ? alone[0] : undefined);
     if (found) return pick(found);
+    // Explicit `ohmygame/*` model missing or unroutable: surface a structured error rather than falling back to a BYOK paid provider.
+    if (isOwnModel(asked) && home) {
+      if (readDisabledProviders(home).has(OHMYGAME_PROVIDER)) {
+        throw new EngineError("unavailable", `OhMyGame is disabled in Settings → Providers, so ${asked} cannot run.`, {
+          reason: "provider_disabled",
+          next: "omg provider enable ohmygame",
+          retryable: false,
+        });
+      }
+      if (signedIn === false) {
+        throw new EngineError("auth_required", `Sign in to OhMyGame to use ${asked}.`, {
+          reason: "authentication_required",
+          next: "omg account login",
+          retryable: false,
+        });
+      }
+      const relay = relayCatalogFor(home);
+      const spec = relay?.findModel(asked);
+      if (spec) {
+        if (!spec.entitled) {
+          const hasPlan = Boolean(relay?.snapshot().currentPlanKey);
+          throw new EngineError(
+            "failed",
+            hasPlan
+              ? `${asked} is not included in your current OhMyGame subscription.`
+              : `An OhMyGame subscription is required to use ${asked}.`,
+            {
+              reason: hasPlan ? "subscription_model_unavailable" : "subscription_required",
+              next: "omg account plans",
+              retryable: false,
+            },
+          );
+        }
+        if (!spec.routable) {
+          throw new EngineError("unavailable", `${asked} is temporarily unavailable upstream. Your subscription is active; try again or switch models.`, {
+            reason: "model_temporarily_unavailable",
+            retryable: true,
+          });
+        }
+      } else if (relay) {
+        const hasPlan = Boolean(relay.snapshot().currentPlanKey);
+        if (hasPlan) {
+          throw new EngineError("not_found", `${asked} was not found in OhMyGame's model catalog.`, {
+            reason: "model_not_found",
+            next: `omg models ${media}`,
+            retryable: false,
+          });
+        }
+        throw new EngineError("failed", `An OhMyGame subscription is required to use ${asked}.`, {
+          reason: "subscription_required",
+          next: "omg account plans",
+          retryable: false,
+        });
+      }
+    }
     const names = ours.map((candidate) => candidate.name);
     throw new EngineError("not_found", `No ${media} model ${asked}${model ? "" : ` (set as ${set!.from})`}.${names.length ? ` Models: ${names.join(", ")}.` : ""}`, { next: `omg models ${media}` });
   }
@@ -250,6 +346,13 @@ function effectiveModel(choice: Choice, call: Record<string, unknown>): string {
   return choice.model;
 }
 
+/** A one-use approval must never become a saved canvas parameter or change the output fingerprint. */
+function modelSettings(choice: Choice, values: Record<string, unknown> | undefined) {
+  if (choice.entry.descriptor.name !== "ohmygame_video" || !values || !("replaceSubmission" in values)) return values;
+  const { replaceSubmission: _approval, ...settings } = values;
+  return settings;
+}
+
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
 function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
   if (value.options && "model" in value.options && value.options.model !== undefined) {
@@ -258,6 +361,10 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
   const properties = inputsOf(choice.entry.descriptor, choice.id);
   const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images, videos: value.videos, audios: value.audios };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
+  // A catalog refresh can change the default format without changing the model. Fingerprint what will be generated.
+  if (choice.entry.descriptor.name === "ohmygame_audio" && value.options?.format === undefined && properties.format?.default !== undefined) {
+    result.format = properties.format.default;
+  }
   for (const [key, item] of Object.entries(asked)) {
     if (item === undefined) continue;
     const what = key === "aspectRatio" ? "aspect ratio" : key;
@@ -313,7 +420,7 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
 async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
   const cwd = context.cwd ?? process.cwd();
   const root = await projectRoot(cwd);
-  const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
+  const params = { ...modelSettings(choice, value.options), ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
   const upstream =
     placing.upstream ??
@@ -351,7 +458,7 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   try {
     result = await finish(await choice.entry.run(call, context), value, context);
   } catch (cause) {
-    if (run) await finishRun(run, { error: message(cause), cancelled: context.signal.aborted }).catch(() => {});
+    if (run) await finishRun(run, { error: message(cause), ...extractFailureMeta(cause, context.home), cancelled: context.signal.aborted }).catch(() => {});
     throw cause;
   }
   const billed = effectiveModel(choice, call);
@@ -482,7 +589,7 @@ async function computeNodeFingerprint(
     if (inside) upstream[`file:${relPath}`] = digest;
   }
   const fingerprint = createHash("sha256")
-    .update(canonicalJson({ media, model: billed, call, files: fileHashes }))
+    .update(canonicalJson({ media, model: billed, call: modelSettings(choice, call), files: fileHashes }))
     .digest("hex");
   upstream.fingerprint = fingerprint;
   return { fingerprint, upstream };
@@ -636,8 +743,9 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
   if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
-  // Intentionally keep `videos` and `audios` so `entryInput` rejects unsupported video/audio references explicitly instead of dropping them silently.
-  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
+  // Keep subscription references for entryInput to reject. Never turn an edit into a paid text-only generation.
+  if (!isOwnModel(choice.model) && !("images" in properties)) delete kept.images;
+  for (const key of ["aspectRatio", "resolution", "seconds"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
   if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => key !== "model" && fits(key, item)));
   return kept as GenInput;
 }
@@ -657,7 +765,7 @@ export interface GenerateOptions {
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
-  return ({ home, catalog, config, publish }) => {
+  return ({ home, catalog, config, publish, account }) => {
     // Looked for each time: CLIs installed while the engine runs count at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
@@ -684,7 +792,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       const saved = model ? undefined : await chosenDefault(config, media, cwd);
       // Explicit models and saved defaults still resolve even when hidden from pickers; automatic fallback uses visible models.
       const pool = model || saved ? listed(media, true) : listed(media, false);
-      return choose(catalog, pool, media, model, saved);
+      return choose(catalog, pool, media, model, saved, home, Boolean(account.user()));
     };
     // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
     const running = new Set<Promise<unknown>>();
@@ -900,7 +1008,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 } catch (cause) {
                   if (cause instanceof Skipped) throw cause;
                   if (!context.signal.aborted) {
-                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined).catch(() => {});
+                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined, extractFailureMeta(cause, home)).catch(() => {});
                     publish("canvas.changed", { project: root, board: boardId });
                   }
                   throw cause;
@@ -1024,6 +1132,12 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               const secSchema = model.settings.seconds as { minimum?: number; maximum?: number } | undefined;
               if (secSchema && (secSchema.minimum !== undefined || secSchema.maximum !== undefined)) {
                 parts.push(`seconds: ${secSchema.minimum ?? 1}-${secSchema.maximum ?? "?"}`);
+              }
+            }
+            if (model.entry === "ohmygame_audio") {
+              for (const key of ["format", "voice"]) {
+                const options = choices(model.settings[key]);
+                if (options?.length) parts.push(`${key}: ${options.join(", ")}`);
               }
             }
             if (model.maxImages === 0) parts.push("images: none");

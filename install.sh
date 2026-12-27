@@ -95,10 +95,10 @@ sha256() {
 # An engine started from the copy being replaced or removed keeps its files open.
 stop_engine() {
   if [ -x "$APPS/$APP/Contents/MacOS/omg" ]; then
-    "$APPS/$APP/Contents/MacOS/omg" stop --no-start >/dev/null 2>&1 || true
+    "$APPS/$APP/Contents/MacOS/omg" stop --no-start --maintenance >/dev/null 2>&1 || "$APPS/$APP/Contents/MacOS/omg" stop --no-start >/dev/null 2>&1 || true
   fi
   if [ -x "$DATA/bin/omg" ]; then
-    "$DATA/bin/omg" stop --no-start >/dev/null 2>&1 || true
+    "$DATA/bin/omg" stop --no-start --maintenance >/dev/null 2>&1 || "$DATA/bin/omg" stop --no-start >/dev/null 2>&1 || true
   fi
 }
 
