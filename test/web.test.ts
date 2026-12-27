@@ -5692,12 +5692,11 @@ createRoot(document.getElementById("root")!).render(h(Harness));
       <div id="root"></div>
       <script>
         window.__calls = [];
-        window.__failNextPlace = false;
+        window.__failPlace = false;
         window.__TAURI_INTERNALS__ = {
           invoke: async (command, args) => {
             window.__calls.push({ command, args });
-            if (command === "game_place" && window.__failNextPlace) {
-              window.__failNextPlace = false;
+            if (command === "game_place" && window.__failPlace) {
               throw new Error("temporary failure");
             }
           },
@@ -5737,10 +5736,13 @@ createRoot(document.getElementById("root")!).render(h(Harness));
     await page.waitForFunction("document.getElementById('box')?.dataset.status === 'loading'");
 
     // Showing the tab again retries cleanly after a rejected `game_place` on `omg-window-focus`.
-    await page.evaluate("window.__calls.length = 0; window.__failNextPlace = true; window.__ctrl.setHidden(false);");
-    await page.waitForFunction("window.__calls.filter((c) => c.command === 'game_place' && c.args.visible === true).length === 1");
-    await page.evaluate(`window.dispatchEvent(new Event("omg-window-focus"))`);
-    await page.waitForFunction("window.__calls.filter((c) => c.command === 'game_place' && c.args.visible === true).length === 2");
+    // Keep failures enabled until MutationObserver and ResizeObserver settle across animation frames so a second
+    // layout tick cannot consume a single-shot fault before `omg-window-focus` fires.
+    await page.evaluate("window.__calls.length = 0; window.__failPlace = true; window.__ctrl.setHidden(false);");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+    await page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    await page.evaluate(`window.__failPlace = false; window.__calls.length = 0; window.dispatchEvent(new Event("omg-window-focus"))`);
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
 
     // Foreground navigation failure pauses and exposes status="failed"; bumping reload resumes placement.
     await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-failed", { detail: { url: "http://localhost:54321/", error: "Could not connect" } }))`);
