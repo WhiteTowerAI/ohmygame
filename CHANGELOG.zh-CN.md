@@ -3,6 +3,63 @@
 这里记录从 `0.0.0-beta.6` 起每个版本用户可见的变化，更早版本见
 [CHANGELOG.md](CHANGELOG.md) 或 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。
 
+## [0.0.0-beta.6.4] - 2026-12-27
+
+### 重点更新
+
+- **首页、技能与插件页全面焕新**：在首页通过快捷入口直接开始新项目并查看精选与更新抽屉，在技能页按学科浏览双语 README，在全新插件工作区管理与安装插件。
+- **跨项目 Agent 委派**：Agent 经明确确认后可通过 `omg chat delegate` 向其他已注册项目派发子对话协同开发，并实时展示子任务进度与状态。
+- **导出对话记录**：通过对话菜单或 `omg chat export` 将任意对话导出为已脱敏的 Markdown 或 JSON，自动移除本地路径与密钥，方便安全分享。
+- **Galgame、Voxa3D 与 8 款新示例游戏**：新增官方 **Galgame** 插件助力视觉小说创作、内置 **Voxa3D** 3D 生成服务商，并上线 8 款全新可玩示例游戏。
+- **默认开启后台自动更新**：自动更新（`update.auto`）现已默认启用，后台静默下载新版本并在退出时无感完成安装，升级后展示双语更新说明。
+
+### 新增
+
+- 全面改版**首页**（新增直达快捷创建栏、精选货架与更新抽屉）、**技能**页（按学科分组、支持读取双语市场 README 与可调分栏阅读器）及**插件**工作区、详情弹窗与安装流程。
+  ([#2069](https://github.com/WhiteTowerAI/ohmygame/pull/2069), [#2065](https://github.com/WhiteTowerAI/ohmygame/pull/2065), [#2072](https://github.com/WhiteTowerAI/ohmygame/pull/2072), [#2042](https://github.com/WhiteTowerAI/ohmygame/pull/2042) by @dogxii)
+- 新增跨项目 Agent 任务委派（`omg chat delegate` / `omg chat delegates`），支持人工确认、子对话可见性与实时进度展示。
+  ([#2104](https://github.com/WhiteTowerAI/ohmygame/pull/2104) by @dogxii)
+- 支持从对话界面或 `omg chat export` 将对话记录导出为脱敏的 Markdown 或 JSON。
+  ([#2032](https://github.com/WhiteTowerAI/ohmygame/pull/2032) by @dogxii)
+- 支持在预览面板直接打开项目内的 HTML 页面，并在对话回复中识别与跳转本地开发链接。
+  ([#2106](https://github.com/WhiteTowerAI/ohmygame/pull/2106) by @dogxii)
+- 新增 `omg open --app`，支持以独立 Chromium 应用窗口打开 OhMyGame。
+  ([#2073](https://github.com/WhiteTowerAI/ohmygame/pull/2073) by @dogxii)
+- 新增官方 **Galgame** 插件、内置 **Voxa3D** 3D 服务商插件、插件 `web.match` 路由能力（并将 Cocos Creator 限定至 3.x），并同步上线 8 款全新可玩 Web 示例游戏。
+  ([#1998](https://github.com/WhiteTowerAI/ohmygame/pull/1998), [#1970](https://github.com/WhiteTowerAI/ohmygame/pull/1970), [#2041](https://github.com/WhiteTowerAI/ohmygame/pull/2041), [#1794](https://github.com/WhiteTowerAI/ohmygame/pull/1794) by @xinyang6879)
+- 在「我的游戏」中展示异常部署提醒，并支持对异常已发布游戏一键确认下架。
+  ([#2026](https://github.com/WhiteTowerAI/ohmygame/pull/2026) by @xinyang6879, [#2053](https://github.com/WhiteTowerAI/ohmygame/pull/2053), [#2063](https://github.com/WhiteTowerAI/ohmygame/pull/2063) by @dogxii)
+
+### 变更
+
+- 默认开启后台自动更新（`update.auto`）并加固退出时自动安装流程，统一双语更新日志与「新版本变化」弹窗体验。
+  ([#2050](https://github.com/WhiteTowerAI/ohmygame/pull/2050), [#2025](https://github.com/WhiteTowerAI/ohmygame/pull/2025) by @dogxii)
+- 统一订阅中转模型目录、结构化账单报错与前台刷新超时上限，修复 304 缓存与清理路径恢复逻辑。
+  ([#1958](https://github.com/WhiteTowerAI/ohmygame/pull/1958), [#2092](https://github.com/WhiteTowerAI/ohmygame/pull/2092) by @dogxii)
+- 重构插件清单、离线种子包校验打包、安全性与客户端安装管理流程。
+  ([#2095](https://github.com/WhiteTowerAI/ohmygame/pull/2095) by @dogxii)
+- 移除内置浏览器面板与 `browser_*` 入口，统一由预览面板与外部浏览器承接。
+  ([#2054](https://github.com/WhiteTowerAI/ohmygame/pull/2054) by @dogxii)
+- 审计并精简内置游戏制作提示词、随包技能与双语文案翻译。
+  ([#2126](https://github.com/WhiteTowerAI/ohmygame/pull/2126) by @dogxii)
+
+### 修复
+
+- 加固跨项目委派占用锁、子 Agent 完成状态校验、按项目隔离的后台对话提醒、并发 Plan 检查点隔离与 SSE 提问监听异常隔离。
+  ([#2123](https://github.com/WhiteTowerAI/ohmygame/pull/2123), [#2110](https://github.com/WhiteTowerAI/ohmygame/pull/2110), [#2107](https://github.com/WhiteTowerAI/ohmygame/pull/2107), [#2108](https://github.com/WhiteTowerAI/ohmygame/pull/2108) by @dogxii)
+- 隔离各面板对话草稿并防止异步发送竞态，保持流式输出时浮层、输入与滚动稳定，约束计划卡片与问答卡片宽度，并保留 ACP 首轮对话开头的斜杠命令。
+  ([#2105](https://github.com/WhiteTowerAI/ohmygame/pull/2105), [#2089](https://github.com/WhiteTowerAI/ohmygame/pull/2089), [#2045](https://github.com/WhiteTowerAI/ohmygame/pull/2045), [#2030](https://github.com/WhiteTowerAI/ohmygame/pull/2030) by @dogxii, [#2078](https://github.com/WhiteTowerAI/ohmygame/pull/2078) by @ShiYioo)
+- 修复桌面端与网页端游戏视图在隐藏切回、进程崩溃或 WebGL 上下文丢失后的自动恢复，消除桌面主题外观同步竞态，屏蔽空白框架区的浏览器右键菜单，忽略非游戏文档变更触发的预览重载，并在 `pointerdown` 时稳定传递 iframe 焦点。
+  ([#2124](https://github.com/WhiteTowerAI/ohmygame/pull/2124), [#2074](https://github.com/WhiteTowerAI/ohmygame/pull/2074), [#2035](https://github.com/WhiteTowerAI/ohmygame/pull/2035), [#2031](https://github.com/WhiteTowerAI/ohmygame/pull/2031) by @dogxii, [#2083](https://github.com/WhiteTowerAI/ohmygame/pull/2083) by @ShiYioo)
+- 优化深色模式文字对比度、中日韩排版、滚动条、单标签栏间距、输入框模型/思考强度布局、侧栏常驻与图标缓存、素材/代码面板空态与隐藏文件切换，以及 StrictMode 下的请求合并。
+  ([#2103](https://github.com/WhiteTowerAI/ohmygame/pull/2103), [#2101](https://github.com/WhiteTowerAI/ohmygame/pull/2101), [#2094](https://github.com/WhiteTowerAI/ohmygame/pull/2094), [#2076](https://github.com/WhiteTowerAI/ohmygame/pull/2076), [#2064](https://github.com/WhiteTowerAI/ohmygame/pull/2064), [#2056](https://github.com/WhiteTowerAI/ohmygame/pull/2056), [#2038](https://github.com/WhiteTowerAI/ohmygame/pull/2038), [#2034](https://github.com/WhiteTowerAI/ohmygame/pull/2034), [#2029](https://github.com/WhiteTowerAI/ohmygame/pull/2029) by @dogxii)
+- 优化技能与插件分栏布局及 3:2 市场封面切换，为 3D 模型预览启用 `MeshoptDecoder` 支持压缩 GLB，修复插件发现页空态网格塌陷，并在画布新建文档选择器中保留输入的文档名。
+  ([#2084](https://github.com/WhiteTowerAI/ohmygame/pull/2084), [#2071](https://github.com/WhiteTowerAI/ohmygame/pull/2071), [#2068](https://github.com/WhiteTowerAI/ohmygame/pull/2068) by @dogxii, [#2066](https://github.com/WhiteTowerAI/ohmygame/pull/2066) by @xinyang6879, [#2061](https://github.com/WhiteTowerAI/ohmygame/pull/2061), [#2051](https://github.com/WhiteTowerAI/ohmygame/pull/2051) by @ShiYioo, [#2060](https://github.com/WhiteTowerAI/ohmygame/pull/2060) by @FrancescoPazz)
+- 加固游戏 SDK 认证、云存档、联机同步、游戏服务端与 Postgres 存储，避免云端 DELETE/GET 并发丢失本地存档，外部导入项目时保留 `share.json`，并规范校验服务地址与密钥。
+  ([#2122](https://github.com/WhiteTowerAI/ohmygame/pull/2122), [#2059](https://github.com/WhiteTowerAI/ohmygame/pull/2059), [#2048](https://github.com/WhiteTowerAI/ohmygame/pull/2048) by @dogxii, [#2022](https://github.com/WhiteTowerAI/ohmygame/pull/2022) by @lvhaojie456, [#2043](https://github.com/WhiteTowerAI/ohmygame/pull/2043) by @xinyang6879)
+- CLI 等待登录时实时显示提示文案，延长网页一次性登录码有效期至 15 分钟，切换自定义搜索服务域名时自动清理旧密钥，优化 Windows 安装包进程清理、ZIP 导入单层工作区解包、本地与官方插件并存展示，并修复录屏与上传测试竞态。
+  ([#2086](https://github.com/WhiteTowerAI/ohmygame/pull/2086), [#2023](https://github.com/WhiteTowerAI/ohmygame/pull/2023), [#2021](https://github.com/WhiteTowerAI/ohmygame/pull/2021), [#2024](https://github.com/WhiteTowerAI/ohmygame/pull/2024), [#2039](https://github.com/WhiteTowerAI/ohmygame/pull/2039), [#2020](https://github.com/WhiteTowerAI/ohmygame/pull/2020) by @jsdhwfmax, [#2075](https://github.com/WhiteTowerAI/ohmygame/pull/2075), [#2062](https://github.com/WhiteTowerAI/ohmygame/pull/2062) by @dogxii, [#2019](https://github.com/WhiteTowerAI/ohmygame/pull/2019), [#2017](https://github.com/WhiteTowerAI/ohmygame/pull/2017), [#2016](https://github.com/WhiteTowerAI/ohmygame/pull/2016) by @Aden-Q)
+
 ## [0.0.0-beta.6.3] - 2026-12-22
 
 ### 重点更新
