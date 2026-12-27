@@ -29,7 +29,7 @@ import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, EdgeHoverStore, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
@@ -3102,6 +3102,138 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   map = putCanvasView(map, "p\0b1", { x: 11, y: 20, zoom: 1 }, 2)!;
   map = putCanvasView(map, "p\0b3", { x: 50, y: 60, zoom: 1.5 }, 2)!;
   expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
+});
+
+test("canvas edge hover store isolates boards and edges, keeps 120ms ready / 250ms leave timing, and cleans stale timers", () => {
+  vi.useFakeTimers();
+  try {
+    // Separate boards have independent stores, subscriptions, and timers.
+    const first = new EdgeHoverStore();
+    const second = new EdgeHoverStore();
+    const secondEvents: string[] = [];
+    second.subscribe("edge", () => secondEvents.push(second.stateOf("edge")));
+    first.enter("edge");
+    vi.advanceTimersByTime(120);
+    expect(first.stateOf("edge")).toBe("ready");
+    expect(second.stateOf("edge")).toBe("idle");
+    expect(secondEvents).toEqual([]);
+    first.dispose();
+    second.dispose();
+
+    // Keyed subscriptions notify only the changed old/new edge ids and stop after unsubscribe.
+    const hover = new EdgeHoverStore();
+    const events: string[] = [];
+    const offA = hover.subscribe("a", () => events.push(`a:${hover.stateOf("a")}`));
+    const offB = hover.subscribe("b", () => events.push(`b:${hover.stateOf("b")}`));
+    hover.subscribe("c", () => events.push(`c:${hover.stateOf("c")}`));
+    hover.enter("a");
+    expect(hover.stateOf("a")).toBe("hovered");
+    expect(events).toEqual(["a:hovered"]); // b and c are not notified
+    // Moving on the same wire neither restarts the 120ms ready timer nor notifies.
+    vi.advanceTimersByTime(100);
+    hover.move("a");
+    expect(events).toEqual(["a:hovered"]);
+    vi.advanceTimersByTime(19);
+    expect(hover.stateOf("a")).toBe("hovered");
+    vi.advanceTimersByTime(1);
+    expect(hover.stateOf("a")).toBe("ready");
+    expect(events).toEqual(["a:hovered", "a:ready"]);
+
+    // Switching before ready clears the old ready timer: only the new edge lights and keeps its own 120ms clock.
+    events.length = 0;
+    hover.enter("b");
+    expect(hover.stateOf("a")).toBe("idle");
+    expect(hover.stateOf("b")).toBe("hovered");
+    expect(events).toEqual(["a:idle", "b:hovered"]);
+    vi.advanceTimersByTime(120);
+    expect(hover.stateOf("b")).toBe("ready");
+    expect(events).toEqual(["a:idle", "b:hovered", "b:ready"]);
+
+    // Immediate ready (focus / edge actions) skips the 120ms delay; unsubscribing silences just that listener.
+    events.length = 0;
+    offA();
+    hover.enter("a", true);
+    expect(hover.stateOf("a")).toBe("ready");
+    expect(hover.stateOf("b")).toBe("idle");
+    expect(events).toEqual(["b:idle"]); // unsubscribed a and idle c are not called
+    vi.advanceTimersByTime(120);
+    expect(events).toEqual(["b:idle"]);
+    offB();
+    events.length = 0;
+    hover.clear();
+    expect(hover.stateOf("a")).toBe("idle");
+    expect(events).toEqual([]); // c is still subscribed but stays idle
+    hover.dispose();
+
+    // 250ms leave window: reentry keeps ready, a plain hovered wire restarts its 120ms clock, and stale timers stay cancelled.
+    const reentry = new EdgeHoverStore();
+    const seen: string[] = [];
+    reentry.subscribe("x", () => seen.push(`x:${reentry.stateOf("x")}`));
+    reentry.subscribe("y", () => seen.push(`y:${reentry.stateOf("y")}`));
+    reentry.enter("x");
+    expect(reentry.stateOf("x")).toBe("hovered");
+    vi.advanceTimersByTime(50);
+    reentry.leave(); // cancels the pending 120ms ready timer
+    vi.advanceTimersByTime(100); // past 120ms since enter, still within the 250ms leave window
+    expect(reentry.stateOf("x")).toBe("hovered");
+    reentry.enter("x"); // reentry restarts the 120ms clock and cancels leave
+    vi.advanceTimersByTime(119);
+    expect(reentry.stateOf("x")).toBe("hovered");
+    vi.advanceTimersByTime(1);
+    expect(reentry.stateOf("x")).toBe("ready");
+    expect(seen).toEqual(["x:hovered", "x:ready"]);
+
+    reentry.leave();
+    vi.advanceTimersByTime(249);
+    expect(reentry.stateOf("x")).toBe("ready");
+    reentry.move("x"); // move during leave re-enters and keeps ready
+    vi.advanceTimersByTime(250);
+    expect(reentry.stateOf("x")).toBe("ready");
+    expect(seen).toEqual(["x:hovered", "x:ready"]); // no idle flicker or duplicate notification
+
+    reentry.leave();
+    vi.advanceTimersByTime(250);
+    expect(reentry.stateOf("x")).toBe("idle");
+    expect(seen).toEqual(["x:hovered", "x:ready", "x:idle"]);
+
+    // Switching to another edge during a leave cancels the stale leave timer so it cannot clear the new hover.
+    reentry.enter("x", true);
+    reentry.leave();
+    vi.advanceTimersByTime(100);
+    reentry.move("y");
+    vi.advanceTimersByTime(250);
+    expect(reentry.stateOf("x")).toBe("idle");
+    expect(reentry.stateOf("y")).toBe("ready");
+    reentry.dispose();
+
+    // dispose cancels pending timers silently; clear cancels them too before notifying idle.
+    const disposed = new EdgeHoverStore();
+    let disposedEvents = 0;
+    disposed.subscribe("z", () => disposedEvents++);
+    disposed.enter("z");
+    disposed.leave();
+    disposed.dispose();
+    expect(disposed.stateOf("z")).toBe("idle");
+    expect(disposedEvents).toBe(1);
+    vi.advanceTimersByTime(1000);
+    expect(disposed.stateOf("z")).toBe("idle");
+    expect(disposedEvents).toBe(1);
+
+    const cleared = new EdgeHoverStore();
+    const clearedEvents: string[] = [];
+    cleared.subscribe("z", () => clearedEvents.push(cleared.stateOf("z")));
+    cleared.enter("z", true);
+    cleared.leave();
+    cleared.clear();
+    expect(cleared.stateOf("z")).toBe("idle");
+    expect(clearedEvents).toEqual(["ready", "idle"]);
+    cleared.enter("z");
+    vi.advanceTimersByTime(250);
+    expect(cleared.stateOf("z")).toBe("ready"); // the cancelled leave timer would have cleared it at 250ms
+    cleared.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("newDocumentPath names a canvas document as typed, and keeps the default names when nothing was typed", () => {

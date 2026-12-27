@@ -357,3 +357,107 @@ export function putCanvasView(current: CanvasViewsRecord, key: string, viewport:
   const entries = Object.entries(next);
   return entries.length > limit ? Object.fromEntries(entries.slice(-limit)) : next;
 }
+
+/** An edge's hover presence: `hovered` lights its wire, `ready` also reveals the disconnect action. */
+export type EdgeHoverState = "idle" | "hovered" | "ready";
+
+const EDGE_HOVER_READY_MS = 120;
+const EDGE_HOVER_LEAVE_MS = 250;
+
+/**
+ * Per-board edge hover state with subscriptions keyed by edge id. A change notifies only the
+ * affected old and new edges, so a `useSyncExternalStore` subscriber reads a stable primitive
+ * status and hovering one wire never re-renders the board or unrelated edges.
+ */
+export class EdgeHoverStore {
+  private hovered: { id: string; ready: boolean } | undefined;
+  private leaving = false;
+  private readyTimer: ReturnType<typeof setTimeout> | undefined;
+  private leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  /** The primitive status for one edge, usable directly as a `useSyncExternalStore` snapshot. */
+  stateOf(id: string): EdgeHoverState {
+    if (this.hovered?.id !== id) return "idle";
+    return this.hovered.ready ? "ready" : "hovered";
+  }
+
+  /** Subscribes to status changes for one edge; returns its unsubscribe function. */
+  subscribe(id: string, listener: () => void): () => void {
+    let listeners = this.listeners.get(id);
+    if (!listeners) {
+      listeners = new Set();
+      this.listeners.set(id, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && this.listeners.get(id) === listeners) this.listeners.delete(id);
+    };
+  }
+
+  /** Pointer enters (or focus / edge actions re-assert) `id`: hovered now, ready after 120ms unless `immediate`. */
+  enter(id: string, immediate = false): void {
+    this.clearTimers();
+    this.leaving = false;
+    if (this.hovered?.id === id && this.hovered.ready) return;
+    this.setHover({ id, ready: immediate });
+    if (!immediate) {
+      this.readyTimer = setTimeout(() => {
+        this.readyTimer = undefined;
+        if (this.hovered?.id === id && !this.hovered.ready) this.setHover({ id, ready: true });
+      }, EDGE_HOVER_READY_MS);
+    }
+  }
+
+  /** Pointer moved over an edge: recovers from a pending leave or a missed enter. */
+  move(id: string): void {
+    if (this.leaving || this.hovered?.id !== id) this.enter(id);
+  }
+
+  /** Pointer left an edge: keeps hover and its actions under the pointer for 250ms before clearing. */
+  leave(): void {
+    this.clearTimers();
+    this.leaving = true;
+    this.leaveTimer = setTimeout(() => {
+      this.leaveTimer = undefined;
+      this.leaving = false;
+      this.setHover(undefined);
+    }, EDGE_HOVER_LEAVE_MS);
+  }
+
+  /** Clears hover and pending timers immediately (board changed), notifying the affected edge. */
+  clear(): void {
+    this.clearTimers();
+    this.leaving = false;
+    this.setHover(undefined);
+  }
+
+  /** Cancels pending timers and resets state without notifying, for unmount and StrictMode cleanup. */
+  dispose(): void {
+    this.clearTimers();
+    this.leaving = false;
+    this.hovered = undefined;
+  }
+
+  private clearTimers(): void {
+    clearTimeout(this.readyTimer);
+    clearTimeout(this.leaveTimer);
+    this.readyTimer = undefined;
+    this.leaveTimer = undefined;
+  }
+
+  private setHover(next: { id: string; ready: boolean } | undefined): void {
+    const previous = this.hovered;
+    if (previous?.id === next?.id && previous?.ready === next?.ready) return;
+    this.hovered = next;
+    const changed = new Set<string>();
+    if (previous) changed.add(previous.id);
+    if (next) changed.add(next.id);
+    for (const id of changed) {
+      const listeners = this.listeners.get(id);
+      if (!listeners) continue;
+      for (const listener of Array.from(listeners)) listener();
+    }
+  }
+}

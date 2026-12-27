@@ -5,7 +5,7 @@ import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
 import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClipboard } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
@@ -21,7 +21,7 @@ import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
 import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
-import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
+import { canvasDownloadName, type DropSizeEntry, EdgeHoverStore, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
@@ -424,6 +424,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const flow = useReactFlow<Shown, Edge>();
   const toast = useToast();
   const surface = useRef<HTMLDivElement>(null);
+  // Edge hover lives outside React state so moving between wires re-renders only the affected edges.
+  const [edgeHover] = useState(() => new EdgeHoverStore());
+  useEffect(() => () => edgeHover.dispose(), [edgeHover]);
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const dataRef = useRef<CanvasBoardData | undefined>(undefined);
   const boardIdRef = useRef(boardId);
@@ -754,6 +757,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const redo = useCallback(() => step("redo"), [step]);
   // A new board starts a new history and resets transient editor modes.
   useEffect(() => {
+    edgeHover.clear();
     history.current = { undo: [], redo: [] };
     counted();
     setGuides((prev) => (prev.length ? [] : prev));
@@ -762,7 +766,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     pendingSelectionRef.current = undefined;
     setRenamingId(undefined);
     setPickingOnCanvas(undefined);
-  }, [current, counted]);
+  }, [current, counted, edgeHover]);
   useEffect(() => {
     if (phone) return;
     // Text fields and dialogs keep their own editing shortcuts; a canvas out of sight isn't the one meant.
@@ -1318,38 +1322,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     }),
     [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration],
   );
-  // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
+  // Stable edge context: hover state travels through `edgeHover`, so context value changes only with the menu or markers.
   const markerPrefix = useId().replace(/:/g, "");
-  const [hoveredEdge, setHoveredEdge] = useState<{ id: string; ready: boolean }>();
-  const hoveredRef = useRef<{ id: string; ready: boolean }>(undefined);
-  const leavingEdge = useRef(false);
-  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(hoverTimer.current), []);
-  const setHover = (next?: { id: string; ready: boolean }) => {
-    hoveredRef.current = next;
-    setHoveredEdge(next);
-  };
-  const enterEdge = useCallback((id: string, immediate = false) => {
-    clearTimeout(hoverTimer.current);
-    leavingEdge.current = false;
-    if (hoveredRef.current?.id === id && hoveredRef.current.ready) return;
-    setHover({ id, ready: immediate });
-    if (!immediate) hoverTimer.current = setTimeout(() => hoveredRef.current?.id === id && setHover({ id, ready: true }), 120);
-  }, []);
-  const moveEdge = useCallback(
-    (id: string) => {
-      if (leavingEdge.current || hoveredRef.current?.id !== id) enterEdge(id);
-    },
-    [enterEdge],
-  );
-  const leaveEdge = useCallback(() => {
-    clearTimeout(hoverTimer.current);
-    leavingEdge.current = true;
-    hoverTimer.current = setTimeout(() => {
-      leavingEdge.current = false;
-      setHover(undefined);
-    }, 250);
-  }, []);
   // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
   // ones (a picture's style saved as a Skill among them); on an edge, Disconnect.
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown; edge?: EdgeRef }>();
@@ -1365,15 +1339,13 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   );
   const edgeContext = useMemo(
     () => ({
-      hovered: hoveredEdge,
-      enter: enterEdge,
-      leave: leaveEdge,
+      hover: edgeHover,
       openMenu: openEdgeMenu,
       arrow: `${markerPrefix}-arrow`,
       arrowHover: `${markerPrefix}-arrow-hover`,
       arrowSelected: `${markerPrefix}-arrow-selected`,
     }),
-    [hoveredEdge, enterEdge, leaveEdge, openEdgeMenu, markerPrefix],
+    [edgeHover, openEdgeMenu, markerPrefix],
   );
   // The board as its file has it, indexed by id for O(1) lookups.
   const savedById = useMemo(() => new Map((data?.board?.nodes ?? []).map((node) => [node.id, node])), [data?.board?.nodes]);
@@ -1930,9 +1902,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             setContextMenu({ x: event.clientX, y: event.clientY, node });
           }}
           onEdgeContextMenu={openEdgeMenu}
-          onEdgeMouseEnter={(_event, edge) => enterEdge(edge.id)}
-          onEdgeMouseMove={(_event, edge) => moveEdge(edge.id)}
-          onEdgeMouseLeave={() => leaveEdge()}
+          onEdgeMouseEnter={(_event, edge) => edgeHover.enter(edge.id)}
+          onEdgeMouseMove={(_event, edge) => edgeHover.move(edge.id)}
+          onEdgeMouseLeave={() => edgeHover.leave()}
           onPaneContextMenu={(event) => {
             if (phone || panning || pickTarget) return;
             event.preventDefault();
@@ -2238,9 +2210,8 @@ const CONNECTION_LINE_STYLE = { stroke: "var(--canvas-edge-color)", strokeWidth:
 
 type EdgeRef = Pick<Edge, "id" | "source" | "target">;
 
-const EdgeContext = createContext<{ hovered?: { id: string; ready: boolean }; enter(id: string, immediate?: boolean): void; leave(): void; openMenu(event: React.MouseEvent, edge: EdgeRef): void; arrow: string; arrowHover: string; arrowSelected: string }>({
-  enter() {},
-  leave() {},
+const EdgeContext = createContext<{ hover: EdgeHoverStore; openMenu(event: React.MouseEvent, edge: EdgeRef): void; arrow: string; arrowHover: string; arrowSelected: string }>({
+  hover: new EdgeHoverStore(),
   openMenu() {},
   arrow: "",
   arrowHover: "",
@@ -2250,10 +2221,12 @@ const EdgeContext = createContext<{ hovered?: { id: string; ready: boolean }; en
 /** A connection line with CSS hover/selected highlight, a generous hit area, and a midpoint disconnect button. */
 const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected }: EdgeProps) {
   const { readOnly, change } = useContext(Actions);
-  const { hovered, enter, leave, openMenu, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
+  const { hover, openMenu, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
+  const subscribe = useCallback((listener: () => void) => hover.subscribe(id, listener), [hover, id]);
+  const status = useSyncExternalStore(subscribe, () => hover.stateOf(id));
   const [edgePath, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
-  const isHovered = hovered?.id === id;
-  const showDelete = !readOnly && (Boolean(selected) || (isHovered && hovered.ready));
+  const isHovered = status !== "idle";
+  const showDelete = !readOnly && (Boolean(selected) || status === "ready");
   const markerEnd = selected ? `url(#${arrowSelected})` : isHovered ? `url(#${arrowHover})` : `url(#${arrow})`;
   return (
     <>
@@ -2263,8 +2236,8 @@ const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourc
           <div
             className="canvas-edge-actions nodrag nopan"
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px) scale(var(--canvas-chrome-scale, 1))` }}
-            onMouseEnter={() => enter(id, true)}
-            onMouseLeave={leave}
+            onMouseEnter={() => hover.enter(id, true)}
+            onMouseLeave={() => hover.leave()}
             onContextMenu={(event) => openMenu(event, { id, source, target })}
           >
             <button
@@ -2272,7 +2245,7 @@ const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourc
               className="canvas-edge-delete"
               aria-label={t("canvas.disconnect")}
               title={t("canvas.disconnect")}
-              onFocus={() => enter(id, true)}
+              onFocus={() => hover.enter(id, true)}
               onClick={(event) => {
                 event.stopPropagation();
                 void change([{ op: "disconnect", from: source, to: target }]);
