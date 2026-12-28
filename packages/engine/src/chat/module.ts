@@ -695,6 +695,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           }
           const typed = setProgram(context.home, input.agent, input.path);
           chats.programChanged(input.agent);
+          if (input.agent === "codex" || input.agent === "antigravity") context.publish("providers.changed", { agent: input.agent });
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
       }),
