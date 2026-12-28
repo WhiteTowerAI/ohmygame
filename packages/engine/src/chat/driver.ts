@@ -3,7 +3,7 @@
 // no model and no tool loop of its own (H9).
 import type { McpForAgent } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
@@ -354,8 +354,8 @@ export function agentUpdateCommand(agent: string, program: string | undefined, i
   return install.update;
 }
 
-/** Whether `findProgram` found the program rather than falling back to its bare name. */
-export const isFound = (program: string): boolean => path.isAbsolute(program) && existsSync(program);
+/** Whether `findProgram` found a runnable executable rather than falling back to a bare name or non-executable path. */
+export const isFound = (program: string): boolean => path.isAbsolute(program) && runnable(program);
 
 /** The person's home folder from `env` (`USERPROFILE` on Windows, `HOME` elsewhere), else `os.homedir()`. */
 export function homeDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {

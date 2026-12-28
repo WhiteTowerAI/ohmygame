@@ -8,11 +8,13 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { Type } from "typebox";
 import { CODEX_ENV, CODEX_INSTALL, codexPath } from "../chat/codex.ts";
-import { AgentProcess, couldNotRun } from "../chat/driver.ts";
+import { AgentProcess, couldNotRun, isFound } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { redactSecrets } from "../core/redact.ts";
 import { cropMiddle, decodePicture, encodePng, pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot } from "../project/module.ts";
 import { resolveProjectInput } from "../project/paths.ts";
@@ -137,7 +139,7 @@ async function resolvePictureFile(file: string, cwd: string, root: string): Prom
 }
 
 /** Verifies PNG/JPEG/WebP reference pictures from inside the project by reading only their 12-byte magic header. */
-export async function validateReferencePictures(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; real: string; type: PictureType }[]> {
+async function validateReferencePictures(files: string[] | undefined, cwd: string, root: string): Promise<string[]> {
   return Promise.all(
     (files ?? []).map(async (file) => {
       const real = await resolvePictureFile(file, cwd, root);
@@ -153,7 +155,7 @@ export async function validateReferencePictures(files: string[] | undefined, cwd
         await handle.close();
       }
       if (!type) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
-      return { file, real, type };
+      return real;
     }),
   );
 }
@@ -206,7 +208,10 @@ async function generate(command: string[], prompt: string, images: string[], sig
       }
       if (method === "turn/completed" && !picture) {
         const turn = params.turn as Message | undefined;
-        const why = turn?.status === "completed" ? "Codex made no picture. Image generation may not be on for your Codex account or model." : String(turn?.error?.message ?? "Codex couldn't finish");
+        const why =
+          turn?.status === "completed"
+            ? "Codex made no picture. Image generation may not be on for your Codex account or model."
+            : redactSecrets(stripVTControlCharacters(String(turn?.error?.message ?? "Codex couldn't finish")));
         reject(new EngineError("failed", why));
       }
     };
@@ -228,20 +233,22 @@ async function generate(command: string[], prompt: string, images: string[], sig
     return await done;
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
-    throw new EngineError("failed", cause instanceof Error ? cause.message : String(cause));
+    throw new EngineError("failed", redactSecrets(stripVTControlCharacters(cause instanceof Error ? cause.message : String(cause))));
   } finally {
-    await server.stop();
-    await rm(folder, { recursive: true, force: true, maxRetries: 10 });
+    await server.stop().catch(() => {});
+    await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
   }
 }
 
 export interface CodexImageOptions {
   /** The program and its first arguments; `codex` found as the chat finds it by default. */
   command?: string[];
+  /** Optional switch guard (`gen.codex-image !== "off"`), checked even on direct `omg call codex_image`. */
+  enabled?: () => boolean;
 }
 
 /** True when there is a Codex to run. */
-export const codexFound = (options: CodexImageOptions) => !!options.command || path.isAbsolute(codexPath());
+export const codexFound = (options: CodexImageOptions) => !!options.command || isFound(codexPath());
 
 /** The sizes Codex's image generation makes, by the ratio people name them with. */
 const SHAPES: Record<string, { width: number; height: number; words: string }> = {
@@ -284,9 +291,16 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
       return { model: "Codex Image", free: true };
     },
     async run(input, context) {
+      if (options.enabled && !options.enabled()) {
+        throw new EngineError("unavailable", "Codex Image is turned off (`gen.codex-image` is off). Enable it in Settings → Providers or run `omg config unset gen.codex-image`.", {
+          next: "omg config unset gen.codex-image",
+          retryable: false,
+        });
+      }
+      if (!input.prompt.trim()) throw new EngineError("invalid_input", "Prompt can't be empty.");
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
-      const images = (await validateReferencePictures(input.images, cwd, root)).map((ref) => ref.real);
+      const images = await validateReferencePictures(input.images, cwd, root);
       context.progress("Codex is preparing");
       // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
       const shape = input.aspectRatio ? shapeFor(input.aspectRatio) : undefined;

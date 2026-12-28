@@ -12,6 +12,7 @@ import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { hashFile, mapConcurrent } from "../core/files.ts";
+import { userPathRead } from "../core/process.ts";
 import { readPicture } from "../image/picture.ts";
 import type { EngineModule } from "../core/module.ts";
 import { antigravityFound, antigravityImageEntry, type AntigravityImageOptions } from "./antigravity-image.ts";
@@ -789,6 +790,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         .sort((one, other) => rank(one) - rank(other));
     };
     const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => {
+      await userPathRead();
       const saved = model ? undefined : await chosenDefault(config, media, cwd);
       // Explicit models and saved defaults still resolve even when hidden from pickers; automatic fallback uses visible models.
       const pool = model || saved ? listed(media, true) : listed(media, false);
@@ -820,8 +822,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       return { choice, call };
     };
     catalog.register(
-      codexImageEntry(options.codex),
-      antigravityImageEntry(options.antigravity),
+      codexImageEntry({ ...options.codex, enabled: () => config.get("gen.codex-image").value !== "off" }),
+      antigravityImageEntry({ ...options.antigravity, enabled: () => config.get("gen.antigravity-image").value !== "off" }),
       ...GEN_MEDIA.map((media) =>
         defineEntry({
           name: `gen_${media}`,
@@ -1101,6 +1103,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
         }),
         async run(value, context) {
+          await userPathRead();
           const lists = [];
           const hidden = value.all ? readHiddenModels(home) : undefined;
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
@@ -1170,6 +1173,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           clear: Type.Optional(Type.Boolean({ description: "Go back to this computer's default" })),
         }),
         async run(input, context) {
+          await userPathRead();
           const root = await findProject(context.cwd ?? process.cwd());
           if (!root) throw new EngineError("not_found", "This folder isn't an OhMyGame project.", { next: "omg init" });
           if (input.model && !input.media) throw new EngineError("invalid_input", "Name the kind of media before the model: `omg project models image <model>`.");

@@ -4773,4 +4773,34 @@ rl.on("line", (line) => {
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }
   });
+
+  test("Antigravity ACP driver probes sign-in status via `agy login --status`", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agy-auth-")));
+    const fakeAgy = path.join(temp, process.platform === "win32" ? "agy.cmd" : "agy");
+    const fixture = path.resolve(import.meta.dirname, "fixtures/fake-agy.ts");
+    writeFileSync(
+      fakeAgy,
+      process.platform === "win32"
+        ? `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const prevAuth = process.env.FAKE_AGY_AUTH;
+    try {
+      const driver = acpDriver(
+        { id: "antigravity", title: "Antigravity CLI", driver: "acp", command: "agy", args: ["acp"] },
+        { program: fakeAgy },
+      );
+      process.env.FAKE_AGY_AUTH = "signed-in";
+      expect(await driver.auth?.()).toEqual({ signedIn: true, account: "tester@example.com", detail: "Google OAuth" });
+      process.env.FAKE_AGY_AUTH = "signed-out";
+      expect(await driver.auth?.()).toEqual({ signedIn: false });
+      process.env.FAKE_AGY_AUTH = "old";
+      expect(await driver.auth?.()).toBeUndefined();
+    } finally {
+      if (prevAuth === undefined) delete process.env.FAKE_AGY_AUTH;
+      else process.env.FAKE_AGY_AUTH = prevAuth;
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
 });

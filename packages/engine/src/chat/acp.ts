@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, CHAT_INTRO, PLAN_ONLY_NOTE, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
+import { type AgentDriver, AgentProcess, CHAT_INTRO, PLAN_ONLY_NOTE, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programOutput, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -79,6 +79,25 @@ export function acpDriver(
     installed: () => isFound(program()),
     program,
     version: () => programVersion(program(), ["--version"]),
+    ...(spec.id === "antigravity"
+      ? {
+          async auth() {
+            const said = await programOutput(program(), ["login", "--status"]);
+            if (!said) return undefined;
+            if (said.ok) {
+              const match = /signed in(?:\s+as\s+([^\s(]+))?(?:\s*\(([^)]+)\))?/i.exec(said.text);
+              if (!match) return undefined;
+              const account = match[1]?.trim();
+              const detail = match[2]?.trim();
+              return { signedIn: true, ...(account ? { account } : {}), ...(detail ? { detail } : {}) };
+            }
+            if (/\b(?:not signed in|not logged in|signed out|logged out|unauthenticated)\b/i.test(said.text)) {
+              return { signedIn: false };
+            }
+            return undefined;
+          },
+        }
+      : {}),
     async models(start) {
       return (await listed(program(), args, spec, start, false)).models;
     },

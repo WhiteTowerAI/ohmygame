@@ -78,7 +78,7 @@ describe("before the engine runs", () => {
     expect(run({ home, env }, ["setup", "agy"])).toMatchObject({ code: 0, stderr: expect.stringContaining("Antigravity CLI isn't on this computer yet") });
     expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
-    expect(run({ home, env }, ["setup", "antigravity"])).toMatchObject({ code: 0, stderr: expect.stringContaining("agy acp --login") });
+    expect(run({ home, env }, ["setup", "antigravity"])).toMatchObject({ code: 0, stderr: expect.stringContaining("agy login") });
     expect(run({ home, env }, ["setup", "opencode"])).toMatchObject({ code: 0, stderr: expect.stringContaining("opencode auth login") });
     expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
     expect(run({ home, env }, ["setup", "claude"]).code).toBe(0);
@@ -3026,6 +3026,8 @@ describe("generating", () => {
     const forcedShip = withCodex("canvas", "gen", "ship", "--force", "--yes").stdout;
     expect(forcedShip).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
     expect(jobCount()).toBe(beforeCanvasGen + 3);
+    expect(withCodex("canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "image", id: "sky", data: { prompt: "a dusk sky", model: { provider: "antigravity", id: "antigravity-image" }, params: { aspectRatio: "16:9" } } }] })).code).toBe(0);
+    expect(withCodex("canvas", "gen", "sky", "--yes").stdout).toMatch(/^sky: \.ohmygame\/media\/antigravity\/antigravity-.+\.png$/);
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");

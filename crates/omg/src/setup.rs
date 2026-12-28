@@ -64,7 +64,10 @@ fn install_hint(agent: &str) -> (&'static str, &'static str, &'static str, &'sta
             ("Claude Code", command, "https://code.claude.com/docs/en/setup", "claude")
         }
         "codex" => ("Codex", "npm install -g @openai/codex", "https://github.com/openai/codex", "codex login"),
-        "antigravity" => ("Antigravity CLI", "curl -fsSL https://antigravity.google/cli/install.sh | bash", "https://antigravity.google/docs/cli/install", "agy acp --login"),
+        "antigravity" => {
+            let command = if cfg!(windows) { "irm https://antigravity.google/cli/install.ps1 | iex" } else { "curl -fsSL https://antigravity.google/cli/install.sh | bash" };
+            ("Antigravity CLI", command, "https://antigravity.google/docs/cli/install", "agy login")
+        }
         _ => ("OpenCode", "curl -fsSL https://opencode.ai/install | bash", "https://opencode.ai/docs/", "opencode auth login"),
     }
 }
