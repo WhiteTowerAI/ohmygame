@@ -8,12 +8,12 @@ import { createPortal } from "react-dom";
 import type { EngineClient } from "@omg/client";
 import type { ChatModel, ChatModelSpeed, RelayModelHealth } from "@omg/protocol";
 import { navigate } from "../app.tsx";
-import { BrandLogo } from "../brand/brand-logo.tsx";
 import { onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
-import { AGGREGATOR_PROVIDERS, displayModelName, modelIconProvider, PROVIDER_ICONS, providerLabel } from "../providers/icons.ts";
+import { AGGREGATOR_PROVIDERS, displayModelName, modelIconProvider, providerLabel } from "../providers/icons.ts";
+import { ProviderMark } from "../providers/mark.tsx";
 import { openPlansDialog } from "../relay-store.ts";
 import { Badge, Button, IconButton, scrollAffects, SegmentedControl } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
@@ -104,26 +104,6 @@ export function validSpeed(model: Pick<ChatModel, "speeds" | "defaultSpeed"> | u
   if (!speed || !model) return speed;
   if (speed === "standard") return model.defaultSpeed ? "standard" : undefined;
   return model.speeds?.some((tier) => tier.id === speed) ? speed : undefined;
-}
-
-/** A provider's or model's logo, or its first letter for one without. */
-export function ProviderMark({ provider, model, name, size = 14 }: { provider?: string; model?: string; name?: string; size?: number }) {
-  const key = provider ? modelIconProvider(provider, model) : undefined;
-  if (key === "ohmygame") {
-    return (
-      <span className="provider-mark is-color" style={{ width: size, height: size }} aria-hidden="true">
-        <BrandLogo size={size} />
-      </span>
-    );
-  }
-  const icon = key ? PROVIDER_ICONS[key] : undefined;
-  if (icon) return <img className={`provider-mark is-${icon.tone}`} src={icon.src} width={size} height={size} alt="" aria-hidden="true" />;
-  const initial = (name ?? provider ?? "").trim().charAt(0).toUpperCase();
-  return initial ? (
-    <span className="provider-mark is-initial" style={{ width: size, height: size, fontSize: Math.round(size * 0.62) }} aria-hidden="true">
-      {initial}
-    </span>
-  ) : null;
 }
 
 const RECENTS_KEY = "ohmygame:model-recents";

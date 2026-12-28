@@ -17,7 +17,7 @@ import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./set
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
-import { ProviderMark } from "./model-picker.tsx";
+import { ProviderMark } from "../providers/mark.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import {
   money,

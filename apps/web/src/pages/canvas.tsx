@@ -264,24 +264,26 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
         const asset = assetId ? data.assets[assetId] : undefined;
         const rawKind = mediaKind(source, asset?.path);
         const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
+        const version = asset && !asset.missing ? fileVersion(asset) : undefined;
         media.push({
           type: "node",
           id: source.id,
           label: source.title || t(`canvas.kind.${inputKind}`),
           kind: inputKind,
-          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, fileVersion(asset)) } : {}),
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, version), path: asset.path, ...(version ? { version } : {}) } : {}),
           ...(asset?.missing ? { missing: true } : {}),
         });
       } else if (entry?.type === "library" && typeof entry.assetId === "string") {
         const asset = data.assets[entry.assetId];
         const rawKind = mediaKindOfPath(asset?.path);
         const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
+        const version = asset && !asset.missing ? fileVersion(asset) : undefined;
         media.push({
           type: "library",
           id: entry.assetId,
           label: asset?.name ?? entry.assetId,
           kind: inputKind,
-          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, fileVersion(asset)) } : {}),
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, version), path: asset.path, ...(version ? { version } : {}) } : {}),
           ...(!asset || asset.missing ? { missing: true } : {}),
         });
       }
@@ -844,6 +846,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           const listed = entry?.models ?? [];
           const shown = listed.map((model) => ({
             ...model.node,
+            catalogName: model.name,
             name: mediaModelName(model),
             settings: model.settings,
             ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}),

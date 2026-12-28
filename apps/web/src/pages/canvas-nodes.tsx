@@ -13,14 +13,15 @@ import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
 import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
-import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
+import { Button, Dialog, type DialogNav, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecycle } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
-import { ImageDialog } from "../image-viewer.tsx";
+import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
+import { ProviderMark } from "../providers/mark.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 
 /** Compact expandable & copyable error strip for narrow canvas generation nodes. */
@@ -67,6 +68,9 @@ export interface NodeMediaInput {
   label: string;
   kind: "image" | "video" | "audio" | "model";
   file?: string;
+  /** Project-relative file path when available, used for preview dialogs. */
+  path?: string;
+  version?: string;
   missing?: boolean;
 }
 
@@ -160,6 +164,8 @@ export const Actions = createContext<{
 export interface MediaModel {
   provider: string;
   id: string;
+  /** Canonical catalog name (`<provider>/<id>`), used for presentation and provider marks. */
+  catalogName: string;
   name: string;
   /** What can be set for it, by input name (aspectRatio, seconds, the model's own). */
   settings: Record<string, Setting>;
@@ -898,7 +904,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         )}
       </header>
       {viewing && kind === "video" && filePath && <VideoDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("video"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
-      {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
         {file && kind === "image" && (
@@ -1032,7 +1038,7 @@ function Form({
   errorCode?: string;
   errorMeta?: ChatErrorDiagnostics["meta"];
 }) {
-  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+  const { root, change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
   const relayStore = useRelayStore();
   const { cancelling, cancel } = useCancelRun(jobId);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
@@ -1046,6 +1052,7 @@ function Form({
   const prompt = promptField.value;
   // A long prompt is written in a dialog, the same form made big.
   const [expanded, setExpanded] = useState(false);
+  const [viewingRefKey, setViewingRefKey] = useState<string>();
   const submitting = useRef(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
   const media = GEN_MEDIA[node.type];
@@ -1097,10 +1104,12 @@ function Form({
         ? [{ label: t("canvas.modelsFailed"), disabled: true }]
         : options.length
           ? options.map((option) => {
+              const slash = option.catalogName.indexOf("/");
+              const catalogProvider = slash > 0 ? option.catalogName.slice(0, slash) : option.provider;
               const repeated = options.some((other) => other !== option && other.name === option.name);
-              const relayMeta = option.provider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, option.id) : undefined;
+              const relayMeta = catalogProvider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, option.id) : undefined;
               const descParts: string[] = [];
-              if (repeated || option.provider === "ohmygame") descParts.push(providerLabel(option.provider));
+              if (repeated || catalogProvider === "ohmygame") descParts.push(providerLabel(catalogProvider));
               if (relayMeta) {
                 if (relayMeta.billing_type === "free_daily_credits") descParts.push(t("settings.ownFreeDaily"));
                 else if (relayMeta.active_multiplier !== null) descParts.push(`${relayMeta.active_multiplier}×`);
@@ -1109,6 +1118,7 @@ function Form({
               }
               return {
                 label: option.name,
+                icon: <ProviderMark provider={catalogProvider} model={option.catalogName} />,
                 ...(descParts.length ? { description: descParts.join(" · ") } : {}),
                 checked: option === chosen,
                 radio: true,
@@ -1170,6 +1180,23 @@ function Form({
     const field = node.type === "video" ? "references" : "images";
     removeLibraryReference(node.id, field, item.id);
   };
+  const previewableRefs = (inputs?.media ?? []).flatMap((item) => {
+    if (item.missing || !item.file || !item.path) return [];
+    if (item.kind === "model" && !viewable(item.path)) return [];
+    return [{ key: `${item.type}:${item.id}`, item, file: item.file, path: item.path }];
+  });
+  const previewableKeys = new Set(previewableRefs.map((entry) => entry.key));
+  const viewingRefIndex = viewingRefKey ? previewableRefs.findIndex((entry) => entry.key === viewingRefKey) : -1;
+  const viewingRef = viewingRefIndex >= 0 ? previewableRefs[viewingRefIndex] : undefined;
+  const refNav: DialogNav | undefined =
+    viewingRef && previewableRefs.length > 1
+      ? {
+          index: viewingRefIndex,
+          total: previewableRefs.length,
+          onPrev: viewingRefIndex > 0 ? () => setViewingRefKey(previewableRefs[viewingRefIndex - 1]!.key) : undefined,
+          onNext: viewingRefIndex < previewableRefs.length - 1 ? () => setViewingRefKey(previewableRefs[viewingRefIndex + 1]!.key) : undefined,
+        }
+      : undefined;
   const promptPreview = inputs?.prompt?.text.replace(/\s+/g, " ").trim();
   const promptTitle = inputs?.prompt
     ? promptPreview
@@ -1209,22 +1236,40 @@ function Form({
             </div>
           )}
           {inputs?.media.map((item) => {
+            const itemKey = `${item.type}:${item.id}`;
             const label = item.type === "node" ? t("canvas.referenceFromNode", { title: item.label }) : item.label;
             const removeLabel = item.type === "node" ? t("canvas.disconnect") : t("canvas.removeReference");
+            const canPreview = previewableKeys.has(itemKey);
+            const thumb =
+              item.file && item.kind === "image" ? (
+                <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
+              ) : item.file && item.kind === "video" ? (
+                <ReferenceVideoThumb url={item.file} label={item.label} />
+              ) : item.missing ? (
+                <TriangleAlert size="md" aria-hidden="true" />
+              ) : item.kind === "video" ? (
+                <Film size="md" aria-hidden="true" />
+              ) : item.kind === "audio" ? (
+                <Music2 size="md" aria-hidden="true" />
+              ) : item.kind === "model" ? (
+                <Box size="md" aria-hidden="true" />
+              ) : (
+                <Image size="md" aria-hidden="true" />
+              );
             return (
-              <div key={`${item.type}:${item.id}`} className={`canvas-media-reference${item.missing ? " is-missing" : ""}`} title={label}>
-                {item.file && item.kind === "image" ? (
-                  <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
-                ) : item.file && item.kind === "video" ? (
-                  <ReferenceVideoThumb url={item.file} label={item.label} />
-                ) : item.missing ? (
-                  <TriangleAlert size="md" aria-hidden="true" />
-                ) : item.kind === "video" ? (
-                  <Film size="md" aria-hidden="true" />
-                ) : item.kind === "audio" ? (
-                  <Music2 size="md" aria-hidden="true" />
+              <div key={itemKey} className={`canvas-media-reference${item.missing ? " is-missing" : ""}${canPreview ? " is-previewable" : ""}`} title={canPreview ? undefined : label}>
+                {canPreview ? (
+                  <button
+                    type="button"
+                    className="canvas-media-reference-preview"
+                    aria-label={t(item.kind === "model" ? "canvas.openModel" : "imageViewer.open", { name: label })}
+                    title={label}
+                    onClick={() => setViewingRefKey(itemKey)}
+                  >
+                    {thumb}
+                  </button>
                 ) : (
-                  <Image size="md" aria-hidden="true" />
+                  thumb
                 )}
                 <button type="button" aria-label={removeLabel} title={removeLabel} disabled={running} onClick={() => removeMedia(item)}>
                   <X size={10} />
@@ -1392,6 +1437,16 @@ function Form({
       ) : (
         composer
       )}
+      {viewingRef &&
+        (viewingRef.item.kind === "image" ? (
+          <ImageDialog root={root} path={viewingRef.path} version={viewingRef.item.version} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : viewingRef.item.kind === "video" ? (
+          <VideoDialog root={root} path={viewingRef.path} version={viewingRef.item.version} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : viewingRef.item.kind === "audio" ? (
+          <AudioDialog root={root} path={viewingRef.path} version={viewingRef.item.version} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : (
+          <ModelDialog url={viewingRef.file} name={viewingRef.item.label} root={root} path={viewingRef.path} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ))}
     </div>
   );
 }

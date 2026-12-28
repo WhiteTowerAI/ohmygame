@@ -9,7 +9,6 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
 import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
-import { formatDuration } from "../format.ts";
 import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
@@ -48,10 +47,9 @@ import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx"
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, CategoryMark, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { useCopied } from "../clipboard.ts";
-import { download } from "../download.ts";
-import { ImageDialog, RevealFileButton } from "../image-viewer.tsx";
+import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
@@ -1843,7 +1841,7 @@ export function useOpenFile(
     editable ? (
       <PictureDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={made} />
     ) : (
-      <ImageDialog root={root} path={path} editable={false} details={details} nav={nav} onClose={close} onSaved={made} />
+      <ImageDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
     )
   ) : (
     <AudioDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} />
@@ -1867,46 +1865,6 @@ function VideoWithToolsDialog(props: { root: string; path: string; version?: str
 function ModelWithToolsDialog({ version, ...props }: { root: string; path: string; version?: string; name: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ModelDialog {...props} url={fileUrl(props.root, props.path, version)} tools={tools.filter((tool) => tool.media.includes("3d"))} />;
-}
-
-/** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
-function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
-  const url = fileUrl(root, path, version);
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const ext = extensionOf(path).toUpperCase();
-  const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
-  const duration = loaded?.url === url ? loaded.seconds : undefined;
-  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatDuration(duration) : undefined].filter(Boolean).join(" · ");
-  return (
-    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
-      <div className="image-viewer">
-        <div className="audio-viewer-stage">
-          <span className="audio-viewer-mark" aria-hidden="true">
-            <CategoryMark category="audio" size={28} />
-          </span>
-          <audio
-            key={url}
-            className="audio-dialog-player"
-            src={url}
-            controls
-            autoPlay
-            onLoadedMetadata={(event) => {
-              const value = event.currentTarget.duration;
-              if (Number.isFinite(value) && value >= 0) setLoaded({ url, seconds: value });
-            }}
-          />
-        </div>
-        <div className="image-viewer-footer">
-          <span className="image-viewer-size">{meta}</span>
-          <RevealFileButton root={root} path={path} />
-          <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
-            <Download size="md" />
-          </IconButton>
-        </div>
-        {details}
-      </div>
-    </Dialog>
-  );
 }
 
 interface PairedDevice {

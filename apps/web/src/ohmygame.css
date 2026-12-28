@@ -5587,7 +5587,8 @@ button {
   border-color: color-mix(in srgb, var(--color-danger) 55%, var(--color-border));
   color: var(--color-danger);
 }
-.canvas-media-reference > img {
+.canvas-media-reference > img,
+.canvas-media-reference-preview > img {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -5598,10 +5599,32 @@ button {
   pointer-events: none;
   object-fit: cover;
 }
-:is(.canvas-media-reference, .composer-image) > button {
+.canvas-media-reference.is-previewable {
+  transition: border-color var(--duration-fast);
+}
+.canvas-media-reference.is-previewable:hover {
+  border-color: var(--color-border-strong);
+}
+.canvas-media-reference-preview {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: zoom-in;
+}
+.canvas-media-reference-preview:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+:is(.canvas-media-reference, .composer-image) > button:not(.canvas-media-reference-preview) {
   position: absolute;
   top: 3px;
   right: 3px;
+  z-index: 1;
   display: grid;
   width: 16px;
   height: 16px;
@@ -5620,20 +5643,20 @@ button {
     background-color var(--duration-fast),
     color var(--duration-fast);
 }
-:is(.canvas-media-reference, .composer-image):is(:hover, :focus-within) > button {
+:is(.canvas-media-reference, .composer-image):is(:hover, :focus-within) > button:not(.canvas-media-reference-preview) {
   opacity: 1;
   pointer-events: auto;
 }
-:is(.canvas-media-reference, .composer-image) > button:hover:not(:disabled) {
+:is(.canvas-media-reference, .composer-image) > button:not(.canvas-media-reference-preview):hover:not(:disabled) {
   background: rgb(16 16 18 / 86%);
   color: #fff;
 }
-:is(.canvas-media-reference, .composer-image) > button:focus-visible {
+:is(.canvas-media-reference, .composer-image) > button:not(.canvas-media-reference-preview):focus-visible {
   outline: var(--focus-ring);
   outline-offset: -1px;
 }
 @media (hover: none) {
-  :is(.canvas-media-reference, .composer-image) > button {
+  :is(.canvas-media-reference, .composer-image) > button:not(.canvas-media-reference-preview) {
     opacity: 1;
     pointer-events: auto;
   }
@@ -5653,10 +5676,10 @@ button {
   cursor: default;
   opacity: 0.5;
 }
-:is(.canvas-media-reference, .composer-image) > button:disabled {
+:is(.canvas-media-reference, .composer-image) > button:not(.canvas-media-reference-preview):disabled {
   cursor: default;
 }
-:is(.canvas-media-reference, .composer-image):is(:hover, :focus-within) > button:disabled {
+:is(.canvas-media-reference, .composer-image):is(:hover, :focus-within) > button:not(.canvas-media-reference-preview):disabled {
   opacity: 0.5;
 }
 
