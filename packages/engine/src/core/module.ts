@@ -61,6 +61,8 @@ export interface ModuleContext {
   /** Answers paid and public calls made from a chat (the chat module). */
   askInChat(handler: AskInChat): void;
   chatJob: Jobs["forChat"];
+  /** Read-only lookup of a job's current status in this engine (`undefined` when unknown or pruned). */
+  jobStatus(id: string): JobState["status"] | undefined;
   /** Receives files produced by jobs started from a chat as soon as each job completes (the chat module). */
   onChatFiles(handler: (chat: string, cwd: string | undefined, files: string[]) => void): void;
   /** Keeps the rules for calls from plugin pages (the plugins module). */

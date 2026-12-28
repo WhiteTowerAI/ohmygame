@@ -5458,6 +5458,170 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(readReceipts(data)).toEqual({});
   });
 
+  test("PluginProcesses rejects stale cross-run host reuse without deadlocking, force-settles unresponsive cancelled runs, and routes new work off tainted workers", async () => {
+    const folder = realpathSync(mkdtempSync(path.join(home, "stale-host-plugin-")));
+    const data = realpathSync(mkdtempSync(path.join(home, "stale-host-data-")));
+    const project = realpathSync(mkdtempSync(path.join(home, "stale-host-proj-")));
+    const entriesFile = path.join(folder, "entries.mjs");
+    writeFileSync(
+      entriesFile,
+      [
+        "let cachedHost;",
+        "let resumeReuser;",
+        "export default [",
+        "  {",
+        "    name: 'reuser',",
+        "    command: ['reuser'],",
+        "    summary: 'Uses cached host after sibling ends',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      cachedHost = host;",
+        "      const gate = new Promise((resolve) => { resumeReuser = resolve; });",
+        "      host.progress('reuser-ready');",
+        "      await gate;",
+        "      await cachedHost.fetch('https://example.invalid/poll');",
+        "      return { text: 'unexpected' };",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'overwrite',",
+        "    command: ['overwrite'],",
+        "    summary: 'Overwrites cached host and exits quickly',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      cachedHost = host;",
+        "      if (resumeReuser) { const fn = resumeReuser; resumeReuser = undefined; setTimeout(fn, 20); }",
+        "      return { text: 'ok', data: { pid: process.pid } };",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'hang',",
+        "    command: ['hang'],",
+        "    summary: 'Ignores abort signal forever',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      host.progress('hang-started');",
+        "      return new Promise(() => {});",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'slow_ok',",
+        "    command: ['slow-ok'],",
+        "    summary: 'Completes cleanly while another run hangs on cancel',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      host.progress('sibling-started');",
+        "      await host.fetch('https://example.invalid/barrier');",
+        "      return { text: 'sibling ok', data: { pid: process.pid } };",
+        "    },",
+        "  },",
+        "];",
+      ].join("\n"),
+    );
+
+    const makeHooks = (
+      signal: AbortSignal,
+      overrides?: { progress?: (message: string) => void; fetch?: () => Promise<{ url: string; status: number; headers: Record<string, string>; body: Uint8Array }> },
+    ) => ({
+      signal,
+      project,
+      progress: overrides?.progress ?? (() => {}),
+      fetch: overrides?.fetch ?? (async () => ({ url: "https://example.invalid/poll", status: 200, headers: {}, body: new Uint8Array() })),
+      save: async () => "",
+      read: async () => new Uint8Array(),
+      list: async () => [],
+      write: async () => "",
+      exec: async () => ({ exitCode: 0, output: "", stdout: "", stderr: "" }),
+      which: async () => null,
+      mcp: async () => ({}),
+      processStart: async () => { throw new Error("unused"); },
+      processStop: async () => ({ id: "", stopped: false }),
+      processGet: async () => null,
+      processList: async () => [],
+      call: async () => ({ text: "" }),
+    });
+
+    const runner = new PluginProcesses("reuser-test", folder, entriesFile, data, undefined, { cancelGraceMs: 80 });
+    try {
+      // 1. Reusing a `host` captured from a finished sibling run rejects immediately instead of hanging forever.
+      let markReuserReady!: () => void;
+      const reuserReady = new Promise<void>((resolve) => (markReuserReady = resolve));
+      const firstRun = runner.for(project).run(
+        "reuser",
+        {},
+        makeHooks(new AbortController().signal, {
+          progress: (msg) => {
+            if (msg === "reuser-ready") markReuserReady();
+          },
+        }),
+      );
+      await reuserReady;
+      const over = (await runner.for(project).run("overwrite", {}, makeHooks(new AbortController().signal))) as { data: { pid: number } };
+      const initialPid = over.data.pid;
+      await expect(firstRun).rejects.toThrow(/already ended|do not reuse a host/i);
+      expect(runner.activeRuns()).toBe(0);
+
+      // 2. Cancelling a run that ignores host.signal force-settles after cancelGraceMs without killing a concurrent
+      //    healthy sibling run, routes new work immediately onto a fresh worker, and recycles the tainted worker once the sibling finishes.
+      let markHangStarted!: () => void;
+      let markSiblingStarted!: () => void;
+      let releaseSibling!: () => void;
+      const hangStarted = new Promise<void>((resolve) => (markHangStarted = resolve));
+      const siblingStarted = new Promise<void>((resolve) => (markSiblingStarted = resolve));
+      const siblingBarrier = new Promise<void>((resolve) => (releaseSibling = resolve));
+
+      const hangController = new AbortController();
+      const hung = runner.for(project).run(
+        "hang",
+        {},
+        makeHooks(hangController.signal, {
+          progress: (msg) => {
+            if (msg === "hang-started") markHangStarted();
+          },
+        }),
+      );
+      const sibling = runner.for(project).run(
+        "slow_ok",
+        {},
+        makeHooks(new AbortController().signal, {
+          progress: (msg) => {
+            if (msg === "sibling-started") markSiblingStarted();
+          },
+          fetch: async () => {
+            await siblingBarrier;
+            return { url: "https://example.invalid/barrier", status: 200, headers: {}, body: new Uint8Array() };
+          },
+        }),
+      ) as Promise<{ text: string; data: { pid: number } }>;
+
+      await Promise.all([hangStarted, siblingStarted]);
+      hangController.abort(new EngineError("cancelled", "Cancelled"));
+      await expect(hung).rejects.toMatchObject({ code: "cancelled" });
+      // Draining sibling is still tracked in activeRuns().
+      expect(runner.activeRuns()).toBe(1);
+
+      // A new call arriving WHILE the sibling is still draining runs on a brand-new worker (never enters the tainted process).
+      const freshWhileDraining = (await runner.for(project).run("overwrite", {}, makeHooks(new AbortController().signal))) as { data: { pid: number } };
+      expect(freshWhileDraining.data.pid).not.toBe(initialPid);
+
+      releaseSibling();
+      const siblingResult = await sibling;
+      expect(siblingResult.text).toBe("sibling ok");
+      expect(siblingResult.data.pid).toBe(initialPid);
+      expect(runner.activeRuns()).toBe(0);
+    } finally {
+      runner.stop();
+    }
+  });
+
   test("3D post-processing entries (Hyper3D, Meshy, Tripo) persist and resume task receipts and reject mismatched Tripo task IDs", async () => {
     const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]);
     const files = { "hero.glb": glbBytes, "ref.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
