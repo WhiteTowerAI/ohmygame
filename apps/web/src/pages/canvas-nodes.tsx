@@ -1112,7 +1112,7 @@ function Form({
               if (repeated || catalogProvider === "ohmygame") descParts.push(providerLabel(catalogProvider));
               if (relayMeta) {
                 if (relayMeta.billing_type === "free_daily_credits") descParts.push(t("settings.ownFreeDaily"));
-                else if (relayMeta.active_multiplier !== null) descParts.push(`${relayMeta.active_multiplier}×`);
+                else if (relayMeta.active_multiplier !== null && relayMeta.active_multiplier !== 1) descParts.push(`${relayMeta.active_multiplier}×`);
                 if (relayMeta.health === "unavailable" || !relayMeta.routable) descParts.push(t("settings.healthUnavailable"));
                 else if (relayMeta.health === "degraded") descParts.push(t("settings.healthDegraded"));
               }

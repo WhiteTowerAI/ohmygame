@@ -102,7 +102,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
               {shown === "mcp" ? <McpConnections /> : null}
               {shown === "mcpServer" ? <McpServer /> : null}
               {shown === "network" ? <Network /> : null}
-              {shown === "account" ? <Account /> : null}
+              {shown === "account" ? <Account detail={detail} /> : null}
               {shown === "usage" ? <TokenUsage /> : null}
               {shown === "about" ? <About /> : null}
               {isPluginSection(shown) ? (

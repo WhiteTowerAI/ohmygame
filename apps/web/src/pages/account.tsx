@@ -1,15 +1,17 @@
 // The account, at the foot of the sidebar as in OhMyGame: who is signed in, or a way to sign in. The engine holds
 // the sign-in (H7); this only asks it. On a paired phone only the emailed code works: a browser sign-in comes back
 // to the computer's 127.0.0.1.
-import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { usdQuotas } from "@omg/protocol";
 import mark from "../brand/mark.svg";
 import { useCopied } from "../clipboard.ts";
 import { engine, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
 import { setTelemetryAccount } from "../telemetry.ts";
-import { Check, Copy, ExternalLink, Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound } from "../icons.ts";
+import { Check, ChevronRight, Copy, ExternalLink, Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound } from "../icons.ts";
 import { shortcut } from "../command-menu.tsx";
+import { includedUsagePercent, money, refreshAccountBilling, useRelayStore } from "../relay-store.ts";
 import { Avatar, Button, Dialog, DropdownMenu, Field, Input, type MenuEntry, Separator } from "../ui/index.ts";
 
 export interface User {
@@ -151,7 +153,9 @@ export async function signOut(): Promise<void> {
 
 export function AccountMenu({ avatarSize, iconOnly = false }: { avatarSize: number; iconOnly?: boolean }) {
   const user = useUser();
+  const relay = useRelayStore();
   const name = user ? (user.name ?? user.email ?? t("account.you")) : user === undefined ? t("sidebar.loadingAccount") : t("sidebar.signIn");
+  // Trigger stays clean for every user (open-source restraint: zero sidebar badges).
   const face = (
     <>
       {user ? (
@@ -168,6 +172,79 @@ export function AccountMenu({ avatarSize, iconOnly = false }: { avatarSize: numb
       </span>
     </>
   );
+
+  // Lazy silent billing check only when an authenticated user opens the menu (zero startup traffic).
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open || !user?.id || relay.billingUnsupported) return;
+      if (relay.userId !== user.id || !relay.billing || Date.now() - relay.billingFetchedAt >= 120_000) {
+        void refreshAccountBilling(user.id, { silent: true });
+      }
+    },
+    [relay.billing, relay.billingFetchedAt, relay.billingUnsupported, relay.userId, user?.id],
+  );
+
+  // Only show the compact quota summary inside the opened menu for active subscribers; free/BYOK users see zero upsell.
+  const subscribedBilling = user?.id && relay.userId === user.id ? relay.billing : undefined;
+  const currentPlan = subscribedBilling?.current ?? null;
+  const paymentIssue = subscribedBilling?.payment_issue ?? null;
+  const quotas = user?.id && relay.userId === user.id ? relay.quotas : undefined;
+  const { included } = usdQuotas(quotas);
+
+  const menuHeader = currentPlan
+    ? (close: () => void) => {
+        const usedPct = included ? includedUsagePercent(included) : 0;
+        const settledPct = included && included.totalUsd > 0 ? Math.min(100, (included.usedUsd / included.totalUsd) * 100) : 0;
+        const reservedPct = included && included.totalUsd > 0 ? Math.min(100 - settledPct, (included.reservedUsd / included.totalUsd) * 100) : 0;
+        const exhausted = Boolean(included && included.remainingUsd <= 0 && included.totalUsd > 0);
+        const tone = paymentIssue || exhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : "";
+        return (
+          <div className="account-menu-quota-wrap">
+            <button
+              type="button"
+              className="account-menu-quota"
+              onClick={() => {
+                close();
+                navigate("/settings/account");
+              }}
+            >
+              <div className="account-menu-quota-top">
+                <strong className="account-menu-quota-plan">{currentPlan.plan_name}</strong>
+                <span className="account-menu-quota-amount">
+                  {paymentIssue
+                    ? t("settings.account.paymentIssueStatusPastDue")
+                    : included
+                      ? exhausted
+                        ? t("settings.account.includedUsageExhausted")
+                        : t("settings.ownBalance", { amount: money(included.remainingUsd) })
+                      : ""}
+                </span>
+              </div>
+              {included && !paymentIssue ? (
+                <span className={`account-menu-quota-bar${tone}`} aria-hidden="true">
+                  <span className="is-used" style={{ width: `${settledPct}%` }} />
+                  {reservedPct > 0 ? <span className="is-reserved" style={{ width: `${reservedPct}%` }} /> : null}
+                </span>
+              ) : null}
+              <div className="account-menu-quota-foot">
+                <span>
+                  {paymentIssue
+                    ? t("settings.account.manageBilling")
+                    : included
+                      ? t("settings.account.percentUsed", { percent: Math.round(usedPct) })
+                      : t("settings.subscription")}
+                </span>
+                <span className="account-menu-quota-link">
+                  {t("settings.nav.account")}
+                  <ChevronRight size="xs" aria-hidden="true" />
+                </span>
+              </div>
+            </button>
+          </div>
+        );
+      }
+    : undefined;
+
   // As OhMyGame's account menu: signed out it leads with signing in; signing out is on the Account page. My games is
   // the account's community page, where its games are edited and unpublished.
   const settings: MenuEntry = { label: t("account.settings"), icon: <Settings size="md" />, shortcut: shortcut(","), onSelect: () => navigate("/settings") };
@@ -185,6 +262,8 @@ export function AccountMenu({ avatarSize, iconOnly = false }: { avatarSize: numb
     <DropdownMenu
       placement="top-start"
       items={items}
+      header={menuHeader}
+      onOpenChange={handleOpenChange}
       trigger={(props) => (
         <button type="button" {...props} className="sidebar-account" aria-label={name} title={iconOnly ? name : undefined} disabled={user === undefined}>
           {face}

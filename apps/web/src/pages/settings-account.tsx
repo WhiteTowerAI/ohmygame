@@ -1,15 +1,19 @@
-// Settings › Account: signed-in identity (avatar + inline display-name edit), sign-in methods link,
-// OhMyGame subscription & quotas (included USD, upgrade/downgrade,
-// pending plan change, unambiguous renewal/expiry/reset copy), direct link to OhMyGame provider models,
-// and GitHub publishing account status. Signed-out users can also open PlansDialog to view plans & prices.
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { usdQuotas } from "@omg/protocol";
+// Settings › Account: signed-in identity (avatar + inline display-name edit),
+// D1 Studio Pass membership card (tactile surface, settled + reserved quota bar, unambiguous renewal/expiry/pending switch),
+// D3 Creative Suite capability breakdown (Code & planning / Art & media / 3D assets),
+// `/settings/account/plans` sub-page navigation (without adding a top-level Settings nav entry),
+// sign-in methods link, and GitHub publishing account status.
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usdQuotas, type AccountPlan, type RelayModel } from "@omg/protocol";
 import { navigate } from "../app.tsx";
+import mark from "../brand/mark.svg";
 import { copyText } from "../clipboard.ts";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Check, ChevronRight, Copy, ExternalLink, Pencil, RefreshCw, Spinner, User, X } from "../icons.ts";
+import { Box, Check, ChevronRight, Code2, Copy, ExternalLink, Image, Pencil, RefreshCw, Spinner, User, X } from "../icons.ts";
 import { isComposing } from "../keys.ts";
+import { displayModelName } from "../providers/icons.ts";
+import { ProviderMark } from "../providers/mark.tsx";
 import {
   cancelPlanChange,
   classifyBillingError,
@@ -17,18 +21,20 @@ import {
   formatBillingInterval,
   formatBillingReset,
   includedUsagePercent,
+  loadPublicPlans,
   money,
   openStripe,
-  openPlansDialog,
   paymentIssueStatusLabel,
   reconcileAccountBilling,
   refreshAccountBilling,
   useAccountBilling,
+  useGatewaySnapshot,
   useRelayStore,
   wholeMoney,
 } from "../relay-store.ts";
-import { Avatar, Button, IconButton, Input, Loading } from "../ui/index.ts";
+import { Alert, Avatar, Badge, Button, IconButton, Input, Loading, Tooltip } from "../ui/index.ts";
 import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./account.tsx";
+import { AccountPlansPage, formatMultiplier } from "./plans-dialog.tsx";
 import { failure, Group, Row } from "./settings-shared.tsx";
 
 const PASSIVE_FOCUS_COOLDOWN_MS = 5 * 60_000;
@@ -132,9 +138,195 @@ function AccountName({ name }: { name: string }) {
   );
 }
 
-/** Subscription plan, included USD quota (with reserved). */
+interface SuiteItem {
+  id: string;
+  name: string;
+  vendor: string;
+  entitled: boolean;
+  rateLabel?: string;
+  health?: RelayModel["health"];
+  routable?: boolean;
+}
+
+function classifySuiteModality(modalities: { output: string[] }, billingType?: string): "code" | "art" | "3d" {
+  if (billingType === "free_daily_credits" || modalities.output.includes("3d")) return "3d";
+  if (modalities.output.includes("image") || modalities.output.includes("video") || modalities.output.includes("audio")) return "art";
+  return "code";
+}
+
+/** Builds D3 Creative Suite tiles from real live gateway models (or public plans fallback). */
+function buildSuiteGroups(
+  gatewayModels: readonly RelayModel[] | undefined,
+  plans: readonly AccountPlan[] | undefined,
+  currentPlanKey?: string | null,
+): { code: SuiteItem[]; art: SuiteItem[]; threeD: SuiteItem[] } {
+  const code: SuiteItem[] = [];
+  const art: SuiteItem[] = [];
+  const threeD: SuiteItem[] = [];
+
+  if (gatewayModels && gatewayModels.length > 0) {
+    const planNameByKey = new Map((plans ?? []).map((p) => [p.key, p.name]));
+    for (const model of gatewayModels) {
+      const bucket = classifySuiteModality(model.modalities, model.billing_type);
+      const isFree3d = model.billing_type === "free_daily_credits";
+      const minUpgrade = model.upgrade_plans[0] ? (planNameByKey.get(model.upgrade_plans[0]) ?? model.upgrade_plans[0]) : undefined;
+      // Exception-only multiplier: hide baseline 1× so discounts (0.8×) and premium rates (1.5×) stand out.
+      const rateLabel = isFree3d
+        ? model.pricing?.credits_per_request
+          ? t("settings.account.suiteCreditsEach", { credits: model.pricing.credits_per_request })
+          : t("settings.account.suiteFreeDaily")
+        : model.entitled
+          ? model.active_multiplier !== null && model.active_multiplier !== 1
+            ? formatMultiplier(model.active_multiplier)
+            : undefined
+          : minUpgrade
+            ? t("settings.account.suiteMinPlan", { plan: minUpgrade })
+            : undefined;
+      const item: SuiteItem = {
+        id: model.id,
+        name: displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id }),
+        vendor: model.vendor,
+        entitled: isFree3d || model.entitled,
+        rateLabel,
+        health: model.health,
+        routable: model.routable,
+      };
+      if (bucket === "3d") threeD.push(item);
+      else if (bucket === "art") art.push(item);
+      else code.push(item);
+    }
+    return { code, art, threeD };
+  }
+
+  if (plans && plans.length > 0) {
+    const sorted = [...plans].sort((a, b) => a.sort_order - b.sort_order || a.price - b.price);
+    const seen = new Map<string, { bucket: "code" | "art" | "3d"; item: SuiteItem }>();
+    for (const plan of sorted) {
+      for (const model of plan.models) {
+        const isCurrent = Boolean(currentPlanKey && plan.key === currentPlanKey);
+        const existing = seen.get(model.id);
+        if (existing) {
+          if (isCurrent) {
+            existing.item.entitled = true;
+            existing.item.rateLabel = model.multiplier !== 1 ? formatMultiplier(model.multiplier) : undefined;
+          }
+          continue;
+        }
+        const bucket = classifySuiteModality(model.modalities);
+        seen.set(model.id, {
+          bucket,
+          item: {
+            id: model.id,
+            name: displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id }),
+            vendor: model.vendor,
+            entitled: isCurrent,
+            rateLabel: isCurrent ? (model.multiplier !== 1 ? formatMultiplier(model.multiplier) : undefined) : t("settings.account.suiteMinPlan", { plan: plan.name }),
+            health: model.health,
+            routable: model.routable,
+          },
+        });
+      }
+    }
+    for (const { bucket, item } of seen.values()) {
+      if (bucket === "3d") threeD.push(item);
+      else if (bucket === "art") art.push(item);
+      else code.push(item);
+    }
+  }
+
+  return { code, art, threeD };
+}
+
+function CreativeSuiteGrid({
+  groups,
+  subscribed,
+  onCompare,
+}: {
+  groups: { code: SuiteItem[]; art: SuiteItem[]; threeD: SuiteItem[] };
+  subscribed: boolean;
+  onCompare: () => void;
+}) {
+  const tiles = [
+    { key: "code", icon: <Code2 size="xs" aria-hidden="true" />, title: t("settings.providerKinds.language"), items: groups.code },
+    { key: "art", icon: <Image size="xs" aria-hidden="true" />, title: t("settings.providerKinds.image"), items: groups.art },
+    {
+      key: "3d",
+      icon: <Box size="xs" aria-hidden="true" />,
+      title: t("settings.providerKinds.3d"),
+      items: groups.threeD,
+      badge: t("settings.ownFreeDaily"),
+      badgeHint: t("settings.account.suite3dHint"),
+    },
+  ].filter((tile) => tile.items.length > 0);
+
+  if (!tiles.length) return null;
+
+  return (
+    <section className="settings-suite-section" aria-label={t("settings.account.ohmygameModelsLink")}>
+      <div className="settings-suite-header">
+        <strong className="settings-suite-title">
+          {subscribed ? t("settings.account.suiteTitleUnlocked") : t("settings.account.suiteTitlePreview")}
+        </strong>
+        <div className="settings-suite-links">
+          <button type="button" className="settings-inline-link" onClick={onCompare}>
+            {t("settings.account.comparePlans")}
+            <ChevronRight size="xs" aria-hidden="true" />
+          </button>
+          <button type="button" className="settings-inline-link" onClick={() => navigate("/settings/providers/ohmygame")}>
+            {t("settings.account.manage")}
+            <ChevronRight size="xs" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <div className={`settings-suite-grid is-cols-${Math.min(3, tiles.length)}`}>
+        {tiles.map((tile) => (
+          <div key={tile.key} className="settings-suite-tile">
+            <div className="settings-suite-tile-head">
+              <span className="settings-suite-tile-label">
+                {tile.icon}
+                <span>{tile.title}</span>
+              </span>
+              {tile.badge ? (
+                <Tooltip content={tile.badgeHint}>
+                  <span className="settings-suite-tile-pill">{tile.badge}</span>
+                </Tooltip>
+              ) : (
+                <span className="settings-suite-tile-count">{tile.items.length}</span>
+              )}
+            </div>
+            <div className="settings-suite-tile-rows">
+              {tile.items.slice(0, 5).map((item) => {
+                const unhealthy = item.routable === false || item.health === "unavailable";
+                const degraded = !unhealthy && item.health === "degraded";
+                return (
+                  <div key={item.id} className={`settings-suite-model${item.entitled ? "" : " is-locked"}`}>
+                    <span className="settings-suite-model-left">
+                      <span className="settings-suite-vmark">
+                        <ProviderMark provider="ohmygame" model={item.id} name={item.vendor || item.name} size={13} />
+                      </span>
+                      <b title={item.id}>{item.name}</b>
+                      {unhealthy ? (
+                        <Badge tone="danger">{t("settings.healthUnavailable")}</Badge>
+                      ) : degraded ? (
+                        <Badge tone="warning">{t("settings.healthDegraded")}</Badge>
+                      ) : null}
+                    </span>
+                    {item.rateLabel ? <span className="settings-suite-rate">{item.rateLabel}</span> : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** D1 Studio Pass + D3 Creative Suite subscription experience. */
 function SubscriptionSection({ userId }: { userId: string }) {
   const store = useAccountBilling(userId);
+  const gateway = useGatewaySnapshot(userId);
   const { billing, quotas, billingLoading, billingError, billingUnsupported, billingFetchedAt } = store;
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [syncingPayment, setSyncingPayment] = useState(false);
@@ -148,6 +340,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
 
   useEffect(() => {
     alive.current = true;
+    void loadPublicPlans(false);
     return () => {
       alive.current = false;
     };
@@ -211,6 +404,11 @@ function SubscriptionSection({ userId }: { userId: string }) {
     }
   };
 
+  const suiteGroups = useMemo(
+    () => buildSuiteGroups(gateway?.models, store.plans?.plans, billing?.current?.plan_key),
+    [billing?.current?.plan_key, gateway?.models, store.plans?.plans],
+  );
+
   if (billingUnsupported) return null;
 
   const current = billing?.current ?? null;
@@ -224,15 +422,14 @@ function SubscriptionSection({ userId }: { userId: string }) {
     (current && !granted) || paymentIssue || paused || (!granted && billing?.has_billing_portal),
   );
   const suspended = billing?.account_status === "suspended";
-  // Stripe's page is where a failed payment is fixed; its row has the button.
   const canChange = !suspended && !paused && (!paymentIssue || paymentIssue.status === "incomplete");
+
   const syncButton = (
     <Button size="sm" variant="secondary" disabled={syncingPayment} onClick={() => void syncPayment()}>
       {syncingPayment ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
     </Button>
   );
 
-  // Unambiguous date copy: renewal (`period.renews_at`) vs expiry (`period.ends_at`).
   const renewDate = formatBillingDate(current?.period.renews_at);
   const endDate = formatBillingDate(current?.period.ends_at);
   const planDateHint = !current
@@ -250,152 +447,206 @@ function SubscriptionSection({ userId }: { userId: string }) {
   const { included, promotionalUsd, creditUsd, extraUsd } = usdQuotas(quotas);
   const { totalUsd = 0, usedUsd = 0, reservedUsd = 0, remainingUsd = 0 } = included ?? {};
   const usedPct = included ? includedUsagePercent(included) : 0;
-  const usdExhausted = remainingUsd <= 0;
+  const settledPct = included && totalUsd > 0 ? Math.min(100, (usedUsd / totalUsd) * 100) : 0;
+  const reservedPct = included && totalUsd > 0 ? Math.min(100 - settledPct, (reservedUsd / totalUsd) * 100) : 0;
+  const usdExhausted = Boolean(included && remainingUsd <= 0 && totalUsd > 0);
   const usdReset = formatBillingReset(included?.resetsAt);
-
   const initialLoading = billingLoading && !billing && !billingError;
   const hasSubscription = Boolean(current || activating || paymentIssue || paused);
+  const isPaidPass = Boolean(current && !suspended);
+  const gaugeTone = usdExhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : "";
+
+  const statusBadge = paymentIssue
+    ? { tone: "danger" as const, label: paymentIssueStatusLabel(paymentIssue.status) }
+    : paused
+      ? { tone: "neutral" as const, label: t("settings.account.passEyebrowPaused") }
+      : pendingChange
+        ? { tone: "neutral" as const, label: t("settings.account.passEyebrowPending") }
+        : granted
+          ? { tone: "neutral" as const, label: t("settings.account.grantedByOhMyGame") }
+          : undefined;
+
+  const priceSub = current && !granted && current.price !== undefined && current.interval
+    ? `${wholeMoney(current.price, billing?.currency)}/${formatBillingInterval(current.interval, current.interval_count ?? 1)}`
+    : undefined;
+  const dateOnlyHint = granted && endDate ? t("settings.account.endsOn", { date: endDate }) : granted ? undefined : planDateHint;
+  const subtitleParts = [priceSub, dateOnlyHint].filter(Boolean).join(" · ");
+  const quotaTooltip = [
+    t("settings.account.passSettled", { amount: money(usedUsd) }),
+    ...(reservedUsd > 0 ? [t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })] : []),
+    ...(usdReset ? [t("settings.account.quotaResets", { time: usdReset })] : []),
+  ].join(" · ");
 
   return (
-    <Group
-      title={t("settings.subscription")}
-      actions={
-        <div className="settings-account-group-actions">
-          <IconButton size="sm" label={t("common.refresh")} disabled={manualRefreshing} onClick={() => void refreshNormally()}>
-            <RefreshCw size="sm" className={manualRefreshing ? "spin" : undefined} />
-          </IconButton>
-          {canPortal && !paymentIssue ? (
-            <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
-              {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
-            </Button>
-          ) : null}
-          {canChange ? (
-            <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => openPlansDialog()}>
-              {current && !granted ? t("settings.account.changePlan") : t("settings.account.viewPlans")}
-            </Button>
-          ) : null}
-        </div>
-      }
-    >
+    <div className="settings-subscription-stack">
       {billingError ? (
-        <Row title={t("settings.subscriptionFailed")} description={billingError}>
-          <Button size="sm" variant="secondary" disabled={manualRefreshing} onClick={() => void refreshNormally()}>
-            {t("common.retry")}
-          </Button>
-        </Row>
+        <Alert
+          tone="danger"
+          title={t("settings.subscriptionFailed")}
+          action={
+            <Button size="sm" variant="secondary" disabled={manualRefreshing} onClick={() => void refreshNormally()}>
+              {t("common.retry")}
+            </Button>
+          }
+        >
+          {billingError}
+        </Alert>
       ) : null}
-      {portalError ? <Row title={t("settings.account.manageBilling")} description={portalError} /> : null}
+      {portalError ? <Alert tone="danger" title={portalError} /> : null}
       {portalLink ? (
-        <Row title={t("settings.account.manageBilling")} description={t("settings.account.openManually")}>
-          <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
-            {t("settings.account.openBilling")}
-            <ExternalLink size="xs" />
-          </a>
-        </Row>
+        <Alert
+          tone="info"
+          title={t("settings.account.openManually")}
+          action={
+            <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
+              {t("settings.account.openBilling")}
+              <ExternalLink size="xs" />
+            </a>
+          }
+        />
       ) : null}
-      {initialLoading ? (
-        <div className="settings-row">
-          <span className="settings-row-text">
-            <span>{t("common.loading")}</span>
-          </span>
-        </div>
+      {suspended ? <Alert tone="danger" title={t("settings.account.suspended")}>{t("settings.account.suspendedHint")}</Alert> : null}
+      {activating && !suspended ? (
+        <Alert
+          tone={syncFailed ? "danger" : "info"}
+          title={t(syncFailed ? "settings.account.syncFailed" : "settings.account.activatingGeneric")}
+          action={syncButton}
+        >
+          {t(syncFailed ? "settings.account.syncFailedHint" : "settings.account.activatingHint")}
+        </Alert>
       ) : null}
-      {billing ? (
-        <>
-          {suspended ? <Row title={t("settings.account.suspended")} description={t("settings.account.suspendedHint")} /> : null}
-          {current ? (
-            <Row title={current.plan_name} description={planDateHint}>
-              {!granted && current.price !== undefined && current.interval ? (
-                <span className="settings-credits-amount">
-                  {wholeMoney(current.price, billing?.currency)} / {formatBillingInterval(current.interval, current.interval_count ?? 1)}
-                </span>
-              ) : null}
-            </Row>
-          ) : activating || paymentIssue || suspended ? null : paused ? (
-            <Row title={t("settings.account.paused", { plan: paused.plan_name })} description={t("settings.account.pausedHint")} />
-          ) : (
-            <Row title={t("settings.account.notSubscribed")} description={t("settings.account.notSubscribedHint")} />
-          )}
-
-          {activating && !suspended ? (
-            <Row
-              title={t(syncFailed ? "settings.account.syncFailed" : "settings.account.activatingGeneric")}
-              description={t(syncFailed ? "settings.account.syncFailedHint" : "settings.account.activatingHint")}
-            >
-              {syncButton}
-            </Row>
-          ) : null}
-
-          {pendingChange ? (
-            <Row
-              title={t("settings.account.pendingChangeTitle", { plan: pendingChange.plan_name })}
-              description={t("settings.account.pendingChangeDate", { date: formatBillingDate(pendingChange.effective_at) ?? pendingChange.effective_at })}
-            >
-              <Button size="sm" variant="ghost" disabled={cancelingChange} onClick={() => void handleCancelScheduled()}>
-                {cancelingChange ? t("common.loading") : t("settings.account.cancelScheduledChange")}
-              </Button>
-            </Row>
-          ) : null}
-
-          {paymentIssue ? (
-            <Row
-              title={`${paymentIssue.plan_name} · ${paymentIssueStatusLabel(paymentIssue.status)}`}
-              description={paymentIssue.status === "incomplete" ? t("settings.account.paymentIssueHintIncomplete") : t("settings.account.paymentIssueHint")}
-            >
+      {pendingChange ? (
+        <Alert
+          tone="info"
+          title={t("settings.account.pendingChangeTitle", { plan: pendingChange.plan_name })}
+          action={
+            <Button size="sm" variant="secondary" disabled={cancelingChange} onClick={() => void handleCancelScheduled()}>
+              {cancelingChange ? t("common.loading") : t("settings.account.cancelScheduledChange")}
+            </Button>
+          }
+        >
+          {t("settings.account.pendingChangeDate", { date: formatBillingDate(pendingChange.effective_at) ?? pendingChange.effective_at })}
+        </Alert>
+      ) : null}
+      {paymentIssue ? (
+        <Alert
+          tone="danger"
+          title={`${paymentIssue.plan_name} · ${paymentIssueStatusLabel(paymentIssue.status)}`}
+          action={
+            <div className="settings-account-group-actions">
               {syncButton}
               <Button size="sm" variant="primary" disabled={portalBusy} onClick={() => void openPortal()}>
                 {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
               </Button>
-            </Row>
-          ) : null}
+            </div>
+          }
+        >
+          {paymentIssue.status === "incomplete" ? t("settings.account.paymentIssueHintIncomplete") : t("settings.account.paymentIssueHint")}
+        </Alert>
+      ) : null}
 
-          {included ? (
-            <Row
-              title={usdExhausted ? t("settings.account.includedUsageExhausted") : t("settings.account.includedUsage", { amount: money(remainingUsd), total: money(totalUsd) })}
-              description={[
-                ...(usdExhausted ? [] : [t("settings.account.includedUsageLabel")]),
-                ...(reservedUsd > 0 ? [t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })] : []),
-                ...(usdReset ? [t("settings.account.quotaResets", { time: usdReset })] : []),
-              ].join(" · ")}
-            >
-              <div className="settings-quota-cell">
-                <span className="settings-credits-amount">{t("settings.account.percentUsed", { percent: Math.round(usedPct) })}</span>
-                <span
-                  className={`cloud-quota-meter settings-quota-meter${usdExhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : ""}`}
-                  role="meter"
-                  aria-label={t("settings.subscription")}
-                  aria-valuemin={0}
-                  aria-valuemax={totalUsd}
-                  aria-valuenow={usedUsd + reservedUsd}
-                >
-                  <span style={{ width: `${usedPct}%` }} />
-                </span>
+      {initialLoading ? (
+        <section className="studio-pass is-free">
+          <span className="settings-plans-note">{t("common.loading")}</span>
+        </section>
+      ) : billing ? (
+        <section className={`studio-pass${isPaidPass ? "" : " is-free"}`} aria-label={t("settings.subscription")}>
+          {isPaidPass ? <img className="studio-pass-watermark" src={mark} alt="" aria-hidden="true" /> : null}
+          <div className="studio-pass-top">
+            <div className="studio-pass-identity">
+              <div className="studio-pass-name">
+                <strong>
+                  {current
+                    ? current.plan_name
+                    : paused
+                      ? t("settings.account.paused", { plan: paused.plan_name })
+                      : paymentIssue
+                        ? paymentIssue.plan_name
+                        : `${t("settings.account.planFree")} · ${t("settings.account.planFreeTagline")}`}
+                </strong>
+                {statusBadge ? <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge> : null}
+                {subtitleParts ? <span className="studio-pass-sub">{subtitleParts}</span> : null}
               </div>
-            </Row>
+            </div>
+            <div className="studio-pass-actions">
+              <IconButton size="sm" label={t("common.refresh")} disabled={manualRefreshing} onClick={() => void refreshNormally()}>
+                <RefreshCw size="sm" className={manualRefreshing ? "spin" : undefined} />
+              </IconButton>
+              {canPortal && !paymentIssue ? (
+                <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
+                  {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+                  {!portalBusy ? <ExternalLink size="xs" aria-hidden="true" /> : null}
+                </Button>
+              ) : null}
+              {canChange ? (
+                <Button
+                  size="sm"
+                  variant={hasSubscription ? "secondary" : "primary"}
+                  onClick={() => navigate("/settings/account/plans")}
+                >
+                  {current && !granted ? t("settings.account.changePlan") : t("settings.account.viewPlans")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {included && !paymentIssue && !suspended ? (
+            <div className="studio-pass-quota">
+              <div className="studio-pass-balance-col">
+                <span className="studio-pass-quota-label">{t("settings.account.passRemainingLabel")}</span>
+                <div className="studio-pass-balance">
+                  <strong>{usdExhausted ? money(0) : money(remainingUsd)}</strong>
+                  <span>/ {wholeMoney(totalUsd)}</span>
+                </div>
+              </div>
+              <Tooltip content={quotaTooltip}>
+                <div className="studio-pass-stats">
+                  <span>
+                    {t("settings.account.percentUsed", { percent: Math.round(usedPct) })}
+                    {reservedUsd > 0 ? ` · ${t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })}` : ""}
+                  </span>
+                </div>
+              </Tooltip>
+              <div
+                className={`studio-pass-gauge${gaugeTone}`}
+                role="meter"
+                aria-label={t("settings.subscription")}
+                aria-valuemin={0}
+                aria-valuemax={totalUsd}
+                aria-valuenow={usedUsd + reservedUsd}
+              >
+                <span className="is-used" style={{ width: `${settledPct}%` }} />
+                {reservedPct > 0 ? <span className="is-reserved" style={{ width: `${reservedPct}%` }} /> : null}
+              </div>
+            </div>
+          ) : !current && !paymentIssue && !activating ? (
+            <p className="studio-pass-desc">
+              {paused ? t("settings.account.pausedHint") : t("settings.account.notSubscribedHint")}
+            </p>
           ) : null}
 
           {extraUsd > 0 ? (
-            <Row
-              title={t("settings.account.extraBalance", { amount: money(extraUsd) })}
-              description={[
-                ...(promotionalUsd > 0 && creditUsd > 0 ? [t("settings.account.creditSplit", { promo: money(promotionalUsd), credit: money(creditUsd) })] : []),
-                t(current && !suspended ? "settings.account.extraUsage" : "settings.account.extraRequiresPlan"),
-              ].join(" · ")}
-            />
+            <div className="studio-pass-foot">
+              <strong>{t("settings.account.extraBalance", { amount: money(extraUsd) })}</strong>
+              <span>
+                {[
+                  ...(promotionalUsd > 0 && creditUsd > 0
+                    ? [t("settings.account.creditSplit", { promo: money(promotionalUsd), credit: money(creditUsd) })]
+                    : []),
+                  t(current && !suspended ? "settings.account.extraUsage" : "settings.account.extraRequiresPlan"),
+                ].join(" · ")}
+              </span>
+            </div>
           ) : null}
-
-          <Row
-            title={t("settings.account.ohmygameModelsLink")}
-            description={t("settings.account.ohmygameModelsLinkHint")}
-          >
-            <Button size="sm" variant="ghost" onClick={() => navigate("/settings/providers/ohmygame")}>
-              {t("settings.account.manage")}
-              <ChevronRight size="xs" />
-            </Button>
-          </Row>
-        </>
+        </section>
       ) : null}
-    </Group>
+
+      <CreativeSuiteGrid
+        groups={suiteGroups}
+        subscribed={Boolean(current && !suspended && !paymentIssue)}
+        onCompare={() => navigate("/settings/account/plans")}
+      />
+    </div>
   );
 }
 
@@ -510,10 +761,11 @@ function GitHubPublishing() {
   );
 }
 
-/** Who is signed in, their display name, sign-in methods, subscription, and GitHub publishing account. */
-export function Account() {
+/** Who is signed in, their display name, Studio Pass + Creative Suite, sign-in methods, and GitHub publishing account. */
+export function Account({ detail }: { detail?: string }) {
   const user = useUser();
   const { dashboardUrl } = useRelayStore();
+  if (detail === "plans") return <AccountPlansPage />;
   if (user === undefined) return <Loading />;
   const name = user ? (user.name ?? user.email ?? t("account.you")) : undefined;
   return (
@@ -548,6 +800,26 @@ export function Account() {
         )}
       </section>
       {user ? (
+        <SubscriptionSection key={user.id} userId={user.id} />
+      ) : (
+        <section className="studio-pass is-free" aria-label={t("settings.subscription")}>
+          <div className="studio-pass-top">
+            <div className="studio-pass-identity">
+              <span className="studio-pass-eyebrow">{t("settings.account.passEyebrowFree")}</span>
+              <div className="studio-pass-name">
+                <strong>{t("settings.account.signedOutPlansTitle")}</strong>
+              </div>
+            </div>
+            <div className="studio-pass-actions">
+              <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account/plans")}>
+                {t("settings.account.viewPlans")}
+              </Button>
+            </div>
+          </div>
+          <p className="studio-pass-desc">{t("settings.account.signedOutPlansHint")}</p>
+        </section>
+      )}
+      {user ? (
         <Group>
           <Row title={t("settings.account.signInMethods")} description={t("settings.account.signInMethodsHint")}>
             <a className="ui-button ui-button-ghost ui-button-sm" href={`${dashboardUrl}/?open=sign-in-methods`} target="_blank" rel="noreferrer">
@@ -556,16 +828,7 @@ export function Account() {
             </a>
           </Row>
         </Group>
-      ) : (
-        <Group title={t("settings.subscription")}>
-          <Row title={t("settings.account.signedOutPlansTitle")} description={t("settings.account.signedOutPlansHint")}>
-            <Button size="sm" variant="secondary" onClick={() => openPlansDialog()}>
-              {t("settings.account.viewPlans")}
-            </Button>
-          </Row>
-        </Group>
-      )}
-      {user ? <SubscriptionSection key={user.id} userId={user.id} /> : null}
+      ) : null}
       <GitHubPublishing />
     </>
   );

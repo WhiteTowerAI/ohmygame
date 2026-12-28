@@ -783,7 +783,7 @@ export function ModelPicker({
                               <>
                                 {AGGREGATOR_PROVIDERS.has(group.group) ? <ProviderMark provider={group.group} model={model.id} name={group.groupName} /> : null}
                                 <span className="model-picker-item-name">{model.title}</span>
-                                {model.multiplier !== undefined ? <span className="model-picker-item-source">{`${model.multiplier}×`}</span> : null}
+                                {model.multiplier !== undefined && model.multiplier !== 1 ? <span className="model-picker-item-source">{`${model.multiplier}×`}</span> : null}
                                 {detail ? <span className="model-picker-item-source">{detail}</span> : null}
                                 {healthTone ? (
                                   <Badge tone={healthTone}>
