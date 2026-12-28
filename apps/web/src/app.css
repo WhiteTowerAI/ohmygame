@@ -633,7 +633,7 @@ textarea.prompt-editor::placeholder {
   padding: 0 11px;
 }
 
-/* A 3D model (model-view.tsx): the picture takes what Play leaves, so the controls never cover it. */
+/* A 3D model (model-view.tsx): the picture takes what animation controls leave, so controls never cover it. */
 .model-view {
   position: relative;
   display: flex;
@@ -659,16 +659,13 @@ textarea.prompt-editor::placeholder {
   display: block;
   width: 100%;
   height: 100%;
-  outline: none;
-}
-
-.model-view:not(.nodrag) .model-view-stage > canvas {
-  pointer-events: none;
-}
-
-.model-view.nodrag .model-view-stage > canvas {
   cursor: grab;
   touch-action: none;
+}
+
+.model-view-stage > canvas:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .model-view-state {
@@ -691,25 +688,70 @@ textarea.prompt-editor::placeholder {
 .model-view-controls {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.model-view-scrub {
+  flex: 1 1 120px;
+  min-width: 0;
+  gap: var(--space-2);
+}
+
+.model-view-time {
+  min-width: auto;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.canvas-model-stage .model-view-controls {
+  padding: var(--space-1) var(--space-2);
+}
+
+.canvas-model-stage .model-view-scrub {
+  flex-basis: 80px;
 }
 
 .model-dialog .ui-dialog-body {
   padding: 0 var(--dialog-inset) var(--space-4);
 }
 
+.model-dialog .model-view,
+.model-file-viewer .model-view {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
+  overflow: hidden;
+}
+
 .model-dialog .model-view {
   height: min(520px, calc(100dvh - 240px));
-  border-radius: var(--radius-lg);
-  background: var(--color-stage);
 }
 
 /* Room for the footer and facts under it. */
 .model-dialog .model-view:has(~ .asset-facts) {
   height: min(440px, calc(100dvh - 390px));
+}
+
+/* Lightweight Code-panel 3D view: matches VideoFileView with stage + metadata & inspection footer. */
+.model-file-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: var(--space-4);
+}
+
+.model-file-viewer .model-view {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .canvas-media-file {

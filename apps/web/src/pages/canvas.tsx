@@ -107,7 +107,7 @@ function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
   useEffect(() => {
     const typing = (element: EventTarget | null) => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
     const down = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || event.repeat || typing(event.target) || !target.current?.matches(":hover")) return;
+      if (event.defaultPrevented || event.code !== "Space" || event.repeat || typing(event.target) || !target.current?.matches(":hover")) return;
       event.preventDefault();
       setHeld(true);
     };
