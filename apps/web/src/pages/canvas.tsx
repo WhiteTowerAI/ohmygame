@@ -18,16 +18,16 @@ import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, IconButton, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm, useToast } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
-import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
+import { Actions, type CanvasActions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, PickingOnCanvas, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
 import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
 import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
+import { CanvasUiStore } from "./canvas-store.ts";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { runTool, useMediaTools } from "../media-tools.ts";
-import { mediaModelName } from "../providers/icons.ts";
 import { documentTitle, isMarkdownFile, sortMarkdownPaths } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
 
@@ -78,18 +78,6 @@ function copyNodesToSystemClipboard(chosen: readonly Shown[]): void {
     clipboardWriteSeq++;
     void copyText(texts.join("\n\n"));
   }
-}
-
-/** What `models` says about one kind. */
-interface Listed {
-  name: string;
-  label?: string;
-  node: { provider: string; id: string };
-  settings: MediaModel["settings"];
-  maxImages?: number;
-  maxVideos?: number;
-  maxAudios?: number;
-  default?: boolean;
 }
 
 /** The nodes a node reads (its prompt text, pictures, source model, plugin inputs), each once. */
@@ -426,6 +414,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const flow = useReactFlow<Shown, Edge>();
   const toast = useToast();
   const surface = useRef<HTMLDivElement>(null);
+  // Reactive node state lives in a per-Board store; Actions keeps one identity across rename,
+  // selection, picking and catalog updates, while its board-bound callbacks stay tied to their board.
+  const [uiStore] = useState(() => new CanvasUiStore());
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const dataRef = useRef<CanvasBoardData | undefined>(undefined);
   const boardIdRef = useRef(boardId);
@@ -719,11 +710,13 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     (edits: unknown[]) => {
       const log = history.current;
       const targetBoard = current ?? "";
-      const applied = applyOptimistic(edits);
+      const activeBoard = dataRef.current?.board?.id ?? "";
+      const applied = targetBoard === activeBoard && applyOptimistic(edits);
       return trackEdit(targetBoard, async () => {
         const result = await edit(edits, targetBoard);
         if (result) {
-          record(log, result.undo);
+          // A late answer for an earlier board only reloads that board if it becomes active again.
+          if (targetBoard === (dataRef.current?.board?.id ?? "")) record(log, result.undo);
           if (!applied) reloadAfterEdits.current.add(targetBoard);
         }
         return result?.added;
@@ -762,9 +755,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     altCopyRef.current = undefined;
     setAltCopyIds(undefined);
     pendingSelectionRef.current = undefined;
-    setRenamingId(undefined);
+    uiStore.setRenamingId(undefined);
     setPickingOnCanvas(undefined);
-  }, [current, counted]);
+  }, [current, counted, uiStore]);
   useEffect(() => {
     if (phone) return;
     // Text fields and dialogs keep their own editing shortcuts; a canvas out of sight isn't the one meant.
@@ -826,45 +819,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     };
   }, [step, phone]);
 
-  const [mediaModels, setMediaModels] = useState<Record<string, MediaModelList>>({});
-  const mediaModelsRef = useRef(mediaModels);
-  mediaModelsRef.current = mediaModels;
-  const models = useCallback((media: string): MediaModelList => mediaModels[media] ?? "loading", [mediaModels]);
-  const asked = useRef(new Set<string>());
-  // The latest request for each kind: an older answer arriving after it is dropped.
-  const latest = useRef(new Map<string, number>());
-  const loadModels = useCallback(
-    (media: string) => {
-      if (asked.current.has(media)) return;
-      asked.current.add(media);
-      const request = (latest.current.get(media) ?? 0) + 1;
-      latest.current.set(media, request);
-      client.run("models", { media }).then(
-        (result) => {
-          if (latest.current.get(media) !== request) return;
-          const entry = (result.data as { media: { models: Listed[]; off?: boolean }[] }).media[0];
-          const listed = entry?.models ?? [];
-          const shown = listed.map((model) => ({
-            ...model.node,
-            catalogName: model.name,
-            name: mediaModelName(model),
-            settings: model.settings,
-            ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}),
-            ...(model.maxVideos !== undefined ? { maxVideos: model.maxVideos } : {}),
-            ...(model.maxAudios !== undefined ? { maxAudios: model.maxAudios } : {}),
-            ...(model.default ? { default: true } : {}),
-          }));
-          setMediaModels((list) => ({ ...list, [media]: { models: shown, ...(entry?.off ? { off: true } : {}) } }));
-        },
-        () => {
-          if (latest.current.get(media) !== request) return;
-          asked.current.delete(media);
-          setMediaModels((list) => ({ ...list, [media]: "failed" }));
-        },
-      );
-    },
-    [client],
-  );
+  const loadModels = useCallback((media: string) => {
+    void uiStore.loadModels(client, media);
+  }, [client, uiStore]);
   // Pre-load model catalogs for kinds with remembered session settings so newly added nodes can validate them.
   useEffect(() => {
     for (const media of rememberedGeneration.kinds()) loadModels(media);
@@ -881,11 +838,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         ) {
           return;
         }
-        const shown = [...asked.current];
-        asked.current.clear();
-        for (const media of shown) loadModels(media);
+        uiStore.invalidateModels(client);
       }),
-    [loadModels],
+    [client, uiStore],
   );
   const rememberGeneration = useCallback((media: GenerationMediaKind, settings: RememberedGenerationSettings) => {
     rememberedGeneration.remember(media, settings);
@@ -1023,7 +978,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     }
     const title = type === "image" ? t("canvas.newImage") : type === "group" ? t("canvas.group") : type === "table" ? t(`canvas.kind.${type}`) : undefined;
     const media = GEN_MEDIA[type];
-    const list = media ? mediaModelsRef.current[media] : undefined;
+    const list = media ? uiStore.models(media) : undefined;
     const remembered = media && typeof list === "object" ? rememberedGeneration.resolve(media, list.models, list.off) : {};
     const seededData: Record<string, unknown> = {
       ...(remembered.model ? { model: remembered.model } : {}),
@@ -1195,11 +1150,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [client, load, say],
   );
-  const [renamingId, setRenamingId] = useState<string>();
-  const startRename = useCallback((nodeId: string) => setRenamingId(nodeId), []);
+  const startRename = useCallback((nodeId: string) => uiStore.setRenamingId(nodeId), [uiStore]);
   const finishRename = useCallback(
     (node: CanvasNode, next?: string) => {
-      setRenamingId((currentId) => (currentId === node.id ? undefined : currentId));
+      uiStore.clearRenaming(node.id);
       if (!next) return;
       const editOp =
         node.type === "group"
@@ -1209,7 +1163,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             : { op: "update", id: node.id, title: next };
       void change([editOp]);
     },
-    [change],
+    [change, uiStore],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number; kinds: ("image" | "video" | "audio")[] }>();
@@ -1281,6 +1235,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [root, placeBeside, say],
   );
+  // Mirror remaining Board-owned values into the UI store in one batched layout update (never during render).
+  useLayoutEffect(() => {
+    uiStore.setBoard({ knownFiles, tools, mainDocument });
+  }, [uiStore, knownFiles, tools, mainDocument]);
   const onOpenDesignRef = useRef(onOpenDesign);
   onOpenDesignRef.current = onOpenDesign;
   const onOpenProjectModelsRef = useRef(onOpenProjectModels);
@@ -1289,37 +1247,31 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const hasOpenProjectModels = Boolean(onOpenProjectModels);
   const openDesign = useMemo(() => (hasOpenDesign ? (path: string) => onOpenDesignRef.current?.(path) : undefined), [hasOpenDesign]);
   const openProjectModels = useMemo(() => (hasOpenProjectModels ? () => onOpenProjectModelsRef.current?.() : undefined), [hasOpenProjectModels]);
-  const actions = useMemo(
+  const actions = useMemo<CanvasActions>(
     () => ({
       boardId: current ?? "",
       root,
-      knownFiles,
       readOnly: phone,
-      multiSelected,
+      ui: uiStore,
       change,
       run,
       cancelRun,
-      models,
       loadModels,
       placeBeside,
       openPort,
-      tools,
       applyTool,
-      mainDocument,
       setMain,
       saveDocument,
-      renamingId,
       startRename,
       finishRename,
-      openDesign,
-      openProjectModels,
       pickReferences,
       removeLibraryReference,
-      pickingOnCanvas,
       togglePickOnCanvas,
       rememberGeneration,
+      ...(openDesign ? { openDesign } : {}),
+      ...(openProjectModels ? { openProjectModels } : {}),
     }),
-    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration],
+    [current, root, phone, uiStore, change, run, cancelRun, loadModels, placeBeside, openPort, applyTool, setMain, saveDocument, startRename, finishRename, pickReferences, removeLibraryReference, togglePickOnCanvas, rememberGeneration, openDesign, openProjectModels],
   );
   // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
   const markerPrefix = useId().replace(/:/g, "");
@@ -1843,11 +1795,17 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [pickTarget, pickLinked, pickBlocked, data],
   );
   const displayNodes = useMemo(() => {
-    if (!pickTarget && !altCopyIds?.size) return nodes;
+    if (!pickTarget && !altCopyIds?.size && !multiSelected) return nodes;
     return nodes.map((shown) => {
       const copying = Boolean(altCopyIds?.has(shown.id));
-      const nextData = copying ? { ...shown.data, altCopying: true } : shown.data;
-      if (!pickTarget) return copying ? { ...shown, data: nextData } : shown;
+      const selectedMedia = multiSelected && Boolean(shown.selected) && shown.type === "media";
+      const nextData = copying || selectedMedia
+        ? { ...shown.data, ...(copying ? { altCopying: true } : {}), ...(selectedMedia ? { multiSelected: true } : {}) }
+        : shown.data;
+      if (!pickTarget) {
+        if (!copying && !selectedMedia) return shown;
+        return { ...shown, data: nextData };
+      }
       const state = pickStateOf(shown.data.node);
       const title = nodeDisplayName(shown.data.node, data);
       const className =
@@ -1870,11 +1828,12 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
               : title;
       return { ...shown, data: nextData, className, ariaLabel };
     });
-  }, [nodes, pickTarget, pickStateOf, data, altCopyIds]);
+  }, [nodes, pickTarget, pickStateOf, data, altCopyIds, multiSelected]);
   const pickLinkedCount = pickTarget && pickLinked ? (data?.board?.nodes.filter((node) => pickLinked.has(node.id)).length ?? 0) : 0;
 
   return (
     <Actions.Provider value={actions}>
+      <PickingOnCanvas.Provider value={pickingOnCanvas}>
       <EdgeContext.Provider value={edgeContext}>
       <div
         ref={surface}
@@ -2233,6 +2192,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         )}
       </div>
       </EdgeContext.Provider>
+      </PickingOnCanvas.Provider>
     </Actions.Provider>
   );
 }

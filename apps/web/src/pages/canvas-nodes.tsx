@@ -1,7 +1,7 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
 import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
-import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
@@ -19,7 +19,7 @@ import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecyc
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
-import type { MediaTool } from "../media-tools.ts";
+import { type CanvasUiSnapshot, type CanvasUiStore, type MediaModelList, NO_TOOLS } from "./canvas-store.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
@@ -100,10 +100,9 @@ export type Shown = Node<{
   canPickOnCanvas?: boolean;
   /** True while this node is being Option/Alt-dragged to create a duplicate. */
   altCopying?: boolean;
+  /** True on a selected media node while more than one node is selected (keeps node composers collapsed and 3D stills unloaded). */
+  multiSelected?: boolean;
 }>;
-
-/** The models returned for a media kind, including whether default generation is turned off. */
-export type MediaModelList = { models: MediaModel[]; off?: boolean } | "loading" | "failed";
 
 /** Outcome of saving a document node's Markdown via `file_write`. */
 export type SaveDocumentResult =
@@ -111,35 +110,26 @@ export type SaveDocumentResult =
   | { status: "conflict" }
   | { status: "failed" };
 
-/** The board's actions, for nodes to reach without passing them through React Flow's data. */
-export const Actions = createContext<{
+/** The board's stable actions, for nodes to reach without passing them through React Flow's data. */
+export interface CanvasActions {
   boardId: string;
   root: string;
-  knownFiles?: ReadonlySet<string>;
   readOnly: boolean;
-  /** True when more than one node is selected (keeps individual node composers collapsed). */
-  multiSelected: boolean;
+  /** Stable per-Board store for reactive UI state nodes subscribe to (renaming, models, tools, main design document, known files). */
+  ui: CanvasUiStore;
   /** Changes the board and remembers how to change it back; resolves to the ids it added, or undefined when it failed. */
   change(edits: unknown[]): Promise<string[] | undefined>;
   run(node: string): Promise<void>;
   cancelRun(jobId: string): Promise<void>;
-  /** The models a kind of node can run on, once `loadModels` has asked the engine. */
-  models(media: string): MediaModelList;
   loadModels(media: string): void;
   /** Puts files made from node `from` (a trimmed video, a crop, a grid's pieces; paths in the project) on the board beside it. */
   placeBeside(from: string, paths: string[]): Promise<void>;
   /** A port of node `node` was clicked at `x`, `y`: offers the nodes that can be added connected to it. */
   openPort(menu: PortMenu): void;
-  /** Plugin tools for files, and running one on a node's file. */
-  tools: MediaTool[];
   applyTool(node: string, tool: string, path: string): Promise<void>;
-  /** The game's main design document's project-relative path (`design` in ohmygame.json), and changing it. */
-  mainDocument?: string;
   setMain(filePath: string): Promise<void>;
   /** Saves edited Markdown directly to the referenced project file (`file_write`), merging non-overlapping edits with `base`. */
   saveDocument(filePath: string, content: string, base?: string, notifyOnConflict?: boolean): Promise<SaveDocumentResult>;
-  /** Node id currently being renamed inline in its header. */
-  renamingId?: string;
   /** Starts inline title editing on `nodeId`. */
   startRename(nodeId: string): void;
   /** Ends inline title editing; persists `next` when defined and non-empty. */
@@ -152,32 +142,25 @@ export const Actions = createContext<{
   pickReferences(node: CanvasNode, max: number, kinds: ("image" | "video" | "audio")[]): void;
   /** Removes a library reference atomically against the latest board state. */
   removeLibraryReference(nodeId: string, field: "images" | "references", assetId: string): void;
-  /** Target node id currently in visual "Pick on canvas" reference mode. */
-  pickingOnCanvas?: string;
   /** Toggles visual "Pick on canvas" reference mode for `nodeId`. */
   togglePickOnCanvas(nodeId: string): void;
   /** Remembers the user's last-chosen generation model & params for a media kind within this session. */
   rememberGeneration(media: GenerationMediaKind, settings: RememberedGenerationSettings): void;
-}>(null!);
-
-/** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
-export interface MediaModel {
-  provider: string;
-  id: string;
-  /** Canonical catalog name (`<provider>/<id>`), used for presentation and provider marks. */
-  catalogName: string;
-  name: string;
-  /** What can be set for it, by input name (aspectRatio, seconds, the model's own). */
-  settings: Record<string, Setting>;
-  /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
-  maxImages?: number;
-  /** Maximum reference videos the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
-  maxVideos?: number;
-  /** Maximum reference audio clips the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
-  maxAudios?: number;
-  /** What a node without a model of its own runs with. */
-  default?: boolean;
 }
+
+export const Actions = createContext<CanvasActions>(null!);
+
+/** Node id currently in visual "Pick on canvas" reference mode, provided synchronously so nodes update in the same render. */
+export const PickingOnCanvas = createContext<string | undefined>(undefined);
+
+/** Subscribes to one slice of the Board's UI store; selectors return primitives or stable references so unrelated changes bail out. */
+export function useCanvasUi<T>(select: (ui: CanvasUiSnapshot) => T): T {
+  const { ui } = useContext(Actions);
+  return useSyncExternalStore(ui.subscribe, () => select(ui.snapshot));
+}
+
+/** Shared empty list used before a media node's kind is known. */
+const EMPTY_MODEL_LIST: MediaModelList = { models: [] };
 
 export type { Setting };
 const NAMED: Record<string, string> = {
@@ -530,8 +513,9 @@ const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform
 
 /** Inline editable node title: double-click (or context-menu Rename) edits in place; Enter commits, Escape cancels. */
 function InlineNodeTitle({ node, label, placeholder, title, className }: { node: CanvasNode; label: string; placeholder?: string; title?: string; className?: string }) {
-  const { readOnly, renamingId, startRename, finishRename } = useContext(Actions);
-  const editing = !readOnly && renamingId === node.id;
+  const { readOnly, startRename, finishRename } = useContext(Actions);
+  const renaming = useCanvasUi((ui) => ui.renamingId === node.id);
+  const editing = !readOnly && renaming;
   const cancelled = useRef(false);
   const committed = useRef(false);
 
@@ -613,7 +597,8 @@ export interface PortMenu {
 /** A node's connection point, as OhMyGame's: drag it onto another node to connect them, or click it for a node to add connected. */
 function Port({ type, className = "" }: { type: "source" | "target"; className?: string }) {
   const node = useNodeId();
-  const { readOnly, pickingOnCanvas, openPort } = useContext(Actions);
+  const { readOnly, openPort } = useContext(Actions);
+  const pickingOnCanvas = useContext(PickingOnCanvas);
   const disabled = readOnly || Boolean(pickingOnCanvas);
   const down = useRef<{ x: number; y: number }>(undefined);
   const label = t(type === "target" ? "canvas.addContext" : "canvas.continueFromNode");
@@ -826,9 +811,12 @@ function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
 }
 
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
-export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying }, selected }: NodeProps<Shown>) {
-  const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
+export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying, multiSelected }, selected }: NodeProps<Shown>) {
+  const { readOnly, change, root, placeBeside } = useContext(Actions);
   const [viewing, setViewing] = useState(false);
+  const renaming = useCanvasUi((ui) => ui.renamingId === node.id);
+  const picking = Boolean(useContext(PickingOnCanvas));
+  const tools = useCanvasUi((ui) => (viewing ? ui.tools : NO_TOOLS));
   const [loadedLargeFile, setLoadedLargeFile] = useState<string>();
   const [intrinsic, setIntrinsic] = useState<{ file?: string; width: number; height: number }>();
   const filePath = file ? fileOfUrl(file) : undefined;
@@ -855,7 +843,6 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
     if (dimensions || width <= 0 || height <= 0) return;
     setIntrinsic((prev) => (prev && prev.file === file && prev.width === width && prev.height === height ? prev : { file, width, height }));
   };
-  const renaming = renamingId === node.id;
   return (
     <div
       className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}
@@ -915,10 +902,10 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             decoding="async"
             draggable={false}
             onLoad={(event) => rememberDims(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)}
-            onDoubleClick={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined}
+            onDoubleClick={filePath && !picking ? () => setViewing(true) : undefined}
           />
         )}
-        {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined} />}
+        {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !picking ? () => setViewing(true) : undefined} />}
         {file && kind === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
         {file && kind === "model" && turnable && largeModelGate && (
           <div className="canvas-media-empty canvas-model-gate">
@@ -942,7 +929,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             active={modelActive}
             suspended={viewing}
             autoLive={loadedLargeFile === file}
-            onOpen={!pickingOnCanvas ? () => setViewing(true) : undefined}
+            onOpen={!picking ? () => setViewing(true) : undefined}
           />
         )}
         {file && kind === "model" && !turnable && <span className="canvas-media-file">{filePath ? pathName(filePath) : ""}</span>}
@@ -961,7 +948,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {node.type === "asset" ? assetHandles : mediaHandles}
-      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && (
+      {generatable && selected && !multiSelected && !readOnly && !picking && (
         <Form
           node={node}
           inputs={inputs}
@@ -1038,14 +1025,17 @@ function Form({
   errorCode?: string;
   errorMeta?: ChatErrorDiagnostics["meta"];
 }) {
-  const { root, change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+  const { boardId, root, change, run, loadModels, openProjectModels, pickReferences, removeLibraryReference, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
   const relayStore = useRelayStore();
   const { cancelling, cancel } = useCancelRun(jobId);
+  const media = GEN_MEDIA[node.type];
+  const list = useCanvasUi((ui): MediaModelList => (media ? (ui.mediaModels[media] ?? "loading") : EMPTY_MODEL_LIST));
+  const isPickingThis = useContext(PickingOnCanvas) === node.id;
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const promptField = useDebouncedCommit({
     saved,
-    resetKey: node.id,
+    resetKey: `${boardId}\0${node.id}`,
     commit: (next) => change([{ op: "update", id: node.id, data: { prompt: next } }]),
     isActive: () => document.activeElement === promptRef.current,
   });
@@ -1055,11 +1045,9 @@ function Form({
   const [viewingRefKey, setViewingRefKey] = useState<string>();
   const submitting = useRef(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
-  const media = GEN_MEDIA[node.type];
   useEffect(() => {
     if (media) loadModels(media);
   }, [media, loadModels]);
-  const list = media ? models(media) : { models: [] };
   const options = typeof list === "object" ? list.models : [];
   const isDefaultOff = typeof list === "object" && Boolean(list.off) && !model;
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
@@ -1151,7 +1139,6 @@ function Form({
   const refCount = inputs?.media.length ?? 0;
   const canAddRefs = acceptsRefs && refCount < maxRefs;
   const hasCanvasRefs = Boolean(canPickOnCanvas);
-  const isPickingThis = pickingOnCanvas === node.id;
   const showReferences = Boolean(inputs?.prompt || inputs?.source || refCount || canAddRefs || hasCanvasRefs || isPickingThis);
   const hasLinkedPrompt = Boolean(inputs?.prompt?.text.trim());
   const canRun = Boolean(prompt.trim() || hasLinkedPrompt || (node.type === "model-3d" && refCount));
@@ -1453,19 +1440,19 @@ function Form({
 
 /** A note on the board, as OhMyGame's: a selected one is written in place or in an expanded dialog; auto-saves after pauses and flushes on leave. */
 export const TextNode = memo(function TextNode({ data: { node, altCopying }, selected }: NodeProps<Shown>) {
-  const { change, readOnly, renamingId } = useContext(Actions);
+  const { boardId, change, readOnly } = useContext(Actions);
   const saved = typeof node.data.text === "string" ? node.data.text : "";
   // An agent's instruction for a text not written yet.
   const hint = typeof node.data.instruction === "string" && node.data.instruction ? node.data.instruction : t("canvas.emptyText");
   const title = node.title || t("canvas.kind.text");
-  const renaming = renamingId === node.id;
+  const renaming = useCanvasUi((ui) => ui.renamingId === node.id);
   const [expanded, setExpanded] = useState(false);
   const expandedRef = useRef(false);
   expandedRef.current = expanded;
   const editor = useRef<HTMLTextAreaElement>(null);
   const textField = useDebouncedCommit({
     saved,
-    resetKey: node.id,
+    resetKey: `${boardId}\0${node.id}`,
     disabled: readOnly,
     commit: (next) => change([{ op: "update", id: node.id, data: { text: next } }]),
     isActive: () => expandedRef.current || document.activeElement === editor.current,
@@ -1558,9 +1545,10 @@ export const TextNode = memo(function TextNode({ data: { node, altCopying }, sel
  * through `file_write`, toggles main design document status, and jumps straight to the Design panel for full reading.
  */
 export const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { boardId, readOnly, root, knownFiles, mainDocument, setMain, saveDocument, openDesign } = useContext(Actions);
+  const { boardId, readOnly, root, setMain, saveDocument, openDesign } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : undefined;
-  const main = filePath !== undefined && filePath === mainDocument;
+  const main = useCanvasUi((ui) => filePath !== undefined && ui.mainDocument === filePath);
+  const knownFiles = useCanvasUi((ui) => ui.knownFiles);
   const title = node.title || (filePath ? documentTitle(filePath) : t("canvas.kind.document"));
   const saved = document?.markdown ?? "";
   // A very long or missing document is read-only here.
