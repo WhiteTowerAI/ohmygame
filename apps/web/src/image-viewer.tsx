@@ -7,6 +7,7 @@ import { type PointerEvent, type ReactNode, useState } from "react";
 import { canCopyImage, copyImageUrl } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, isLocal, projectClient } from "./engine.ts";
+import { formatDuration } from "./format.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Copy, Download, FolderOpen, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
@@ -63,15 +64,15 @@ export function RevealFileButton({ root, path }: { root: string; path: string })
 }
 
 /** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). `details` go under it. */
-export function ImageDialog({ root, path, editable = true, tools = [], details, nav, onClose, onSaved }: { root: string; path: string; editable?: boolean; tools?: MediaTool[]; details?: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
-  const url = fileUrl(root, path);
+export function ImageDialog({ root, path, version, editable = true, tools = [], details, nav, onClose, onSaved }: { root: string; path: string; version?: string; editable?: boolean; tools?: MediaTool[]; details?: ReactNode; nav?: DialogNav; onClose: () => void; onSaved?: (paths: string[]) => void }) {
+  const url = fileUrl(root, path, version);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const toast = useToast();
   const [mode, setMode] = useState<Mode>("view");
-  const [loaded, setLoaded] = useState({ path: "", width: 0, height: 0 });
+  const [loaded, setLoaded] = useState({ url: "", width: 0, height: 0 });
   const [failedUrl, setFailedUrl] = useState<string>();
   const broken = failedUrl === url;
-  const size = loaded.path === path ? loaded : { width: 0, height: 0 };
+  const size = loaded.url === url ? loaded : { width: 0, height: 0 };
   const [area, setArea] = useState<Area>({ left: 0, top: 0, width: 0, height: 0 });
   const [aspect, setAspect] = useState("free");
   const [grid, setGrid] = useState({ columns: 2, rows: 2 });
@@ -143,7 +144,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
     setBusy(true);
     setError(undefined);
     try {
-      onSaved(await work());
+      onSaved?.(await work());
     } catch (cause) {
       setError(t("imageViewer.failed", { error: cause instanceof Error ? cause.message : String(cause) }));
       setBusy(false);
@@ -170,7 +171,8 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
   const pieces = grid.columns * grid.rows;
   const count = (value: string) => clamp(Math.round(Number(value)) || 1, 1, MAX_PIECES);
   const canCrop = croppable(path);
-  const toolItems: MenuEntry[] = editable
+  const canEdit = editable && Boolean(onSaved);
+  const toolItems: MenuEntry[] = canEdit
     ? [
         ...(canCrop
           ? [
@@ -204,7 +206,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
                 src={url}
                 alt={name}
                 draggable={false}
-                onLoad={(event) => setLoaded({ path, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+                onLoad={(event) => setLoaded({ url, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
                 onError={() => setFailedUrl(url)}
               />
             )}
@@ -342,6 +344,47 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
           )}
         </div>
         {mode === "view" && details}
+      </div>
+    </Dialog>
+  );
+}
+
+/** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
+export function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
+  const url = fileUrl(root, path, version);
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).toUpperCase() : "";
+  const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
+  const duration = loaded?.url === url ? loaded.seconds : undefined;
+  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatDuration(duration) : undefined].filter(Boolean).join(" · ");
+  return (
+    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
+      <div className="image-viewer">
+        <div className="audio-viewer-stage">
+          <span className="audio-viewer-mark" aria-hidden="true">
+            <CategoryMark category="audio" size={28} />
+          </span>
+          <audio
+            key={url}
+            className="audio-dialog-player"
+            src={url}
+            controls
+            autoPlay
+            onLoadedMetadata={(event) => {
+              const value = event.currentTarget.duration;
+              if (Number.isFinite(value) && value >= 0) setLoaded({ url, seconds: value });
+            }}
+          />
+        </div>
+        <div className="image-viewer-footer">
+          <span className="image-viewer-size">{meta}</span>
+          <RevealFileButton root={root} path={path} />
+          <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
+            <Download size="md" />
+          </IconButton>
+        </div>
+        {details}
       </div>
     </Dialog>
   );
