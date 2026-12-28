@@ -11,7 +11,7 @@ import { defineEntry } from "../core/entry.ts";
 import { mapConcurrent } from "../core/files.ts";
 import { clearDimensionsCache, readMediaDimensions } from "./dimensions.ts";
 import { applyEdits, NODE_TYPES, nodeExtent, openSpot, reverseEdits, sourceIds, type Edit, type Previous } from "./edit.ts";
-import { type Asset, type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, clearJobCache, ensureIndex, IO_CONCURRENCY, MAX_BOARDS, readAssets, readBoard, readIndex, readJobRecords, readJobs, readTable, registerAsset, removeTableFile, withCanvasLock, writeAssets, writeBoard, writeIndex, writeTables } from "./store.ts";
+import { type Asset, type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, clearJobCache, ensureIndex, IO_CONCURRENCY, isActiveJobStatus, type JobReconcileContext, MAX_BOARDS, readAssets, readBoard, readIndex, readJobRecords, readJobs, readTable, registerAsset, removeTableFile, withCanvasLock, writeAssets, writeBoard, writeIndex, writeTables } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
@@ -65,7 +65,7 @@ async function readJson(file: string): Promise<unknown> {
 const MAX_DOCUMENT = 200_000;
 
 /** Reads a project's canvas as OhMyGame wrote it; what can't be read goes into `issues`. */
-export async function readCanvas(root: string, boardId?: string): Promise<CanvasBoardData> {
+export async function readCanvas(root: string, boardId?: string, reconcile?: JobReconcileContext): Promise<CanvasBoardData> {
   const issues: string[] = [];
   const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, files: {}, issues };
   const index = await readJson(path.join(root, CANVAS_FOLDER, "index.json"));
@@ -210,7 +210,7 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     }),
 
     // Each node's latest generation on this board, and its versions (mtime/size cached in store.ts).
-    readJobRecords(root),
+    readJobRecords(root, reconcile),
   ]);
 
   if (mainDesign) data.mainDocument = mainDesign;
@@ -220,20 +220,26 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     if (!isObject(job) || !isObject(job.context) || job.context.boardId !== chosen.id || typeof job.context.nodeId !== "string") continue;
     const node = job.context.nodeId;
     const at = typeof job.createdAt === "string" ? job.createdAt : "";
-    const status = job.status === "running" || job.status === "queued" ? "running" : job.status === "succeeded" || job.status === "failed" || job.status === "cancelled" ? job.status : undefined;
+    const status = isActiveJobStatus(job.status) ? "running" : job.status === "succeeded" || job.status === "failed" || job.status === "cancelled" ? job.status : undefined;
     if (!status) continue;
     const by = job.by === "agent" ? ("agent" as const) : undefined;
     const made = status === "succeeded" && isObject(job.run) && Array.isArray(job.run.files) && isObject(job.run.files[0]) ? job.run.files[0].assetId : undefined;
     if (typeof made === "string") (data.versions[node] ??= []).push({ assetId: made, at, ...(by ? { by } : {}) });
     const known = data.runs[node];
     if (known && known.at >= at) continue;
+    const cancellableJobId =
+      status === "running" &&
+      typeof job.jobId === "string" &&
+      (!reconcile?.jobStatus || reconcile.jobStatus(job.jobId) === "running")
+        ? job.jobId
+        : undefined;
     data.runs[node] = {
       status,
       at,
       ...(status === "failed" && typeof job.error === "string" ? { error: job.error } : {}),
       ...(status === "failed" && typeof job.errorCode === "string" ? { errorCode: job.errorCode } : {}),
       ...(status === "failed" && isObject(job.errorMeta) ? { errorMeta: job.errorMeta as CanvasBoardData["runs"][string]["errorMeta"] } : {}),
-      ...(status === "running" && typeof job.jobId === "string" ? { jobId: job.jobId } : {}),
+      ...(cancellableJobId ? { jobId: cancellableJobId } : {}),
       ...(by ? { by } : {}),
     };
   }
@@ -277,14 +283,14 @@ function gist(node: Json): string {
 }
 
 /** The canvas in brief, for working on it: per node its id, type, what it is about, its file and its last run. */
-async function summarize(root: string, input: { board?: string; nodes?: string[] }): Promise<string> {
+async function summarize(root: string, input: { board?: string; nodes?: string[] }, reconcile?: JobReconcileContext): Promise<string> {
   const index = await readIndex(root);
   if (!index) return "This project has no canvas yet. `omg canvas edit` makes one with the first node it adds, as `omg gen` does.";
   const only = input.board ?? (input.nodes ? chooseBoard(index) : undefined);
   if (only) chooseBoard(index, only);
   const selectedBoards = index.boards.filter((board) => !only || board.id === only);
   const [jobs, assets, boards] = await Promise.all([
-    readJobs(root),
+    readJobs(root, reconcile),
     readAssets(root),
     mapConcurrent(selectedBoards, IO_CONCURRENCY, (entry) => readBoard(root, entry.id)),
   ]);
@@ -319,7 +325,7 @@ async function summarize(root: string, input: { board?: string; nodes?: string[]
           `: ${gist(node)}`,
           tableSummary,
           made ? ` → ${assets[made] ? `${assets[made].path}${assetExists ? "" : " (file missing)"}` : `asset ${made} (not recorded)`}` : "",
-          job?.status === "running" ? " [generating]" : job?.status === "failed" ? ` [last run failed: ${excerpt(job.error ?? "", 160)}]` : "",
+          isActiveJobStatus(job?.status) ? " [generating]" : job?.status === "failed" ? ` [last run failed: ${excerpt(job.error ?? "", 160)}]` : "",
           reads.length ? ` reads ${reads.join(", ")}` : "",
           ` @(${Math.round(Number(node.position?.x) || 0)},${Math.round(Number(node.position?.y) || 0)})`,
         ].join(""),
@@ -587,7 +593,7 @@ export class CanvasWatch {
 }
 
 export function canvasModule(): EngineModule {
-  return ({ home, catalog, publish, log, onRelease }) => {
+  return ({ home, catalog, publish, log, onRelease, jobStatus }) => {
     const watching = new CanvasWatch((data) => publish("canvas.changed", data), log);
     // Watched again at the new folder when its canvas is next read.
     onRelease((root) => {
@@ -610,7 +616,7 @@ export function canvasModule(): EngineModule {
         }),
         async run(input, call) {
           const root = await projectRoot(call.cwd ?? process.cwd());
-          return { text: await summarize(root, input) };
+          return { text: await summarize(root, input, { home, jobStatus }) };
         },
       }),
       defineEntry({
@@ -915,7 +921,7 @@ export function canvasModule(): EngineModule {
         }),
         async run(input, call) {
           const root = await projectRoot(call.cwd ?? process.cwd());
-          const data = await readCanvas(root, input.board);
+          const data = await readCanvas(root, input.board, { home, jobStatus });
           watching.watch(root);
           return { text: describe(data), data };
         },

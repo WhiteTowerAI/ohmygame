@@ -11,6 +11,8 @@ import { canvasModule, generateModule, pluginsModule, projectModule, providerKey
 import { classifyFailure, sealedAntigravityImageSettings } from "../packages/engine/src/generate/antigravity-image.ts";
 import { sealedCodexImageConfig } from "../packages/engine/src/generate/codex-image.ts";
 import { askFirst } from "../packages/engine/src/core/consent.ts";
+import { defineEntry } from "../packages/engine/src/core/entry.ts";
+import { EngineError } from "../packages/engine/src/core/errors.ts";
 import { customImageEntry, customVideoEntry } from "../packages/engine/src/providers/custom-media.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
@@ -1429,6 +1431,70 @@ describe("on the canvas", () => {
       status: "skipped",
       reason: expect.stringContaining("not approved for paid generation"),
     });
+
+    // An orphaned `"running"` record left behind on disk (e.g. after a crash or restart) must not block re-running the node.
+    const orphanFile = path.join(game, ".ohmygame/jobs/orphan-shared.json");
+    writeFileSync(
+      orphanFile,
+      JSON.stringify({
+        id: "orphan-shared",
+        jobId: "dead-engine-job",
+        toolId: "generate-image",
+        createdAt: new Date(Date.now() - 10).toISOString(),
+        status: "running",
+        title: "orphan",
+        context: { boardId: secondBoard.board, nodeId: "shared" },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const recovered = await client().run("canvas_gen", { board: secondBoard.board, nodes: ["shared"], force: true });
+    expect((recovered.data as { results: { node: string; status: string }[] }).results[0]).toMatchObject({ node: "shared", status: "succeeded" });
+    expect(JSON.parse(readFileSync(orphanFile, "utf8"))).toMatchObject({
+      status: "failed",
+      error: "Generation was interrupted before it finished.",
+    });
+    const afterRecovery = (await client().run("canvas_board", { board: secondBoard.board })).data as { runs: Record<string, { status: string }> };
+    expect(afterRecovery.runs["shared"]).toMatchObject({ status: "succeeded" });
+
+    // A provider that ignores abort and still returns a file after cancellation must NOT overwrite the node or record success.
+    const beforeCancel = (await client().run("canvas_board", { board: secondBoard.board })).data as {
+      board: { nodes: { id: string; data: { assetId?: string } }[] };
+    };
+    const originalAssetId = beforeCancel.board.nodes.find((n) => n.id === "shared")?.data.assetId;
+    const cancelCtrl = new AbortController();
+    engine!.catalog.register(
+      defineEntry({
+        name: "pics_late_resolve",
+        command: ["pics", "late-resolve"],
+        summary: "Resolves with a file after abort",
+        risk: "paid",
+        scope: "project",
+        provides: "image",
+        input: { type: "object", properties: { prompt: { type: "string", minLength: 1 } }, required: ["prompt"] } as never,
+        async run(_input, ctx) {
+          await new Promise<void>((resolve) => {
+            if (ctx.signal.aborted) resolve();
+            else ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+          const out = path.join(game, ".ohmygame/media/plugins/pics/late.png");
+          mkdirSync(path.dirname(out), { recursive: true });
+          await writePicture(out, sprite());
+          return { text: "late", files: [out] };
+        },
+      }),
+    );
+    const lateGen = engine!.catalog.get("gen_image")!.run(
+      { prompt: "cancelled mid-flight", model: "pics/late-resolve", board: secondBoard.board, node: "shared" },
+      { ...context(), signal: cancelCtrl.signal },
+    );
+    setTimeout(() => cancelCtrl.abort(new EngineError("cancelled", "Cancelled")), 25);
+    await expect(lateGen).rejects.toMatchObject({ code: "cancelled" });
+    const afterLate = (await client().run("canvas_board", { board: secondBoard.board })).data as {
+      board: { nodes: { id: string; data: { assetId?: string } }[] };
+      runs: Record<string, { status: string }>;
+    };
+    expect(afterLate.board.nodes.find((n) => n.id === "shared")?.data.assetId).toBe(originalAssetId);
+    expect(afterLate.runs["shared"]).toMatchObject({ status: "cancelled" });
   });
 
   test("gen_image binds the approved model from askFirst and rejects default model drift or free-to-paid flips", async () => {

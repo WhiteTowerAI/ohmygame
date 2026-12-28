@@ -185,6 +185,17 @@ export class Jobs {
     return { state: job.state, settled: job.settled, generation: job.generation };
   }
 
+  /** Read-only status lookup for a job id without throwing or enforcing chat ownership (used for reconciling disk records). */
+  status(id: string): JobState["status"] | undefined {
+    const job = this.#jobs.get(id);
+    if (!job) return undefined;
+    if (job.state.finishedAt && Date.parse(job.state.finishedAt) < this.now() - KEEP_FINISHED_MS) {
+      this.#jobs.delete(id);
+      return undefined;
+    }
+    return job.state.status;
+  }
+
   get(id: string, owner?: JobOwner): JobState {
     let job = this.#jobs.get(id);
     if (job?.state.finishedAt && Date.parse(job.state.finishedAt) < this.now() - KEEP_FINISHED_MS) {
