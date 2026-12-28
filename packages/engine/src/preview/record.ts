@@ -440,6 +440,8 @@ export interface RecordOptions {
   height: number;
   /** Capture game audio (Web Audio and HTMLMediaElement) alongside video; true by default. */
   audio?: boolean;
+  /** Optional raw base64 JPEG frame observer so a live viewer shares the same CDP screencast without duplicate encoding. */
+  onFrame?: (base64Jpeg: string) => void;
 }
 
 export interface RecordingAudio {
@@ -590,6 +592,7 @@ export async function record(browser: Browser, page: Page, options: RecordOption
   };
   session.on("Page.screencastFrame", (frame: { data: string; sessionId: number }) => {
     void session.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
+    options.onFrame?.(frame.data);
     const now = Date.now();
     if (stopped || crashed || now - started > MAX_SECONDS * 1000) return;
     if (inFlight) {

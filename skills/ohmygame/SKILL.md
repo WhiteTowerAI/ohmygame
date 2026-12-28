@@ -51,28 +51,29 @@ each tool's input schema.
 
 ## Playtest
 
-- After meaningful playable changes, run `omg play` with steps that exercise
-  the game's actual controls and goals, then inspect the listed screenshots as
-  images along with errors, failed loads, and game state. Use `omg playtests`
-  to read recent reports.
-- Example:
-  `omg play --step "press Enter" --step "hold Space+ArrowLeft 1500" --step shot`
-  See `omg play --help` (or the `play` MCP schema) for the full step syntax
-  (`wait`, `press`, `hold`, `click`, `type`, `expect`, `shot`). Prefer clicking
-  buttons by text (`click text=Start`) over guessing coordinates, check where a
-  run stopped before assuming later steps passed, and use `--record`
-  (`--no-audio` for silent video) for single-player Chromium clips or
-  `--engine webkit` to check Safari/iOS/macOS issues.
-- Pointer-lock mouse look cannot be playtested yet; report that gap and use
-  `omg preview` for manual browser testing.
+- **Live watchable playtest (preferred when the user asks you to playtest)**:
+  Use `omg playtest start` → loop `omg playtest act` → `omg playtest stop` so
+  the player watches you think and play live in the Playtest panel (with virtual
+  cursor glide, key HUD, live thought narration, and player takeover/nudges).
+  - Send **3–6 cohesive actions per turn** with a brief `thought` explaining
+    what you see and intend next; click numbered elements with `click @1` (or
+    CSS selectors / coordinates), rotate 3D Pointer Lock cameras with
+    `move_rel <dx> <dy>`, and use `--until` (`stateChanged`, `selectorVisible`,
+    `maxMs`) for fast in-browser micro-loops instead of burning turns.
+  - Cover the **full playability loop** (boot & start → active core controls →
+    scoring/progression → idle/loss or fail state → clean restart), obey any
+    `Player nudges`, and report across three dimensions: **Runtime Health**,
+    **Visual & 3C Feel**, and **Gameplay & Intent Alignment**. Read
+    `references/live-playtest.md` for the complete playtest protocol and rubric.
+- **One-shot regression check**: use `omg play --step "..."` for fast headless
+  regression scripts (and `--width 390 --height 844` for mobile/portrait layout
+  checks), `--record` (`--no-audio` for silent video) for WebM clips,
+  `--engine webkit` for Safari/iOS/macOS checks, and `--players 2` for
+  multiplayer rooms (`2: click text=Join`, `2: type {{1:#code}}`).
 - For single-player games, expose small, plain, cheap-to-compute state on
-  `window.__OHMYGAME_PLAYTEST__ = () => ({ scene, score, lives })` so `omg play`
-  reports it. In SDK multiplayer games, do not overwrite the SDK's
-  `window.__OHMYGAME_PLAYTEST__.snapshot()` hook.
-- Multiplayer: `omg play --players 2` runs isolated guest sessions. Prefix
-  per-player steps (`2: click text=Join`), omit the prefix for everyone, and
-  substitute text across pages with `2: type {{1:#code}}`. Prefer `omg play`
-  over installing Playwright or launching ad-hoc browsers.
+  `window.__OHMYGAME_PLAYTEST__ = () => ({ phase, score, lives, over, won })`
+  so playtests can verify state transitions cleanly. In SDK multiplayer games,
+  do not overwrite the SDK's `window.__OHMYGAME_PLAYTEST__.snapshot()` hook.
 
 ## Online play, saves and leaderboards
 

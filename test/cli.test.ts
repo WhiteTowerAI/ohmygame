@@ -649,6 +649,14 @@ describe("with the engine", () => {
     expect(recordedDefault.result.data.video).toMatch(/recording\.webm$/);
     expect(recordedDefault.result.data.audio).toEqual({ captured: false, activeMs: 0, sources: { webAudio: 0, htmlMedia: 0 } });
     expect(recordedDefault.result.text).toContain("(no audible audio captured)");
+    // Live interactive playtest session works end-to-end through the Rust CLI.
+    const liveStart = JSON.parse(run({ home, cwd: game }, ["playtest", "start", "--goal", "CLI live smoke", "--settle", "100", "--json"]).stdout);
+    expect(liveStart.result.data.sessionId).toMatch(/^ps_/);
+    expect(liveStart.result.data.thinkPause).toBe(false);
+    const liveAct = JSON.parse(run({ home, cwd: game }, ["playtest", "act", "--thought", "Moving right to test movement", "--step", "hold right 150", "--json"]).stdout);
+    expect(liveAct.result.data.stepsExecuted).toBe(1);
+    const liveStop = JSON.parse(run({ home, cwd: game }, ["playtest", "stop", "--note", "CLI live done", "--json"]).stdout);
+    expect(liveStop.result.data.timeline.some((e: { kind: string; text: string }) => e.kind === "thought" && e.text.includes("Moving right"))).toBe(true);
     if (findWebKit()) {
       const webkitPlay = JSON.parse(run({ home, cwd: game }, ["play", "--engine", "webkit", "--settle", "200", "--json"]).stdout);
       expect(webkitPlay.result.data).toMatchObject({ engine: "webkit", title: "my-game", errors: [], diagnostics: { fps: expect.any(Number), maxStallMs: expect.any(Number) } });
@@ -3140,9 +3148,9 @@ describe("omg mcp", () => {
     }
   });
 
-  async function session(env: Record<string, string> = {}, args = ["mcp"]) {
+  async function session(env: Record<string, string> = {}, args = ["mcp"], cwd = home) {
     const child = spawn(binary, args, {
-      cwd: home,
+      cwd,
       env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, ...env },
       stdio: ["pipe", "pipe", "inherit"],
     });
@@ -3480,4 +3488,43 @@ describe("omg mcp", () => {
       await new Promise((resolve) => mcp.child.once("exit", resolve));
     }
   });
+
+  test("omg playtest live web session and MCP inline image block work end-to-end", async () => {
+    const ptHome = path.join(home, "playtest-web-cli-home");
+    const ptGame = path.join(ptHome, "web-demo");
+    mkdirSync(ptGame, { recursive: true });
+    writeFileSync(path.join(ptGame, "ohmygame.json"), "{}\n");
+    writeFileSync(path.join(ptGame, "index.html"), "<!doctype html><title>Web Demo</title><button id='go'>Start</button>\n");
+    const pt = (...args: string[]) => run({ home: ptHome, cwd: ptGame }, args);
+    try {
+      const started = pt("playtest", "start", "--goal", "CLI web smoke", "--settle", "100", "--json");
+      expect(started.code, started.stderr).toBe(0);
+      expect(JSON.parse(started.stdout).result.data.sessionId).toMatch(/^ps_/);
+
+      // MCP exposes live playtest commands and attaches an inline JPEG image block.
+      const mcp = await session({ OMG_HOME: ptHome }, ["mcp"], ptGame);
+      try {
+        await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pt-test", version: "1" } });
+        const tools = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
+        const names = new Set(tools.result.tools.map((tool) => tool.name));
+        expect(names.has("playtest_start")).toBe(true);
+        expect(names.has("playtest_act")).toBe(true);
+        expect(names.has("playtest_observe")).toBe(true);
+        expect(names.has("playtest_control")).toBe(true);
+        expect(names.has("playtest_stop")).toBe(true);
+
+        const obs = (await mcp.request("tools/call", { name: "playtest_observe", arguments: {} })) as {
+          result: { content: Array<{ type: string; mimeType?: string; data?: string }> };
+        };
+        expect(obs.result.content).toContainEqual(expect.objectContaining({ type: "image", mimeType: "image/jpeg", data: expect.any(String) }));
+      } finally {
+        mcp.child.stdin!.end();
+        await new Promise((resolve) => mcp.child.once("exit", resolve));
+      }
+
+      expect(pt("playtest", "stop", "--note", "Done").code).toBe(0);
+    } finally {
+      run({ home: ptHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
 });

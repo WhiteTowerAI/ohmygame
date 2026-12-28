@@ -1,4 +1,5 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
+import type { PlaytestSessionSummary } from "@omg/protocol";
 import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
@@ -9,7 +10,7 @@ import { nativeGame, NativeGameFallback, useNativeGame } from "../native-game.ts
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Globe2, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
+import { Camera, ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Gamepad2, Globe2, Image, MessageCircle, Pause, Play, Running, Search, Sparkles, Spinner, Upload, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, Loading, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
@@ -19,6 +20,7 @@ import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
 import { LARGE_MODEL_BYTES, ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
+import { PlaytestLive } from "./playtest-live.tsx";
 import { ASSET_EXTENSIONS, isSupportedAsset } from "./project-refresh.ts";
 import { formatBytes } from "../format.ts";
 import { GameIcon } from "../game-icon.tsx";
@@ -501,21 +503,34 @@ function PlaytestVideo({ src, poster, visible }: { src: string; poster?: string;
 export function PlaytestPanel({
   root,
   playtests,
+  live,
+  onLiveChange,
   error,
   playing,
   visible = true,
   onPlaytest,
   onAsk,
+  onFix,
 }: {
   root: string;
   playtests: Playtest[] | undefined;
+  live?: PlaytestSessionSummary;
+  onLiveChange?: (next: PlaytestSessionSummary) => void;
   error?: string;
   playing: boolean;
   visible?: boolean;
   onPlaytest: () => void;
   onAsk: () => void;
+  onFix?: (playtest: Playtest) => void;
 }) {
   const [chosen, setChosen] = useState<string>();
+  if (live && live.status !== "stopped") {
+    return (
+      <div className="playtest is-live">
+        <PlaytestLive root={root} session={live} visible={visible} onSessionChange={(next) => onLiveChange?.(next)} />
+      </div>
+    );
+  }
   if (playtests === undefined) return null;
   // AI playtest: the chat's agent plays it, as the game toolbar's button asks; the quick check needs no agent.
   const ask = (
@@ -532,20 +547,22 @@ export function PlaytestPanel({
   const playtest = (chosen ? playtests.find((each) => keyOf(each) === chosen || each.at === chosen) : undefined) ?? playtests[0];
   if (!playtest)
     return (
-      <Empty
-        fill
-        title={playing ? t("playtest.playing") : t("playtest.none")}
-        description={error}
-        tone={error ? "error" : undefined}
-        action={
-          playing ? undefined : (
-            <>
-              {ask}
-              {button}
-            </>
-          )
-        }
-      />
+      <div className="playtest">
+        <Empty
+          fill
+          title={playing ? t("playtest.playing") : t("playtest.none")}
+          description={error}
+          tone={error ? "error" : undefined}
+          action={
+            playing ? undefined : (
+              <>
+                {ask}
+                {button}
+              </>
+            )
+          }
+        />
+      </div>
     );
   const { text, tone, problems } = outcome(playtest);
   return (
@@ -566,6 +583,11 @@ export function PlaytestPanel({
         {/* The menu of runs says when each was; one alone says it here. */}
         {playing || playtests.length === 1 ? <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span> : null}
         <div className="playtest-actions">
+          {onFix && (problems.length > 0 || Boolean(playtest.timeline?.some((entry) => entry.kind === "mark"))) ? (
+            <Button size="sm" variant="secondary" onClick={() => onFix(playtest)}>
+              {t("game.fix")}
+            </Button>
+          ) : null}
           {button}
           {ask}
         </div>
@@ -595,6 +617,34 @@ export function PlaytestPanel({
             </li>
           ))}
         </ul>
+      )}
+      {playtest.timeline && playtest.timeline.length > 0 && (
+        <div className="playtest-timeline">
+          <div className="playtest-timeline-head">
+            <Sparkles size="xs" aria-hidden="true" />
+            <span>{t("playtest.live.timelineTitle")}</span>
+            <span className="playtest-live-count">{playtest.timeline.length}</span>
+          </div>
+          <ul className="playtest-timeline-list">
+            {playtest.timeline.map((entry) => (
+              <li key={entry.id} className={`playtest-live-entry is-${entry.kind}`}>
+                {entry.kind !== "system" ? (
+                  <span className={`playtest-live-entry-badge is-${entry.kind}`} aria-hidden="true">
+                    {entry.kind === "thought" ? <Sparkles size="xs" /> : entry.kind === "mark" ? <Camera size="xs" /> : <Gamepad2 size="xs" />}
+                  </span>
+                ) : null}
+                <div className="playtest-live-entry-body">
+                  <span className="playtest-live-entry-text">{entry.text}</span>
+                </div>
+                {entry.screenshot ? (
+                  <a className="playtest-live-entry-shot" href={fileUrl(root, entry.screenshot)} target="_blank" rel="noreferrer">
+                    <img src={fileUrl(root, entry.screenshot)} alt="" />
+                  </a>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {playtest.state !== undefined && <p className="playtest-problems">{describeState(playtest.state)}</p>}
     </div>

@@ -425,7 +425,11 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
                 for key in ["files", "links"] {
                     lines.extend(result[key].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|item| !text.contains(item) && !text.contains(&display_path(item))).map(str::to_owned));
                 }
-                let mut value = json!({ "content": [{ "type": "text", "text": lines.join("\n") }] });
+                let mut content = vec![json!({ "type": "text", "text": lines.join("\n") })];
+                if let Some(image) = playtest_image_block(&result["data"]) {
+                    content.push(image);
+                }
+                let mut value = json!({ "content": content });
                 if result["data"].is_object() {
                     value["structuredContent"] = result["data"].clone();
                 }
@@ -500,6 +504,45 @@ fn next_step(next: &str, state: &State) -> String {
         Some(_) => format!("ask the person to run `{next}`"),
         None => format!("run `{next}` in a terminal"),
     }
+}
+
+const MAX_INLINE_PLAYTEST_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Attaches the live playtest frame as an inline MCP image block so MCP agents see it without a second Read turn.
+fn playtest_image_block(data: &Value) -> Option<Value> {
+    if !data["sessionId"].is_string() {
+        return None;
+    }
+    let path = data["screenshot"].as_str()?;
+    let lower = path.to_ascii_lowercase();
+    let mime = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else {
+        return None;
+    };
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() == 0 || meta.len() > MAX_INLINE_PLAYTEST_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    Some(json!({ "type": "image", "data": encode_base64(&bytes), "mimeType": mime }))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(b2 & 0x3f) as usize] as char } else { '=' });
+    }
+    out
 }
 
 fn failure(message: &str, next: Option<String>) -> Value {
@@ -617,5 +660,43 @@ mod tests {
         assert_eq!(a, a_same);
         assert_ne!(a, b_desc);
         assert_ne!(a, c_schema);
+    }
+
+    #[test]
+    fn playtest_observation_attaches_inline_mcp_image_block() {
+        assert_eq!(encode_base64(b"Man"), "TWFu");
+        assert_eq!(encode_base64(b"Ma"), "TWE=");
+        assert_eq!(encode_base64(b"M"), "TQ==");
+        let dir = std::env::temp_dir().join(format!("omg-mcp-img-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let shot = dir.join("frame.jpg");
+        std::fs::write(&shot, [0xffu8, 0xd8, 0xff, 0xd9]).unwrap();
+        let state = State {
+            home: PathBuf::from("/tmp"),
+            all: false,
+            in_chat: true,
+            wait: WAIT,
+            client: Mutex::new(None),
+            catalog: Mutex::new(None),
+            catalog_mtime: Mutex::new(None),
+            last_tools_fingerprint: Mutex::new(None),
+            out: Mutex::new(std::io::stdout()),
+        };
+        let reply = Reply::Answer(
+            200,
+            json!({
+                "ok": true,
+                "result": {
+                    "text": "Status: thinking",
+                    "data": { "sessionId": "ps_123", "screenshot": shot.to_string_lossy() }
+                }
+            }),
+        );
+        let out = answer(reply, "write", &state);
+        assert_eq!(out["content"].as_array().unwrap().len(), 2);
+        assert_eq!(out["content"][1]["type"], "image");
+        assert_eq!(out["content"][1]["mimeType"], "image/jpeg");
+        assert_eq!(out["content"][1]["data"], encode_base64(&[0xffu8, 0xd8, 0xff, 0xd9]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

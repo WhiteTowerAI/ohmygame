@@ -166,6 +166,9 @@ export const EVENT_TYPES = [
   "chat.changed",
   "canvas.changed",
   "preview.changed",
+  "playtest.session",
+  "playtest.op",
+  "playtest.thought",
   "project.changed",
   "project.renamed",
   "project.plugins",
@@ -1151,6 +1154,70 @@ export interface PreviewChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
   files: string[];
+}
+
+/** Lifecycle status of a live interactive AI playtest session. */
+export type PlaytestSessionStatus = "playing" | "thinking" | "paused" | "takeover" | "stopped";
+
+/** One entry on a live playtest session's thought / user-nudge / bug-mark timeline. */
+export interface PlaytestTimelineEntry {
+  id: number;
+  at: string;
+  kind: "thought" | "nudge" | "mark" | "system";
+  text: string;
+  /** Relative or absolute screenshot path captured with this entry, when any. */
+  screenshot?: string;
+}
+
+/** Snapshot of an active live playtest session returned by `playtest_list` and `playtest.session` events. */
+export interface PlaytestSessionSummary {
+  sessionId: string;
+  project: string;
+  url: string;
+  title: string;
+  goal?: string;
+  width: number;
+  height: number;
+  status: PlaytestSessionStatus;
+  thinkPause: boolean;
+  recording: boolean;
+  startedAt: string;
+  stepsExecuted: number;
+  errorCount: number;
+  heldKeys: string[];
+  pointer?: { x: number; y: number };
+  timeline: PlaytestTimelineEntry[];
+}
+
+/** `playtest.session`: a live interactive playtest session started, changed status, or stopped. */
+export interface PlaytestSessionEvent {
+  project: string;
+  session: PlaytestSessionSummary;
+}
+
+/** `playtest.op`: two-phase operation signal (dsh submit / prepare) driving the live HUD and virtual cursor preview. */
+export interface PlaytestOpEvent {
+  project: string;
+  sessionId: string;
+  phase: "submit" | "prepare" | "done";
+  action: string;
+  /** Normalized 0..1 pointer target in viewport space, when the op has a pointer position. */
+  x?: number;
+  y?: number;
+  /** Normalized 0..1 drag destination, when dragging. */
+  toX?: number;
+  toY?: number;
+  /** Currently held keys for the key HUD overlay. */
+  heldKeys: string[];
+  /** Human-readable label of the step currently executing. */
+  label?: string;
+}
+
+/** `playtest.thought`: live AI reasoning note, user nudge, or user bug mark during an interactive playtest. */
+export interface PlaytestThoughtEvent {
+  project: string;
+  sessionId: string;
+  entry: PlaytestTimelineEntry;
 }
 
 /** `project.changed`: project files or media assets under `.ohmygame/media/` changed, a moment after the last write. */

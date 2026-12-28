@@ -140,6 +140,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
 | `GET /v1/events?since=<id>` | Server-sent events; `x-omg-boot` names this run of the engine (ids start at 1 again in the next) and `x-omg-oldest` the oldest event still kept. While one is open the engine doesn't stop for being idle |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
+| `GET /v1/play-stream?session=<id>` | Live MJPEG stream of an active `omg playtest start` session (web or native window) |
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=<path>` | Stream a ZIP as `omg export` packs it. Repeat `root` for multiple known projects. |

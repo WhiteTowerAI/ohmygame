@@ -75,7 +75,7 @@ import { classifyProjectChange, createDeferredReloader, type DeferredReloader } 
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 import { isProjectBusy, projectAlerts, setActiveChatView, subscribeProjectAlerts, useProjectAlerts } from "../run-alerts.ts";
 import { selectProjectChatNotice } from "../run-alert-state.ts";
-import type { ProjectChangedEvent } from "@omg/protocol";
+import type { PlaytestSessionEvent, PlaytestSessionSummary, PlaytestTimelineEntry, ProjectChangedEvent } from "@omg/protocol";
 import { keepChoice, useChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -107,6 +107,8 @@ export interface Playtest {
   video?: string;
   /** Audio capture summary when recorded with audio enabled. */
   audio?: { captured: boolean; activeMs: number; peakDb?: number; sources: { webAudio: number; htmlMedia: number } };
+  /** Interactive playtest reasoning thoughts, nudges, and marked moments. */
+  timeline?: PlaytestTimelineEntry[];
 }
 
 export interface Asset {
@@ -264,8 +266,11 @@ function Workspace({
   const [phoneQrOpen, setPhoneQrOpen] = useState(false);
   // The project has no game page yet (an assets project, a game not made yet), or never will here (TapTap Maker).
   const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
-  // The playtests kept (the last ten), newest first.
+  // The playtests kept (the last ten), newest first, plus any active live interactive session.
   const [playtests, setPlaytests] = useState<Playtest[]>();
+  const [livePlaytest, setLivePlaytest] = useState<PlaytestSessionSummary>();
+  const livePlaytestIdRef = useRef<string | undefined>(undefined);
+  livePlaytestIdRef.current = livePlaytest?.sessionId;
   const [playing, setPlaying] = useState(false);
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
@@ -323,7 +328,10 @@ function Workspace({
     const seq = ++playtestSeq.current;
     return client.run("playtest_list", {}).then(
       (result) => {
-        if (seq === playtestSeq.current) setPlaytests((result.data as { playtests: Playtest[] }).playtests);
+        if (seq !== playtestSeq.current) return;
+        const data = result.data as { playtests: Playtest[]; active?: PlaytestSessionSummary };
+        setPlaytests(data.playtests);
+        setLivePlaytest(data.active && data.active.status !== "stopped" ? data.active : undefined);
       },
       (cause: unknown) => {
         if (seq === playtestSeq.current) fail(cause);
@@ -615,11 +623,22 @@ function Workspace({
   }, [reloads, playWindowOpen, playWindowControl, projectTitle]);
 
   const askPlaytest = () => {
+    setPlayError(undefined);
     show(narrow ? "chat" : "playtest");
     const request = previewPage
       ? t("game.playtestPagePrompt", { path: `/${previewPage.subPath}` })
       : t("game.playtestPrompt");
     void chat.send(request).catch(() => {});
+  };
+  const sendPlaytestFeedback = (playtest: Playtest) => {
+    const notes: string[] = [];
+    if (playtest.errors?.length) notes.push(`Page errors:\n${playtest.errors.slice(0, 5).map((e) => `- ${e}`).join("\n")}`);
+    if (playtest.failedRequests?.length) notes.push(`Failed loads:\n${playtest.failedRequests.slice(0, 5).map((e) => `- ${e}`).join("\n")}`);
+    const marks = playtest.timeline?.filter((e) => e.kind === "mark" || e.kind === "nudge") ?? [];
+    if (marks.length) notes.push(`Marked moments / notes:\n${marks.map((e) => `- [${e.kind}] ${e.text}`).join("\n")}`);
+    const lastThought = playtest.timeline?.filter((e) => e.kind === "thought" || e.kind === "system").at(-1);
+    if (lastThought) notes.push(`Playtest summary: ${lastThought.text}`);
+    prefillChat(`${t("playtest.live.fixPromptHeader")}\n\n${notes.join("\n\n")}`);
   };
   const playtestNow = async () => {
     setPlaying(true);
@@ -654,6 +673,21 @@ function Workspace({
     syncPreviewBlockedRef.current = syncBlocked;
     const stopAlerts = subscribeProjectAlerts(syncBlocked);
     const stopEvents = onNewEvents((event) => {
+      if (event.type === "playtest.session") {
+        const data = event.data as PlaytestSessionEvent;
+        if (data.project !== project.root) return;
+        if (data.session.status === "stopped") {
+          livePlaytestIdRef.current = undefined;
+          setLivePlaytest(undefined);
+          void loadPlaytest();
+        } else {
+          const wasIdle = !livePlaytestIdRef.current;
+          livePlaytestIdRef.current = data.session.sessionId;
+          setLivePlaytest(data.session);
+          if (wasIdle && !narrowRef.current) showRef.current("playtest");
+        }
+        return;
+      }
       if (event.type === "plugin.event") {
         const plugin = event.data as { event?: string; project?: string; data?: { entry?: string } };
         if (plugin.event === "job.finished" && plugin.project === project.root && plugin.data?.entry === "play") void loadPlaytest();
@@ -1132,7 +1166,20 @@ function Workspace({
       </Suspense>
     ),
     design: () => design.content,
-    playtest: () => <PlaytestPanel root={project.root} playtests={playtests} error={playError} playing={playing} visible={playtestShown} onPlaytest={() => void playtestNow()} onAsk={askPlaytest} />,
+    playtest: () => (
+      <PlaytestPanel
+        root={project.root}
+        playtests={playtests}
+        live={livePlaytest}
+        onLiveChange={setLivePlaytest}
+        error={playError}
+        playing={playing}
+        visible={playtestShown}
+        onPlaytest={() => void playtestNow()}
+        onAsk={askPlaytest}
+        onFix={sendPlaytestFeedback}
+      />
+    ),
     assets: () => (
       <AssetsPanel
         root={project.root}

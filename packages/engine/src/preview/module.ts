@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Type } from "typebox";
-import type { PreviewChangedEvent } from "@omg/protocol";
+import type { ChatStatusEvent, PreviewChangedEvent } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
@@ -25,6 +25,7 @@ import { chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJEC
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { activeBuild, clearBuildState, ensurePlayable, isBuildWrite, relativeBuildFolder } from "../project/web.ts";
 import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
+import { INTERACTIVE_STEP_HELP, parseInteractiveSteps, PlaySessionManager, type PlaySessionObservation } from "./session.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
 
 /** Resolves the folder served for `preview` and `playtest`: plugin build, else a Skill Studio's `sandbox/` when playable, else the project root. */
@@ -429,7 +430,7 @@ function stop({ servers }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, config, activity, lan, publish, check, onRelease, log, plugins }) => {
+  return ({ home, catalog, config, activity, lan, publish, subscribe, route, check, onRelease, log, plugins }) => {
     // omg doctor: headless playtests need a Chromium; the desktop shell and web UI still work without one.
     check(() => {
       const found = findBrowser();
@@ -455,9 +456,33 @@ export function previewModule(): EngineModule {
       (project, files) => publish("preview.changed", { project, files } satisfies PreviewChangedEvent),
       manifest,
     );
-    // A project being renamed: its preview stops, and starts again at the new folder when asked.
+    const sessions = new PlaySessionManager({
+      publishSession: (event) => publish("playtest.session", event),
+      publishOp: (event) => publish("playtest.op", event),
+      publishThought: (event) => publish("playtest.thought", event),
+      activity,
+    });
+    subscribe((event) => {
+      if (event.type !== "chat.status") return;
+      const status = event.data as ChatStatusEvent;
+      if (status.status === "waiting" && status.project) {
+        void sessions.pauseProject(status.project, "Paused while waiting for confirmation in chat.");
+      }
+    });
+    route("play-stream", async (url, response) => {
+      const id = url.searchParams.get("session")?.trim();
+      const session = id ? sessions.getById(id) : undefined;
+      if (!session || session.stopped) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("No active playtest session");
+        return;
+      }
+      session.attachStream(response);
+    });
+    // A project being renamed: its preview and any live playtest stop, and start again at the new folder when asked.
     onRelease(async (root) => {
       clearBuildState(root);
+      await sessions.stopProject(root, "Project folder changed.");
       await previews.close(root);
       return undefined;
     });
@@ -546,20 +571,9 @@ export function previewModule(): EngineModule {
           if (input.width * input.height > 3840 * 2160) {
             throw new EngineError("invalid_input", `Viewport ${input.width}×${input.height} exceeds the 4K pixel budget (3840×2160).`);
           }
-          const trimmed = input.path.trim();
-          if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
-            throw new EngineError("invalid_input", "path must be relative to the project preview, not an external URL.");
-          }
           const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
-          const servedFolder = await servedFolderOf(root, build);
-          const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin, ...(build ? { buildFolder: build.folder } : {}) });
-          const base = new URL(preview.url);
-          const target = new URL(trimmed.replace(/^\/*/, ""), base);
-          if (target.origin !== base.origin) {
-            throw new EngineError("invalid_input", "path must stay on the project preview origin.");
-          }
+          const target = await resolvePreviewTarget(root, input.path, context);
           const report = await play({
             url: target.href,
             root,
@@ -583,6 +597,245 @@ export function previewModule(): EngineModule {
         },
       }),
     );
+    const resolvePreviewTarget = async (root: string, rawPath: string, context: Parameters<Parameters<typeof defineEntry>[0]["run"]>[1]) => {
+      const trimmed = rawPath.trim();
+      if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
+        throw new EngineError("invalid_input", "path must be relative to the project preview, not an external URL.");
+      }
+      const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
+      const servedFolder = await servedFolderOf(root, build);
+      const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin, ...(build ? { buildFolder: build.folder } : {}) });
+      const base = new URL(preview.url);
+      const target = new URL(trimmed.replace(/^\/*/, ""), base);
+      if (target.origin !== base.origin) {
+        throw new EngineError("invalid_input", "path must stay on the project preview origin.");
+      }
+      return target;
+    };
+    const playtestStartEntry = defineEntry({
+      name: "playtest_start",
+      command: ["playtest", "start"],
+      summary: "Start a live watchable playtest session on the project's web preview",
+      description: `Opens the project's web game in a persistent Chromium session streamed live to the Playtest panel with virtual cursor glide, key HUD, live thought narration, and player takeover/nudge controls. Loop \`omg playtest act\` with a short \`thought\` and 1-5 actions per turn, then call \`omg playtest stop\` to save the final report. Use \`--think-pause\` only when an action game needs the clock frozen while you think (off by default).`,
+      risk: "write",
+      scope: "project",
+      input: Type.Object({
+        goal: Type.Optional(Type.String({ maxLength: 300, description: "Short description of what you plan to test or explore" })),
+        path: Type.String({ default: "/", description: "The page to open, relative to the project" }),
+        width: Type.Integer({ minimum: 150, maximum: 1920, default: 960, description: "Viewport width in pixels" }),
+        height: Type.Integer({ minimum: 150, maximum: 1200, default: 640, description: "Viewport height in pixels" }),
+        settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 800, description: "Milliseconds to let the game boot before the initial observation" }),
+        record: Type.Boolean({ default: false, description: "Also record the live playtest as a WebM video (up to 60 seconds)" }),
+        audio: Type.Boolean({ default: true, description: "Capture game audio with --record" }),
+        thinkPause: Type.Boolean({ default: false, description: "Pause the game's animation loop while you think between acts (off by default)" }),
+      }),
+      async run(input, context) {
+        const root = await projectRoot(context.cwd ?? process.cwd());
+        const target = await resolvePreviewTarget(root, input.path, context);
+        const session = await sessions.start({
+          root,
+          url: target.href,
+          width: input.width,
+          height: input.height,
+          settleMs: input.settle,
+          goal: input.goal,
+          record: input.record,
+          audio: input.audio,
+          thinkPause: input.thinkPause,
+        });
+        let observation: PlaySessionObservation;
+        try {
+          observation = await session.observe({ shot: true });
+        } catch (cause) {
+          await session.stop().catch(() => {});
+          throw cause;
+        }
+        return {
+          text: [`Started live playtest ${session.id} on ${target.href} (${input.width}×${input.height}).`, ...describeObservation(observation)].join("\n"),
+          data: { ...observation, session: session.summary() },
+          ...(observation.screenshot ? { files: [observation.screenshot] } : {}),
+        };
+      },
+    });
+    catalog.register(playtestStartEntry);
+    catalog.register(
+      defineEntry({
+        name: "playtest_act",
+        command: ["playtest", "act"],
+        summary: "Narrate a short thought and perform the next batch of live playtest actions, returning the new frame",
+        description: `Sends a short batch of player actions to the active live playtest session and returns the updated screenshot, delta errors/console logs, game state, and any live nudges from the watching player. Pass \`thought\` with a brief natural-language note of what you see and intend to try next so the player can follow your reasoning live. ${INTERACTIVE_STEP_HELP}`,
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          step: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 30, description: 'Ordered actions to perform in this burst, e.g. "click @1", "click 480 320", "move_rel 120 0", or "hold right 600"' }),
+          thought: Type.Optional(Type.String({ maxLength: 400, description: "Brief live narration of what you see and why you are taking this action" })),
+          until: Type.Optional(
+            Type.Object(
+              {
+                maxMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 10_000, description: "Maximum milliseconds to repeat steps (default 3000)" })),
+                intervalMs: Type.Optional(Type.Integer({ minimum: 20, maximum: 1_000, description: "Delay between repeated bursts (default 80)" })),
+                selectorVisible: Type.Optional(Type.String({ minLength: 1, description: "Stop as soon as this selector becomes visible" })),
+                selectorHidden: Type.Optional(Type.String({ minLength: 1, description: "Stop as soon as this selector hides or disappears" })),
+                stateChanged: Type.Optional(Type.Boolean({ description: "Stop as soon as window.__OHMYGAME_PLAYTEST__ changes" })),
+                textContains: Type.Optional(Type.Object({ selector: Type.String({ minLength: 1 }), text: Type.String({ minLength: 1 }) })),
+              },
+              { description: "Optional conditional micro-loop: repeat `step` at full speed until a condition matches or maxMs elapses" },
+            ),
+          ),
+          fullElements: Type.Optional(Type.Boolean({ default: false, description: "Return the full numbered element list instead of an incremental diff" })),
+          session: Type.Optional(Type.String({ minLength: 1, description: "Session id (defaults to this project's active session)" })),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const steps = parseInteractiveSteps(input.step);
+          const session = sessions.resolve(root, input.session);
+          const observation = await session.act({ thought: input.thought, steps, until: input.until, fullElements: input.fullElements });
+          return {
+            text: describeObservation(observation).join("\n"),
+            data: observation,
+            ...(observation.screenshot ? { files: [observation.screenshot] } : {}),
+          };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "playtest_observe",
+        command: ["playtest", "observe"],
+        summary: "Inspect the current frame, errors, game state, and player nudges of the active live playtest",
+        description: "Captures a fresh screenshot and reads new errors, game state, and player nudges without sending any input to the game.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({
+          fullElements: Type.Optional(Type.Boolean({ default: false, description: "Return the full numbered element list instead of an incremental diff" })),
+          session: Type.Optional(Type.String({ minLength: 1, description: "Session id (defaults to this project's active session)" })),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const session = sessions.resolve(root, input.session);
+          const observation = await session.observe({ shot: true, fullElements: input.fullElements });
+          return {
+            text: describeObservation(observation).join("\n"),
+            data: observation,
+            ...(observation.screenshot ? { files: [observation.screenshot] } : {}),
+          };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "playtest_control",
+        command: ["playtest", "control"],
+        summary: "Pause, resume, take over, hand back, nudge, mark a bug, or send human input in a live playtest",
+        description: "Controls an active live playtest session: pause/resume AI actions, take over manual keyboard/mouse control, hand control back to the AI, send a live nudge instruction, mark a bug screenshot, or toggle think-pause.",
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          action: Type.Union([
+            Type.Literal("pause"),
+            Type.Literal("resume"),
+            Type.Literal("takeover"),
+            Type.Literal("handback"),
+            Type.Literal("nudge"),
+            Type.Literal("mark"),
+            Type.Literal("think_pause"),
+            Type.Literal("input"),
+          ]),
+          session: Type.Optional(Type.String({ minLength: 1, description: "Session id (defaults to this project's active session)" })),
+          text: Type.Optional(Type.String({ maxLength: 500, description: "Message for nudge, mark, pause, or handback" })),
+          enabled: Type.Optional(Type.Boolean({ description: "Boolean flag for think_pause" })),
+          event: Type.Optional(
+            Type.Object({
+              kind: Type.Union([
+                Type.Literal("click"),
+                Type.Literal("drag"),
+                Type.Literal("mousedown"),
+                Type.Literal("mouseup"),
+                Type.Literal("mousemove"),
+                Type.Literal("wheel"),
+                Type.Literal("keydown"),
+                Type.Literal("keyup"),
+              ]),
+              x: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+              y: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+              toX: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+              toY: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+              button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("middle"), Type.Literal("right")])),
+              key: Type.Optional(Type.String({ maxLength: 64 })),
+              deltaY: Type.Optional(Type.Number()),
+              dragging: Type.Optional(Type.Boolean()),
+            }),
+          ),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const session = sessions.resolve(root, input.session);
+          switch (input.action) {
+            case "pause": {
+              const summary = await session.pause(input.text);
+              return { text: `Paused live playtest ${session.id}.`, data: { session: summary } };
+            }
+            case "resume": {
+              const summary = await session.resume();
+              return { text: `Resumed live playtest ${session.id}.`, data: { session: summary } };
+            }
+            case "takeover": {
+              const summary = await session.takeover();
+              return { text: `Player took control of live playtest ${session.id}.`, data: { session: summary } };
+            }
+            case "handback": {
+              const summary = await session.handback(input.text);
+              return { text: `Handed live playtest ${session.id} back to AI.`, data: { session: summary } };
+            }
+            case "nudge": {
+              const summary = session.nudge(input.text ?? "");
+              return { text: `Sent nudge to live playtest ${session.id}.`, data: { session: summary } };
+            }
+            case "mark": {
+              const marked = await session.mark(input.text);
+              return {
+                text: `Marked live playtest ${session.id}: ${input.text?.trim() || "saved screenshot"}.`,
+                data: { session: marked.summary, screenshot: marked.screenshot },
+                files: [marked.screenshot],
+              };
+            }
+            case "think_pause": {
+              const summary = await session.setThinkPause(Boolean(input.enabled));
+              return { text: `Think-pause ${summary.thinkPause ? "enabled" : "disabled"} on ${session.id}.`, data: { session: summary } };
+            }
+            case "input": {
+              if (!input.event) throw new EngineError("invalid_input", "action=input requires an event payload.");
+              await session.humanInput(input.event);
+              return { text: "ok", data: { ok: true } };
+            }
+          }
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "playtest_stop",
+        command: ["playtest", "stop"],
+        summary: "Stop the active live playtest session and save its full report, screenshots, and timeline",
+        description: "Releases all held keys, finishes any recording, saves the playtest report under `.ohmygame/playtest/`, and closes the browser.",
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          session: Type.Optional(Type.String({ minLength: 1, description: "Session id (defaults to this project's active session)" })),
+          note: Type.Optional(Type.String({ maxLength: 400, description: "Optional closing summary note" })),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const session = sessions.resolve(root, input.session);
+          const report = await session.stop(input.note);
+          const text = [
+            `Finished live playtest ${session.id} (${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}${report.errors.length ? `, ${report.errors.length} page error${report.errors.length === 1 ? "" : "s"}` : ""}).`,
+            ...describeReport(report),
+          ].join("\n");
+          return { text, data: { url: session.url, ...report }, files: [...report.screenshots, ...(report.video ? [report.video] : [])] };
+        },
+      }),
+    );
     catalog.register(
       defineEntry({
         name: "playtest_list",
@@ -597,6 +850,8 @@ export function previewModule(): EngineModule {
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const playtests = await listPlaytests(root, input.limit);
+          const active = sessions.getForProject(root);
+          const activeSummary = active && !active.stopped ? active.summary() : undefined;
           const text = playtests.length
             ? playtests
                 .map((playtest) =>
@@ -608,17 +863,59 @@ export function previewModule(): EngineModule {
                 )
                 .join("\n\n")
             : "No playtests yet. `omg play` runs one.";
-          return { text, data: { root, playtests } };
+          return { text, data: { root, playtests, ...(activeSummary ? { active: activeSummary } : {}) } };
         },
       }),
     );
     return {
       stop: async () => {
+        await sessions.stopAll();
         await previews.closeAll();
         await gameService.stop();
       },
     };
   };
+}
+
+/** Concise text summary of one interactive playtest observation for agents. */
+function describeObservation(obs: PlaySessionObservation): string[] {
+  const lines = [
+    `Status: ${obs.status} · frame: ${obs.width}×${obs.height} · steps: ${obs.stepsExecuted} · errors: ${obs.totalErrors}${obs.thinkPause ? " · think-pause on" : ""}`,
+  ];
+  if (obs.stoppedAt) lines.push(`Stopped at ${obs.stoppedAt}.`);
+  if (obs.nudges.length) {
+    lines.push("Player nudges (follow these next):");
+    for (const nudge of obs.nudges) lines.push(`  - ${nudge}`);
+  }
+  if (obs.newErrors.length) {
+    lines.push(`New page errors (${obs.newErrors.length}):`);
+    for (const err of obs.newErrors) lines.push(`  ${err}`);
+  }
+  if (obs.newFailedRequests.length) {
+    lines.push(`New failed loads (${obs.newFailedRequests.length}):`);
+    for (const req of obs.newFailedRequests) lines.push(`  ${req}`);
+  }
+  if (obs.newConsole.length) {
+    lines.push(`New console (${obs.newConsole.length}):`);
+    for (const msg of obs.newConsole) lines.push(`  ${msg}`);
+  }
+  if (obs.untilMatched !== undefined) {
+    lines.push(`Micro-loop: ${obs.untilMatched ? "matched condition" : "reached maxMs"} after ${obs.iterations ?? 1} iteration${obs.iterations === 1 ? "" : "s"}.`);
+  }
+  if (obs.elementsIsDiff) {
+    if (obs.elementsDiff.length) {
+      lines.push("Element changes (+added, ~changed, -removed; click with `click @id`):");
+      for (const line of obs.elementsDiff.slice(0, 14)) lines.push(`  ${line}`);
+    } else {
+      lines.push("Elements: unchanged.");
+    }
+  } else if (obs.elementsDiff.length) {
+    lines.push("Interactive elements (click with `click @id` or coordinates):");
+    for (const line of obs.elementsDiff.slice(0, 14)) lines.push(`  ${line}`);
+  }
+  if (obs.state !== undefined) lines.push(`Game state: ${clip(JSON.stringify(obs.state) ?? "none")}`);
+  if (obs.screenshot) lines.push(`Frame: ${obs.screenshot}`);
+  return lines;
 }
 
 /** A room's state can be long (a whole board); --json has all of it. */

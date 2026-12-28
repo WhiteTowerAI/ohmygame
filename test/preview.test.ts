@@ -2775,4 +2775,245 @@ if (!existsSync("index.html") || readFileSync("index.html", "utf8") !== html) {
       await new Promise<void>((resolve) => hostServer.close(() => resolve()));
     }
   }, 60_000);
+
+  test("live playtest session streams MJPEG frames, emits submit/prepare/thought events, releases held keys on pause/takeover, forwards human input and nudges, and archives timeline", async () => {
+    const liveGame = path.join(home, "live-play");
+    mkdirSync(liveGame, { recursive: true });
+    writeFileSync(path.join(liveGame, "ohmygame.json"), "{}\n");
+    writeFileSync(
+      path.join(liveGame, "index.html"),
+      `<!doctype html><html><head><title>Live Play</title><style>body{margin:0;background:#111;color:#fff;font-family:sans-serif}#go{position:fixed;left:40px;top:40px;width:120px;height:40px}</style></head>
+      <body>
+        <button id="go">Start</button>
+        <div id="status">idle</div>
+        <script>
+          const state = { clicks: 0, down: [], up: [], frames: 0 };
+          window.__OHMYGAME_PLAYTEST__ = () => ({ ...state });
+          document.getElementById("go").addEventListener("click", () => { state.clicks++; document.getElementById("status").textContent = "clicks:" + state.clicks; });
+          addEventListener("keydown", (e) => state.down.push(e.code || e.key));
+          addEventListener("keyup", (e) => state.up.push(e.code || e.key));
+          const tick = () => { state.frames++; requestAnimationFrame(tick); };
+          requestAnimationFrame(tick);
+        </script>
+      </body></html>`,
+    );
+
+    const seenEvents: EngineEvent[] = [];
+    const controller = new AbortController();
+    const listening = (async () => {
+      try {
+        for await (const event of client(liveGame).events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) {
+          if (event.type === "playtest.session" || event.type === "playtest.op" || event.type === "playtest.thought") {
+            seenEvents.push(event);
+          }
+        }
+      } catch {}
+    })();
+    await delay(80);
+
+    // 1. Start live session (thinkPause defaults to false).
+    const started = await client(liveGame).run("playtest_start", { goal: "Verify start button and controls", settle: 150 });
+    const startData = started.data as { sessionId: string; status: string; thinkPause: boolean; screenshot?: string };
+    expect(startData.sessionId).toMatch(/^ps_/);
+    expect(startData.status).toBe("thinking");
+    expect(startData.thinkPause).toBe(false);
+    expect(startData.screenshot && existsSync(startData.screenshot)).toBe(true);
+
+    // playtest_list surfaces the active session so the Playtest panel can reattach on reload.
+    const listedDuring = (await client(liveGame).run("playtest_list", {})).data as { active?: { sessionId: string; status: string } };
+    expect(listedDuring.active?.sessionId).toBe(startData.sessionId);
+
+    // 2. MJPEG stream endpoint serves real multipart JPEG frames behind engine auth.
+    const streamAbort = new AbortController();
+    const streamRes = await fetch(`${engine.url}/v1/play-stream?session=${encodeURIComponent(startData.sessionId)}`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+      signal: streamAbort.signal,
+    });
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get("content-type")).toContain("multipart/x-mixed-replace");
+    const reader = streamRes.body!.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (totalBytes < 200) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      totalBytes += value.length;
+    }
+    streamAbort.abort();
+    await reader.cancel().catch(() => {});
+    const streamHead = Buffer.concat(chunks);
+    expect(streamHead.toString("latin1")).toContain("--omgframe");
+    expect(streamHead.includes(Buffer.from([0xff, 0xd8]))).toBe(true);
+
+    // 3. Act with a live thought, clicking #go and holding KeyA (leaving KeyA held so pause must release it).
+    const acted = await client(liveGame).run("playtest_act", {
+      thought: "I see the Start button; clicking it and testing movement.",
+      step: ["click #go", "key_down KeyA"],
+    });
+    const actData = acted.data as { state?: { clicks: number; down: string[]; up: string[] }; screenshot?: string };
+    expect(actData.state?.clicks).toBe(1);
+    expect(actData.state?.down).toContain("KeyA");
+    expect(actData.screenshot && existsSync(actData.screenshot)).toBe(true);
+
+    // 4. Pause releases KeyA via Held-Input Ledger and prevents AI acts while paused.
+    await client(liveGame).run("playtest_control", { action: "pause", text: "Checking edge case" });
+    const pausedObs = (await client(liveGame).run("playtest_observe", {})).data as { status: string; state?: { up: string[] } };
+    expect(pausedObs.status).toBe("paused");
+    expect(pausedObs.state?.up).toContain("KeyA");
+    const blockedAct = (await client(liveGame).run("playtest_act", { step: ["click #go"] })).data as { stoppedAt?: string; state?: { clicks: number } };
+    expect(blockedAct.stoppedAt).toContain("paused");
+    expect(blockedAct.state?.clicks).toBe(1);
+
+    // 5. Player takeover forwards direct click into the game page; handback notifies AI via nudge.
+    await client(liveGame).run("playtest_control", { action: "takeover" });
+    await client(liveGame).run("playtest_control", { action: "input", event: { kind: "click", x: 100 / 960, y: 60 / 640 } });
+    await client(liveGame).run("playtest_control", { action: "handback", text: "Now test the right side" });
+    await client(liveGame).run("playtest_control", { action: "nudge", text: "Try pressing Space next" });
+    const marked = (await client(liveGame).run("playtest_control", { action: "mark", text: "Good frame" })).data as { screenshot: string };
+    expect(existsSync(marked.screenshot)).toBe(true);
+
+    // 6. Next observe drains both handback + nudge messages and sees player's manual click.
+    const afterHandback = (await client(liveGame).run("playtest_observe", {})).data as { status: string; nudges: string[]; state?: { clicks: number } };
+    expect(afterHandback.status).toBe("thinking");
+    expect(afterHandback.state?.clicks).toBe(2);
+    expect(afterHandback.nudges.join(" | ")).toContain("Now test the right side");
+    expect(afterHandback.nudges.join(" | ")).toContain("Try pressing Space next");
+
+    // 7. Toggle think-pause on and verify rAF pauses while thinking, then resumes cleanly.
+    const tpOn = (await client(liveGame).run("playtest_control", { action: "think_pause", enabled: true })).data as { session: { thinkPause: boolean } };
+    expect(tpOn.session.thinkPause).toBe(true);
+    const f1 = ((await client(liveGame).run("playtest_observe", {})).data as { state?: { frames: number } }).state?.frames ?? 0;
+    await delay(120);
+    const f2 = ((await client(liveGame).run("playtest_observe", {})).data as { state?: { frames: number } }).state?.frames ?? 0;
+    expect(f2 - f1).toBeLessThanOrEqual(2);
+    await client(liveGame).run("playtest_control", { action: "think_pause", enabled: false });
+
+    // 8. Stop archives report.json with timeline and clears active session.
+    const stopped = (await client(liveGame).run("playtest_stop", { note: "All verified" })).data as { screenshots: string[]; timeline?: { kind: string; text: string }[] };
+    expect(stopped.screenshots.length).toBeGreaterThanOrEqual(3);
+    expect(stopped.timeline?.some((e) => e.kind === "thought" && e.text.includes("Start button"))).toBe(true);
+    expect(stopped.timeline?.some((e) => e.kind === "mark" && e.text === "Good frame")).toBe(true);
+
+    const listedAfter = (await client(liveGame).run("playtest_list", {})).data as { active?: unknown; playtests: { timeline?: unknown[] }[] };
+    expect(listedAfter.active).toBeUndefined();
+    expect(listedAfter.playtests[0]?.timeline?.length).toBeGreaterThan(0);
+
+    // Verify SSE emitted session, op (prepare + submit), and thought events.
+    for (let tries = 0; tries < 40 && !seenEvents.some((e) => e.type === "playtest.op" && (e.data as { phase?: string }).phase === "prepare"); tries++) await delay(15);
+    expect(seenEvents.some((e) => e.type === "playtest.session")).toBe(true);
+    expect(seenEvents.some((e) => e.type === "playtest.op" && (e.data as { phase?: string }).phase === "prepare")).toBe(true);
+    expect(seenEvents.some((e) => e.type === "playtest.thought")).toBe(true);
+
+    controller.abort();
+    await listening;
+  }, 60_000);
+
+  test("live playtest dsh parity: numbered element diff, click @id, TARGET_DRIFTED guard, move_rel Pointer Lock, and until micro-loop", async () => {
+    const dshGame = path.join(home, "dsh-parity");
+    mkdirSync(dshGame, { recursive: true });
+    writeFileSync(path.join(dshGame, "ohmygame.json"), "{}\n");
+    writeFileSync(
+      path.join(dshGame, "index.html"),
+      `<!doctype html><html><head><title>DSH Parity</title><style>
+        body{margin:0;background:#111;color:#fff;font-family:sans-serif}
+        #btn{position:fixed;left:40px;top:40px;width:120px;height:40px}
+        #runner{position:fixed;left:40px;top:120px;width:120px;height:40px}
+        #box{position:fixed;left:220px;top:40px;width:240px;height:180px;background:#222}
+      </style></head>
+      <body>
+        <button id="btn">Attack</button>
+        <button id="runner">Dodge</button>
+        <canvas id="box" width="240" height="180"></canvas>
+        <script>
+          const state = { attacks: 0, dodges: 0, steps: 0, relX: 0, relY: 0 };
+          window.__OHMYGAME_PLAYTEST__ = () => ({ ...state });
+          const btn = document.getElementById("btn");
+          const runner = document.getElementById("runner");
+          const box = document.getElementById("box");
+          // Simulate Pointer Lock element so move_rel exercises movementX/movementY dispatch.
+          Object.defineProperty(document, "pointerLockElement", { configurable: true, get: () => box });
+          box.addEventListener("mousemove", (e) => { state.relX += e.movementX || 0; state.relY += e.movementY || 0; });
+          btn.addEventListener("click", () => {
+            state.attacks++;
+            btn.textContent = "Attack " + state.attacks;
+            if (state.attacks === 1) {
+              const extra = document.createElement("button");
+              extra.id = "loot";
+              extra.textContent = "Collect";
+              extra.style.cssText = "position:fixed;left:40px;top:200px;width:120px;height:40px";
+              document.body.appendChild(extra);
+            }
+          });
+          runner.addEventListener("click", () => { state.dodges++; });
+          addEventListener("keydown", (e) => {
+            if (e.code === "KeyD") state.steps++;
+            if (e.code === "KeyM") runner.style.left = "460px";
+          });
+        </script>
+      </body></html>`,
+    );
+
+    const started = (await client(dshGame).run("playtest_start", { settle: 120 })).data as {
+      sessionId: string;
+      elements: { id: number; selector: string; text: string }[];
+      elementsDiff: string[];
+      elementsIsDiff: boolean;
+    };
+    expect(started.elementsIsDiff).toBe(false);
+    const attackEl = started.elements.find((e) => e.selector === "#btn");
+    const runnerEl = started.elements.find((e) => e.selector === "#runner");
+    expect(attackEl).toBeDefined();
+    expect(runnerEl).toBeDefined();
+
+    // 1. click @id hits #btn, triggers DOM mutation, and returns incremental element diff (+@loot, ~@#btn).
+    const afterClick = (
+      await client(dshGame).run("playtest_act", {
+        thought: "Clicking numbered element @id.",
+        step: [`click @${attackEl!.id}`],
+      })
+    ).data as { elementsIsDiff: boolean; elementsDiff: string[]; state?: { attacks: number } };
+    expect(afterClick.state?.attacks).toBe(1);
+    expect(afterClick.elementsIsDiff).toBe(true);
+    expect(afterClick.elementsDiff.some((line) => line.startsWith("+@") && line.includes("#loot"))).toBe(true);
+    expect(afterClick.elementsDiff.some((line) => line.startsWith(`~@${attackEl!.id}`))).toBe(true);
+
+    // 2. move_rel dispatches Pointer Lock movementX/movementY deltas.
+    const afterRel = (
+      await client(dshGame).run("playtest_act", {
+        thought: "Turning 3D camera with relative mouse movement.",
+        step: ["move_rel 120 -60 4"],
+      })
+    ).data as { state?: { relX: number; relY: number } };
+    expect(afterRel.state?.relX).toBe(120);
+    expect(afterRel.state?.relY).toBe(-60);
+
+    // 3. Conditional micro-loop (`until: { stateChanged: true }`) stops immediately on first state change.
+    const afterUntil = (
+      await client(dshGame).run("playtest_act", {
+        thought: "Walking until state changes.",
+        step: ["press KeyD"],
+        until: { stateChanged: true, maxMs: 2500, intervalMs: 40 },
+      })
+    ).data as { untilMatched?: boolean; iterations?: number; state?: { steps: number } };
+    expect(afterUntil.untilMatched).toBe(true);
+    expect(afterUntil.iterations).toBe(1);
+    expect(afterUntil.state?.steps).toBe(1);
+
+    // 4. TARGET_DRIFTED guard catches a button that moved far from its last observed position before clicking.
+    const drifted = (
+      await client(dshGame).run("playtest_act", {
+        thought: "Trying to click a target that drifts mid-batch.",
+        step: ["press KeyM", `click @${runnerEl!.id}`],
+      })
+    ).data as { stoppedAt?: string; state?: { dodges: number } };
+    expect(drifted.stoppedAt).toContain("TARGET_DRIFTED");
+    expect(drifted.state?.dodges).toBe(0);
+
+    // 5. STALE_SNAPSHOT catches clicking an unknown @id.
+    const stale = (await client(dshGame).run("playtest_act", { step: ["click @999"] })).data as { stoppedAt?: string };
+    expect(stale.stoppedAt).toContain("STALE_SNAPSHOT");
+
+    await client(dshGame).run("playtest_stop", { note: "dsh parity verified" });
+  }, 60_000);
 });

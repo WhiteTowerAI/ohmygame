@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { PlaytestTimelineEntry } from "@omg/protocol";
 import type { Page, Request } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
 import { isWithinPath } from "../core/relative.ts";
@@ -17,23 +18,23 @@ export const PLAYERS_HELP =
 /** As many as OhMyGame's playtests had. */
 export const MAX_PLAYERS = 4;
 const MAX_STEP_WAIT_MS = 60_000;
-const READ_TIMEOUT_MS = 5_000;
+export const READ_TIMEOUT_MS = 5_000;
 const KEEP_RUNS = 10;
-const MAX_REPORT_LINES = 50;
+export const MAX_REPORT_LINES = 50;
 const MAX_LINE_CHARS = 1_000;
-const MAX_STATE_BYTES = 512 * 1024;
-const SHOT_JPEG_QUALITY = 82;
-const REPORT = "report.json";
-const STATE_FILE = "state.json";
-const VIDEO = "recording.webm";
+export const MAX_STATE_BYTES = 512 * 1024;
+export const SHOT_JPEG_QUALITY = 82;
+export const REPORT = "report.json";
+export const STATE_FILE = "state.json";
+export const VIDEO = "recording.webm";
 
 /** True when a playtest console line is an error (single-player `"error: ..."` or multiplayer `"player N: error: ..."`). */
 export const isConsoleError = (line: string): boolean => /^(?:player \d+:\s*)?error(?::|\b)/i.test(line);
 
-const clipLine = (text: string): string => (text.length > MAX_LINE_CHARS ? `${text.slice(0, MAX_LINE_CHARS)}…` : text);
+export const clipLine = (text: string): string => (text.length > MAX_LINE_CHARS ? `${text.slice(0, MAX_LINE_CHARS)}…` : text);
 
 // Active run folders (canonicalized) so concurrent `prune()` calls never delete an in-flight playtest or recording.
-const activeRuns = new Set<string>();
+export const activeRuns = new Set<string>();
 const ALIASES: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", space: "Space", enter: "Enter", esc: "Escape", escape: "Escape", tab: "Tab" };
 
 type Step = Action & {
@@ -53,7 +54,7 @@ type Action =
   | { kind: "expectText"; selector: string; text: string }
   | { kind: "shot" };
 
-const keyName = (key: string) => ALIASES[key.toLowerCase()] ?? key;
+export const keyName = (key: string) => ALIASES[key.toLowerCase()] ?? key;
 
 /** Reads the steps before anything starts, so a typo costs nothing. */
 export function parseSteps(steps: string[], players = 1): Step[] {
@@ -190,6 +191,8 @@ export interface PlayReport {
   audio?: RecordingAudio;
   /** Why --record made no video. */
   noVideo?: string;
+  /** Interactive playtest reasoning thoughts, user nudges, and bug marks recorded during a live session. */
+  timeline?: PlaytestTimelineEntry[];
 }
 
 /** Injected at document start on `--engine webkit` to capture stalls, fps and WebKit-specific gaps. */
@@ -601,10 +604,10 @@ async function runStep(pages: Page[], player: number, step: Step, shot: (player:
 /** How long `wait <selector>` waits for it. */
 const WAIT_FOR_MS = 10_000;
 
-class StepError extends Error {}
+export class StepError extends Error {}
 
 /** Playwright's reason a matching element could not be clicked, shortly. */
-function whyNotClickable(cause: unknown): string {
+export function whyNotClickable(cause: unknown): string {
   const log = cause instanceof Error ? cause.message : String(cause);
   const cover = /(<[^>\n]{1,80}>)[^\n]*intercepts pointer events/.exec(log);
   if (cover || /intercepts pointer events/.test(log)) return `another element covers it${cover ? ` (${cover[1]})` : ""}`;
@@ -615,7 +618,7 @@ function whyNotClickable(cause: unknown): string {
 }
 
 /** Allocates a unique run folder, appending a short suffix if another run started in the same millisecond. */
-async function allocateRunFolder(runs: string): Promise<string> {
+export async function allocateRunFolder(runs: string): Promise<string> {
   const base = new Date().toISOString().replace(/[:.]/g, "-");
   for (let attempt = 0; attempt < 8; attempt++) {
     const name = attempt === 0 ? base : `${base}-${randomBytes(3).toString("hex")}`;
@@ -634,7 +637,7 @@ async function allocateRunFolder(runs: string): Promise<string> {
 }
 
 /** Validates that `.ohmygame/playtest` stays inside the canonical project root and never traverses symlinks. */
-async function safePlaytestDir(root: string, create: boolean): Promise<string> {
+export async function safePlaytestDir(root: string, create: boolean): Promise<string> {
   const rootReal = await realpath(root).catch(() => path.resolve(root));
   const omgDir = path.join(rootReal, ".ohmygame");
   const omgInfo = await lstat(omgDir).catch(() => undefined);
@@ -658,7 +661,7 @@ async function safePlaytestDir(root: string, create: boolean): Promise<string> {
 }
 
 /** Keeps the latest completed runs' screenshots only, never counting or deleting active runs or symlinks. */
-async function prune(runs: string): Promise<void> {
+export async function prune(runs: string): Promise<void> {
   const names = (await readdir(runs).catch(() => [] as string[])).filter((name) => FOLDER.test(name)).sort();
   const inactive = names.filter((name) => !activeRuns.has(path.resolve(runs, name)));
   const excess = inactive.length - KEEP_RUNS;
@@ -706,6 +709,14 @@ export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Pl
           folder,
           screenshots: report.screenshots.map((file) => path.join(folder, file)),
           ...(report.video ? { video: path.join(folder, report.video) } : {}),
+          ...(report.timeline
+            ? {
+                timeline: report.timeline.map((entry) => ({
+                  ...entry,
+                  ...(entry.screenshot && !path.isAbsolute(entry.screenshot) ? { screenshot: path.join(folder, entry.screenshot) } : {}),
+                })),
+              }
+            : {}),
         };
       }
       const shots = sortPlaytestShots(await readdir(folder).catch(() => [] as string[]));
