@@ -19,7 +19,7 @@ export const BUILD_FOLDERS = ["dist", "build", "out"] as const;
 export const BUILD_FOLDER_SET = new Set<string>(BUILD_FOLDERS);
 const DOC_EXTENSIONS = /\.(?:md|markdown)$/i;
 const ROOT_NOTE_EXTENSIONS = /\.(?:md|markdown|txt)$/i;
-const TEMP_OR_LOG_FILE = /(?:\.(?:tmp|swp|swo|bak|pid|log)|~)$/i;
+const TEMP_OR_LOG_FILE = /(?:\.(?:tmp|swp|swo|bak|pid|log|tsbuildinfo)|~)$/i;
 export const MAX_FILES = 5000;
 /** Media OhMyGame generated or brought in (canvas imports, asset sources), kept out of the game's folders. */
 export const MEDIA_FOLDER = ".ohmygame/media";
