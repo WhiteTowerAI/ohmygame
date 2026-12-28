@@ -2493,7 +2493,9 @@ describe("the Unity plugin", () => {
     expect(await (await fetch(served.url)).text()).toContain("<title>Unity game</title>");
     expect(builds()).toBe(1);
     expect(calls()[0]).toBe(`-batchmode -projectPath ${project} -logFile - -quit -buildTarget WebGL -executeMethod OhMyGame.WebBuild.Builder.Run -ohmygameOutput ${project}/.ohmygame/build/web`);
-    expect(readFileSync(path.join(project, "Packages/ai.ohmygame.webbuild/Editor/Builder.cs"), "utf8")).toContain("BuildTarget.WebGL");
+    const builder = readFileSync(path.join(project, "Packages/ai.ohmygame.webbuild/Editor/Builder.cs"), "utf8");
+    expect(builder).toContain("BuildTarget.WebGL");
+    expect(builder).toContain("AssetDatabase.LoadAssetAtPath<SceneAsset>(scene.path) != null");
 
     // Unity's own Library changing (it does on every open) isn't the project changing; a script is.
     const later = new Date(Date.now() + 5000);
