@@ -138,6 +138,14 @@ async function ensurePackage(host) {
   }
 }
 
+/** The message inside `<failure>`, whether wrapped in CDATA or XML-escaped text. */
+function failureMessage(body) {
+  const failure = /<failure\b[^>]*>([\s\S]*?)<\/failure>/.exec(body ?? "")?.[1];
+  const raw = failure && /<message>([\s\S]*?)<\/message>/.exec(failure)?.[1];
+  if (!raw) return "";
+  return (raw.includes("<![CDATA[") ? raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1") : unescape(raw)).trim();
+}
+
 /** NUnit's results: the counts and each failed test with its message. */
 function testResults(xml) {
   const run = /<test-run\b([^>]*)>/.exec(xml);
@@ -147,8 +155,8 @@ function testResults(xml) {
   const failures = [];
   for (const match of xml.matchAll(/<test-case\b([^>]*?)(?:\/>|>([\s\S]*?)<\/test-case>)/g)) {
     const test = attributes(match[1]);
-    if (test.result !== "Failed") continue;
-    const message = /<message>\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*<\/message>/.exec(match[2] ?? "")?.[1]?.trim() ?? "";
+    if (!/^Failed(?:\(|$)/.test(test.result ?? "")) continue;
+    const message = failureMessage(match[2]);
     failures.push({ test: test.fullname ?? test.name, message: message.slice(0, 1000) });
   }
   const count = (name) => Number(totals[name] ?? 0);
