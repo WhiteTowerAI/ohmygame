@@ -29,7 +29,7 @@ import {
 import { fileProtection, type FileTarget, useFileActions } from "./code-actions.tsx";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
-import { ModelView, viewable } from "./model-view.tsx";
+import { ModelFileView, viewable } from "./model-view.tsx";
 import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
@@ -888,7 +888,7 @@ function FileView({
   if (viewable(file.path))
     return (
       <div className="workspace-media-preview">
-        <ModelView url={url} label={nameOf(file.path)} />
+        <ModelFileView url={url} label={nameOf(file.path)} path={file.path} visible={visible} />
       </div>
     );
   if (isMarkdown) {

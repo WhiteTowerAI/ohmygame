@@ -4288,7 +4288,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 
     // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
     // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
-    const { createFrameScheduler, parseModel } = await loadTsx<{
+    const { computeModelStats, createFrameScheduler, frameModel, parseModel } = await loadTsx<{
       createFrameScheduler: (options: {
         onFrame(deltaSeconds: number): boolean;
         requestFrame?: (cb: (now: number) => void) => number;
@@ -4296,8 +4296,26 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         now?: () => number;
       }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
       parseModel: (bytes: ArrayBuffer, folder: string, resolve: (relative: string) => string) => Promise<{
-        scene: { traverse(fn: (obj: { isMesh?: boolean; geometry?: { attributes?: { position?: { count: number } }; index?: { array: ArrayLike<number> } } }) => void): void };
+        scene: {
+          traverse(fn: (obj: { isMesh?: boolean; geometry?: { attributes?: { position?: { count: number } }; index?: { array: ArrayLike<number> } } }) => void): void;
+        };
+        animations: { name: string; duration: number }[];
       }>;
+      computeModelStats: (model: unknown, clips: readonly { name: string; duration: number }[]) => {
+        triangles: number;
+        vertices: number;
+        meshes: number;
+        clips: { index: number; name: string; duration: number }[];
+      };
+      frameModel: (model: unknown, aspect?: number) => {
+        fov: number;
+        near: number;
+        far: number;
+        radius: number;
+        distance: number;
+        target: { x: number; y: number; z: number };
+        position: { x: number; y: number; z: number };
+      };
     }>("../apps/web/src/pages/model-scene.ts");
     let nextRafId = 1;
     let clockMs = 1000;
@@ -4426,10 +4444,53 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       }
     });
     expect(decodedMeshes).toEqual([{ vertices: 3, indices: [0, 1, 2] }]);
+    expect(computeModelStats(parsedMeshopt.scene, [{ name: "", duration: 2.5 }, { name: "Walk", duration: 1.2 }])).toEqual({
+      triangles: 1,
+      vertices: 3,
+      meshes: 1,
+      clips: [
+        { index: 0, name: "", duration: 2.5 },
+        { index: 1, name: "Walk", duration: 1.2 },
+      ],
+    });
+    // Framing handles empty scenes without NaN/Infinity and pulls back on narrow portrait aspects.
+    const squareFrame = frameModel(parsedMeshopt.scene, 1);
+    const narrowFrame = frameModel(parsedMeshopt.scene, 0.5);
+    expect(Number.isFinite(squareFrame.position.x)).toBe(true);
+    expect(Number.isFinite(squareFrame.position.y)).toBe(true);
+    expect(Number.isFinite(squareFrame.position.z)).toBe(true);
+    expect(narrowFrame.distance).toBeGreaterThan(squareFrame.distance);
+    const emptyScene = {
+      position: { set: () => {} },
+      updateMatrixWorld: () => {},
+      updateWorldMatrix: () => {},
+      children: [],
+    };
+    const emptyFrame = frameModel(emptyScene, 1);
+    expect(emptyFrame.radius).toBe(1);
+    expect(Number.isFinite(emptyFrame.position.x)).toBe(true);
+    expect(Number.isFinite(emptyFrame.position.y)).toBe(true);
+    expect(Number.isFinite(emptyFrame.position.z)).toBe(true);
 
-    // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers.
-    const { stillCacheKey } = await loadTsx<{
+    // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers;
+    // viewer shortcuts respect modifiers, IME, popovers, editable fields, native Space controls, and Dialog arrow nav.
+    const { classifyModelShortcut, formatCompactCount, stillCacheKey } = await loadTsx<{
       stillCacheKey: (url: string, version: string) => string;
+      formatCompactCount: (count: number) => string;
+      classifyModelShortcut: (
+        event: {
+          key?: string;
+          code?: string;
+          keyCode?: number;
+          isComposing?: boolean;
+          metaKey?: boolean;
+          ctrlKey?: boolean;
+          altKey?: boolean;
+          defaultPrevented?: boolean;
+          target?: unknown;
+        },
+        options: { hasClips: boolean; popoverOpen?: boolean },
+      ) => string | undefined;
     }>("../apps/web/src/pages/model-view.tsx");
     const versionedModelUrl = "/v1/files?root=%2Fproj&path=hero.glb&v=1700000000-4096";
     const keyFromAssets = stillCacheKey(versionedModelUrl, "1700000000-4096");
@@ -4437,6 +4498,26 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(keyFromAssets).toBe(keyFromChat);
     expect(keyFromAssets).not.toContain("still_theme");
     expect(stillCacheKey("/v1/files?root=%2Fproj&path=hero.glb", "fallback-v1")).toContain("v=fallback-v1");
+    expect(formatCompactCount(420)).toBe("420");
+    expect(formatCompactCount(12_400)).toBe("12.4k");
+    expect(formatCompactCount(120_000)).toBe("120k");
+    expect(formatCompactCount(1_500_000)).toBe("1.5M");
+    expect(classifyModelShortcut({ code: "Space", key: " " }, { hasClips: true })).toBe("togglePlay");
+    expect(classifyModelShortcut({ code: "Space", key: " " }, { hasClips: false })).toBeUndefined();
+    expect(classifyModelShortcut({ code: "Space", key: " ", target: { tagName: "BUTTON" } }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ code: "Space", key: " ", target: { tagName: "INPUT", type: "range" } }, { hasClips: true })).toBe("togglePlay");
+    expect(classifyModelShortcut({ key: "r" }, { hasClips: false })).toBe("reset");
+    expect(classifyModelShortcut({ key: "G" }, { hasClips: false })).toBe("toggleGrid");
+    expect(classifyModelShortcut({ key: "w" }, { hasClips: false })).toBe("toggleWireframe");
+    expect(classifyModelShortcut({ key: "+" }, { hasClips: false })).toBe("zoomIn");
+    expect(classifyModelShortcut({ key: "-" }, { hasClips: false })).toBe("zoomOut");
+    expect(classifyModelShortcut({ key: "ArrowLeft" }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "ArrowRight" }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", metaKey: true }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", isComposing: true }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r" }, { hasClips: true, popoverOpen: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", target: { tagName: "INPUT", type: "text" } }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", target: { isContentEditable: true } }, { hasClips: true })).toBeUndefined();
 
     // ChatItemsStoreImpl merges 5,000 items linearly, prevents stale running tools / unanswered confirms from overwriting terminal server states,
     // and chatTurns keeps steered user messages inside their active turn instead of splitting into a synthetic turn.

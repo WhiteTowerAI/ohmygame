@@ -760,6 +760,7 @@ function CanvasModelStage({
   version,
   label,
   active,
+  suspended,
   autoLive,
   onOpen,
 }: {
@@ -767,6 +768,7 @@ function CanvasModelStage({
   version: string;
   label: string;
   active: boolean;
+  suspended?: boolean;
   autoLive?: boolean;
   onOpen?: () => void;
 }) {
@@ -774,18 +776,18 @@ function CanvasModelStage({
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [liveFile, setLiveFile] = useState<string | undefined>(() => (autoLive ? file : undefined));
   const wasActive = useRef(active);
-  const live = liveFile === file && active && near;
+  const live = liveFile === file && active && near && !suspended;
 
   useEffect(() => {
     const deselected = wasActive.current && !active;
     wasActive.current = active;
-    if ((deselected || !near) && liveFile) setLiveFile(undefined);
-  }, [active, near, liveFile]);
+    if ((deselected || !near || suspended) && liveFile) setLiveFile(undefined);
+  }, [active, near, suspended, liveFile]);
 
   return (
     <div ref={stageRef} className="canvas-model-stage" onDoubleClick={!live ? onOpen : undefined}>
       {live ? (
-        <ModelView url={file} label={label} interactive controls posterVersion={version} />
+        <ModelView url={file} label={label} posterVersion={version} />
       ) : (
         <>
           <ModelStill url={file} version={version} />
@@ -795,6 +797,7 @@ function CanvasModelStage({
             aria-label={t("modelView.interact")}
             title={t("modelView.interact")}
             onClick={() => setLiveFile(file)}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             <RotateCcw size="xs" aria-hidden="true" />
             <span>{t("modelView.interact")}</span>
@@ -931,6 +934,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             version={version ?? file}
             label={label}
             active={modelActive}
+            suspended={viewing}
             autoLive={loadedLargeFile === file}
             onOpen={!pickingOnCanvas ? () => setViewing(true) : undefined}
           />
