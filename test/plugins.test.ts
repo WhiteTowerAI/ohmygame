@@ -2445,6 +2445,7 @@ describe("the Unity plugin", () => {
     delete process.env.FAKE_UNITY_LOG;
     delete process.env.FAKE_UNITY_OPEN;
     delete process.env.FAKE_UNITY_NO_WEBGL;
+    delete process.env.FAKE_UNITY_TEST_MODE;
   });
   const install = async () => {
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
@@ -2464,6 +2465,13 @@ describe("the Unity plugin", () => {
     const tested = await client(project).run("unity_test", { filter: "Tests.PlayerTests" });
     expect(tested.text).toBe("EditMode: 2 passed, 1 failed of 3.\n✗ Tests.PlayerTests.Lands & stops\n  Expected: 0\n    But was:  3");
     expect(calls().at(-1)).toBe(`-batchmode -nographics -projectPath ${project} -logFile - -runTests -testPlatform EditMode -testResults ${project}/.ohmygame/build/unity-tests.xml -testFilter Tests.PlayerTests`);
+
+    process.env.FAKE_UNITY_TEST_MODE = "runner-error";
+    const runnerFailed = await client(project).run("unity_test", {});
+    expect(runnerFailed.text).toContain("EditMode: 0 passed, 0 failed of 0 (Unity 6000.0.23f1 exited 2).");
+    expect(runnerFailed.text).toContain("Test runner failed before executing test cases.");
+    expect(runnerFailed.data).toMatchObject({ exitCode: 2, failed: 0, total: 0 });
+    delete process.env.FAKE_UNITY_TEST_MODE;
 
     process.env.FAKE_UNITY_OPEN = "1";
     await expect(client(project).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("Unity already has this project open. Close the Editor first") } });
