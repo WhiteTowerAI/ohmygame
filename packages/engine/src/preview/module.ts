@@ -25,6 +25,8 @@ import { chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJEC
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { activeBuild, clearBuildState, ensurePlayable, isBuildWrite, relativeBuildFolder } from "../project/web.ts";
 import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
+import { PlaytestAppConsentStore } from "./consent.ts";
+import { NativeWindowDriver, NativeWindowSession } from "./native-surface.ts";
 import { INTERACTIVE_STEP_HELP, parseInteractiveSteps, PlaySessionManager, type PlaySessionObservation } from "./session.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
 
@@ -430,7 +432,7 @@ function stop({ servers }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, config, activity, lan, publish, subscribe, route, check, onRelease, log, plugins }) => {
+  return ({ home, catalog, config, activity, lan, publish, subscribe, route, check, onRelease, log, plugins, ask }) => {
     // omg doctor: headless playtests need a Chromium; the desktop shell and web UI still work without one.
     check(() => {
       const found = findBrowser();
@@ -462,6 +464,8 @@ export function previewModule(): EngineModule {
       publishThought: (event) => publish("playtest.thought", event),
       activity,
     });
+    const appConsent = new PlaytestAppConsentStore(home);
+    const nativeDriver = new NativeWindowDriver();
     subscribe((event) => {
       if (event.type !== "chat.status") return;
       const status = event.data as ChatStatusEvent;
@@ -612,25 +616,204 @@ export function previewModule(): EngineModule {
       }
       return target;
     };
+    catalog.register(
+      defineEntry({
+        name: "playtest_windows",
+        command: ["playtest", "windows"],
+        summary: "List native OS game windows available for live playtesting and check OS permissions",
+        description:
+          "Lists visible native desktop windows (Godot, Unity, TapTap Maker, standalone executables) together with their stable app identity (Bundle ID / executable path), current per-app consent status, and OS Screen Recording / Accessibility permissions.",
+        risk: "read",
+        scope: "project",
+        localOnly: true,
+        input: Type.Object({}),
+        async run(_input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const [permissions, rawWindows] = await Promise.all([nativeDriver.permissions(), nativeDriver.listWindows().catch(() => [])]);
+          const windows = rawWindows.map((win) => ({ ...win, consent: appConsent.check(win.appId, root) }));
+          const lines = [
+            `Native window playtest (${permissions.platform}): ${permissions.available ? `screenRecording=${permissions.screenRecording ? "ok" : "missing"}, accessibility=${permissions.accessibility ? "ok" : "missing"}` : `unavailable (${permissions.detail ?? "no helper"})`}`,
+            ...(windows.length
+              ? windows.map(
+                  (w) => `  ${w.windowId}  [${w.consent}]  ${w.appName} — "${w.title}" (${Math.round(w.bounds.width)}×${Math.round(w.bounds.height)}, ${w.appId})`,
+                )
+              : ["  No eligible native game windows found."]),
+          ];
+          return { text: lines.join("\n"), data: { permissions, windows } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "playtest_consent",
+        command: ["playtest", "consent"],
+        summary: "List, allow, deny, or revoke per-app native window playtest permissions",
+        description:
+          "Manages per-app native window control permissions bound to stable OS identity (Bundle ID on macOS, executable path on Windows/Linux). Revoking or denying an app immediately stops any active playtest session bound to it and releases all held keys.",
+        risk: "write",
+        scope: "project",
+        localOnly: true,
+        agents: false,
+        input: Type.Object({
+          action: Type.Union([Type.Literal("list"), Type.Literal("allow"), Type.Literal("deny"), Type.Literal("revoke")], {
+            default: "list",
+            description: "What to do with app consent rules",
+          }),
+          appId: Type.Optional(Type.String({ minLength: 1, maxLength: 300, description: "Stable app id (e.g. bundle:org.godotengine.godot or exe:...)" })),
+          appName: Type.Optional(Type.String({ maxLength: 160, description: "Human-readable app name" })),
+          scope: Type.Optional(
+            Type.Union([Type.Literal("session"), Type.Literal("project"), Type.Literal("always")], {
+              default: "project",
+              description: "How long the decision applies",
+            }),
+          ),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          if (input.action === "list") {
+            const rules = appConsent.list(root);
+            const text = rules.length
+              ? rules.map((r) => `${r.decision.toUpperCase()}  ${r.appName} (${r.appId})  [${r.scope}]`).join("\n")
+              : "No native window app consent rules yet.";
+            return { text, data: { rules } };
+          }
+          const appId = input.appId?.trim();
+          if (!appId) throw new EngineError("invalid_input", `action=${input.action} requires appId.`);
+          const scope = input.scope ?? "project";
+          if (input.action === "revoke") {
+            const removed = appConsent.revoke(appId, scope === "project" ? root : undefined);
+            const stopped = await sessions.revokeApp(appId, scope === "project" ? root : undefined);
+            return {
+              text: `Revoked native playtest access for ${appId}${stopped ? ` and stopped ${stopped} active session${stopped === 1 ? "" : "s"}` : ""}.`,
+              data: { appId, removed, stopped, rules: appConsent.list(root) },
+            };
+          }
+          const entry = appConsent.set({
+            appId,
+            appName: input.appName?.trim() || appId,
+            decision: input.action,
+            scope,
+            ...(scope !== "always" ? { project: root } : {}),
+          });
+          const stopped = input.action === "deny" ? await sessions.revokeApp(appId, scope === "project" ? root : undefined) : 0;
+          return {
+            text: `${input.action === "allow" ? "Allowed" : "Denied"} native playtest access for ${entry.appName} (${entry.appId}, scope: ${entry.scope})${stopped ? ` and stopped ${stopped} active session${stopped === 1 ? "" : "s"}` : ""}.`,
+            data: { rule: entry, stopped, rules: appConsent.list(root) },
+          };
+        },
+      }),
+    );
     const playtestStartEntry = defineEntry({
       name: "playtest_start",
       command: ["playtest", "start"],
-      summary: "Start a live watchable playtest session on the project's web preview",
-      description: `Opens the project's web game in a persistent Chromium session streamed live to the Playtest panel with virtual cursor glide, key HUD, live thought narration, and player takeover/nudge controls. Loop \`omg playtest act\` with a short \`thought\` and 1-5 actions per turn, then call \`omg playtest stop\` to save the final report. Use \`--think-pause\` only when an action game needs the clock frozen while you think (off by default).`,
+      summary: "Start a live watchable playtest session on the web preview or a native OS game window",
+      description: `Opens the project's web game in a persistent Chromium session — or attaches to a native OS game window via \`--window <windowId>\` (from \`omg playtest windows\`) — streamed live to the Playtest panel with virtual cursor glide, key HUD, live thought narration, and player takeover/nudge controls. Loop \`omg playtest act\` with a short \`thought\` and 1-5 actions per turn, then call \`omg playtest stop\` to save the final report. Use \`--think-pause\` only when an action game needs the clock frozen while you think (off by default).`,
       risk: "write",
       scope: "project",
       input: Type.Object({
         goal: Type.Optional(Type.String({ maxLength: 300, description: "Short description of what you plan to test or explore" })),
-        path: Type.String({ default: "/", description: "The page to open, relative to the project" }),
-        width: Type.Integer({ minimum: 150, maximum: 1920, default: 960, description: "Viewport width in pixels" }),
-        height: Type.Integer({ minimum: 150, maximum: 1200, default: 640, description: "Viewport height in pixels" }),
+        path: Type.String({ default: "/", description: "The page to open, relative to the project (web mode)" }),
+        window: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Native OS windowId from `omg playtest windows` (native window mode)" })),
+        waitForApp: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 80,
+            description: "Pre-arm off-screen staging and attach immediately when a native game app matching this name spawns (e.g. `UrhoX`, `Godot`)",
+          }),
+        ),
+        consent: Type.Optional(
+          Type.Union([Type.Literal("session"), Type.Literal("project"), Type.Literal("always")], {
+            description: "Grant per-app consent for `--window` when invoked directly by the user (ignored inside chat, which always asks the user via a confirmation card)",
+          }),
+        ),
+        width: Type.Integer({ minimum: 150, maximum: 1920, default: 960, description: "Viewport width in pixels (web mode)" }),
+        height: Type.Integer({ minimum: 150, maximum: 1200, default: 640, description: "Viewport height in pixels (web mode)" }),
         settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 800, description: "Milliseconds to let the game boot before the initial observation" }),
-        record: Type.Boolean({ default: false, description: "Also record the live playtest as a WebM video (up to 60 seconds)" }),
+        record: Type.Boolean({ default: false, description: "Also record the live playtest as a WebM video (up to 60 seconds, web mode)" }),
         audio: Type.Boolean({ default: true, description: "Capture game audio with --record" }),
-        thinkPause: Type.Boolean({ default: false, description: "Pause the game's animation loop while you think between acts (off by default)" }),
+        thinkPause: Type.Boolean({ default: false, description: "Pause the game's animation loop while you think between acts (off by default, web mode)" }),
       }),
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
+        if (input.window || input.waitForApp) {
+          if (context.lan) throw new EngineError("invalid_input", "Native window playtesting is only available on this computer.");
+          const transport = nativeDriver.requireTransport();
+          let win;
+          let alreadyStaged = false;
+          if (input.window) {
+            win = await nativeDriver.getWindow(input.window);
+            if (!win) {
+              throw new EngineError("not_found", `Native window "${input.window}" was not found. Run \`omg playtest windows\` to list open windows.`);
+            }
+          } else {
+            const watched = await nativeDriver.watchAndStage(input.waitForApp!, 15_000);
+            win = watched.window;
+            alreadyStaged = watched.staged;
+            if (!win) {
+              throw new EngineError("not_found", `Timed out waiting for native app "${input.waitForApp}" to open.`);
+            }
+          }
+          const releaseIfStaged = async () => {
+            if (alreadyStaged && win) {
+              await transport.request({ cmd: "unstage_offscreen", windowId: win.windowId }, 3_000).catch(() => {});
+            }
+          };
+          const decision = appConsent.check(win.appId, root);
+          if (decision === "deny") {
+            await releaseIfStaged();
+            throw new EngineError("failed", `Native playtest access to "${win.appName}" (${win.appId}) is denied. Update it via \`omg playtest consent\`.`);
+          }
+          if (decision === "ask") {
+            if (context.chat) {
+              context.progress(`Waiting for permission to control "${win.appName}" in chat`);
+              const approved = await ask({
+                chat: context.chat,
+                cwd: context.cwd,
+                entry: playtestStartEntry.descriptor,
+                title: `Allow AI to control "${win.appName}" (${win.title})`,
+                detail: `App ID: ${win.appId}\nWindow: ${Math.round(win.bounds.width)}×${Math.round(win.bounds.height)}\nYou can pause, take over, or revoke access at any time.`,
+                signal: context.signal,
+              });
+              if (!approved) {
+                await releaseIfStaged();
+                throw new EngineError("failed", `The person declined native playtest access to "${win.appName}". Don't retry unless they ask.`);
+              }
+              appConsent.set({ appId: win.appId, appName: win.appName, decision: "allow", scope: "session", project: root });
+            } else if (input.consent) {
+              appConsent.set({
+                appId: win.appId,
+                appName: win.appName,
+                decision: "allow",
+                scope: input.consent,
+                ...(input.consent !== "always" ? { project: root } : {}),
+              });
+            } else {
+              await releaseIfStaged();
+              throw new EngineError(
+                "failed",
+                `Native playtest access to "${win.appName}" (${win.appId}) has not been granted yet. Run \`omg playtest consent --action allow --app-id ${win.appId}\` or pass \`--consent session\`.`,
+              );
+            }
+          }
+          const session = await sessions.startWith(root, (hooks, onStopped) =>
+            NativeWindowSession.create({ root, window: win, goal: input.goal, alreadyStaged }, transport, hooks, onStopped),
+          );
+          let observation: PlaySessionObservation;
+          try {
+            observation = await session.observe({ shot: true });
+          } catch (cause) {
+            await session.stop().catch(() => {});
+            throw cause;
+          }
+          return {
+            text: [
+              `Started live native window playtest ${session.id} on "${win.appName}" — ${win.title} (${Math.round(win.bounds.width)}×${Math.round(win.bounds.height)}).`,
+              ...describeObservation(observation),
+            ].join("\n"),
+            data: { ...observation, session: session.summary() },
+            ...(observation.screenshot ? { files: [observation.screenshot] } : {}),
+          };
+        }
         const target = await resolvePreviewTarget(root, input.path, context);
         const session = await sessions.start({
           root,
@@ -870,6 +1053,7 @@ export function previewModule(): EngineModule {
     return {
       stop: async () => {
         await sessions.stopAll();
+        nativeDriver.close();
         await previews.closeAll();
         await gameService.stop();
       },

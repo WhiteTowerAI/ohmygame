@@ -7,6 +7,7 @@ import { fileUrl, onNewEvents, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
   ArrowUp,
+  Ban,
   Bot,
   Camera,
   ChevronDown,
@@ -20,6 +21,7 @@ import {
   Play,
   Sparkles,
   Spinner,
+  WindowFrame,
 } from "../icons.ts";
 import { Button, IconButton, Tooltip, useToast } from "../ui/index.ts";
 
@@ -109,6 +111,7 @@ export function PlaytestLive({
   const feedRef = useRef<HTMLDivElement>(null);
   const lastMoveAt = useRef(0);
   const pulseSeq = useRef(0);
+  const offscreenDownRef = useRef<{ x: number; y: number; clientX: number; clientY: number; button: "left" | "middle" | "right"; pointerId: number } | null>(null);
 
   useEffect(() => {
     setHeldKeys(session.heldKeys);
@@ -202,6 +205,19 @@ export function PlaytestLive({
     }
   };
 
+  const revokeAppAccess = async () => {
+    if (!session.appId) return;
+    setBusy(true);
+    try {
+      await client.current.run("playtest_consent", { action: "revoke", appId: session.appId, scope: "always" });
+      toast({ title: t("playtest.live.revokedToast", { app: session.appName || session.appId }) });
+    } catch (cause) {
+      toast({ title: t("playtest.live.actionFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const sendNudge = async (event: FormEvent) => {
     event.preventDefault();
     const text = nudgeText.trim();
@@ -228,6 +244,8 @@ export function PlaytestLive({
 
   const isTakeover = session.status === "takeover";
   const isPaused = session.status === "paused";
+  const isNativeWindow = session.target === "window";
+  const isOffscreenNative = isNativeWindow && Boolean(session.offscreen);
 
   const statusTone = isTakeover ? "is-takeover" : isPaused ? "is-paused" : "is-active";
   const statusLabel =
@@ -239,22 +257,68 @@ export function PlaytestLive({
           ? t("playtest.live.statusPaused")
           : t("playtest.live.statusTakeover");
 
+  // Forward stage pointer/keyboard input for headless web playtests AND background-staged native games.
+  // For on-screen native windows, the player interacts directly with the visible OS window.
+  const forwardStageInput = isTakeover && (!isNativeWindow || isOffscreenNative);
+
   const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isTakeover) return;
+    if (isTakeover && isNativeWindow && !isOffscreenNative) {
+      void runControl({ action: "takeover" }, true);
+      return;
+    }
+    if (!forwardStageInput) return;
     event.currentTarget.focus();
     const point = normalizedPoint(event);
     if (!point) return;
-    setPlayerRipple({ x: point.x, y: point.y, seq: ++pulseSeq.current });
-    void runControl({ action: "input", event: { kind: "mousedown", ...point, button: mouseButton(event.button) } }, true);
+    const button = mouseButton(event.button);
+    if (isOffscreenNative) {
+      // Do NOT switch OS focus away from OhMyGame while the mouse button is held down (AppKit/WKWebView
+      // would cancel pointer tracking and swallow pointerup, forcing 2 clicks per action). Dispatch one atomic
+      // `click` or `drag` on release so OhMyGame stays active throughout the gesture and regains focus immediately.
+      offscreenDownRef.current = { ...point, clientX: event.clientX, clientY: event.clientY, button, pointerId: event.pointerId };
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore if capture is unavailable.
+      }
+      return;
+    }
+    void runControl({ action: "input", event: { kind: "mousedown", ...point, button } }, true);
+  };
+  const finishOffscreenPointer = (event: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const down = offscreenDownRef.current;
+    if (!down) return;
+    offscreenDownRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(down.pointerId)) event.currentTarget.releasePointerCapture(down.pointerId);
+    } catch {
+      // Ignore release errors.
+    }
+    if (cancelled) return;
+    const up = normalizedPoint(event) ?? { x: down.x, y: down.y };
+    const dist = Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY);
+    setPlayerRipple({ x: up.x, y: up.y, seq: ++pulseSeq.current });
+    if (dist >= 6) {
+      void runControl({ action: "input", event: { kind: "drag", x: down.x, y: down.y, toX: up.x, toY: up.y, button: down.button } }, true);
+    } else {
+      void runControl({ action: "input", event: { kind: "click", x: up.x, y: up.y, button: down.button } }, true);
+    }
   };
   const onStagePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isTakeover) return;
+    if (!forwardStageInput) return;
+    if (isOffscreenNative) {
+      finishOffscreenPointer(event, false);
+      return;
+    }
     const point = normalizedPoint(event);
     if (!point) return;
     void runControl({ action: "input", event: { kind: "mouseup", ...point, button: mouseButton(event.button) } }, true);
   };
+  const onStagePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (isOffscreenNative) finishOffscreenPointer(event, true);
+  };
   const onStagePointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isTakeover) return;
+    if (!forwardStageInput || isOffscreenNative) return;
     const dragging = event.buttons > 0;
     const now = performance.now();
     if (now - lastMoveAt.current < 45) return;
@@ -264,17 +328,17 @@ export function PlaytestLive({
     void runControl({ action: "input", event: { kind: "mousemove", ...point, ...(dragging ? { dragging: true } : {}) } }, true);
   };
   const onStageWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if (!isTakeover) return;
+    if (!forwardStageInput) return;
     event.preventDefault();
     void runControl({ action: "input", event: { kind: "wheel", deltaY: event.deltaY } }, true);
   };
   const onStageKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!isTakeover || event.repeat) return;
+    if (!forwardStageInput || event.repeat) return;
     if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", " "].includes(event.key)) event.preventDefault();
     void runControl({ action: "input", event: { kind: "keydown", key: event.key === " " ? "Space" : event.key } }, true);
   };
   const onStageKeyUp = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!isTakeover) return;
+    if (!forwardStageInput) return;
     void runControl({ action: "input", event: { kind: "keyup", key: event.key === " " ? "Space" : event.key } }, true);
   };
 
@@ -290,6 +354,12 @@ export function PlaytestLive({
               <span className="playtest-live-dot" aria-hidden="true" />
               {statusLabel}
             </span>
+            {isNativeWindow && session.appName ? (
+              <span className="playtest-live-chip" title={session.appId || session.appName}>
+                <WindowFrame size="xs" aria-hidden="true" />
+                <span>{session.appName}</span>
+              </span>
+            ) : null}
             <ElapsedTimer startedAt={session.startedAt} />
             {session.errorCount > 0 ? (
               <span className="playtest-live-errors">
@@ -320,17 +390,25 @@ export function PlaytestLive({
               {isTakeover ? t("playtest.live.handback") : t("playtest.live.takeover")}
             </Button>
             <span className="playtest-live-divider" aria-hidden="true" />
-            <Tooltip content={t("playtest.live.thinkPauseHint")}>
-              <IconButton
-                size="sm"
-                active={session.thinkPause}
-                disabled={busy}
-                label={t("playtest.live.thinkPause")}
-                onClick={() => void runControl({ action: "think_pause", enabled: !session.thinkPause })}
-              >
-                <Clock size="sm" />
-              </IconButton>
-            </Tooltip>
+            {!isNativeWindow ? (
+              <Tooltip content={t("playtest.live.thinkPauseHint")}>
+                <IconButton
+                  size="sm"
+                  active={session.thinkPause}
+                  disabled={busy}
+                  label={t("playtest.live.thinkPause")}
+                  onClick={() => void runControl({ action: "think_pause", enabled: !session.thinkPause })}
+                >
+                  <Clock size="sm" />
+                </IconButton>
+              </Tooltip>
+            ) : session.appId ? (
+              <Tooltip content={t("playtest.live.revokeAppHint")}>
+                <IconButton size="sm" disabled={busy} label={t("playtest.live.revokeApp")} onClick={() => void revokeAppAccess()}>
+                  <Ban size="sm" />
+                </IconButton>
+              </Tooltip>
+            ) : null}
             <Tooltip content={t("playtest.live.mark")}>
               <IconButton size="sm" disabled={busy} label={t("playtest.live.mark")} onClick={() => void markMoment()}>
                 <Camera size="sm" />
@@ -367,6 +445,7 @@ export function PlaytestLive({
           aria-label={t("playtest.live.stageLabel")}
           onPointerDown={onStagePointerDown}
           onPointerUp={onStagePointerUp}
+          onPointerCancel={onStagePointerCancel}
           onPointerMove={onStagePointerMove}
           onWheel={onStageWheel}
           onKeyDown={onStageKeyDown}
@@ -439,7 +518,7 @@ export function PlaytestLive({
           {isTakeover ? (
             <div className="playtest-live-takeover-hint">
               <Gamepad2 size="xs" aria-hidden="true" />
-              <span>{t("playtest.live.takeoverHint")}</span>
+              <span>{t(isNativeWindow && !isOffscreenNative ? "playtest.live.takeoverNativeHint" : "playtest.live.takeoverHint")}</span>
             </div>
           ) : null}
         </div>

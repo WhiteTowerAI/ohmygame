@@ -622,13 +622,104 @@ function Workspace({
     if (playWindowOpen) void playWindowControl({ title: projectTitle, reload: true }).catch(() => {});
   }, [reloads, playWindowOpen, playWindowControl, projectTitle]);
 
+  const startNativePlaytest = async (win: { windowId: string; appName: string; title: string }): Promise<boolean> => {
+    try {
+      const started = await client.run("playtest_start", { window: win.windowId, consent: "project" });
+      const session = (started.data as { session?: PlaytestSessionSummary } | undefined)?.session;
+      if (!session) return false;
+      livePlaytestIdRef.current = session.sessionId;
+      setLivePlaytest(session);
+      const request = t("game.playtestAttachedPrompt", {
+        sessionId: session.sessionId,
+        appName: win.appName,
+        title: win.title,
+      });
+      void chat.send(request).catch(() => {});
+      return true;
+    } catch (cause) {
+      setPlayError(cause instanceof Error ? cause.message : String(cause));
+      return false;
+    }
+  };
   const askPlaytest = () => {
     setPlayError(undefined);
     show(narrow ? "chat" : "playtest");
+    if (!previewPage && noPage === "taptap-maker" && isLocal()) {
+      // Pre-arm the 8ms native Rust watcher BEFORE launching Maker Runtime so UrhoXRuntime is tucked cleanly
+      // behind OhMyGame on its very first frame without creating a virtual display or flashing over the workspace.
+      void (async () => {
+        setPlaying(true);
+        try {
+          const statusRes = await client.run("taptap_maker_preview", { action: "status" }).catch(() => undefined);
+          const previewStatus = (statusRes?.data as { status?: string; message?: string } | undefined)?.status;
+          if (previewStatus === "missing") {
+            setPlayError(statusRes?.text || "Maker Runtime is not installed yet.");
+            return;
+          }
+          const watchPromise = client
+            .run("playtest_start", { waitForApp: "UrhoX", consent: "project" })
+            .then((res) => ({ ok: true as const, res }))
+            .catch((cause) => ({ ok: false as const, cause }));
+
+          let previewFailed: unknown;
+          if (previewStatus !== "running") {
+            // Give the helper ~60ms to enter its 8ms window watch loop before spawning Maker Runtime.
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            void client.run("taptap_maker_preview", { action: "start" }).catch((cause) => {
+              previewFailed = cause;
+            });
+          }
+
+          const outcome = await watchPromise;
+          if (outcome.ok) {
+            const session = (outcome.res.data as { session?: PlaytestSessionSummary } | undefined)?.session;
+            if (session) {
+              livePlaytestIdRef.current = session.sessionId;
+              setLivePlaytest(session);
+              const request = t("game.playtestAttachedPrompt", {
+                sessionId: session.sessionId,
+                appName: session.appName || "UrhoXRuntime",
+                title: session.title || projectTitle,
+              });
+              void chat.send(request).catch(() => {});
+              return;
+            }
+          }
+          if (previewFailed) {
+            setPlayError(previewFailed instanceof Error ? previewFailed.message : String(previewFailed));
+            return;
+          }
+          if (!outcome.ok) {
+            setPlayError(outcome.cause instanceof Error ? outcome.cause.message : String(outcome.cause));
+            return;
+          }
+          void chat.send(t("game.playtestMakerPrompt")).catch(() => {});
+        } finally {
+          setPlaying(false);
+        }
+      })();
+      return;
+    }
     const request = previewPage
       ? t("game.playtestPagePrompt", { path: `/${previewPage.subPath}` })
       : t("game.playtestPrompt");
     void chat.send(request).catch(() => {});
+  };
+  const askNativeWindowPlaytest = (win: { windowId: string; appName: string; title: string }) => {
+    setPlayError(undefined);
+    show(narrow ? "chat" : "playtest");
+    void (async () => {
+      setPlaying(true);
+      try {
+        const attached = await startNativePlaytest(win);
+        if (!attached) {
+          const request = t("game.playtestWindowPrompt", { windowId: win.windowId, appName: win.appName, title: win.title });
+          void chat.send(request).catch(() => {});
+        }
+      } finally {
+        setPlaying(false);
+      }
+    })();
   };
   const sendPlaytestFeedback = (playtest: Playtest) => {
     const notes: string[] = [];
@@ -1177,6 +1268,7 @@ function Workspace({
         visible={playtestShown}
         onPlaytest={() => void playtestNow()}
         onAsk={askPlaytest}
+        onAskWindow={askNativeWindowPlaytest}
         onFix={sendPlaytestFeedback}
       />
     ),

@@ -3016,4 +3016,87 @@ if (!existsSync("index.html") || readFileSync("index.html", "utf8") !== html) {
 
     await client(dshGame).run("playtest_stop", { note: "dsh parity verified" });
   }, 60_000);
+
+  test("native window live playtest: windows discovery, per-app consent & instant revocation, MJPEG stream, and archival", async () => {
+    const prevFake = process.env.OMG_PLAYTEST_NATIVE_FAKE;
+    process.env.OMG_PLAYTEST_NATIVE_FAKE = "1";
+    const nativeGame = path.join(home, "native-play");
+    mkdirSync(nativeGame, { recursive: true });
+    writeFileSync(path.join(nativeGame, "ohmygame.json"), "{}\n");
+    try {
+      // 1. Discover open native windows & OS permissions.
+      const listed = (await client(nativeGame).run("playtest_windows", {})).data as {
+        permissions: { available: boolean; screenRecording: boolean; accessibility: boolean };
+        windows: { windowId: string; appId: string; appName: string; consent: string }[];
+      };
+      expect(listed.permissions).toMatchObject({ available: true, screenRecording: true, accessibility: true });
+      expect(listed.windows).toContainEqual(
+        expect.objectContaining({ windowId: "win-fake-godot", appId: "bundle:org.godotengine.godot", appName: "Godot", consent: "ask" }),
+      );
+
+      // 2. Starting without consent fails cleanly.
+      await expect(client(nativeGame).run("playtest_start", { window: "win-fake-godot" })).rejects.toMatchObject({
+        body: { code: "failed", message: expect.stringContaining("not been granted") },
+      });
+
+      // 3. Grant per-app consent and start live native window session.
+      const granted = (
+        await client(nativeGame).run("playtest_consent", {
+          action: "allow",
+          appId: "bundle:org.godotengine.godot",
+          appName: "Godot",
+          scope: "project",
+        })
+      ).data as { rule: { decision: string; scope: string } };
+      expect(granted.rule).toMatchObject({ decision: "allow", scope: "project" });
+
+      const started = (await client(nativeGame).run("playtest_start", { window: "win-fake-godot", goal: "Test Godot native window" })).data as {
+        sessionId: string;
+        screenshot?: string;
+        session: { target: string; windowId: string; appId: string; bounds?: { width: number; height: number } };
+      };
+      expect(started.session).toMatchObject({ target: "window", windowId: "win-fake-godot", appId: "bundle:org.godotengine.godot" });
+      expect(started.screenshot && existsSync(started.screenshot)).toBe(true);
+
+      // 4. Native window MJPEG stream serves real JPEG frames.
+      const abort = new AbortController();
+      const streamRes = await fetch(`${engine.url}/v1/play-stream?session=${encodeURIComponent(started.sessionId)}`, {
+        headers: { authorization: `Bearer ${engine.token}` },
+        signal: abort.signal,
+      });
+      expect(streamRes.status).toBe(200);
+      const reader = streamRes.body!.getReader();
+      const { value } = await reader.read();
+      abort.abort();
+      await reader.cancel().catch(() => {});
+      expect(Buffer.from(value ?? []).toString("latin1")).toContain("--omgframe");
+
+      // 5. Act with click, move_rel, and leave KeyW held; revoking consent immediately terminates session & releases keys.
+      const acted = (
+        await client(nativeGame).run("playtest_act", {
+          thought: "Testing native window click and 3D relative look.",
+          step: ["click 200 180", "move_rel 80 -20 4", "key_down KeyW"],
+        })
+      ).data as { stoppedAt?: string; stepsExecuted: number };
+      expect(acted.stoppedAt).toBeUndefined();
+      expect(acted.stepsExecuted).toBe(3);
+
+      const revoked = (
+        await client(nativeGame).run("playtest_consent", {
+          action: "revoke",
+          appId: "bundle:org.godotengine.godot",
+          scope: "always",
+        })
+      ).data as { removed: boolean; stopped: number };
+      expect(revoked).toMatchObject({ removed: true, stopped: 1 });
+
+      // Session is archived into playtest history and no longer active.
+      const history = (await client(nativeGame).run("playtest_list", {})).data as { active?: unknown; playtests: { screenshots: string[] }[] };
+      expect(history.active).toBeUndefined();
+      expect(history.playtests.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (prevFake === undefined) delete process.env.OMG_PLAYTEST_NATIVE_FAKE;
+      else process.env.OMG_PLAYTEST_NATIVE_FAKE = prevFake;
+    }
+  }, 30_000);
 });

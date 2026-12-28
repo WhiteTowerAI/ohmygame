@@ -1,5 +1,5 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
-import type { PlaytestSessionSummary } from "@omg/protocol";
+import type { PlaytestSessionSummary, PlaytestWindowInfo } from "@omg/protocol";
 import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
@@ -10,7 +10,7 @@ import { nativeGame, NativeGameFallback, useNativeGame } from "../native-game.ts
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { Camera, ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Gamepad2, Globe2, Image, MessageCircle, Pause, Play, Running, Search, Sparkles, Spinner, Upload, X } from "../icons.ts";
+import { Ban, Camera, ChevronLeft, ChevronRight, CircleCheck, DangerCircle, Eye, FolderOpen, Gamepad2, Globe2, Image, MessageCircle, Pause, Play, RefreshCw, Running, Search, Sparkles, Spinner, TriangleAlert, Upload, WindowFrame, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, Loading, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
@@ -500,6 +500,157 @@ function PlaytestVideo({ src, poster, visible }: { src: string; poster?: string;
  * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
  * several runs of `omg play`, so each can be looked at; a new one is shown unless the person explicitly selected an older run.
  */
+interface NativeWindowChoice extends PlaytestWindowInfo {
+  consent: "allow" | "deny" | "ask";
+}
+
+interface NativePermissionsInfo {
+  platform: string;
+  available: boolean;
+  screenRecording: boolean;
+  accessibility: boolean;
+  detail?: string;
+}
+
+/** Compact native OS window picker & per-app consent manager (Godot, Unity, TapTap Maker, standalone builds). */
+function NativeWindowPicker({
+  root,
+  onStartWindow,
+  onClose,
+}: {
+  root: string;
+  onStartWindow: (win: NativeWindowChoice) => void;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const [loading, setLoading] = useState(true);
+  const [permissions, setPermissions] = useState<NativePermissionsInfo>();
+  const [windows, setWindows] = useState<NativeWindowChoice[]>([]);
+  const [error, setError] = useState<string>();
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(undefined);
+    try {
+      const res = await projectClient(root).run("playtest_windows", {});
+      const data = res.data as { permissions?: NativePermissionsInfo; windows?: NativeWindowChoice[] } | undefined;
+      setPermissions(data?.permissions);
+      setWindows(data?.windows ?? []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, [root]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const setConsent = async (win: NativeWindowChoice, action: "allow" | "revoke", reload = true): Promise<boolean> => {
+    try {
+      await projectClient(root).run("playtest_consent", {
+        action,
+        appId: win.appId,
+        appName: win.appName,
+        scope: action === "allow" ? "project" : "always",
+      });
+      if (reload) await load();
+      return true;
+    } catch (cause) {
+      toast({ title: t("playtest.live.actionFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+      return false;
+    }
+  };
+
+  return (
+    <div className="playtest-native-picker">
+      <div className="playtest-native-head">
+        <strong>
+          <WindowFrame size="sm" aria-hidden="true" /> {t("playtest.native.title")}
+        </strong>
+        <div className="playtest-native-head-actions">
+          <IconButton size="sm" label={t("playtest.native.refresh")} disabled={loading} onClick={() => void load()}>
+            <RefreshCw size="sm" />
+          </IconButton>
+          <IconButton size="sm" label={t("common.close")} onClick={onClose}>
+            <X size="sm" />
+          </IconButton>
+        </div>
+      </div>
+      {permissions && !permissions.available ? (
+        <p className="playtest-native-note">{permissions.detail || t("playtest.native.unavailable")}</p>
+      ) : null}
+      {permissions && permissions.available && (!permissions.screenRecording || !permissions.accessibility) ? (
+        <div className="playtest-native-perms">
+          <div className="playtest-native-perm-chips">
+            <span className={`playtest-native-perm-chip ${permissions.screenRecording ? "is-ok" : "is-missing"}`}>
+              {permissions.screenRecording ? <CircleCheck size="xs" aria-hidden="true" /> : <TriangleAlert size="xs" aria-hidden="true" />}
+              {t("playtest.native.permScreen")}
+            </span>
+            <span className={`playtest-native-perm-chip ${permissions.accessibility ? "is-ok" : "is-missing"}`}>
+              {permissions.accessibility ? <CircleCheck size="xs" aria-hidden="true" /> : <TriangleAlert size="xs" aria-hidden="true" />}
+              {t("playtest.native.permAccessibility")}
+            </span>
+          </div>
+          <p className="playtest-native-note is-warn">{t("playtest.native.permissionsHint")}</p>
+        </div>
+      ) : null}
+      {error ? <p className="playtest-native-note is-danger">{error}</p> : null}
+      {loading ? (
+        <div className="playtest-native-loading">
+          <Spinner size="sm" />
+        </div>
+      ) : windows.length === 0 ? (
+        <p className="playtest-native-note">{t("playtest.native.empty")}</p>
+      ) : (
+        <ul className="playtest-native-list">
+          {windows.map((win) => (
+            <li key={win.windowId} className="playtest-native-row">
+              <div className="playtest-native-info">
+                <div className="playtest-native-app-row">
+                  <span className="playtest-native-app">{win.appName}</span>
+                  {win.consent === "allow" ? (
+                    <span className="playtest-native-badge is-allowed">{t("playtest.native.allowed")}</span>
+                  ) : win.consent === "deny" ? (
+                    <span className="playtest-native-badge is-denied">{t("playtest.native.denied")}</span>
+                  ) : null}
+                </div>
+                {win.title && win.title !== win.appName ? (
+                  <span className="playtest-native-win-title" title={win.title}>
+                    {win.title}
+                  </span>
+                ) : null}
+                <span className="playtest-native-meta">
+                  {Math.round(win.bounds.width)}×{Math.round(win.bounds.height)}
+                </span>
+              </div>
+              <div className="playtest-native-row-actions">
+                {win.consent === "allow" ? (
+                  <IconButton size="sm" label={t("playtest.live.revokeApp")} onClick={() => void setConsent(win, "revoke")}>
+                    <Ban size="sm" />
+                  </IconButton>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={async () => {
+                    if (win.consent !== "allow" && !(await setConsent(win, "allow", false))) return;
+                    onStartWindow(win);
+                    onClose();
+                  }}
+                >
+                  {t("playtest.native.play")}
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function PlaytestPanel({
   root,
   playtests,
@@ -510,6 +661,7 @@ export function PlaytestPanel({
   visible = true,
   onPlaytest,
   onAsk,
+  onAskWindow,
   onFix,
 }: {
   root: string;
@@ -521,9 +673,11 @@ export function PlaytestPanel({
   visible?: boolean;
   onPlaytest: () => void;
   onAsk: () => void;
+  onAskWindow?: (win: PlaytestWindowInfo) => void;
   onFix?: (playtest: Playtest) => void;
 }) {
   const [chosen, setChosen] = useState<string>();
+  const [pickingWindow, setPickingWindow] = useState(false);
   if (live && live.status !== "stopped") {
     return (
       <div className="playtest is-live">
@@ -538,6 +692,12 @@ export function PlaytestPanel({
       {t("game.playtest")}
     </Button>
   );
+  const windowBtn =
+    onAskWindow && isLocal() ? (
+      <Button variant="secondary" size="sm" aria-pressed={pickingWindow} icon={<WindowFrame size="sm" />} onClick={() => setPickingWindow((v) => !v)}>
+        {t("playtest.native.trigger")}
+      </Button>
+    ) : null;
   const button = (
     <Button variant="secondary" size="sm" disabled={playing} icon={playing ? <Spinner size="sm" /> : <Eye size="sm" />} onClick={onPlaytest}>
       {t("playtest.quick")}
@@ -548,6 +708,7 @@ export function PlaytestPanel({
   if (!playtest)
     return (
       <div className="playtest">
+        {pickingWindow && onAskWindow ? <NativeWindowPicker root={root} onStartWindow={onAskWindow} onClose={() => setPickingWindow(false)} /> : null}
         <Empty
           fill
           title={playing ? t("playtest.playing") : t("playtest.none")}
@@ -557,6 +718,7 @@ export function PlaytestPanel({
             playing ? undefined : (
               <>
                 {ask}
+                {windowBtn}
                 {button}
               </>
             )
@@ -588,10 +750,12 @@ export function PlaytestPanel({
               {t("game.fix")}
             </Button>
           ) : null}
+          {windowBtn}
           {button}
           {ask}
         </div>
       </div>
+      {pickingWindow && onAskWindow ? <NativeWindowPicker root={root} onStartWindow={onAskWindow} onClose={() => setPickingWindow(false)} /> : null}
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
         <PlaytestVideo

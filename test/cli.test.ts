@@ -3527,4 +3527,46 @@ describe("omg mcp", () => {
       run({ home: ptHome }, ["stop", "--no-start"]);
     }
   }, 60_000);
+
+  test("omg playtest windows, consent, and live native window session work end-to-end", async () => {
+    const ptHome = path.join(home, "playtest-native-cli-home");
+    const ptGame = path.join(ptHome, "godot-demo");
+    mkdirSync(ptGame, { recursive: true });
+    writeFileSync(path.join(ptGame, "ohmygame.json"), "{}\n");
+    const env = { OMG_PLAYTEST_NATIVE_FAKE: "1" };
+    const pt = (...args: string[]) => run({ home: ptHome, cwd: ptGame, env }, args);
+    try {
+      const wins = pt("playtest", "windows", "--json");
+      expect(wins.code, wins.stderr).toBe(0);
+      const winsData = JSON.parse(wins.stdout).result.data as { windows: { windowId: string; appId: string }[] };
+      expect(winsData.windows).toContainEqual(expect.objectContaining({ windowId: "win-fake-godot", appId: "bundle:org.godotengine.godot" }));
+
+      expect(pt("playtest", "consent", "--action", "allow", "--app-id", "bundle:org.godotengine.godot", "--app-name", "Godot", "--scope", "project").code).toBe(0);
+      const started = pt("playtest", "start", "--window", "win-fake-godot", "--goal", "CLI native smoke", "--json");
+      expect(started.code, started.stderr).toBe(0);
+      expect(JSON.parse(started.stdout).result.data.session).toMatchObject({ target: "window", windowId: "win-fake-godot" });
+
+      // MCP exposes playtest_windows, hides human-only playtest_consent, and attaches an inline JPEG image block.
+      const mcp = await session({ OMG_HOME: ptHome, ...env }, ["mcp"], ptGame);
+      try {
+        await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pt-native-test", version: "1" } });
+        const tools = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
+        const names = new Set(tools.result.tools.map((tool) => tool.name));
+        expect(names.has("playtest_windows")).toBe(true);
+        expect(names.has("playtest_consent")).toBe(false);
+
+        const obs = (await mcp.request("tools/call", { name: "playtest_observe", arguments: {} })) as {
+          result: { content: Array<{ type: string; mimeType?: string; data?: string }> };
+        };
+        expect(obs.result.content).toContainEqual(expect.objectContaining({ type: "image", mimeType: "image/jpeg", data: expect.any(String) }));
+      } finally {
+        mcp.child.stdin!.end();
+        await new Promise((resolve) => mcp.child.once("exit", resolve));
+      }
+
+      expect(pt("playtest", "stop", "--note", "Done").code).toBe(0);
+    } finally {
+      run({ home: ptHome, env }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
 });

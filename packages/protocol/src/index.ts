@@ -1169,10 +1169,51 @@ export interface PlaytestTimelineEntry {
   screenshot?: string;
 }
 
+/** Screen rectangle in logical desktop points/pixels. */
+export interface PlaytestBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** One discoverable OS window that can be live-playtested (Godot, Unity, TapTap Maker, standalone builds). */
+export interface PlaytestWindowInfo {
+  windowId: string;
+  /** Stable app identity: macOS bundleId, normalized executable path, or session-only pid fallback. */
+  appId: string;
+  appName: string;
+  title: string;
+  pid: number;
+  bundleId?: string;
+  executablePath?: string;
+  bounds: PlaytestBounds;
+  scale?: number;
+  consent?: "allow" | "deny" | "ask";
+}
+
+/** Persisted per-app consent decision for native window playtesting (dsh Bundle ID / path consent model). */
+export interface PlaytestAppConsent {
+  appId: string;
+  appName: string;
+  decision: "allow" | "deny";
+  scope: "session" | "project" | "always";
+  project?: string;
+  updatedAt: string;
+}
+
 /** Snapshot of an active live playtest session returned by `playtest_list` and `playtest.session` events. */
 export interface PlaytestSessionSummary {
   sessionId: string;
   project: string;
+  /** Whether the session drives a built-in Playwright web page or a native OS window. */
+  target?: "web" | "window";
+  windowId?: string;
+  appId?: string;
+  appName?: string;
+  bounds?: PlaytestBounds;
+  /** True when a native OS game window is parked off-edge/behind OhMyGame so it streams inside the Playtest panel without covering the workspace. */
+  offscreen?: boolean;
   url: string;
   title: string;
   goal?: string;

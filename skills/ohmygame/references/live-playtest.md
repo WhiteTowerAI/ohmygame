@@ -1,4 +1,4 @@
-# Live Playtest Reference
+# Live & Native Playtest Reference
 
 Use live playtesting whenever the player wants to watch you explore, reason, and
 test a game in real time, and apply the structured playtest protocol below so
@@ -6,7 +6,7 @@ every run validates real playability—not just whether the page loaded.
 
 ## Commands
 
-- `omg playtest start [--goal "..."] [--path /] [--width 960] [--height 640] [--record] [--think-pause]`
+- `omg playtest start [--goal "..."] [--path /] [--window <id>] [--width 960] [--height 640] [--record] [--think-pause]`
   Opens a persistent live session streamed to the Playtest panel. `--think-pause`
   is off by default; enable it only for fast action games that kill the player
   between turns.
@@ -22,13 +22,16 @@ every run validates real playability—not just whether the page loaded.
 - `omg playtest stop [--note "..."]`
   Releases all held inputs, saves `.ohmygame/playtest/<run>/report.json`, and
   closes the session.
+- `omg playtest windows` / `omg playtest consent`
+  Lists open native game/engine windows (Godot, Unity, TapTap Maker, standalone
+  builds) and manages per-app (Bundle ID / executable path) consent.
 
 ## Step Syntax
 
 - `click @<id>` — click a numbered element from the latest observation (with post-glide drift check; throws `TARGET_DRIFTED` if it moves away).
 - `click <x> <y>` / `click <css selector>`
 - `move <x> <y>` — move pointer to viewport coordinates.
-- `move_rel <dx> <dy> [steps]` — relative mouse movement for 3D Pointer Lock cameras.
+- `move_rel <dx> <dy> [steps]` — relative mouse movement for 3D Pointer Lock cameras and native 3D viewports.
 - `drag <x1> <y1> <x2> <y2>` — press, glide, and release.
 - `press <key>[+<key>]`, `hold <key>[+<key>] <ms>`, `key_down <key>`, `key_up <key>`, `type <text>`
 - `wait <ms>` / `wait <selector>`, `expect visible|focused|text ...`, `shot`
@@ -94,5 +97,5 @@ games, never overwrite `window.__OHMYGAME_PLAYTEST__.snapshot()`.
 1. Batch **3–6 cohesive actions per turn** rather than one keypress per turn.
 2. Use `--until '{"stateChanged":true,"maxMs":3000}'` or `selectorVisible` to loop movement/actions at full frame rate inside the game until something actually happens.
 3. Rely on incremental element diffs (`+@id` / `~@id` / `-@id`) and inline MCP frames instead of extra `Read` calls.
-4. Always prioritize any returned `Player nudges`, and if `TARGET_DRIFTED` occurs, re-observe before clicking again.
+4. Always prioritize any returned `Player nudges`, and if `TARGET_DRIFTED` or `WINDOW_CHANGED` occurs, re-observe before clicking again.
 5. During a pure playtest request, do not edit game source files unless the player asks you to fix issues afterwards.

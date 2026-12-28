@@ -14,6 +14,7 @@ mod game_view;
 mod mac_install;
 #[cfg(target_os = "macos")]
 mod mac_notify;
+mod native_cua;
 #[cfg(windows)]
 mod shortcuts;
 mod webkit;
@@ -2777,6 +2778,12 @@ fn clear_denied_loopback_notifications() {
 }
 
 fn main() {
+    // Built-in native OS window helper (`ohmygame-desktop --cua-helper`): runs headlessly on stdio
+    // without starting Tauri or grabbing the single-instance lock, sharing the app's OS permissions.
+    if std::env::args().any(|arg| arg == "--cua-helper") {
+        native_cua::run_stdio_helper();
+        return;
+    }
     let mut context = tauri::generate_context!();
     // Opening it again brings back the shell already running on the same home, not a second window,
     // however close together the two starts. One on another OMG_HOME (`bun run dev`, the smoke
@@ -2790,7 +2797,9 @@ fn main() {
         .plugin(webkit::plugin())
         .menu(app_menu)
         .on_menu_event(|app, event| menu_action(app, event.id().as_ref(), None))
-        .on_window_event(game_view::window_event)
+        .on_window_event(|window, event| {
+            game_view::window_event(window, event);
+        })
         .on_webview_event(|webview, event| {
             if let WebviewEvent::DragDrop(drop) = event {
                 forward_file_drop(webview, drop);

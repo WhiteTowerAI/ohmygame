@@ -63,8 +63,11 @@ each tool's input schema.
   - Cover the **full playability loop** (boot & start → active core controls →
     scoring/progression → idle/loss or fail state → clean restart), obey any
     `Player nudges`, and report across three dimensions: **Runtime Health**,
-    **Visual & 3C Feel**, and **Gameplay & Intent Alignment**. Read
-    `references/live-playtest.md` for the complete playtest protocol and rubric.
+    **Visual & 3C Feel**, and **Gameplay & Intent Alignment**.
+  - For native game windows (Godot, Unity, TapTap Maker), list windows with
+    `omg playtest windows` and start with `omg playtest start --window <id>`
+    (requires per-app user consent). Read `references/live-playtest.md` for the
+    complete playtest protocol, rubric, and native window reference.
 - **One-shot regression check**: use `omg play --step "..."` for fast headless
   regression scripts (and `--width 390 --height 844` for mobile/portrait layout
   checks), `--record` (`--no-audio` for silent video) for WebM clips,

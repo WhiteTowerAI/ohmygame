@@ -20,6 +20,7 @@ import { install as installSkill, installedIds, recordsAt } from "../packages/en
 import { fileProblem } from "../packages/engine/src/core/errors.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
+import { PlaytestAppConsentStore } from "../packages/engine/src/preview/consent.ts";
 import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
 
 let home: string;
@@ -42,6 +43,7 @@ const stores: [string, string, () => unknown][] = [
   ["MCP servers", "mcp-servers.json", () => new McpServers(home).save([], {})],
   ["MCP servers' values", "mcp-secrets.json", () => new McpServers(home).save([], {})],
   ["installed skills", "skills.json", () => installSkill(home, { scope: "global" }, { source: "local", skills: [], done() {} }, [], false)],
+  ["playtest app consent", "playtest-apps.json", () => new PlaytestAppConsentStore(home).set({ appId: "bundle:org.godotengine.godot", appName: "Godot", decision: "allow", scope: "always" })],
   ["scheduled messages", "chat-later.json", () => {
     const later = new Later(home, hooks);
     later.start();
