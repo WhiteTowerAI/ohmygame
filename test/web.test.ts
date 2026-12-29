@@ -30,6 +30,7 @@ import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanel
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
@@ -3199,6 +3200,213 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   map = putCanvasView(map, "p\0b1", { x: 11, y: 20, zoom: 1 }, 2)!;
   map = putCanvasView(map, "p\0b3", { x: 50, y: 60, zoom: 1.5 }, 2)!;
   expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
+});
+
+/** Mirrors React's useSyncExternalStore bailout: a subscriber records only selector snapshot changes. */
+function observeCanvasUi<T>(store: CanvasUiStore, select: (ui: CanvasUiSnapshot) => T) {
+  let current = select(store.snapshot);
+  const updates: T[] = [];
+  const off = store.subscribe(() => {
+    const next = select(store.snapshot);
+    if (Object.is(next, current)) return;
+    current = next;
+    updates.push(next);
+  });
+  return { updates, current: () => current, off };
+}
+
+function deferredModelsClient() {
+  const calls: { media: string; resolve: (data: unknown) => void; reject: (cause: unknown) => void }[] = [];
+  const client: ModelsClient = {
+    run: (_command, input) =>
+      new Promise((resolve, reject) => {
+        calls.push({
+          media: (input as { media: string }).media,
+          resolve: (data) => resolve({ data }),
+          reject,
+        });
+      }),
+  };
+  return { client, calls };
+}
+
+test("canvas UI store isolates node slices, batches board fields, and guards rename state per node and board (#2090)", () => {
+  const store = new CanvasUiStore();
+  const titleA = observeCanvasUi(store, (ui) => ui.renamingId === "a");
+  const titleB = observeCanvasUi(store, (ui) => ui.renamingId === "b");
+  const designDoc = observeCanvasUi(store, (ui) => ui.mainDocument === "docs/design.md");
+  const notesDoc = observeCanvasUi(store, (ui) => ui.mainDocument === "docs/notes.md");
+  const known = observeCanvasUi(store, (ui) => ui.knownFiles);
+  const idleTools = observeCanvasUi(store, () => NO_TOOLS);
+  const notifications = vi.fn();
+  const offNotifications = store.subscribe(notifications);
+  let viewing = false;
+  const viewerTools = observeCanvasUi(store, (ui) => (viewing ? ui.tools : NO_TOOLS));
+
+  // Starting a rename re-renders only that node's title; a late finish from another node cannot clear it.
+  store.setRenamingId("a");
+  expect(titleA.updates).toEqual([true]);
+  expect(titleB.updates).toEqual([]);
+  store.clearRenaming("b");
+  expect(store.snapshot.renamingId).toBe("a");
+  expect(titleA.updates).toEqual([true]);
+  store.clearRenaming("a");
+  expect(store.snapshot.renamingId).toBeUndefined();
+  expect(titleA.updates).toEqual([true, false]);
+  expect(titleB.updates).toEqual([]);
+  // Switching boards resets whichever inline rename was open.
+  store.setRenamingId("b");
+  expect(titleB.updates).toEqual([true]);
+  store.setRenamingId(undefined);
+  expect(titleB.updates).toEqual([true, false]);
+
+  // The Board mirrors main document, known files and tools in one snapshot update: every subscriber is notified once.
+  const files = new Set(["docs/design.md"]);
+  const cropTools: CanvasTool[] = [{ name: "crop", media: ["image"], title: "Crop" }];
+  const cutTools: CanvasTool[] = [{ name: "cut", media: ["video"], title: "Cut" }];
+  notifications.mockClear();
+  store.setBoard({ knownFiles: files, tools: cutTools, mainDocument: "docs/design.md" });
+  expect(notifications).toHaveBeenCalledTimes(1);
+  expect(designDoc.updates).toEqual([true]);
+  expect(notesDoc.updates).toEqual([]);
+  expect(known.updates).toEqual([files]);
+  expect(known.updates[0]).toBe(files);
+  expect(idleTools.updates).toEqual([]);
+  expect(viewerTools.updates).toEqual([]);
+
+  // Repeating the same mirrored values neither notifies nor replaces the snapshot.
+  const beforeNoop = store.snapshot;
+  store.setBoard({ knownFiles: files, tools: cutTools, mainDocument: "docs/design.md" });
+  expect(notifications).toHaveBeenCalledTimes(1);
+  expect(store.snapshot).toBe(beforeNoop);
+
+  // A media node tracks the tool list only while its viewer is open, even as other board fields change in the same update.
+  viewing = true;
+  store.setBoard({ knownFiles: files, tools: cropTools, mainDocument: "docs/design.md" });
+  expect(notifications).toHaveBeenCalledTimes(2);
+  expect(idleTools.updates).toEqual([]);
+  expect(viewerTools.updates).toEqual([cropTools]);
+  expect(viewerTools.current()).toBe(cropTools);
+  expect(designDoc.updates).toEqual([true]);
+  expect(notesDoc.updates).toEqual([]);
+  expect(known.updates).toEqual([files]);
+
+  // Changing every mirrored field still produces one notification, and only affected selectors change.
+  const moreFiles = new Set(["docs/design.md", "docs/notes.md"]);
+  store.setBoard({ knownFiles: moreFiles, tools: cropTools, mainDocument: "docs/notes.md" });
+  expect(notifications).toHaveBeenCalledTimes(3);
+  expect(designDoc.updates).toEqual([true, false]);
+  expect(notesDoc.updates).toEqual([true]);
+  expect(known.updates).toEqual([files, moreFiles]);
+  expect(known.updates[1]).toBe(moreFiles);
+  expect(viewerTools.updates).toEqual([cropTools]);
+  expect(idleTools.updates).toEqual([]);
+
+  titleA.off();
+  offNotifications();
+  store.setRenamingId("a");
+  expect(titleA.updates).toEqual([true, false]);
+});
+
+test("canvas UI store preserves model catalog loading, invalidation, stale answers, retries, and add lookups (#2090)", async () => {
+  const store = new CanvasUiStore();
+  const image = observeCanvasUi(store, (ui) => ui.mediaModels.image ?? "loading");
+  const video = observeCanvasUi(store, (ui) => ui.mediaModels.video ?? "loading");
+  const { client, calls } = deferredModelsClient();
+
+  expect(store.models("image")).toBe("loading");
+  const firstLoad = store.loadModels(client, "image");
+  void store.loadModels(client, "image");
+  expect(calls.map((call) => call.media)).toEqual(["image"]);
+
+  // Invalidation while a request is in flight starts a fresh request; the stale answer is ignored.
+  store.invalidateModels(client);
+  expect(calls.map((call) => call.media)).toEqual(["image", "image"]);
+  calls[0]!.resolve({ media: [{ models: [{ name: "stale/old", node: { provider: "stale", id: "old" }, settings: {} }] }] });
+  await firstLoad;
+  expect(store.models("image")).toBe("loading");
+  expect(image.updates).toEqual([]);
+
+  calls[1]!.resolve({
+    media: [
+      {
+        off: true,
+        models: [
+          {
+            name: "openai/gpt-image",
+            label: "GPT Image",
+            node: { provider: "openai", id: "gpt-image" },
+            settings: { aspectRatio: { type: "string", enum: ["1:1", "16:9"] } },
+            maxImages: 4,
+            maxVideos: 0,
+            maxAudios: 2,
+            default: true,
+          },
+        ],
+      },
+    ],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const loaded = store.models("image");
+  expect(loaded).toEqual({
+    off: true,
+    models: [
+      {
+        provider: "openai",
+        id: "gpt-image",
+        catalogName: "openai/gpt-image",
+        name: "GPT Image",
+        settings: { aspectRatio: { type: "string", enum: ["1:1", "16:9"] } },
+        maxImages: 4,
+        maxVideos: 0,
+        maxAudios: 2,
+        default: true,
+      },
+    ],
+  });
+  expect(image.updates).toHaveLength(1);
+  expect(image.updates[0]).toBe(loaded);
+  expect(video.updates).toEqual([]);
+  // Later add lookups and already-asked forms share the stable object and do not refetch.
+  expect(store.models("image")).toBe(loaded);
+  await store.loadModels(client, "image");
+  expect(calls).toHaveLength(2);
+
+  // Invalidation keeps the shown list until the refreshed answer arrives.
+  store.invalidateModels(client);
+  expect(calls.map((call) => call.media)).toEqual(["image", "image", "image"]);
+  expect(store.models("image")).toBe(loaded);
+
+  // A failed load marks the kind failed and allows a retry; a successful retry updates the form snapshot.
+  const videoLoad = store.loadModels(client, "video");
+  expect(calls.map((call) => call.media)).toEqual(["image", "image", "image", "video"]);
+  calls[3]!.reject(new Error("offline"));
+  await videoLoad;
+  expect(store.models("video")).toBe("failed");
+  expect(video.updates).toEqual(["failed"]);
+  const videoRetry = store.loadModels(client, "video");
+  expect(calls.map((call) => call.media)).toEqual(["image", "image", "image", "video", "video"]);
+  calls[4]!.resolve({ media: [{ models: [{ name: "video/m1", node: { provider: "video", id: "m1" }, settings: {} }] }] });
+  await videoRetry;
+  const loadedVideo = store.models("video");
+  expect(loadedVideo).toEqual({ models: [{ provider: "video", id: "m1", catalogName: "video/m1", name: "m1", settings: {} }] });
+  expect(video.updates).toHaveLength(2);
+  expect(video.updates[1]).toBe(loadedVideo);
+
+  // A stale rejection after invalidation neither marks the kind failed nor clears the new in-flight ask.
+  const racing = deferredModelsClient();
+  const second = new CanvasUiStore();
+  const staleFailure = second.loadModels(racing.client, "audio");
+  second.invalidateModels(racing.client);
+  expect(racing.calls.map((call) => call.media)).toEqual(["audio", "audio"]);
+  racing.calls[0]!.reject(new Error("stale offline"));
+  await staleFailure;
+  expect(second.models("audio")).toBe("loading");
+  racing.calls[1]!.resolve({ media: [{ models: [] }] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(second.models("audio")).toEqual({ models: [] });
+  await second.loadModels(racing.client, "audio");
+  expect(racing.calls).toHaveLength(2);
 });
 
 test("newDocumentPath names a canvas document as typed, and keeps the default names when nothing was typed", () => {
