@@ -2351,6 +2351,20 @@ describe("the Godot plugin", () => {
     const exported = module.default.find((entry) => entry.name === "export")!.run({}, host);
     await expect(exported).rejects.toThrow("offline");
     expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_export_templates.tpz");
+
+    // Godot 4.x headless omits the template path line and prints only the generic configuration errors message.
+    fetched.length = 0;
+    const headlessHost = {
+      ...host,
+      run: async (_program: string, args: string[]) =>
+        args.includes("--version")
+          ? { exitCode: 0, output: "4.8.stable.official.abc\n" }
+          : args.includes("--export-release")
+            ? { exitCode: 1, output: 'ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.' }
+            : { exitCode: 0, output: "" },
+    };
+    await expect(module.default.find((entry) => entry.name === "export")!.run({}, headlessHost)).rejects.toThrow("offline");
+    expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz");
   });
 
   test("finds Godot executables on Windows across PATH, %LOCALAPPDATA%, WinGet, Scoop, %PROGRAMFILES%, and Steam", async () => {
