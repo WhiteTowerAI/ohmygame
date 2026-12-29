@@ -2843,6 +2843,8 @@ const zhCN: typeof en = {
     secondsShort: "{{count}} 秒",
     format: "格式",
     voice: "音色",
+    chooseSetting: "选择{{name}}",
+    missingRequiredSettings: "请先在设置中选择{{settings}}后再运行。",
     settings: "设置",
     unsupportedVideoRef: "{{model}} 不支持视频参考，请切换模型或移除视频参考。",
     unsupportedAudioRef: "{{model}} 不支持音频参考，请切换模型或移除音频参考。",

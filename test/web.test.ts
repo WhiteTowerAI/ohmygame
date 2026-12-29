@@ -25,11 +25,11 @@ import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, reset
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import type { CanvasBoardData, CanvasNode, ChatItem, ChatSummary } from "../packages/protocol/src/index.ts";
+import { isDedicatedAudioRelayModel, relayModelKind, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, missingRequiredSettings, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
@@ -3563,6 +3563,33 @@ test("canvas remembered generation settings keep per-kind choices and filter inc
   expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
   expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "mp3", [])).toBeUndefined();
   expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "wav", [])).toBeUndefined();
+
+  // Required settings without a valid chosen value or default are flagged before run; optional or valid settings pass.
+  expect(missingRequiredSettings(undefined, audioSettings)).toEqual([]);
+  expect(missingRequiredSettings(undefined, speakSettings)).toEqual(["voice"]);
+  expect(missingRequiredSettings({ voice: "Unknown" }, speakSettings)).toEqual(["voice"]);
+  expect(missingRequiredSettings({ voice: "Pat" }, speakSettings)).toEqual([]);
+
+  // Audio-capable chat models stay classified as language, while dedicated audio-generation models classify as audio.
+  expect(isDedicatedAudioRelayModel(["audio-generation"])).toBe(true);
+  expect(isDedicatedAudioRelayModel(["openai"])).toBe(false);
+  expect(isDedicatedAudioRelayModel(["openai", "audio-generation"])).toBe(false);
+  expect(
+    relayModelKind({
+      id: "gpt-4o-audio",
+      billing_type: "plan_quota",
+      modalities: { input: ["text", "audio"], output: ["text", "audio"] },
+      endpoints: ["openai"],
+    }),
+  ).toBe("language");
+  expect(
+    relayModelKind({
+      id: "seed-audio",
+      billing_type: "plan_quota",
+      modalities: { input: ["text"], output: ["audio"] },
+      endpoints: ["audio-generation"],
+    }),
+  ).toBe("audio");
 
   memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } });
   expect(memory.resolve("audio", audioModels)).toEqual({

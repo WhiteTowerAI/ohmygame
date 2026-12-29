@@ -8,9 +8,9 @@ import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { classifyRelayError, findRelayModel, openPlansDialog, useRelayStore } from "../relay-store.ts";
 import { openSignIn } from "./account.tsx";
 import { formatBytes } from "../format.ts";
-import { t } from "../i18n.ts";
+import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
+import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, missingRequiredSettings, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
 import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pause, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, Volume2, VolumeX, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, type DialogNav, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
@@ -173,15 +173,18 @@ const NAMED: Record<string, string> = {
   voice: "canvas.voice",
 };
 
+const settingName = (key: string, setting: Setting): string => (NAMED[key] ? t(NAMED[key]) : (setting.title ?? key));
+
 /** A model's settings for a node, kept in its `params`, behind one chip that says the chosen choices. */
 function Settings({ node, settings }: { node: CanvasNode; settings: Record<string, Setting> }) {
   const { change, rememberGeneration } = useContext(Actions);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const params = (node.data.params ?? {}) as Record<string, unknown>;
+  const missingKeys = new Set(missingRequiredSettings(params, settings));
   const shown = Object.entries(settings).flatMap(([key, setting]) => {
     const shape = shapeOf(setting);
-    return shape ? [{ key, setting, shape, name: NAMED[key] ? t(NAMED[key]) : (setting.title ?? key), value: params[paramOf(key)] ?? setting.default }] : [];
+    return shape ? [{ key, setting, shape, name: settingName(key, setting), value: params[paramOf(key)] ?? setting.default }] : [];
   });
   if (!shown.length) return null;
   const set = (key: string, value: unknown) => {
@@ -200,22 +203,37 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
     }
     void change([{ op: "update", id: node.id, data: { params: { [paramKey]: value } } }]);
   };
-  const summary = shown
-    .flatMap(({ key, shape, value }) => {
-      if (typeof shape === "object") return shape.choices.filter((choice) => choice.value === value).map((choice) => choice.label);
-      return key === "seconds" && typeof value === "number" ? [t("canvas.secondsShort", { count: value })] : [];
-    })
-    .join(" · ");
+  const summaryParts = shown.flatMap(({ key, shape, value }) => {
+    if (typeof shape === "object") return shape.choices.filter((choice) => choice.value === value).map((choice) => choice.label);
+    return key === "seconds" && typeof value === "number" ? [t("canvas.secondsShort", { count: value })] : [];
+  });
+  const missingLabels = shown.filter(({ key }) => missingKeys.has(key)).map(({ name }) => t("canvas.chooseSetting", { name }));
+  const summary = [...missingLabels, ...summaryParts].join(" · ");
+  const hasMissingRequired = missingKeys.size > 0;
   return (
     <>
-      <button ref={anchor} type="button" className="canvas-chip" aria-label={t("canvas.settings")} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button
+        ref={anchor}
+        type="button"
+        className={`canvas-chip${hasMissingRequired ? " is-required" : ""}`}
+        aria-label={t("canvas.settings")}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
         <SlidersHorizontal size="xs" />
         {summary && <span>{summary}</span>}
       </button>
       <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-start" label={t("canvas.settings")} className="canvas-settings">
         {shown.map(({ key, setting, shape, name, value }) => (
           <div key={key} className="canvas-setting">
-            <span>{name}</span>
+            <span className="canvas-setting-label">
+              {name}
+              {setting.required ? (
+                <span className="canvas-setting-required" aria-hidden="true">
+                  *
+                </span>
+              ) : null}
+            </span>
             {typeof shape === "object" ? (
               <FilterChips
                 label={name}
@@ -1388,9 +1406,16 @@ function Form({
   const hasCanvasRefs = Boolean(canPickOnCanvas);
   const showReferences = Boolean(inputs?.prompt || inputs?.source || refCount || canAddRefs || hasCanvasRefs || isPickingThis);
   const hasLinkedPrompt = Boolean(inputs?.prompt?.text.trim());
+  const missingSettings = shaped ? missingRequiredSettings(node.data.params as Record<string, unknown> | undefined, shaped.settings) : [];
+  const missingSettingsHint = missingSettings.length
+    ? t("canvas.missingRequiredSettings", {
+        settings: missingSettings.map((key) => settingName(key, shaped!.settings[key]!)).join(language().startsWith("zh") ? "、" : ", "),
+      })
+    : undefined;
+  const runDisabledReason = isDefaultOff ? t("canvas.runDisabledOff") : missingSettingsHint;
   const canRun = Boolean(prompt.trim() || hasLinkedPrompt || (node.type === "model-3d" && refCount));
   const submit = async () => {
-    if (submitting.current || running || !canRun || isDefaultOff || Boolean(refIssue)) return;
+    if (submitting.current || running || !canRun || isDefaultOff || Boolean(refIssue) || Boolean(missingSettingsHint)) return;
     submitting.current = true;
     try {
       const savedOk = await promptField.flush();
@@ -1642,10 +1667,10 @@ function Form({
         ) : (
           <button
             type="button"
-            aria-label={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
-            title={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
-            data-tooltip={isDefaultOff ? t("canvas.runDisabledOff") : undefined}
-            disabled={running || !canRun || isDefaultOff || Boolean(refIssue)}
+            aria-label={runDisabledReason ?? t("canvas.run")}
+            title={runDisabledReason ?? t("canvas.run")}
+            data-tooltip={runDisabledReason}
+            disabled={running || !canRun || isDefaultOff || Boolean(refIssue) || Boolean(missingSettingsHint)}
             onClick={() => void submit()}
           >
             <ArrowUp size="md" />

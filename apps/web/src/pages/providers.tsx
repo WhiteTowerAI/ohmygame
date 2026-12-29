@@ -3,7 +3,7 @@
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
-import { usdQuotas } from "@omg/protocol";
+import { relayModelKind, usdQuotas } from "@omg/protocol";
 import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt, RelayModel, RelayStateSnapshot } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -522,14 +522,6 @@ function kindIcon(kind: Kind): ReactNode {
   }
 }
 
-function ohmygameModelKind(model: RelayModel, gateway: RelayStateSnapshot | undefined): Kind {
-  if (gateway?.media["3d"].includes(model.id) || model.billing_type === "free_daily_credits" || model.modalities.output.includes("3d")) return "3d";
-  if (gateway?.media.image.includes(model.id) || model.modalities.output.includes("image")) return "image";
-  if (gateway?.media.video.includes(model.id) || model.modalities.output.includes("video")) return "video";
-  if (gateway?.media.audio.includes(model.id) || model.modalities.output.includes("audio")) return "audio";
-  return "language";
-}
-
 function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSnapshot | undefined): string {
   const parts: string[] = [];
   if (kind === "language") {
@@ -545,6 +537,9 @@ function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSna
   if (model.vendor) parts.push(model.vendor);
   const ratios = model.capabilities.aspect_ratios;
   if (ratios?.length) parts.push(ratios.slice(0, 3).join(" / "));
+  if (kind === "audio" && model.capabilities.formats?.length) {
+    parts.push(model.capabilities.formats.slice(0, 3).map((format) => format.toUpperCase()).join(" / "));
+  }
   if (model.billing_type === "free_daily_credits" && model.pricing?.credits_per_request) {
     parts.push(t("settings.account.suiteCreditsEach", { credits: model.pricing.credits_per_request }));
   }
@@ -786,7 +781,7 @@ function OhMyGameProviderDetail() {
 
   const modelGroups = KINDS.map((kind) => ({
     kind,
-    models: entitledModels.filter((model) => ohmygameModelKind(model, gateway) === kind),
+    models: entitledModels.filter((model) => relayModelKind(model, gateway) === kind),
   })).filter((group) => group.models.length > 0);
 
   const subTitle = suspended

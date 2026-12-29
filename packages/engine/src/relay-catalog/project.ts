@@ -1,7 +1,7 @@
 // Pure projections from the canonical `RelayModel[]` snapshot to Pi, Claude Code, Codex, and Media entries.
 // Ensures consistent model classification, accurate per-model Pi wire APIs/base URLs, and clean separation
 // between structural topology changes (which require Pi/catalog updates) and health-only changes (UI-only).
-import type { ChatModel, RelayModel } from "@omg/protocol";
+import { isDedicatedAudioRelayModel, type ChatModel, type RelayModel } from "@omg/protocol";
 import { type CustomLanguageApi, type CustomModelConfig, inferModelConfig, type PiModelWireExtras, toPiModel } from "../providers/custom.ts";
 import {
   type PiBuiltinModelCompat,
@@ -84,7 +84,7 @@ export function entitledVideoModels(models: readonly RelayModel[]): RelayModel[]
 export function entitledAudioModels(models: readonly RelayModel[]): RelayModel[] {
   // Audio output alone does not grant access to /v1/audio/speech.
   return entitledRelayModels(models).filter(({ endpoints, capabilities }) =>
-    endpoints.length === 1 && endpoints[0] === "audio-generation" &&
+    isDedicatedAudioRelayModel(endpoints) &&
     (!capabilities.formats || capabilities.formats.length > 0) &&
     (!capabilities.voice_required || capabilities.voices?.length),
   );
