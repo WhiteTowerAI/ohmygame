@@ -5302,6 +5302,7 @@ test("audio waveform sampling, bounded decoding, cancellation, and single-active
     claimAudioPlayback: (target: { pause(): void }) => void;
     confirmAudioPlayback: (target: { pause(): void }) => boolean;
     releaseAudioPlayback: (target: { pause(): void }) => void;
+    isInteractiveSpaceTarget: (target: EventTarget | null) => boolean;
     resetAudioWaveformStateForTest: () => void;
   };
   audioWaveMod.resetAudioWaveformStateForTest();
@@ -5339,6 +5340,12 @@ test("audio waveform sampling, bounded decoding, cancellation, and single-active
   expect(audioWaveMod.audioFormatLabel("sfx/wind.wav?v=123")).toBe("WAV");
   expect(audioWaveMod.audioFormatLabel("music/theme.ogg")).toBe("OGG");
   expect(audioWaveMod.audioFormatLabel("no-extension")).toBeUndefined();
+  expect(audioWaveMod.isInteractiveSpaceTarget(null)).toBe(false);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "DIV", closest: () => null } as unknown as EventTarget)).toBe(false);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "TEXTAREA" } as unknown as EventTarget)).toBe(true);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "BUTTON" } as unknown as EventTarget)).toBe(true);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget)).toBe(true);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "DIV", closest: (sel: string) => (sel.includes("[role='slider']") ? {} : null) } as unknown as EventTarget)).toBe(true);
 
   // 3. Playback coordination: new claim pauses previous owner, and delayed onPlay from a preempted player cannot steal ownership.
   let pausedA = 0;

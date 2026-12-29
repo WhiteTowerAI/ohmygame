@@ -12,6 +12,7 @@ export interface PauseableAudio {
 
 export const CARD_WAVEFORM_BARS = 48;
 export const VIEWER_WAVEFORM_BARS = 72;
+export const SPACE_TAP_MAX_MS = 280;
 // Common multiple of CARD_WAVEFORM_BARS (48 × 3) and VIEWER_WAVEFORM_BARS (72 × 2) so one decode serves both sizes.
 const CANONICAL_WAVEFORM_BARS = 144;
 const MIN_BAR_HEIGHT = 0.12;
@@ -362,6 +363,23 @@ export function releaseAudioElement(audio: HTMLAudioElement | null): void {
     audio.removeAttribute("src");
     audio.load();
   }
+}
+
+/**
+ * Returns whether a global `Space` key event targets an editable or interactive element that already
+ * handles Space natively, so media shortcuts never hijack typing or double-toggle focused controls.
+ */
+export function isInteractiveSpaceTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { isContentEditable?: boolean; tagName?: string; closest?: (selector: string) => unknown };
+  if (el.isContentEditable) return true;
+  if (typeof el.tagName === "string" && /^(INPUT|TEXTAREA|SELECT|BUTTON|A|AUDIO|VIDEO)$/.test(el.tagName)) return true;
+  if (typeof el.closest === "function") {
+    return Boolean(
+      el.closest("input, textarea, select, button, a, audio, video, [contenteditable='true'], [role='slider'], [role='button'], [role='menuitem'], [role='option']"),
+    );
+  }
+  return false;
 }
 
 /** Test-only reset for isolated unit tests. */

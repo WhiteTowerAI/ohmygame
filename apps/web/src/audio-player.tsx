@@ -9,9 +9,11 @@ import {
   claimAudioPlayback,
   confirmAudioPlayback,
   formatAudioTime,
+  isInteractiveSpaceTarget,
   loadAudioWaveform,
   releaseAudioElement,
   releaseAudioPlayback,
+  SPACE_TAP_MAX_MS,
   VIEWER_WAVEFORM_BARS,
   type AudioWaveformData,
 } from "./audio-waveform.ts";
@@ -32,6 +34,12 @@ export interface AudioPlayerProps {
   suspended?: boolean;
   /** Auto-start playback once mounted (used by `AudioDialog`). */
   autoPlay?: boolean;
+  /**
+   * Optional Spacebar play/pause shortcut:
+   * - `"tap"` triggers on a quick Space release (<280ms with no pointer drag) so Canvas Space+Drag panning stays intact.
+   * - `"direct"` triggers immediately on Space keydown (used inside `AudioDialog`).
+   */
+  spaceShortcut?: "tap" | "direct";
   /** Optional double-click handler on the card background (e.g. opening `AudioDialog` from a Canvas node). */
   onOpen?: () => void;
   className?: string;
@@ -46,6 +54,7 @@ export function AudioPlayer({
   fileBytes,
   suspended = false,
   autoPlay = false,
+  spaceShortcut,
   onOpen,
   className,
 }: AudioPlayerProps) {
@@ -181,6 +190,62 @@ export function AudioPlayer({
       audio.pause();
     }
   }, [attachSource, duration]);
+
+  const togglePlayRef = useRef(togglePlay);
+  togglePlayRef.current = togglePlay;
+
+  // Optional Spacebar audition shortcut: `"tap"` preserves Canvas Space+Drag panning; `"direct"` toggles immediately in AudioDialog.
+  useEffect(() => {
+    if (!spaceShortcut || suspended) return;
+    if (spaceShortcut === "direct") {
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.code !== "Space" || event.repeat || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+        if (isInteractiveSpaceTarget(event.target)) return;
+        event.preventDefault();
+        togglePlayRef.current();
+      };
+      window.addEventListener("keydown", onKeyDown);
+      return () => window.removeEventListener("keydown", onKeyDown);
+    }
+    let pending: { at: number; dragged: boolean } | undefined;
+    const ownsCanvasEvent = (target: EventTarget | null): boolean => {
+      const root = rootRef.current;
+      if (!root || root.getClientRects().length === 0) return false;
+      const canvasEl = root.closest(".canvas-flow, .canvas-page");
+      if (!canvasEl || canvasEl.getClientRects().length === 0) return false;
+      if (target instanceof Node && canvasEl.contains(target)) return true;
+      return (target === document.body || target === document.documentElement) && canvasEl.matches(":hover");
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isInteractiveSpaceTarget(event.target) || document.querySelector('[role="dialog"]') || !ownsCanvasEvent(event.target)) return;
+      pending = { at: performance.now(), dragged: false };
+    };
+    const onPointerDown = () => {
+      if (pending) pending.dragged = true;
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || !pending) return;
+      const tap = pending;
+      pending = undefined;
+      if (tap.dragged || performance.now() - tap.at >= SPACE_TAP_MAX_MS) return;
+      if (isInteractiveSpaceTarget(event.target) || document.querySelector('[role="dialog"]') || !ownsCanvasEvent(event.target)) return;
+      togglePlayRef.current();
+    };
+    const onBlur = () => {
+      pending = undefined;
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [spaceShortcut, suspended]);
 
   const seekToRatio = useCallback(
     (ratio: number) => {
