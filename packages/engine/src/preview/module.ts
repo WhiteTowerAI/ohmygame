@@ -12,6 +12,7 @@ import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import { listenHttp } from "../core/listen.ts";
+import { relativePath } from "../core/relative.ts";
 import { formatHost, type LanAccess } from "../lan/module.ts";
 import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
@@ -22,7 +23,7 @@ import { DEFAULT_EXAMPLES_URL, exampleCatalog, exampleFolder } from "../project/
 import { projectRoot } from "../project/module.ts";
 import { chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJECT_FILE } from "../project/paths.ts";
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
-import { ensurePlayable } from "../project/web.ts";
+import { activeBuild, clearBuildState, ensurePlayable, isBuildWrite, relativeBuildFolder } from "../project/web.ts";
 import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
 
@@ -53,6 +54,7 @@ interface PreviewWatchState {
   timer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
   files: Set<string>;
+  awaitingBuild?: Promise<void>;
   caches: Set<string>;
   design?: string;
   used: number;
@@ -70,6 +72,8 @@ export class Previews {
   readonly #used = new Map<string, number>();
   /** What each project's preview serves, when not the project's folder. */
   readonly #served = new Map<string, string>();
+  /** Relative build output folder inside each project (only for built web outputs, never Skill Studio `sandbox/`). */
+  readonly #buildFolders = new Map<string, string>();
   /** Keys served without the preview bridge (static examples and plugin web builds such as Godot). */
   readonly #noBridge = new Set<string>();
   /** Keys served as static read-only previews (example games): no bridge, no SDK manifest, no watcher. */
@@ -131,10 +135,13 @@ export class Previews {
     for (const key of candidates.slice(0, excess)) await this.close(key);
   }
 
-  async open(root: string, folder?: string, options: { bridge?: boolean } = {}): Promise<Preview> {
+  async open(root: string, folder?: string, options: { bridge?: boolean; buildFolder?: string } = {}): Promise<Preview> {
     this.#touch(root);
     if (folder) this.#served.set(root, await realpath(folder).catch(() => folder));
     else this.#served.delete(root);
+    const buildRel = await relativeBuildFolder(root, options.buildFolder);
+    if (buildRel) this.#buildFolders.set(root, buildRel);
+    else this.#buildFolders.delete(root);
     if (options.bridge === false) this.#noBridge.add(root);
     else this.#noBridge.delete(root);
     await this.#ensureServer(root);
@@ -177,6 +184,7 @@ export class Previews {
     this.#servers.delete(root);
     this.#used.delete(root);
     this.#served.delete(root);
+    this.#buildFolders.delete(root);
     this.#noBridge.delete(root);
     this.#static.delete(root);
     this.#unwatch(root);
@@ -229,6 +237,38 @@ export class Previews {
         design: configuredDesignPathSync(root),
         used: Date.now(),
       };
+      const scheduleEmit = () => {
+        clearTimeout(state.timer);
+        state.timer = setTimeout(() => {
+          state.timer = undefined;
+          if (this.#watchers.get(root) !== state) return;
+          const inFlight = activeBuild(root);
+          if (inFlight) {
+            waitForBuild(inFlight);
+            return;
+          }
+          const files = [...state.files].filter((file) => !isBuildWrite(root, file)).sort().slice(0, 20);
+          state.files.clear();
+          if (files.length) this.#onChange(root, files);
+        }, SETTLE_MS);
+      };
+      const waitForBuild = (inFlight: Promise<void>) => {
+        if (state.awaitingBuild === inFlight) return;
+        state.awaitingBuild = inFlight;
+        void inFlight.then(() => {
+          if (this.#watchers.get(root) !== state || state.awaitingBuild !== inFlight) return;
+          state.awaitingBuild = undefined;
+          const nextBuild = activeBuild(root);
+          if (nextBuild) {
+            waitForBuild(nextBuild);
+            return;
+          }
+          for (const file of state.files) {
+            if (isBuildWrite(root, file)) state.files.delete(file);
+          }
+          if (state.files.size) scheduleEmit();
+        });
+      };
       state.handle = this.#registry.acquire(root, {
         onEvent: (event, name) => {
           if (!name) return;
@@ -238,15 +278,20 @@ export class Previews {
             state.design = configuredDesignPathSync(root);
             return;
           }
-          if (!isPreviewSourceFile(normalized, { caches: state.caches, design: state.design }) || !edited(event, name)) return;
+          const buildFolder = this.#buildFolders.get(root);
+          if (!isPreviewSourceFile(normalized, { caches: state.caches, design: state.design, buildFolder }) || !edited(event, name)) return;
+          const inFlight = activeBuild(root);
+          if (inFlight) {
+            clearTimeout(state.timer);
+            state.timer = undefined;
+            state.files.add(normalized);
+            waitForBuild(inFlight);
+            return;
+          }
+          if (isBuildWrite(root, normalized)) return;
           state.used = Date.now();
           state.files.add(normalized);
-          clearTimeout(state.timer);
-          state.timer = setTimeout(() => {
-            const files = [...state.files].sort().slice(0, 20);
-            state.files.clear();
-            this.#onChange(root, files);
-          }, SETTLE_MS);
+          scheduleEmit();
         },
         onError: () => {
           if (this.#watchers.get(root) === state) this.#unwatch(root);
@@ -384,7 +429,7 @@ function stop({ servers }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, config, activity, lan, publish, check, onRelease, log }) => {
+  return ({ home, catalog, config, activity, lan, publish, check, onRelease, log, plugins }) => {
     // omg doctor: headless playtests need a Chromium; the desktop shell and web UI still work without one.
     check(() => {
       const found = findBrowser();
@@ -412,6 +457,7 @@ export function previewModule(): EngineModule {
     );
     // A project being renamed: its preview stops, and starts again at the new folder when asked.
     onRelease(async (root) => {
+      clearBuildState(root);
       await previews.close(root);
       return undefined;
     });
@@ -459,19 +505,21 @@ export function previewModule(): EngineModule {
             const stopped = await previews.close(root);
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };
           }
-          const build = await ensurePlayable(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
           const servedFolder = await servedFolderOf(root, build);
-          const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
+          const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin, ...(build ? { buildFolder: build.folder } : {}) });
+          const servedRelative = servedFolder ? relativePath(root, servedFolder) : "";
+          const served = servedRelative && servedRelative !== "." && !servedRelative.startsWith("..") ? servedRelative : undefined;
           // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
           const page = existsSync(path.join(servedFolder ?? root, "index.html"));
-          if (page) return { text: preview.url, data: { ...preview, page } };
+          if (page) return { text: preview.url, data: { ...preview, ...(served ? { served } : {}), page } };
           // A TapTap Maker project (UrhoX and Lua) never gets one: it runs in Maker Runtime's window, from its plugin.
           if (existsSync(path.join(root, ".maker-mcp", "config.json")))
             return {
               text: `${preview.url} (a TapTap Maker game, which runs in Maker Runtime's window: ${catalog.get("taptap_maker_preview") ? "omg taptap-maker preview start" : "add the TapTap Maker plugin (omg plugin add taptap-maker) to run it"})`,
-              data: { ...preview, page, kind: "taptap-maker" },
+              data: { ...preview, ...(served ? { served } : {}), page, kind: "taptap-maker" },
             };
-          return { text: `${preview.url} (there is no index.html yet)`, data: { ...preview, page } };
+          return { text: `${preview.url} (there is no index.html yet)`, data: { ...preview, ...(served ? { served } : {}), page } };
         },
       }),
     );
@@ -504,9 +552,9 @@ export function previewModule(): EngineModule {
           }
           const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const build = await ensurePlayable(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
           const servedFolder = await servedFolderOf(root, build);
-          const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
+          const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin, ...(build ? { buildFolder: build.folder } : {}) });
           const base = new URL(preview.url);
           const target = new URL(trimmed.replace(/^\/*/, ""), base);
           if (target.origin !== base.origin) {

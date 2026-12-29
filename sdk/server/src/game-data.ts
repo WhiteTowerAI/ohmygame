@@ -105,7 +105,7 @@ export class MemoryGameDataStore implements ServerStore {
   async listSaves(gameId: string, playerId: string) {
     return [...(this.saves.get(slot(gameId, playerId))?.values() ?? [])]
       .map(({ key, version, updatedAt, bytes }) => ({ key, version, updatedAt, bytes }))
-      .sort((left, right) => left.key.localeCompare(right.key));
+      .sort((left, right) => compareKeys(left.key, right.key));
   }
   async putSave(gameId: string, playerId: string, key: string, value: string, options: { maxKeys: number; ifVersion?: number; now: number }) {
     const saves = this.saves.get(slot(gameId, playerId)) ?? new Map<string, SaveRecord & { bytes: number }>();
@@ -120,7 +120,12 @@ export class MemoryGameDataStore implements ServerStore {
     return structuredClone(save);
   }
   async deleteSave(gameId: string, playerId: string, key: string) {
-    return this.saves.get(slot(gameId, playerId))?.delete(key) ?? false;
+    const keySlot = slot(gameId, playerId);
+    const saves = this.saves.get(keySlot);
+    if (!saves) return false;
+    const deleted = saves.delete(key);
+    if (deleted && !saves.size) this.saves.delete(keySlot);
+    return deleted;
   }
   async submitScore(gameId: string, board: string, score: { playerId: string; name: string; value: number; public: boolean; order?: LeaderboardOrder; now: number }) {
     const entry = this.boards.get(slot(gameId, board)) ?? { order: score.order ?? "desc", scores: new Map<string, MemoryScore>() };
@@ -252,9 +257,14 @@ function slot(gameId: string, name: string): string {
 export function better(order: LeaderboardOrder, score: number, than: number): boolean {
   return order === "desc" ? score > than : score < than;
 }
-function compare(order: LeaderboardOrder, left: { score: number; at: number }, right: { score: number; at: number }): number {
+function compare(
+  order: LeaderboardOrder,
+  left: { score: number; at: number; playerId: string },
+  right: { score: number; at: number; playerId: string },
+): number {
   if (left.score !== right.score) return better(order, left.score, right.score) ? -1 : 1;
-  return left.at - right.at;
+  if (left.at !== right.at) return left.at - right.at;
+  return compareKeys(left.playerId, right.playerId);
 }
 /** Games see a player by their OhMyGame account ID. */
 export function publicPlayerId(playerId: string): string {

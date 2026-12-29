@@ -6,16 +6,18 @@
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { EngineClient } from "@omg/client";
-import type { ChatModel, ChatModelSpeed } from "@omg/protocol";
+import type { ChatModel, ChatModelSpeed, RelayModelHealth } from "@omg/protocol";
 import { navigate } from "../app.tsx";
-import { BrandLogo } from "../brand/brand-logo.tsx";
 import { onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
-import { AGGREGATOR_PROVIDERS, displayModelName, modelIconProvider, PROVIDER_ICONS, providerLabel } from "../providers/icons.ts";
-import { Button, IconButton, scrollAffects, SegmentedControl } from "../ui/index.ts";
+import { AGGREGATOR_PROVIDERS, displayModelName, modelIconProvider, providerLabel } from "../providers/icons.ts";
+import { ProviderMark } from "../providers/mark.tsx";
+import { openPlansDialog } from "../relay-store.ts";
+import { Badge, Button, IconButton, scrollAffects, SegmentedControl } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
+import { useUser } from "./account.tsx";
 
 /** A model as the picker lists it: which agent runs it, and the group it is listed under. */
 export interface PickerModel {
@@ -31,6 +33,10 @@ export interface PickerModel {
   defaultEffort?: string;
   speeds?: ChatModelSpeed[];
   defaultSpeed?: string;
+  multiplier?: number;
+  health?: RelayModelHealth;
+  routable?: boolean;
+  vendor?: string;
 }
 
 /** An agent's models as the picker lists them. */
@@ -59,6 +65,10 @@ export function pickerModels(agent: { name: string; title: string }, models: rea
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
       ...(model.speeds?.length ? { speeds: model.speeds } : {}),
       ...(model.defaultSpeed ? { defaultSpeed: model.defaultSpeed } : {}),
+      ...(model.multiplier !== undefined ? { multiplier: model.multiplier } : {}),
+      ...(model.health ? { health: model.health } : {}),
+      ...(model.routable !== undefined ? { routable: model.routable } : {}),
+      ...(model.vendor ? { vendor: model.vendor } : {}),
     };
   });
 }
@@ -73,6 +83,8 @@ const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh
 
 /** An effort level in the page's language; one it doesn't know, as the agent says it. */
 export function effortLabel(level: string): string {
+  if (level === "none") return t("effort.off");
+  if (level === "default") return t("effort.default");
   return EFFORT_LABELS.has(level) ? t(`effort.${level}`) : level;
 }
 
@@ -92,26 +104,6 @@ export function validSpeed(model: Pick<ChatModel, "speeds" | "defaultSpeed"> | u
   if (!speed || !model) return speed;
   if (speed === "standard") return model.defaultSpeed ? "standard" : undefined;
   return model.speeds?.some((tier) => tier.id === speed) ? speed : undefined;
-}
-
-/** A provider's or model's logo, or its first letter for one without. */
-export function ProviderMark({ provider, model, name, size = 14 }: { provider?: string; model?: string; name?: string; size?: number }) {
-  const key = provider ? modelIconProvider(provider, model) : undefined;
-  if (key === "ohmygame") {
-    return (
-      <span className="provider-mark is-color" style={{ width: size, height: size }} aria-hidden="true">
-        <BrandLogo size={size} />
-      </span>
-    );
-  }
-  const icon = key ? PROVIDER_ICONS[key] : undefined;
-  if (icon) return <img className={`provider-mark is-${icon.tone}`} src={icon.src} width={size} height={size} alt="" aria-hidden="true" />;
-  const initial = (name ?? provider ?? "").trim().charAt(0).toUpperCase();
-  return initial ? (
-    <span className="provider-mark is-initial" style={{ width: size, height: size, fontSize: Math.round(size * 0.62) }} aria-hidden="true">
-      {initial}
-    </span>
-  ) : null;
 }
 
 const RECENTS_KEY = "ohmygame:model-recents";
@@ -161,31 +153,138 @@ export function lastModel(ready: readonly string[], models: Record<string, ChatM
   return undefined;
 }
 
-const MODELS_KEY = "ohmygame:agent-models";
+const MODELS_KEY_PREFIX = "ohmygame:agent-models:";
 
-function storedModels(): Record<string, ChatModel[]> {
+function modelsCacheKey(scope: string): string {
+  return `${MODELS_KEY_PREFIX}${scope}`;
+}
+
+function storedModels(scope: string): Record<string, ChatModel[]> {
   try {
-    const saved = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, ChatModel[]] => Array.isArray(entry[1]) && entry[1].every((model) => typeof model?.id === "string" && typeof model?.title === "string")));
+    const saved = JSON.parse(localStorage.getItem(modelsCacheKey(scope)) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.entries(saved).filter(
+        (entry): entry is [string, ChatModel[]] =>
+          Array.isArray(entry[1]) && entry[1].every((model) => typeof model?.id === "string" && typeof model?.title === "string"),
+      ),
+    );
   } catch {
     return {};
   }
 }
 
+/** Drops cached model lists for removed, disabled, or hidden agents from localStorage. */
+export function removeStoredModels(scope: string, agents: readonly string[]): void {
+  if (!agents.length) return;
+  try {
+    const cached = storedModels(scope);
+    let changed = false;
+    for (const agent of agents) {
+      if (agent in cached) {
+        delete cached[agent];
+        changed = true;
+      }
+    }
+    if (changed) localStorage.setItem(modelsCacheKey(scope), JSON.stringify(cached));
+  } catch {
+    // Best-effort cache cleanup.
+  }
+}
+
+/** Retains only cached model lists belonging to `allowed` agents in localStorage. */
+export function retainStoredModels(scope: string, allowed: ReadonlySet<string>): void {
+  try {
+    const cached = storedModels(scope);
+    const stale = Object.keys(cached).filter((agent) => !allowed.has(agent));
+    if (stale.length) removeStoredModels(scope, stale);
+  } catch {
+    // Best-effort cache cleanup.
+  }
+}
+
 /**
- * Each agent's models. Listing starts the agent's program, so the lists read last time show at once (the button names
- * the model, not the agent) and each is asked again the first time it is needed while the page is open.
+ * Each agent's models, scoped in localStorage by signed-in account ID so switching accounts never flashes
+ * another account's models. When `visibleAgents` is supplied (once the engine's agent list loads), any
+ * hidden, disabled, or removed agent is untracked, aborted, and evicted from memory and localStorage.
  */
-export function useAgentModels(client: Pick<EngineClient, "run">) {
-  const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(storedModels);
+export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?: readonly string[]) {
+  const user = useUser();
+  const scope = user?.id ?? "anon";
+  const scopeRef = useRef(scope);
+  const visibleRef = useRef<ReadonlySet<string> | undefined>(undefined);
+  visibleRef.current = visibleAgents ? new Set(visibleAgents) : undefined;
+  const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(() => storedModels(scope));
   const asked = useRef(new Set<string>());
   const tracked = useRef(new Set<string>());
   const failedAgents = useRef(new Set<string>());
+  const dirtyAgents = useRef(new Set<string>());
   const seq = useRef(new Map<string, number>());
   const controllers = useRef(new Map<string, AbortController>());
+
+  const evict = useCallback((agents: readonly string[]) => {
+    if (!agents.length) return;
+    for (const agent of agents) {
+      tracked.current.delete(agent);
+      asked.current.delete(agent);
+      failedAgents.current.delete(agent);
+      dirtyAgents.current.delete(agent);
+      seq.current.set(agent, (seq.current.get(agent) ?? 0) + 1);
+      controllers.current.get(agent)?.abort();
+      controllers.current.delete(agent);
+    }
+    setModels((known) => {
+      const stale = agents.filter((agent) => agent in known);
+      if (!stale.length) return known;
+      const next = { ...known };
+      for (const agent of stale) delete next[agent];
+      return next;
+    });
+    removeStoredModels(scopeRef.current, agents);
+  }, []);
+
+  useEffect(() => {
+    if (scopeRef.current === scope) return;
+    scopeRef.current = scope;
+    for (const controller of controllers.current.values()) controller.abort();
+    controllers.current.clear();
+    asked.current.clear();
+    dirtyAgents.current.clear();
+    seq.current.clear();
+    const initial = storedModels(scope);
+    const allowed = visibleRef.current;
+    if (allowed) {
+      retainStoredModels(scope, allowed);
+      for (const agent of Object.keys(initial)) if (!allowed.has(agent)) delete initial[agent];
+    }
+    setModels(initial);
+  }, [scope]);
+
+  // Authoritative reconciliation: evict hidden, disabled, or removed agents even when toggled on another page.
+  const visibleKey = visibleAgents ? visibleAgents.join("\0") : undefined;
+  useEffect(() => {
+    if (visibleKey === undefined) return;
+    const allowed = new Set(visibleKey ? visibleKey.split("\0") : []);
+    const stale = new Set<string>();
+    for (const agent of tracked.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of asked.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of failedAgents.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of dirtyAgents.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of controllers.current.keys()) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of Object.keys(storedModels(scopeRef.current))) if (!allowed.has(agent)) stale.add(agent);
+    evict([...stale]);
+    setModels((known) => {
+      const extra = Object.keys(known).filter((agent) => !allowed.has(agent));
+      if (!extra.length) return known;
+      const next = { ...known };
+      for (const agent of extra) delete next[agent];
+      return next;
+    });
+  }, [visibleKey, evict]);
   const load = useCallback(
     (agents: readonly string[]) => {
+      const currentScope = scopeRef.current;
       for (const agent of agents) {
+        if (visibleRef.current && !visibleRef.current.has(agent)) continue;
         tracked.current.add(agent);
         if (asked.current.has(agent) || controllers.current.has(agent)) continue;
         asked.current.add(agent);
@@ -197,21 +296,29 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
         setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "loading" }));
         client.run("chat_models", { agent }, { signal: controller.signal }).then(
           (result) => {
-            if (seq.current.get(agent) !== token) return;
+            if (seq.current.get(agent) !== token || scopeRef.current !== currentScope) return;
             controllers.current.delete(agent);
             const list = (result.data as { models: ChatModel[] }).models;
             if (!list.length) asked.current.delete(agent);
             setModels((known) => ({ ...known, [agent]: list }));
             try {
-              localStorage.setItem(MODELS_KEY, JSON.stringify({ ...storedModels(), [agent]: list }));
+              localStorage.setItem(modelsCacheKey(currentScope), JSON.stringify({ ...storedModels(currentScope), [agent]: list }));
             } catch {
               // Only the names shown before the menu opens are lost.
             }
+            if (dirtyAgents.current.delete(agent)) {
+              asked.current.delete(agent);
+              load([agent]);
+            }
           },
           () => {
-            if (seq.current.get(agent) !== token) return;
+            if (seq.current.get(agent) !== token || scopeRef.current !== currentScope) return;
             controllers.current.delete(agent);
             asked.current.delete(agent);
+            if (dirtyAgents.current.delete(agent)) {
+              load([agent]);
+              return;
+            }
             failedAgents.current.add(agent);
             setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" }));
           },
@@ -226,12 +333,16 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
     const pendingAgents = new Set<string>();
     const flush = () => {
       timer = undefined;
-      // Do not blindly re-probe agents that already failed or are already in flight on unrelated plugin/provider events.
-      const targets = (invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent))).filter(
-        (agent) => !failedAgents.current.has(agent) && !controllers.current.has(agent),
+      const candidates = (invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent))).filter(
+        (agent) => !failedAgents.current.has(agent),
       );
       invalidateAll = false;
       pendingAgents.clear();
+      const targets: string[] = [];
+      for (const agent of candidates) {
+        if (controllers.current.has(agent)) dirtyAgents.current.add(agent);
+        else targets.push(agent);
+      }
       if (!targets.length) return;
       for (const agent of targets) asked.current.delete(agent);
       load(targets);
@@ -249,21 +360,13 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
         schedule(data?.provider === "pi-catalog" ? "pi" : undefined);
         return;
       }
-      if (event.type === "account.changed") {
+      if (event.type === "account.changed" || event.type === "relay.catalog.changed" || event.type === "relay.health.changed") {
         schedule();
         return;
       }
       if (event.type === "plugin.changed" && !(event.data as { startup?: boolean })?.startup) {
         const data = event.data as { removed?: boolean; enabled?: boolean; agents?: string[] } | undefined;
-        if ((data?.removed || data?.enabled === false) && data.agents?.length) {
-          for (const agent of data.agents) {
-            tracked.current.delete(agent);
-            asked.current.delete(agent);
-            failedAgents.current.delete(agent);
-            controllers.current.get(agent)?.abort();
-            controllers.current.delete(agent);
-          }
-        }
+        if ((data?.removed || data?.enabled === false) && data.agents?.length) evict(data.agents);
         schedule();
       }
     });
@@ -277,7 +380,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
       }
       controllers.current.clear();
     };
-  }, [load]);
+  }, [load, evict]);
   return { models, load };
 }
 
@@ -313,6 +416,7 @@ export function ModelPicker({
   models,
   failed = false,
   value,
+  valueAgentListed = true,
   effort,
   speed,
   placement = "above",
@@ -326,6 +430,8 @@ export function ModelPicker({
   models: PickerModel[] | undefined;
   failed?: boolean;
   value: PickerModel | undefined;
+  /** False when `value` belongs to a hidden/unlisted agent so its omitted models aren't misread as an unentitled OhMyGame model. */
+  valueAgentListed?: boolean;
   effort: string | undefined;
   speed?: string;
   placement?: "above" | "below";
@@ -351,9 +457,44 @@ export function ModelPicker({
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const all = models ?? [];
+  // Freeze row ordering while `open === true` so background SWR refreshes update badges in place without mid-hover jumps.
+  const frozenOrder = useRef<string[] | undefined>(undefined);
+  const rawAll = models ?? [];
+  const all = (() => {
+    if (!open || !frozenOrder.current?.length) return rawAll;
+    const byKey = new Map(rawAll.map((m) => [`${m.agent}\0${m.id}`, m]));
+    const ordered: PickerModel[] = [];
+    for (const key of frozenOrder.current) {
+      const found = byKey.get(key);
+      if (found) {
+        ordered.push(found);
+        byKey.delete(key);
+      }
+    }
+    for (const remaining of byKey.values()) ordered.push(remaining);
+    return ordered;
+  })();
   const status = failed ? "error" : models ? "ready" : "loading";
   const canSelect = all.length > 0;
+  // Distinguish genuinely removed/unentitled OhMyGame models from temporarily unavailable upstream routes or hidden agents.
+  const isRemovedOhMyGame = Boolean(
+    status === "ready" &&
+      valueAgentListed &&
+      value &&
+      value.id &&
+      value.id.startsWith("ohmygame/") &&
+      !all.some((each) => same(each, value)),
+  );
+  const isTemporarilyUnavailable = Boolean(
+    status === "ready" &&
+      value &&
+      value.id &&
+      value.id.startsWith("ohmygame/") &&
+      !isRemovedOhMyGame &&
+      (value.routable === false || value.health === "unavailable"),
+  );
+  const recommendedSwitch =
+    isRemovedOhMyGame || isTemporarilyUnavailable ? all.find((each) => each.routable !== false && each.health !== "unavailable") : undefined;
   const levels = value?.efforts ?? [];
   const level = effort ?? value?.defaultEffort;
   const speeds = value?.speeds ?? [];
@@ -391,12 +532,14 @@ export function ModelPicker({
   const unavailable = status === "loading" ? t("modelSelector.loading") : status === "error" ? t("modelSelector.error") : t("modelSelector.none");
 
   function close(restoreFocus = false): void {
+    frozenOrder.current = undefined;
     setOpen(false);
     if (restoreFocus) trigger.current?.focus();
   }
 
   function toggle(): void {
     if (open) return close();
+    frozenOrder.current = rawAll.map((m) => `${m.agent}\0${m.id}`);
     onOpen?.();
     setQuery("");
     setBrowsing(false);
@@ -423,8 +566,8 @@ export function ModelPicker({
     search.current?.focus();
   }
 
-  const currentEntry = (chosenEffort = effort, chosenSpeed = speed): Recent[] =>
-    value ? [{ agent: value.agent, id: value.id, ...(chosenEffort ? { effort: chosenEffort } : {}), ...(chosenSpeed ? { speed: chosenSpeed } : {}) }] : [];
+  const currentEntry = (override: { effort?: string; speed?: string } = { effort, speed }): Recent[] =>
+    value ? [{ agent: value.agent, id: value.id, ...(override.effort ? { effort: override.effort } : {}), ...(override.speed ? { speed: override.speed } : {}) }] : [];
 
   /** A model comes back at the level and speed it was last used at; the one it replaces is remembered with its own. */
   function select(model: PickerModel, last = recents.find((entry) => same(entry, model))): void {
@@ -441,8 +584,9 @@ export function ModelPicker({
   }
 
   function selectLevel(next: string): void {
-    if (next !== level) {
-      remember(currentEntry(next, speed));
+    const chosen = next === "default" ? undefined : next;
+    if (chosen !== level) {
+      remember(currentEntry({ effort: chosen, speed }));
       onEffort(next);
     }
     close(true);
@@ -452,7 +596,7 @@ export function ModelPicker({
     if (activeSpeed?.id !== next) {
       const stored = next ?? (value?.defaultSpeed ? "standard" : undefined);
       const wire = next === value?.defaultSpeed ? "default" : (next ?? "standard");
-      remember(currentEntry(effort, stored));
+      remember(currentEntry({ effort, speed: stored }));
       onSpeed?.(wire);
     }
     close(true);
@@ -605,7 +749,9 @@ export function ModelPicker({
     ) : null;
   const triggerDescription = [levelText ? t("modelSelector.reasoning", { level: levelText }) : "", speedText ?? ""].filter(Boolean).join(", ") || undefined;
   const triggerTitle = value ? [value.title, value.source, levelText, speedText].filter(Boolean).join(" · ") : unavailable;
-  const stackThinking = levels.length >= 4;
+  const effortOptions = levels.map((each) => ({ value: each, label: effortLabel(each) }));
+  if (!value?.defaultEffort) effortOptions.unshift({ value: "default", label: t("effort.default") });
+  const stackThinking = effortOptions.length >= 4;
   return (
     <div className="model-selector">
       <button
@@ -623,6 +769,11 @@ export function ModelPicker({
       >
         {value ? <ProviderMark provider={value.group} model={value.id} name={value.groupName} /> : null}
         <span className="model-selector-name">{value?.title ?? unavailable}</span>
+        {isRemovedOhMyGame || isTemporarilyUnavailable ? (
+          <Badge tone="danger">{t("settings.healthUnavailable")}</Badge>
+        ) : value?.health === "degraded" ? (
+          <Badge tone="warning">{t("settings.healthDegraded")}</Badge>
+        ) : null}
         {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
         {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
         <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
@@ -703,12 +854,20 @@ export function ModelPicker({
                             // Names an agent gives more than one of from one source (its aliases set to one model) say which.
                             const repeated = group.models.some((other) => other !== model && other.title === model.title && other.source === model.source);
                             const detail = repeated ? model.id : model.source;
+                            // Exception-only health badge (ZERO green dots).
+                            const healthTone = model.health === "unavailable" || model.routable === false ? "danger" : model.health === "degraded" ? "warning" : undefined;
                             return row(
                               index,
                               <>
                                 {AGGREGATOR_PROVIDERS.has(group.group) ? <ProviderMark provider={group.group} model={model.id} name={group.groupName} /> : null}
                                 <span className="model-picker-item-name">{model.title}</span>
+                                {model.multiplier !== undefined && model.multiplier !== 1 ? <span className="model-picker-item-source">{`${model.multiplier}×`}</span> : null}
                                 {detail ? <span className="model-picker-item-source">{detail}</span> : null}
+                                {healthTone ? (
+                                  <Badge tone={healthTone}>
+                                    {t(healthTone === "danger" ? "settings.healthUnavailable" : "settings.healthDegraded")}
+                                  </Badge>
+                                ) : null}
                                 {selected ? <Check className="model-picker-check" aria-hidden="true" size="sm" /> : null}
                               </>,
                               { title: model.id, selected },
@@ -726,6 +885,34 @@ export function ModelPicker({
                 </>
               ) : (
                 <>
+                  {(isRemovedOhMyGame || isTemporarilyUnavailable) && value ? (
+                    <div className="model-picker-tombstone" role="status">
+                      <p>
+                        {t(isTemporarilyUnavailable ? "modelSelector.temporaryUnavailableHint" : "modelSelector.tombstoneHint", {
+                          model: value.title,
+                        })}
+                      </p>
+                      <div className="model-picker-tombstone-actions">
+                        {recommendedSwitch ? (
+                          <Button size="sm" variant="primary" onClick={() => select(recommendedSwitch)}>
+                            {t("modelSelector.switchTo", { model: recommendedSwitch.title })}
+                          </Button>
+                        ) : null}
+                        {isRemovedOhMyGame ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              close();
+                              openPlansDialog({ highlightModel: value.id });
+                            }}
+                          >
+                            {t("settings.account.viewPlans")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
                   {/* Thinking levels and optional speed tiers: single-tier fast sits cleanly with Thinking; multi-tier gets its own Speed row. */}
                   {levels.length > 1 ? (
                     <div className={`model-picker-thinking${stackThinking ? " is-stacked" : ""}`}>
@@ -737,7 +924,7 @@ export function ModelPicker({
                       ) : (
                         <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
                       )}
-                      <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? ""} onChange={selectLevel} options={levels.map((each) => ({ value: each, label: effortLabel(each) }))} />
+                      <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? (value?.defaultEffort ? "" : "default")} onChange={selectLevel} options={effortOptions} />
                       {!stackThinking ? fastButton : null}
                     </div>
                   ) : fastButton ? (

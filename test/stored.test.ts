@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { saveReceipt } from "../packages/engine/src/generate/ohmygame/receipts.ts";
 import { Later } from "../packages/engine/src/chat/later.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
 import { Secret } from "../packages/engine/src/core/secrets.ts";
@@ -32,6 +33,7 @@ const hooks = { due() {}, changed() {}, activity() {}, log() {} };
 
 /** Each store: its file, and a change that must not write over it (it throws, or writes nothing). */
 const stores: [string, string, () => unknown][] = [
+  ["remote job receipts", "ohmygame-receipts.json", () => saveReceipt(home, { key: "clip", kind: "video", remoteJobId: "v1", model: "video", createdAt: Date.now() })],
   ["settings", "config.json", () => new Config(home).set("mcp.server", "off")],
   ["UI choices", "ui.json", () => new UiChoices(home).change({ "omg.language": "en" })],
   ["provider keys", "provider-keys.json", () => new ProviderKeys(home).set("openai", "sk-test")],

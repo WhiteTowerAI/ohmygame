@@ -1,0 +1,47 @@
+{
+  "id": "suzu-no-ne-media",
+  "version": 2,
+  "viewport": {
+    "width": 1280,
+    "height": 720
+  },
+  "nodes": [
+    {
+      "id": "bg-shrine-day",
+      "type": "image",
+      "position": { "x": 80, "y": 120 },
+      "title": "神社 · 昼 (shrine_day.webp)",
+      "description": "日间神社境内背景，导出至 assets/bg/shrine_day.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-shrine-day"
+      }
+    },
+    {
+      "id": "bg-shrine-dusk",
+      "type": "image",
+      "position": { "x": 640, "y": 120 },
+      "title": "神社 · 夕 (shrine_dusk.webp)",
+      "description": "傍晚神社境内与标题主视觉背景，导出至 assets/bg/shrine_dusk.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-shrine-dusk"
+      }
+    },
+    {
+      "id": "bg-living-night",
+      "type": "image",
+      "position": { "x": 1200, "y": 120 },
+      "title": "客厅 · 夜 (living_night.webp)",
+      "description": "夜晚木屋客厅背景，导出至 assets/bg/living_night.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-living-night"
+      }
+    }
+  ],
+  "edges": []
+}

@@ -7,7 +7,8 @@ import { navigate } from "./app.tsx";
 import { inShell } from "./appearance.ts";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
-import { ago, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "./engine.ts";
+import { cachedChatList, cancelChatPrefetch, loadProjectChatList, scheduleChatPrefetch, subscribeChatListInvalidation } from "./chat-cache.ts";
+import { ago, isGameProject, isLocal, type Project, projectClient, projectDisplayName } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Terminal, Trash2 } from "./icons.ts";
@@ -25,7 +26,6 @@ const HOVER_OPEN_MS = 180;
 const HOVER_CLOSE_MS = 160;
 const MAX_POPOVER_CHATS = 12;
 const CHAT_CACHE_TTL_MS = 30_000;
-const MAX_CHAT_CACHE = 40;
 
 function parseRootList(raw: string | null): string[] {
   if (!raw) return [];
@@ -127,86 +127,6 @@ function applyProjectMove(allScopeItems: readonly Project[], fromRoot: string, t
   const otherOrder = orderRoots.filter((root) => !scopeSet.has(root));
   writeRootList(PINNED_KEY, [...otherPinned, ...nextScopePinned]);
   writeRootList(ORDER_KEY, [...otherOrder, ...nextScopeRecent]);
-}
-
-// On-demand, bounded LRU cache of other projects' conversation summaries for the hover popover.
-const chatCache = new Map<string, { chats: ChatSummary[]; at: number }>();
-const chatVersion = new Map<string, number>();
-const loadingChats = new Map<string, { version: number; promise: Promise<ChatSummary[]> }>();
-const chatCacheListeners = new Set<(projectRoot?: string) => void>();
-let watchingChats = false;
-
-function bumpChatVersion(project: string): void {
-  chatVersion.set(project, (chatVersion.get(project) ?? 0) + 1);
-  if (chatVersion.size > MAX_CHAT_CACHE * 4) {
-    const oldest = chatVersion.keys().next().value;
-    if (oldest !== undefined) chatVersion.delete(oldest);
-  }
-}
-
-function ensureChatCacheWatcher(): void {
-  if (watchingChats) return;
-  watchingChats = true;
-  onNewEvents((event) => {
-    if (event.type !== "chat.changed" && event.type !== "chat.status" && event.type !== "chat.item") return;
-    const project = (event.data as { project?: string }).project;
-    if (!project) return;
-    const relevant = chatCache.has(project) || loadingChats.has(project);
-    bumpChatVersion(project);
-    chatCache.delete(project);
-    if (relevant) for (const listener of chatCacheListeners) listener(project);
-  });
-  onResync(() => {
-    chatCache.clear();
-    for (const root of loadingChats.keys()) bumpChatVersion(root);
-    for (const listener of chatCacheListeners) listener(undefined);
-  });
-}
-
-function cachedProjectChats(root: string): ChatSummary[] | undefined {
-  const entry = chatCache.get(root);
-  if (!entry) return undefined;
-  if (Date.now() - entry.at >= CHAT_CACHE_TTL_MS) {
-    chatCache.delete(root);
-    return undefined;
-  }
-  chatCache.delete(root);
-  chatCache.set(root, entry);
-  return entry.chats;
-}
-
-function loadProjectChats(root: string): Promise<ChatSummary[]> {
-  ensureChatCacheWatcher();
-  const cached = cachedProjectChats(root);
-  if (cached) return Promise.resolve(cached);
-  const version = chatVersion.get(root) ?? 0;
-  const pending = loadingChats.get(root);
-  if (pending && pending.version === version) return pending.promise;
-  const entry: { version: number; promise: Promise<ChatSummary[]> } = {
-    version,
-    promise: projectClient(root)
-      .run("chats", {})
-      .then((result) => {
-        const chats = ((result.data as { chats?: ChatSummary[] }).chats ?? []).filter((chat) => !chat.archivedAt && !chat.panel);
-        // Only cache if no invalidating chat event arrived while this request was in flight.
-        if ((chatVersion.get(root) ?? 0) === version) {
-          chatCache.delete(root);
-          chatCache.set(root, { chats, at: Date.now() });
-          while (chatCache.size > MAX_CHAT_CACHE) {
-            const oldest = chatCache.keys().next().value;
-            if (oldest === undefined) break;
-            chatCache.delete(oldest);
-          }
-          return chats;
-        }
-        return loadProjectChats(root);
-      })
-      .finally(() => {
-        if (loadingChats.get(root) === entry) loadingChats.delete(root);
-      }),
-  };
-  loadingChats.set(root, entry);
-  return entry.promise;
 }
 
 export interface ProjectNavChatContext {
@@ -801,10 +721,11 @@ function ProjectHoverPopover({
   const isCurrent = chatContext?.root === project.root;
   const [fetched, setFetched] = useState<{ root: string; chats: ChatSummary[] } | undefined>(() => {
     if (isCurrent) return undefined;
-    const cached = cachedProjectChats(project.root);
+    const cached = cachedChatList(project.root, undefined, CHAT_CACHE_TTL_MS)?.chats;
     return cached ? { root: project.root, chats: cached } : undefined;
   });
   const [failed, setFailed] = useState(false);
+  useEffect(() => cancelChatPrefetch, []);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -816,24 +737,23 @@ function ProjectHoverPopover({
     let live = true;
     setFailed(false);
     const load = () => {
-      const cached = cachedProjectChats(project.root);
+      const cached = cachedChatList(project.root, undefined, CHAT_CACHE_TTL_MS)?.chats;
       if (cached) {
         setFetched({ root: project.root, chats: cached });
         return;
       }
-      void loadProjectChats(project.root).then(
-        (list) => live && setFetched({ root: project.root, chats: list }),
+      void loadProjectChatList(project.root, undefined, { ttlMs: CHAT_CACHE_TTL_MS }).then(
+        (entry) => live && setFetched({ root: project.root, chats: entry.chats }),
         () => live && setFailed(true),
       );
     };
     load();
-    const onInvalidated = (changedRoot?: string) => {
+    const stop = subscribeChatListInvalidation((changedRoot) => {
       if (!changedRoot || changedRoot === project.root) load();
-    };
-    chatCacheListeners.add(onInvalidated);
+    });
     return () => {
       live = false;
-      chatCacheListeners.delete(onInvalidated);
+      stop();
     };
   }, [isCurrent, project.root]);
 
@@ -908,7 +828,19 @@ function ProjectHoverPopover({
             const waitingChat = chat.status === "waiting";
             const running = chat.status === "working";
             return (
-              <button key={chat.id} type="button" className={`rail-popover-chat${active ? " is-active" : ""}`} onClick={() => onSelectChat(chat.id)}>
+              <button
+                key={chat.id}
+                type="button"
+                className={`rail-popover-chat${active ? " is-active" : ""}`}
+                onPointerEnter={!active && !running ? () => scheduleChatPrefetch(project.root, chat.id) : undefined}
+                onPointerLeave={cancelChatPrefetch}
+                onFocus={!active && !running ? () => scheduleChatPrefetch(project.root, chat.id) : undefined}
+                onBlur={cancelChatPrefetch}
+                onClick={() => {
+                  cancelChatPrefetch();
+                  onSelectChat(chat.id);
+                }}
+              >
                 <span className="conversation-option-title">{chat.title || t("chat.newConversation")}</span>
                 {waitingChat || running || active ? (
                   <span className="rail-popover-chat-mark" title={waitingChat ? t("projectCard.waiting") : running ? t("projectCard.working") : undefined} aria-hidden="true">

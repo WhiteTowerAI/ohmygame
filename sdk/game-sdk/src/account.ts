@@ -7,7 +7,7 @@ import {
   type OhMyGamePlayer,
 } from "./account-protocol.js";
 import { OhMyGameError } from "./errors.js";
-import type { IdentityProvider } from "./identity.js";
+import { recordResponseStatus, requestSignal, type IdentityProvider } from "./identity.js";
 import { isRecord } from "./multiplayer-protocol.js";
 
 /** The player's OhMyGame account in this game: game.auth from init. */
@@ -180,6 +180,7 @@ export class OhMyGameAccount implements GameAuth {
   private session?: Session;
   private renewing?: Promise<Session | undefined>;
   private signingIn?: Promise<OhMyGamePlayer>;
+  private cancelPopup?: () => void;
   private hostAnswer?: Promise<Session | undefined>;
   private readonly key: string;
   private readonly hostOrigins: string[];
@@ -194,16 +195,18 @@ export class OhMyGameAccount implements GameAuth {
   ) {
     const issuer = config?.issuer.replace(/\/+$/, "");
     this.key = `ohmygame:account:${issuer ?? ""}`;
-    this.hostOrigins = config ? config.hostOrigins ?? [new URL(config.issuer).origin] : [];
+    this.hostOrigins = config ? (config.hostOrigins ?? [config.issuer]).map((origin) => new URL(origin).origin) : [];
     this.session = this.load();
     // One browser is one player: a sign-in, sign-out or renewal in another tab applies here.
     env?.watchStorage?.((key) => {
       if (key === null || key === this.key || key === `${this.key}:signed-out`) {
-        if (this.signedOut() || !this.load() || this.load()?.player.id !== this.session?.player.id) {
+        const loaded = this.load();
+        if (this.signedOut() || !loaded || loaded.player.id !== this.session?.player.id) {
           this.epoch++;
           this.hostAnswer = undefined;
+          this.cancelPopup?.();
         }
-        this.reload();
+        this.reload(loaded);
       }
     });
   }
@@ -215,6 +218,11 @@ export class OhMyGameAccount implements GameAuth {
     return this.session?.player;
   }
 
+  /** @internal Resolves once any in-flight host handshake has finished, without starting a new one. */
+  pendingHost(): Promise<unknown> | undefined {
+    return !this.session ? this.hostAnswer : undefined;
+  }
+
   /**
    * Finishes a sign-in that left this page, and asks an embedding OhMyGame page for its
    * player. Returns "popup" when this page is the sign-in popup handing its result back;
@@ -224,7 +232,7 @@ export class OhMyGameAccount implements GameAuth {
     if (!this.available) return undefined;
     const handed = await this.finishRedirect();
     if (handed) return handed;
-    if (!this.session && this.env!.parent && !this.signedOut()) this.hostAnswer = this.askHost();
+    if (!this.session && this.env!.parent && !this.signedOut()) this.beginAskHost();
     return undefined;
   }
 
@@ -236,11 +244,14 @@ export class OhMyGameAccount implements GameAuth {
     if (session.expiresAt - this.env!.now() > RENEW_BEFORE_MS) return session.accessToken;
     // Two tabs renewing with one refresh token would look like a stolen token and end the
     // sign-in, so tabs renew one at a time; the second then finds the first one's session.
-    const epoch = this.epoch;
-    const renew = () => this.renew(session, epoch);
-    this.renewing ??= (this.env!.exclusive ? this.env!.exclusive(`${this.key}:renew`, renew) : renew()).finally(() => {
-      this.renewing = undefined;
-    });
+    if (!this.renewing) {
+      const epoch = this.epoch;
+      const renew = () => this.renew(session, epoch);
+      const active = (this.env!.exclusive ? this.env!.exclusive(`${this.key}:renew`, renew) : renew()).finally(() => {
+        if (this.renewing === active) this.renewing = undefined;
+      });
+      this.renewing = active;
+    }
     return (await this.renewing)?.accessToken;
   }
 
@@ -252,16 +263,19 @@ export class OhMyGameAccount implements GameAuth {
           "OhMyGame sign-in is available once the game is published to OhMyGame. Local builds play as guests.",
         ),
       );
-    this.signingIn ??= this.interactiveSignIn().finally(() => {
-      this.signingIn = undefined;
+    const active = this.signingIn ?? this.interactiveSignIn().finally(() => {
+      if (this.signingIn === active) this.signingIn = undefined;
     });
-    return this.signingIn;
+    this.signingIn = active;
+    return active;
   }
 
   async signOut(): Promise<void> {
     if (!this.available) return;
     this.epoch++;
     this.hostAnswer = undefined;
+    this.renewing = undefined;
+    this.cancelPopup?.();
     this.savePending(undefined);
     this.setSignedOut(true);
     this.save(undefined);
@@ -277,7 +291,7 @@ export class OhMyGameAccount implements GameAuth {
     this.setSignedOut(false);
     const epoch = this.epoch;
     if (env.parent) {
-      const handed = await (this.hostAnswer ?? (this.hostAnswer = this.askHost()));
+      const handed = await (this.hostAnswer ?? this.beginAskHost());
       this.checkSignIn(epoch);
       if (handed) return handed.player;
     }
@@ -336,12 +350,19 @@ export class OhMyGameAccount implements GameAuth {
       const finish = () => {
         clearInterval(timer);
         stop();
+        if (this.cancelPopup === cancel) this.cancelPopup = undefined;
       };
+      const cancel = () => {
+        finish();
+        reject(new OhMyGameError("cancelled", "Sign-in was cancelled by signing out."));
+      };
+      this.cancelPopup = cancel;
     }).finally(() => this.savePending(undefined));
     this.checkSignIn(epoch);
     if (code === undefined) {
       this.reload();
-      return this.session!.player;
+      if (!this.session) throw new OhMyGameError("cancelled", "Sign-in did not complete.");
+      return this.session.player;
     }
     return (await this.exchange(code, pending, epoch)).player;
   }
@@ -365,7 +386,10 @@ export class OhMyGameAccount implements GameAuth {
     if (pending.popup) {
       if (env.opener) env.opener.postMessage({ type: SIGN_IN_MESSAGE, state, code }, env.location.origin);
       // Without the opener, the popup signs in itself; the game finds the player saved when it closes.
-      else if (code) await this.exchange(code, pending).catch(() => undefined);
+      else {
+        this.savePending(undefined);
+        if (code) await this.exchange(code, pending).catch(() => undefined);
+      }
       env.close();
       return "popup";
     }
@@ -407,8 +431,10 @@ export class OhMyGameAccount implements GameAuth {
     // A token another tab rotated in is the live one; ours was spent.
     const latest = stored ?? session;
     if (!latest.refreshToken) {
-      this.save(undefined);
-      return (this.hostAnswer = this.askHost());
+      const handed = await this.beginAskHost();
+      if (epoch !== this.epoch || this.signedOut()) return undefined;
+      if (!handed) this.save(undefined);
+      return handed;
     }
     const renewed = await this.token({ grant_type: "refresh_token", refresh_token: latest.refreshToken });
     // A sign-out while the renewal was on its way wins.
@@ -417,21 +443,47 @@ export class OhMyGameAccount implements GameAuth {
     return renewed;
   }
 
+  /** Starts one in-flight host request and clears it once settled so later calls can retry. */
+  private beginAskHost(): Promise<Session | undefined> {
+    const request = this.askHost().finally(() => {
+      if (this.hostAnswer === request) this.hostAnswer = undefined;
+    });
+    this.hostAnswer = request;
+    return request;
+  }
+
   /** The token endpoint's session; undefined when it refuses the grant, so the player is signed out. */
   private async token(body: Record<string, string>): Promise<Session | undefined> {
+    const { signal, cleanup } = requestSignal(10_000);
     let response: Response;
     try {
       response = await this.env!.fetch(`${this.issuer}/v1/game-auth/token`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10_000),
+        signal,
       });
     } catch (cause) {
-      throw new OhMyGameError("request_failed", "OhMyGame sign-in could not be reached.", { cause });
+      const timedOut =
+        (isRecord(cause) && cause.name === "TimeoutError") ||
+        (signal.aborted && isRecord(signal.reason) && signal.reason.name === "TimeoutError");
+      throw new OhMyGameError(
+        timedOut ? "timeout" : "offline",
+        timedOut ? "OhMyGame sign-in did not answer in time." : "OhMyGame sign-in could not be reached.",
+        { cause },
+      );
+    } finally {
+      cleanup();
     }
     if (response.status === 400 || response.status === 401) return undefined;
-    if (!response.ok) throw new OhMyGameError("request_failed", `OhMyGame sign-in failed (${response.status}).`);
+    if (!response.ok) {
+      const error = new OhMyGameError(
+        response.status === 429 ? "rate_limited" : "request_failed",
+        `OhMyGame sign-in failed (${response.status}).`,
+      );
+      recordResponseStatus(error, response.status);
+      throw error;
+    }
     const session = readSession(await response.json().catch(() => undefined), this.env!.now());
     if (!session) throw new OhMyGameError("invalid_response", "OhMyGame sign-in answered with an invalid session.");
     return session;
@@ -484,9 +536,9 @@ export class OhMyGameAccount implements GameAuth {
     this.changed(before);
   }
   /** Takes the session another tab or a popup saved. */
-  private reload(): void {
+  private reload(loaded: Session | undefined = this.load()): void {
     const before = this.session?.player;
-    this.session = this.load();
+    this.session = loaded;
     if (this.session) this.locallySignedOut = false;
     this.changed(before);
   }

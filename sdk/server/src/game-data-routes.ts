@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import express, { type Application, type Request, type Response } from "express";
 import {
   CLOUD_NAME_PATTERN,
@@ -48,40 +48,59 @@ export interface GameDataRateLimit {
 export function publishedGameCheck(cloudApiUrl: string, options: { cacheMs?: number; fetch?: typeof fetch } = {}) {
   const cacheMs = options.cacheMs ?? 5 * 60 * 1000;
   const request = options.fetch ?? fetch;
-  const known = new Map<string, { allowed: boolean; until: number }>();
+  // Separate positive and negative LRU caches so unknown-game probing cannot evict known-published games.
+  const positive = new Map<string, number>();
+  const negative = new Map<string, number>();
   const pending = new Map<string, Promise<boolean>>();
+  const touchLru = (map: Map<string, number>, key: string, until: number, cap: number) => {
+    map.delete(key);
+    while (map.size >= cap) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+    map.set(key, until);
+  };
   return async (gameId: string): Promise<boolean> => {
     const now = Date.now();
-    const cached = known.get(gameId);
-    if (cached && cached.until > now) {
-      known.delete(gameId);
-      known.set(gameId, cached);
-      return cached.allowed;
+    const posUntil = positive.get(gameId);
+    if (posUntil !== undefined && posUntil > now) {
+      positive.delete(gameId);
+      positive.set(gameId, posUntil);
+      return true;
+    }
+    const negUntil = negative.get(gameId);
+    if (negUntil !== undefined && negUntil > now) {
+      negative.delete(gameId);
+      negative.set(gameId, negUntil);
+      return false;
     }
     const inFlight = pending.get(gameId);
     if (inFlight) return inFlight;
+    const staleAnswer = posUntil !== undefined ? true : negUntil !== undefined ? false : undefined;
     const check = (async () => {
       let allowed: boolean;
       try {
         const response = await request(new URL(`/v1/published-games/${encodeURIComponent(gameId)}`, cloudApiUrl), {
           signal: AbortSignal.timeout(5000),
         });
+        await response.body?.cancel().catch(() => {});
         if (response.status !== 200 && response.status !== 404) throw new Error(`HTTP ${response.status}`);
         allowed = response.status === 200;
       } catch {
         // An unreachable registry keeps the last answer rather than locking players out.
-        if (cached) return cached.allowed;
+        if (staleAnswer !== undefined) return staleAnswer;
         throw new Error("The game registry could not be reached.");
       }
       const at = Date.now();
-      known.delete(gameId);
-      while (known.size >= 10_000) {
-        const oldest = known.keys().next().value;
-        if (oldest === undefined) break;
-        known.delete(oldest);
+      if (allowed) {
+        negative.delete(gameId);
+        touchLru(positive, gameId, at + cacheMs, 10_000);
+      } else {
+        positive.delete(gameId);
+        // An unknown game is asked again sooner, so a game published a moment ago works soon.
+        touchLru(negative, gameId, at + Math.min(cacheMs, 30_000), 2_000);
       }
-      // An unknown game is asked again sooner, so a game published a moment ago works soon.
-      known.set(gameId, { allowed, until: at + (allowed ? cacheMs : Math.min(cacheMs, 30_000)) });
       return allowed;
     })().finally(() => {
       pending.delete(gameId);
@@ -258,14 +277,20 @@ export function mountGameData(app: Application, options: GameDataOptions, auth: 
     const guestId = auth.renewableGuest(body.guestToken);
     // Its own code, so the SDK forgets the guest only when the guest token, not the account's, was refused.
     if (!guestId) throw new RouteError(401, GUEST_TOKEN_REFUSED, "The guest token is invalid or too old to bring its data.");
-    response.json(await store.mergeGuest(gameId, guestId, { playerId: identity.userId, name: identity.name ?? "Player" }, { maxKeys: SAVE_MAX_KEYS, now: Date.now() }));
+    const merged = await store.mergeGuest(gameId, guestId, { playerId: identity.userId, name: identity.name ?? "Player" }, { maxKeys: SAVE_MAX_KEYS, now: Date.now() });
+    // Evict cached touch state for the guest so any subsequent guest write re-creates its retention row.
+    if (!merged.kept.length) touched.delete(`${gameId}\u0000${guestId}`);
+    response.json(merged);
   }));
 
   if (options.adminToken) {
-    const secret = Buffer.from(options.adminToken);
+    const secretDigest = createHash("sha256").update(options.adminToken).digest();
     app.delete("/v1/admin/accounts/:accountId", route(async (request, response) => {
-      const given = Buffer.from(bearer(request.headers.authorization) ?? "");
-      if (given.length !== secret.length || !timingSafeEqual(given, secret))
+      if (!rate.take(`admin:${request.socket.remoteAddress ?? "unknown"}`, 20))
+        throw new RouteError(429, "rate_limited", "Too many operator requests.");
+      const raw = bearer(request.headers.authorization) ?? "";
+      const givenDigest = createHash("sha256").update(raw).digest();
+      if (!raw || !timingSafeEqual(givenDigest, secretDigest))
         throw new RouteError(401, "not_authorized", "The operator token is required.");
       const accountId = String(request.params.accountId);
       if (!/^[A-Za-z0-9_-]{1,100}$/.test(accountId)) throw new RouteError(400, "invalid_request", "Invalid account ID.");

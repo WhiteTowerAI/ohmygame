@@ -273,6 +273,21 @@ export const GripVertical = drawn("grip-vertical-linear", [
   ["circle", { cx: 15, cy: 18, r: 1.25, fill: "currentColor", stroke: "none" }],
 ]);
 
+export const GridLines = drawn("grid-lines-linear", [
+  ["path", { d: "M3 9H21" }],
+  ["path", { d: "M3 15H21" }],
+  ["path", { d: "M9 3V21" }],
+  ["path", { d: "M15 3V21" }],
+  ["path", { d: "M5 3H19C20.1 3 21 3.9 21 5V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V5C3 3.9 3.9 3 5 3Z" }],
+]);
+
+export const Wireframe = drawn("wireframe-linear", [
+  ["path", { d: "M12 2.75L20 7.25V16.75L12 21.25L4 16.75V7.25L12 2.75Z" }],
+  ["path", { d: "M4 7.25L12 11.75L20 7.25" }],
+  ["path", { d: "M12 11.75V21.25" }],
+  ["path", { d: "M4 16.75L12 11.75L20 16.75" }],
+]);
+
 export const Archive = icon(ArchiveIcon);
 export const ArrowDown = icon(ArrowDownIcon);
 export const ArrowDownToLine = icon(DownloadMinimalisticIcon);
@@ -382,6 +397,12 @@ export const Running = icon(RunningIcon);
 export const Plus = icon(AddIcon);
 export const Redo2 = icon(UndoRightIcon);
 export const RefreshCw = icon(RefreshIcon);
+export const Repeat = drawn("repeat", [
+  ["path", { d: "M17 2l4 4-4 4" }],
+  ["path", { d: "M3 11v-1a4 4 0 0 1 4-4h14" }],
+  ["path", { d: "M7 22l-4-4 4-4" }],
+  ["path", { d: "M21 13v1a4 4 0 0 1-4 4H3" }],
+]);
 export const Rocket = icon(RocketIcon);
 export const RotateCcw = icon(RestartIcon);
 export const Routing = icon(RoutingIcon);

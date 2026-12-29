@@ -4,10 +4,7 @@
   "version": "0.1.0",
   "description": {"en": "Upload Bilibili mini games with Bilibili's own command line (bili-sgame-cli): a development version with a link to test it, playable ads too, from the project or an engine's mini-game build", "zh-CN": "用 B 站官方命令行（bili-sgame-cli）上传 B 站小游戏：从项目或引擎的小游戏构建上传开发版，附测试链接，也支持试玩广告"},
   "try": [
-    {
-      "en": "Upload this mini game to Bilibili and give me the test link.",
-      "zh-CN": "把这个小游戏传到 B 站，给我测试链接。"
-    }
+    {"en": "Check the Bilibili account and version, upload this mini game as a dev build, and give me the test link.", "zh-CN": "核对 B 站账号和版本号后，把这个小游戏上传为开发版，给我手机测试链接。"}
   ],
   "icon": "assets/icon.svg",
   "categories": [

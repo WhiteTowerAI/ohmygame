@@ -9,13 +9,51 @@ import { fileURLToPath } from "node:url";
 
 import { openProjectPlugins } from "../plugins/pages.ts";
 import { chosenSkillSync, projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
-import { installedPlugins, MANIFEST } from "../plugins/manifest.ts";
-import { parseJson } from "../core/stored.ts";
+import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
 import { isInsidePath, isWithinPath } from "../core/relative.ts";
 
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
 export const PROJECT_SKILLS = path.join(".agents", "skills");
+export const SKILL_COVER_MAX_BYTES = 5 * 1024 * 1024;
+export const SKILL_COVER_FILE = /^cover\.(?:webp|png|jpe?g)$/i;
+const COVER_EXTENSION_PRIORITY = [".webp", ".png", ".jpg", ".jpeg"];
+
+/** Finds a top-level regular non-symlink `cover.{webp,png,jpg,jpeg}` file (≤ 5 MB) inside a Skill folder. */
+export function findLocalCover(folder: string): string | undefined {
+  let root: string;
+  try {
+    root = realpathSync(folder);
+  } catch {
+    return undefined;
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return undefined;
+  }
+  const matches = entries
+    .filter((name) => SKILL_COVER_FILE.test(name))
+    .sort((a, b) => {
+      const rank = (file: string) => {
+        const idx = COVER_EXTENSION_PRIORITY.indexOf(path.extname(file).toLowerCase());
+        return idx < 0 ? 99 : idx;
+      };
+      return rank(a) - rank(b) || a.localeCompare(b);
+    });
+  for (const name of matches) {
+    const full = path.join(root, name);
+    try {
+      const info = lstatSync(full);
+      if (info.isSymbolicLink() || !info.isFile() || info.size <= 0 || info.size > SKILL_COVER_MAX_BYTES) continue;
+      return name;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
 
 /** Where a Skill comes from: with OhMyGame, with a plugin, for every project, this project's own. */
 export type SkillScope = "builtin" | "plugin" | "global" | "project";
@@ -359,31 +397,24 @@ export function studioSkillFolders(project: string): string[] {
   return skillsIn(root).map((each) => each.folder);
 }
 
-/** The Skills of the installed plugins (plugins.json), each plugin's from the folder its manifest's `skills` names. */
-function pluginSkills(home: string): (Found & { plugin: string })[] {
-  return installedPlugins(home).flatMap((plugin) => {
-    const root = path.join(home, "plugins", plugin);
-    let folder: unknown;
-    try {
-      folder = (parseJson(readFileSync(path.join(root, MANIFEST), "utf8")) as { skills?: unknown }).skills;
-    } catch {
-      return [];
-    }
-    return pluginFolder(root, folder).map((skill) => ({ ...skill, plugin }));
-  });
+/** The Skills of the active, version-compatible plugins, each plugin's from the folder its manifest's `skills` names. */
+function pluginSkills(home: string, snapshot?: PluginSnapshot): (Found & { plugin: string })[] {
+  return (snapshot ?? readPluginSnapshot(home)).active.flatMap(({ name: plugin, folder: root, manifest }) =>
+    pluginFolder(root, manifest.skills).map((skill) => ({ ...skill, plugin })),
+  );
 }
 
 type Found = SkillMeta & { folder: string };
 
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
-export function listSkills(home: string, project?: string): Skill[] {
+export function listSkills(home: string, project?: string, snapshot?: PluginSnapshot): Skill[] {
   const overrides = project ? skillOverrides(project) : { on: new Set<string>(), off: new Set<string>() };
   const activePlugins = project ? activeProjectPlugins(home, project) : undefined;
   const disabledGlobals = disabledGlobalSkills(home);
   const { onDemand: onDemandGlobals, dev: devGlobals } = globalSkillMeta(home);
   const builtin = builtinSkill();
   const builtins: Found[] = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
-  const plugins = pluginSkills(home).filter((skill) => skill.name !== "ohmygame");
+  const plugins = pluginSkills(home, snapshot).filter((skill) => skill.name !== "ohmygame");
   const globals = skillsIn(globalSkills(home)).filter((skill) => skill.name !== "ohmygame");
   const own = project ? skillsIn(path.join(project, PROJECT_SKILLS)) : [];
   const globalActive = (skill: Found) => !disabledGlobals.has(skill.name) && (!project || !onDemandGlobals.has(skill.name) || overrides.on.has(skill.name));
@@ -436,7 +467,7 @@ export function listSkills(home: string, project?: string): Skill[] {
 }
 
 /** The folders of the Skills a chat in `project` hands to its agent. */
-export function sessionSkills(home: string, project: string): string[] {
+export function sessionSkills(home: string, project: string, snapshot?: PluginSnapshot): string[] {
   // In a Skill Studio's authoring chat, exclude the studio's own dev-linked Skills so the authoring agent edits them
   // rather than trying to execute them; Sandbox Lab chats explicitly stage `studioSkillFolders(project)` instead.
   const studioRoot = chosenSkillSync(project);
@@ -448,7 +479,7 @@ export function sessionSkills(home: string, project: string): string[] {
       studioReal = path.resolve(studioRoot);
     }
   }
-  return listSkills(home, project)
+  return listSkills(home, project, snapshot)
     .filter((skill) => {
       if (!skill.on || skill.agents.length !== EVERY_AGENT.length) return false;
       if (studioReal && skill.scope === "global") {
@@ -463,15 +494,22 @@ export function sessionSkills(home: string, project: string): string[] {
     .map((skill) => skill.folder);
 }
 
+/** True for top-level human-facing relative paths (`cover.*`, `preview/`, and `README*.md`) stripped from agent sessions. */
+export function isShowcaseRelativePath(relative: string, isDirectory = false): boolean {
+  const normalized = relative.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+  if (!normalized) return false;
+  const parts = normalized.split("/");
+  const top = parts[0]!.toLowerCase();
+  if (top === "preview" && (parts.length > 1 || isDirectory)) return true;
+  if (parts.length === 1 && !isDirectory && (top.startsWith("cover.") || /^readme(?:\.[a-z0-9-]+)?\.md$/.test(top))) return true;
+  return false;
+}
+
 /** True for top-level human-facing files (`cover.*`, `preview/` directory, and `README*.md`) that agents don't need copied into every session. */
 function isShowcaseMedia(root: string, source: string, info: NonNullable<ReturnType<typeof lstatSync>>): boolean {
   const rel = path.relative(root, source);
   if (!rel) return false;
-  const parts = rel.split(path.sep);
-  const top = parts[0]!.toLowerCase();
-  if (top === "preview" && (parts.length > 1 || info.isDirectory())) return true;
-  if (parts.length === 1 && info.isFile() && (top.startsWith("cover.") || /^readme(?:\.[a-z0-9-]+)?\.md$/.test(top))) return true;
-  return false;
+  return isShowcaseRelativePath(rel, info.isDirectory());
 }
 
 /**

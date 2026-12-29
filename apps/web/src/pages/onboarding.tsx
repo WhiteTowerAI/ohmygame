@@ -4,9 +4,11 @@ import { type AppearanceChoice, appearanceChoice, framelessWindow, type Palette,
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, onNewEvents } from "../engine.ts";
 import { type Language, language, setLanguage, t } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, ChevronDown, CirclePlus, Globe2, Key, Palette as PaletteIcon, X } from "../icons.ts";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, CirclePlus, Globe2, Key, Palette as PaletteIcon, X } from "../icons.ts";
 import { captureEvent } from "../telemetry.ts";
+import { openPlansDialog } from "../relay-store.ts";
 import { Alert, Button, IconButton, Loading, SegmentedControl } from "../ui/index.ts";
+import { openSignIn, useUser } from "./account.tsx";
 import { CustomProviderDialog, type CustomProviderSummary as Provider } from "./custom-provider.tsx";
 import { AgentChoice, agentReady, type Browse, chatProviderReady, type LoadResult, type MediaModels, ProviderChoices } from "./onboarding-options.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
@@ -36,6 +38,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const [lang, setLang] = useState<Language>(language);
   const [appearance, setAppearanceState] = useState<AppearanceChoice>(appearanceChoice);
   const [palette, setPaletteState] = useState<Palette>(paletteChoice);
+  const user = useUser();
   const [connections, setConnections] = useState<Connections>();
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState<boolean>();
@@ -64,7 +67,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
         ? offered.value.data as { providers: Provider[]; hiddenModels?: string[]; ohmygame?: { signedIn: boolean; enabled: boolean; models: string[] } }
         : undefined;
       const account = catalog?.ohmygame;
-      const accountReady = Boolean(account?.signedIn && account.enabled !== false && account.models.length);
+      const accountReady = Boolean(account?.signedIn && account.enabled !== false && account.models.length > 0);
       const error = local.status === "rejected" ? failure(local.reason) : offered.status === "rejected" ? failure(offered.reason) : undefined;
       const modelError = listed.status === "rejected" ? failure(listed.reason) : undefined;
       setConnections((last) => ({
@@ -104,7 +107,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
     refresh();
     addEventListener("focus", refresh);
     const stop = onNewEvents((event) => {
-      if (!["providers.changed", "catalog.changed", "account.changed", "plugin.changed"].includes(event.type)) return;
+      if (!["providers.changed", "catalog.changed", "account.changed", "plugin.changed", "relay.catalog.changed"].includes(event.type)) return;
       cancelAnimationFrame(refreshFrame.current);
       refreshFrame.current = requestAnimationFrame(refresh);
     });
@@ -240,6 +243,52 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
             {error ? <Alert tone="danger" title={error} action={<Button size="sm" onClick={() => void load()}>{t("common.retry")}</Button>} /> : null}
             {!connections ? <Loading /> : (
               <>
+                {!media ? (
+                  <section className="onboarding-section" aria-labelledby="onboarding-ohmygame">
+                    <h2 id="onboarding-ohmygame" className="onboarding-section-title">
+                      {t("onboarding.ohmygameAccount")}
+                    </h2>
+                    <div className="onboarding-card">
+                      <div className="onboarding-row">
+                        <span className="onboarding-row-mark" aria-hidden="true">
+                          <BrandLogo size={20} />
+                        </span>
+                        <span className="onboarding-row-copy">
+                          <strong>OhMyGame</strong>
+                          <small>
+                            {accountReady
+                              ? t("onboarding.ohmygameReadyHint")
+                              : user
+                                ? models?.media.some((list) => !list.off && list.models.some((m) => m.name.startsWith("ohmygame/")))
+                                  ? t("onboarding.ohmygameMediaOnlyHint")
+                                  : t("onboarding.ohmygameNoPlanHint")
+                                : t("onboarding.ohmygameSignedOutHint")}
+                          </small>
+                        </span>
+                        {accountReady ? (
+                          <span className="onboarding-ready-tag">
+                            <Check size="xs" aria-hidden="true" />
+                            {t("onboarding.ready")}
+                          </span>
+                        ) : user ? (
+                          <Button size="sm" variant="primary" onClick={() => openPlansDialog()}>
+                            {t("settings.account.viewPlans")}
+                          </Button>
+                        ) : (
+                          <div className="onboarding-row-actions">
+                            <Button size="sm" variant="ghost" onClick={() => openPlansDialog()}>
+                              {t("settings.account.viewPlans")}
+                            </Button>
+                            <Button size="sm" variant="primary" onClick={openSignIn}>
+                              {t("sidebar.signIn")}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
+
                 {!media && (installed.length || missing.length) ? (
                   <section className="onboarding-section" aria-label={t("onboarding.detectedAgents")}>
                     {installed.length ? <h2 className="onboarding-section-title">{t("onboarding.detectedAgents")}</h2> : null}

@@ -4,12 +4,13 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { ProjectsChangedEvent } from "@omg/protocol";
 import { ASSETS_FILE, CANVAS_FOLDER, IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
 import { mapConcurrent } from "../core/files.ts";
-import { isInsidePath } from "../core/relative.ts";
+import { isInsidePath, relativePath } from "../core/relative.ts";
 import { parseJson, parseStored, replaceFile } from "../core/stored.ts";
 import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
-import { readSkill } from "../skills/library.ts";
+import { findLocalCover, readSkill } from "../skills/library.ts";
 import { discoverSkillDirs } from "../skills/scaffold.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, isSandboxProject, PROJECT_FILE, readProjectSettings } from "./paths.ts";
 
@@ -34,7 +35,16 @@ export interface ProjectPluginInfo {
 
 export interface ProjectSkillInfo {
   name: string;
+  /** Canonical slug used to derive a stable monogram hue across locales and duplicate starter drafts. */
+  slug?: string;
+  displayName?: Record<string, string>;
   description?: string;
+  summary?: Record<string, string>;
+  categories?: string[];
+  /** Project-relative path to a local root `cover.*` image when present. */
+  cover?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `cover`. */
+  coverVersion?: string;
   skills: string[];
   collection?: { repository?: string; title?: string; description?: string };
 }
@@ -132,11 +142,19 @@ export async function readPluginInfo(pluginFolder: string): Promise<ProjectPlugi
   return value;
 }
 
-export function readSkillInfo(skillFolder: string, settings?: Record<string, unknown>): ProjectSkillInfo | undefined {
+export async function readSkillInfo(root: string, skillFolder: string, settings?: Record<string, unknown>): Promise<ProjectSkillInfo | undefined> {
   const dirs = discoverSkillDirs(skillFolder);
   const found = dirs.map((dir) => {
     const read = readSkill(dir);
-    return { name: read?.name || path.basename(dir), description: read?.description || "" };
+    return {
+      dir,
+      name: read?.name || path.basename(dir),
+      displayName: read?.displayName,
+      description: read?.description || "",
+      summary: read?.summary,
+      categories: read?.categories,
+      coverFile: findLocalCover(dir),
+    };
   });
   const rawCol = settings?.collection;
   const collection =
@@ -150,9 +168,30 @@ export function readSkillInfo(skillFolder: string, settings?: Record<string, unk
   const hasCollection = Boolean(collection && Object.keys(collection).length);
   if (!found.length && !hasCollection) return undefined;
   const primary = found[0];
+  const folderName = path.basename(root);
+  const isCollection = found.length > 1;
+  const categories = [...new Set(found.flatMap((each) => each.categories ?? []))];
+  const rootCover = findLocalCover(root);
+  const coverAbs =
+    (isCollection && rootCover ? path.join(root, rootCover) : undefined) ??
+    (primary?.coverFile ? path.join(primary.dir, primary.coverFile) : undefined) ??
+    (rootCover ? path.join(root, rootCover) : undefined);
+  const cover = coverAbs ? relativePath(root, coverAbs) : undefined;
+  const coverVersion = coverAbs ? await pictureVersion(coverAbs) : undefined;
+  const canonicalSlug = isCollection
+    ? collection?.repository || folderName
+    : primary?.name && primary.name !== "my-skill"
+      ? primary.name
+      : folderName;
   return {
-    name: (found.length > 1 && collection?.title) || primary?.name || path.basename(skillFolder),
-    ...((found.length > 1 && collection?.description) || primary?.description ? { description: (found.length > 1 && collection?.description) || primary?.description } : {}),
+    name: (isCollection && collection?.title) || primary?.name || path.basename(skillFolder),
+    slug: canonicalSlug,
+    ...(!isCollection && primary?.displayName ? { displayName: primary.displayName } : {}),
+    ...((isCollection && collection?.description) || primary?.description ? { description: (isCollection && collection?.description) || primary?.description } : {}),
+    ...(!isCollection && primary?.summary ? { summary: primary.summary } : {}),
+    ...(categories.length ? { categories } : {}),
+    ...(cover ? { cover } : {}),
+    ...(coverVersion ? { coverVersion } : {}),
     skills: found.map((each) => each.name),
     ...(hasCollection ? { collection } : {}),
   };
@@ -184,9 +223,20 @@ export class ProjectRegistry {
   /** The file is there but this version can't read it: never write over it. */
   #unreadable = false;
   #writing: Promise<void> = Promise.resolve();
+  readonly #listeners = new Set<(event: ProjectsChangedEvent) => void>();
 
   constructor(home: string) {
     this.#file = path.join(home, FILE);
+  }
+
+  /** Subscribes to project list membership changes (`added` / `removed`); returns an unsubscribe function. */
+  onChange(listener: (event: ProjectsChangedEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  }
+
+  #notify(event: ProjectsChangedEvent): void {
+    for (const listener of this.#listeners) listener(event);
   }
 
   #load(): Promise<Map<string, ProjectRecord>> {
@@ -229,14 +279,16 @@ export class ProjectRegistry {
   async record(root: string, options: { force?: boolean } = {}): Promise<void> {
     const settings = await readProjectSettings(root);
     if (isSandboxProject(settings)) return;
+    const plugin = (await chosenPlugin(root, settings)) ? (true as const) : undefined;
+    const skill = !plugin && (await chosenSkill(root, settings)) ? (true as const) : undefined;
     const records = await this.#load();
     const now = new Date();
     const known = records.get(root);
-    const plugin = (await chosenPlugin(root, settings)) ? (true as const) : undefined;
-    const skill = !plugin && (await chosenSkill(root, settings)) ? (true as const) : undefined;
     if (known && !options.force && known.plugin === plugin && known.skill === skill && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
+    const added = !known;
     records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString(), ...(plugin ? { plugin } : {}), ...(skill ? { skill } : {}) });
     await this.#save(records);
+    if (added) this.#notify({ added: [root] });
   }
 
   /** Set when projects.json couldn't be read: changes are kept in memory only. */
@@ -257,17 +309,17 @@ export class ProjectRegistry {
         const skillFolder = missing || plugin ? undefined : await chosenSkill(record.root, settings);
         const skill = !plugin && (missing ? Boolean(record.skill) : Boolean(skillFolder));
         const kind: ProjectKind = plugin ? "plugin" : skill ? "skill" : "game";
-        const cover = missing
+        const cover = missing || kind !== "game"
           ? undefined
-          : ((await chosenCover(record.root, settings)) ?? (kind !== "game" ? undefined : ((await latestShot(record.root)) ?? (await latestCanvasCover(record.root)))));
-        const icon = missing ? undefined : await chosenIcon(record.root, settings);
+          : ((await chosenCover(record.root, settings)) ?? (await latestShot(record.root)) ?? (await latestCanvasCover(record.root)));
+        const icon = missing || kind !== "game" ? undefined : await chosenIcon(record.root, settings);
         const [coverVersion, iconVersion] =
           icon && icon === cover
             ? await pictureVersion(cover).then((version) => [version, version] as const)
             : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
-        const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
+        const symbol = missing || kind !== "game" ? undefined : await chosenSymbol(record.root, settings);
         const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
-        const skillInfo = skillFolder ? readSkillInfo(skillFolder, settings) : undefined;
+        const skillInfo = skillFolder ? await readSkillInfo(record.root, skillFolder, settings) : undefined;
         return {
           ...record,
           name: path.basename(record.root),
@@ -296,7 +348,10 @@ export class ProjectRegistry {
   /** Takes `root` off the list; its folder isn't touched. */
   async forget(root: string): Promise<void> {
     const records = await this.#load();
-    if (records.delete(root)) await this.#save(records);
+    if (records.delete(root)) {
+      await this.#save(records);
+      this.#notify({ removed: [root] });
+    }
   }
 
   /** The project's folder is now `to`: same project, used now. */
@@ -319,7 +374,10 @@ export class ProjectRegistry {
     const records = await this.#load();
     const gone = [...records.keys()].filter((root) => !existsSync(path.join(root, PROJECT_FILE)));
     for (const root of gone) records.delete(root);
-    if (gone.length) await this.#save(records);
+    if (gone.length) {
+      await this.#save(records);
+      this.#notify({ removed: gone });
+    }
     return gone.length;
   }
 }

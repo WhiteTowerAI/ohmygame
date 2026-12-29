@@ -58,8 +58,8 @@ jobs:
           docs='^(docs/|[^/]+\.md$|sdk/[^/]+\.md$|\.github/ISSUE_TEMPLATE/|\.github/[^/]+\.md$)'
           {
             echo "code=$((grep -qE '^CHANGELOG(\.zh-CN)?\.md$' <<<"$changed" || grep -qvE "$docs" <<<"$changed") && echo true || echo false)"
-            echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign|setup)\.ts$|^packages/engine/package\.json$")"
-            echo "install-macos=$(has "$shared|^apps/desktop/|^crates/omg/|^packages/engine/src/update/|^scripts/(package|sign)\.ts$|^packages/engine/package\.json$")"
+            echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign|setup|sync-seeds)\.ts$|^packages/engine/package\.json$|^plugins/(seeds\.lock\.json|seeds/|market\.json)")"
+            echo "install-macos=$(has "$shared|^apps/desktop/|^crates/omg/|^packages/engine/src/update/|^scripts/(package|sign|sync-seeds)\.ts$|^packages/engine/package\.json$|^plugins/(seeds\.lock\.json|seeds/|market\.json)")"
             echo 'install-macos-os=["macos-15"]'
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"

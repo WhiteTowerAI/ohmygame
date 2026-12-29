@@ -20,6 +20,7 @@ export interface Setting {
   minimum?: number;
   maximum?: number;
   default?: unknown;
+  required?: boolean;
 }
 
 export interface ModelSchemaLike {
@@ -44,6 +45,18 @@ export function shapeOf(setting: Setting): { choices: { value: string | number; 
   if (setting.type === "boolean") return "switch";
   if (setting.type === "number" || setting.type === "integer") return "number";
   return undefined;
+}
+
+/** Next value when a single-select choice chip list changes; returns `null` to clear an optional setting (not required and no default), or `undefined` when unchanged. */
+export function nextChoiceSettingValue(
+  setting: Setting,
+  choices: readonly { value: string | number; label: string }[],
+  current: unknown,
+  picked: readonly string[],
+): string | number | null | undefined {
+  if (picked.length === 0) return !setting.required && setting.default === undefined && current !== undefined ? null : undefined;
+  const choice = choices.find((option) => String(option.value) === picked.at(-1));
+  return choice && choice.value !== current ? choice.value : undefined;
 }
 
 /** Filters remembered generation params strictly to keys and values supported by `settings`. */
@@ -187,6 +200,7 @@ export interface CanvasViewport {
 }
 
 export const WIDTH = 240;
+export const AUDIO_STAGE_SIZE = { width: 300, height: 112 } as const;
 const MEDIA_MIN_WIDTH = 180;
 const MEDIA_MAX_WIDTH = 360;
 const MEDIA_MIN_HEIGHT = 150;
@@ -234,7 +248,7 @@ export function fitMediaSize(aspectRatio = 1): { width: number; height: number }
 
 /** Stage dimensions for a media node from recorded pixel dimensions, configured aspect ratio, or media kind default. */
 export function mediaNodeSize(kind: CanvasMediaKind, dimensions?: { width: number; height: number }, aspectRatioParam?: unknown): { width: number; height: number } {
-  if (kind === "audio") return fitMediaSize(16 / 9);
+  if (kind === "audio") return { ...AUDIO_STAGE_SIZE };
   if (kind === "model") return fitMediaSize(1);
   if (dimensions && dimensions.width > 0 && dimensions.height > 0) return fitMediaSize(dimensions.width / dimensions.height);
   const configured = parseAspectRatio(aspectRatioParam);
@@ -281,7 +295,7 @@ export function canvasDownloadName(title: string | undefined, filePath: string):
     return withoutExt.replace(/^[.\s]+|[.\s]+$/g, "");
   };
   let name = stem(title ?? "") || stem(originalName) || "asset";
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = `_${name}`;
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(?:\.|$)/i.test(name)) name = `_${name}`;
   const encoder = new TextEncoder();
   let truncated = "";
   let bytes = encoder.encode(extension).length;
@@ -291,6 +305,54 @@ export function canvasDownloadName(title: string | undefined, filePath: string):
     truncated += character;
   }
   return `${truncated.replace(/[.\s]+$/g, "") || "asset"}${extension}`;
+}
+
+export type DocumentRenameResult =
+  | { kind: "rename"; name: string }
+  | { kind: "same" }
+  | { kind: "invalid" };
+
+/** Derives the target filename for a renamed canvas document node in its own folder and extension, distinguishing invalid input from an unchanged name. */
+export function renamedDocumentName(title: string, filePath: string): DocumentRenameResult {
+  const originalName = pathName(filePath);
+  const extension = originalName.match(/\.[a-z0-9]{1,10}$/i)?.[0] ?? "";
+  const raw = title.trim();
+  if (!raw || /[\\/]/.test(raw)) return { kind: "invalid" };
+  const clean = [...raw]
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("")
+    .replace(/[<>:"|?*]/g, "")
+    .trim();
+  const isMarkdownExt = extension.toLowerCase() === ".md" || extension.toLowerCase() === ".markdown";
+  const withoutExt = isMarkdownExt
+    ? clean.replace(/\.(?:md|markdown)$/i, "")
+    : extension && clean.toLowerCase().endsWith(extension.toLowerCase())
+      ? clean.slice(0, -extension.length)
+      : clean;
+  let stem = withoutExt.replace(/^[.\s]+|[.\s]+$/g, "");
+  if (!stem) return { kind: "invalid" };
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(?:\.|$)/i.test(stem)) stem = `_${stem}`;
+  const encoder = new TextEncoder();
+  let truncated = "";
+  let bytes = encoder.encode(extension).length;
+  for (const character of stem) {
+    bytes += encoder.encode(character).length;
+    if (bytes > 200) break;
+    truncated += character;
+  }
+  const finalStem = truncated.replace(/[.\s]+$/g, "");
+  if (!finalStem) return { kind: "invalid" };
+  const name = `${finalStem}${extension}`;
+  return name === originalName ? { kind: "same" } : { kind: "rename", name };
+}
+
+/** Where a document made from the canvas goes: named by the last part of what was typed, or the default name. */
+export function newDocumentPath(typed: string, first: boolean): string {
+  const leaf = pathName(typed.trim().replaceAll("\\", "/")).replace(/\.markdown$/i, "");
+  return `docs/${canvasDownloadName(leaf, first ? "design.md" : "untitled.md")}`;
 }
 
 export type CanvasViewsRecord = Record<string, [number, number, number]>;

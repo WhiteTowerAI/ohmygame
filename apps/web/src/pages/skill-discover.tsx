@@ -3,37 +3,31 @@
 // filtered by category pills. Each row opens a README-first detail modal with a borderless 264px right hairline rail
 // (holding the 3:2 cover/motion stage when present so the header never duplicates it) and Install for every project
 // or one of them. A collection installs all its Skills; a Skill brings the ones it links to.
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { language, t, wordsIn } from "../i18n.ts";
 import {
-  Bolt,
-  Book,
-  Box,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code2,
-  Compass,
   ExternalLink,
   FolderOpen,
-  Gamepad2,
   Image as ImageIcon,
   LayoutGrid,
-  Music2,
   Pencil,
   Rocket,
   Search,
-  ShieldCheck,
-  Skill as SkillMark,
   Spinner,
 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
+import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
+import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ModalPanel } from "./plugins.tsx";
 
 export interface MarketSkill {
@@ -151,22 +145,6 @@ function SkillGroupIcon({ id, size = "sm" }: { id: string; size?: "xs" | "sm" | 
   if (id === "engineering") return <Code2 size={size} />;
   if (id === "launch") return <Rocket size={size} />;
   return <SkillCategoryIcon categories={[id]} size={size} />;
-}
-
-/** Semantic linear icon for a Skill category id so coverless Skills keep distinct visual cues. */
-export function SkillCategoryIcon({ categories, size = "md" }: { categories?: readonly string[]; size?: "xs" | "sm" | "md" | "lg" }) {
-  const first = categories?.[0]?.toLowerCase() ?? "";
-  if (first.includes("art") || first.includes("style") || first.includes("visual")) return <Pencil size={size} />;
-  if (first.includes("asset") || first.includes("ui") || first.includes("sprite")) return <ImageIcon size={size} />;
-  if (first.includes("engine") || first.includes("3d")) return <Box size={size} />;
-  if (first.includes("feel") || first.includes("juice") || first.includes("polish")) return <Bolt size={size} />;
-  if (first.includes("genre") || first.includes("gameplay") || first.includes("combat")) return <Gamepad2 size={size} />;
-  if (first.includes("level") || first.includes("world") || first.includes("map")) return <Compass size={size} />;
-  if (first.includes("story") || first.includes("narrative") || first.includes("dialog")) return <Book size={size} />;
-  if (first.includes("audio") || first.includes("music") || first.includes("sound")) return <Music2 size={size} />;
-  if (first.includes("test") || first.includes("qa") || first.includes("debug")) return <ShieldCheck size={size} />;
-  if (first.includes("publish") || first.includes("release") || first.includes("store")) return <Rocket size={size} />;
-  return <SkillMark size={size} />;
 }
 
 /** Where Install puts it: for every project, or one project's own. */
@@ -1062,7 +1040,7 @@ function SkillView({
           </div>
         </header>
 
-        {coverInMain ? <MarketCover cover={skill.cover} motion={skill.motion} large /> : null}
+        {coverInMain ? <MarketCover cover={skill.cover} motion={skill.motion} categories={skill.categories} large /> : null}
 
         {readme.text ? (
           <div className="skill-markdown skills-m2-markdown">
@@ -1086,7 +1064,7 @@ function SkillView({
       </div>
 
       <aside className="skills-m2-rail" aria-label={t("skills.information")}>
-        {coverInRail ? <MarketCover cover={skill.cover} motion={skill.motion} large /> : null}
+        {coverInRail ? <MarketCover cover={skill.cover} motion={skill.motion} categories={skill.categories} large /> : null}
         <section className="skills-rail-section">
           <h3>{t("skills.information")}</h3>
           <dl className="plugin-props">
@@ -1247,6 +1225,75 @@ function InstallMenu({
   );
 }
 
+/** Whether a motion preview URL points at a video format, ignoring any query string or hash. */
+export function isMotionVideo(url: string): boolean {
+  return /\.(?:mp4|webm|mov)$/i.test(url.replace(/[?#].*$/, ""));
+}
+
+/** Mounted motion layer whose readiness resets per element instance so re-hover never flashes an unloaded video frame. */
+function MotionOverlay({ src, onReady, onError }: { src: string; onReady: () => void; onError: () => void }) {
+  const [ready, setReady] = useState(false);
+  const video = isMotionVideo(src);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    const alreadyReady = video
+      ? (videoRef.current?.readyState ?? 0) >= 2
+      : Boolean(imgRef.current?.complete && imgRef.current.naturalWidth > 0);
+    if (alreadyReady) {
+      setReady(true);
+      onReadyRef.current();
+    }
+  }, [src, video]);
+  const handleReady = () => {
+    setReady(true);
+    onReady();
+  };
+  const className = `skills-market-motion${ready ? " is-ready" : ""}`;
+  return video ? (
+    <video ref={videoRef} className={className} src={src} muted loop autoPlay playsInline onLoadedData={handleReady} onError={onError} />
+  ) : (
+    <img ref={imgRef} className={className} src={src} alt="" onLoad={handleReady} onError={onError} />
+  );
+}
+
+/** Shared cover + hover/modal motion layering: keeps cover or fallback underneath until the active motion frame loads. */
+function useSkillMedia(cover?: string, motion?: string) {
+  const [brokenCover, setBrokenCover] = useState<string>();
+  const [brokenMotion, setBrokenMotion] = useState<string>();
+  const [readyMotion, setReadyMotion] = useState<string>();
+  const showCover = Boolean(cover && brokenCover !== cover);
+  const activeMotion = motion && brokenMotion !== motion ? motion : undefined;
+  useEffect(() => {
+    setReadyMotion(undefined);
+  }, [activeMotion]);
+  const motionReady = Boolean(activeMotion && readyMotion === activeMotion);
+  const hasMedia = showCover || Boolean(activeMotion);
+  const renderLayers = (fallback: ReactNode) => (
+    <>
+      {showCover ? (
+        <img src={cover} alt="" onError={() => setBrokenCover(cover)} />
+      ) : (
+        <span className={`skills-media-fallback${motionReady ? " is-hidden" : ""}`}>{fallback}</span>
+      )}
+      {activeMotion ? (
+        <MotionOverlay
+          key={activeMotion}
+          src={activeMotion}
+          onReady={() => setReadyMotion(activeMotion)}
+          onError={() => {
+            setReadyMotion(undefined);
+            setBrokenMotion(activeMotion);
+          }}
+        />
+      ) : null}
+    </>
+  );
+  return { hasMedia, renderLayers };
+}
+
 /** 84×56 3:2 thumbnail (Discover/Mine) or 48×48 square tile (modal fallback); renders cover/motion or semantic icon. */
 export function SkillThumb({
   cover,
@@ -1259,40 +1306,23 @@ export function SkillThumb({
   categories?: readonly string[];
   variant?: "wide" | "square";
 }) {
-  const [brokenUrl, setBrokenUrl] = useState<string>();
-  const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
-  const showMedia = Boolean(motion || (cover && brokenUrl !== cover));
+  const { hasMedia, renderLayers } = useSkillMedia(cover, motion);
   return (
-    <span className={`skills-thumb is-${variant}${showMedia ? " has-media" : ""}`} aria-hidden="true">
-      {motion && video ? (
-        <video src={motion} muted loop autoPlay playsInline />
-      ) : motion ? (
-        <img src={motion} alt="" />
-      ) : cover && brokenUrl !== cover ? (
-        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
-      ) : (
-        <SkillCategoryIcon categories={categories} size={variant === "wide" ? "md" : "lg"} />
-      )}
+    <span className={`skills-thumb is-${variant}${hasMedia ? " has-media" : ""}`} aria-hidden="true">
+      {renderLayers(<SkillCategoryIcon categories={categories} size={variant === "wide" ? "md" : "lg"} />)}
     </span>
   );
 }
 
 /** A 3:2 market cover/motion preview used in the MD3 right rail and Installed reader when a Skill has media. */
-export function MarketCover({ cover, motion, large = false }: { cover?: string; motion?: string; large?: boolean }) {
-  const [brokenUrl, setBrokenUrl] = useState<string>();
-  const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
+export function MarketCover({ cover, motion, categories, large = false }: { cover?: string; motion?: string; categories?: readonly string[]; large?: boolean }) {
+  const { renderLayers } = useSkillMedia(cover, motion);
   return (
     <span className={`skills-market-cover${large ? " skills-market-cover-large" : ""}`} aria-hidden="true">
-      {motion && video ? (
-        <video src={motion} muted loop autoPlay playsInline />
-      ) : motion ? (
-        <img src={motion} alt="" />
-      ) : cover && brokenUrl !== cover ? (
-        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
-      ) : (
+      {renderLayers(
         <span className="skills-cover-icon">
-          <SkillMark size="lg" />
-        </span>
+          <SkillCategoryIcon categories={categories} size="lg" />
+        </span>,
       )}
     </span>
   );
@@ -1309,7 +1339,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
   const [reviewed, setReviewed] = useState<{ source: string; target: Target }>();
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<GitHubRetryError>();
   const desktop = inShell();
   const choices = projects.filter((project) => isGameProject(project));
   const target: Target = place === "global" ? { scope: "global" } : { scope: "project", root: place };
@@ -1325,24 +1355,25 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
         setFailed(undefined);
       }
     } catch (cause) {
-      setFailed(failure(cause));
+      setFailed({ error: cause });
     }
   };
 
-  const review = async () => {
+  const review = async (override?: { source: string; target: Target }) => {
     setBusy(true);
     setFailed(undefined);
-    let resolvedSource = typed;
+    const activeTarget = override?.target ?? target;
+    let resolvedSource = override?.source ?? typed;
     try {
-      if (from === "computer" && zipFile && !typed) resolvedSource = await upload(zipFile, zipFile.name);
-      await clientFor(target).run("skill_add", { source: resolvedSource, ...(target.scope === "project" ? { project: true } : {}) });
+      if (!override && from === "computer" && zipFile && !typed) resolvedSource = await upload(zipFile, zipFile.name);
+      await clientFor(activeTarget).run("skill_add", { source: resolvedSource, ...(activeTarget.scope === "project" ? { project: true } : {}) });
     } catch (cause) {
       if (cause instanceof ConfirmRequired) {
         const data = cause.confirm.data as NonNullable<typeof preview>;
         setPreview(data);
-        setReviewed({ source: resolvedSource, target });
+        setReviewed({ source: resolvedSource, target: activeTarget });
         setSelectedNames(new Set(data.skills.map((skill) => skill.name)));
-      } else setFailed(failure(cause));
+      } else setFailed({ error: cause, retry: () => void review({ source: resolvedSource, target: activeTarget }) });
     }
     setBusy(false);
   };
@@ -1362,7 +1393,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
       );
       onInstalled(names[0]!, reviewed.target);
     } catch (cause) {
-      setFailed(failure(cause));
+      setFailed({ error: cause, retry: () => void add() });
       setBusy(false);
     }
   };
@@ -1398,9 +1429,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             {preview.skills.map((skill) => {
               const row = (
                 <span className="skills-open-row">
-                  <span className="skills-open-row-mark" aria-hidden="true">
-                    <SkillMark size="md" />
-                  </span>
+                  <SkillTile size="sm" slug={skill.name} name={skill.name} preferMonogram />
                   <span className="skills-open-row-text">
                     <strong>{skill.name}</strong>
                     <small>{skill.description || t("skills.noDescription")}</small>
@@ -1414,14 +1443,15 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                       checked={selectedNames.has(skill.name)}
                       disabled={busy}
                       label={row}
-                      onChange={(on) =>
+                      onChange={(on) => {
                         setSelectedNames((current) => {
                           const next = new Set(current);
                           if (on) next.add(skill.name);
                           else next.delete(skill.name);
                           return next;
-                        })
-                      }
+                        });
+                        setFailed(undefined);
+                      }}
                     />
                   ) : (
                     row
@@ -1438,7 +1468,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
           </dl>
           {replacing.length ? <p className="plugins-note">{t("skillAdd.replaces", { names: replacing.map((skill) => skill.name).join(", ") })}</p> : null}
           {chosenSkills.some((skill) => skill.scripts) ? <p className="plugins-note">{t("skillDiscover.scriptsHint")}</p> : null}
-          {failed ? <Alert tone="danger" title={failed} /> : null}
+          {failed && rateLimitKind(failed.error) ? <GitHubRateLimitNotice failed={failed} disabled={busy} /> : failed ? <Alert tone="danger" title={failure(failed.error)} /> : null}
         </div>
       ) : (
         <form
@@ -1449,7 +1479,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             if (canContinue) void review();
           }}
         >
-          <Field label={t(from === "github" ? "skillAdd.github" : "skillAdd.path")} error={failed}>
+          <Field label={t(from === "github" ? "skillAdd.github" : "skillAdd.path")} error={failed && !rateLimitKind(failed.error) ? failure(failed.error) : undefined}>
             {(field) => (
               <div className="plugin-add-source-row">
                 <Input
@@ -1459,6 +1489,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                   onChange={(event) => {
                     setSource(event.target.value);
                     if (event.target.value.trim()) setZipFile(undefined);
+                    setFailed(undefined);
                   }}
                   placeholder={from === "github" ? "https://github.com/owner/repo" : t("skillAdd.pathPlaceholder")}
                   spellCheck={false}
@@ -1471,6 +1502,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
               </div>
             )}
           </Field>
+          {failed && rateLimitKind(failed.error) ? <GitHubRateLimitNotice failed={failed} disabled={busy} /> : null}
           {from === "computer" ? (
             <div className="plugin-file-picker">
               <span className="plugin-file-picker-label">{t("skillAdd.zip")}</span>
@@ -1503,7 +1535,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             </div>
           ) : null}
           <Field label={t("skillAdd.to")}>
-            {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} disabled={busy} onChange={setPlace} options={[{ value: "global", label: t("skills.everyProject") }, ...choices.map((project) => ({ value: project.root, label: projectDisplayName(project) }))]} />}
+            {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} disabled={busy} onChange={(next) => { setPlace(next); setFailed(undefined); }} options={[{ value: "global", label: t("skills.everyProject") }, ...choices.map((project) => ({ value: project.root, label: projectDisplayName(project) }))]} />}
           </Field>
         </form>
       )}

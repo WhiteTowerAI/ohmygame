@@ -2,12 +2,12 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { freshId } from "../apps/web/src/fresh-id.ts";
 import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
@@ -16,26 +16,28 @@ import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
-import { parseHttpUrl, parseInline } from "../apps/web/src/markdown-inline.ts";
+import { parseHttpUrl, parseInline, parseLocalUrl, splitPlainTextUrls } from "../apps/web/src/markdown-inline.ts";
 import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
-import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { foldDelegateWaits, foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
 import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, resetChatDraftsForTest, writeChatDraft } from "../apps/web/src/pages/chat-drafts.ts";
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
+import type { CanvasBoardData, CanvasNode, ChatItem, ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
+import { fakeCloud } from "./fakes.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
@@ -784,6 +786,48 @@ describe("web UI", () => {
       { kind: "webLink", href: "https://b.test", children: [{ kind: "text", text: "see https://a.test" }] },
     ]);
 
+    // Scheme-less loopback host:port URLs work in prose, explicit Markdown links, autolinks, and plain command output,
+    // without turning non-HTTP schemes, usernames, subdomains, missing/invalid ports, or inline code spans into links.
+    expect(parseLocalUrl("localhost:5173")).toBe("http://localhost:5173");
+    expect(parseLocalUrl("localhost:80")).toBe("http://localhost:80");
+    expect(parseLocalUrl("localhost:80/app")).toBe("http://localhost:80/app");
+    expect(parseLocalUrl("LOCALHOST:4173/demo?x=1#top")).toBe("http://localhost:4173/demo?x=1#top");
+    expect(parseLocalUrl("127.0.0.1:80/play")).toBe("http://127.0.0.1:80/play");
+    expect(parseLocalUrl("127.0.0.1:3000/play")).toBe("http://127.0.0.1:3000/play");
+    expect(parseLocalUrl("[::1]:80/")).toBe("http://[::1]:80/");
+    expect(parseLocalUrl("[::1]:8080/app")).toBe("http://[::1]:8080/app");
+    for (const invalidLocal of ["localhost", "localhost/demo", "localhost:0", "localhost:70000", "localhost:abc", "127.0.0.1", "example.com:8080", "javascript:alert(1)"]) {
+      expect(parseLocalUrl(invalidLocal)).toBeUndefined();
+    }
+    expect(parseInline("打开 localhost:5173/demo，或看 (127.0.0.1:3000/play) 和 [::1]:8080。")).toEqual([
+      { kind: "text", text: "打开 " },
+      { kind: "webLink", href: "http://localhost:5173/demo", children: [{ kind: "text", text: "localhost:5173/demo" }] },
+      { kind: "text", text: "，或看 (" },
+      { kind: "webLink", href: "http://127.0.0.1:3000/play", children: [{ kind: "text", text: "127.0.0.1:3000/play" }] },
+      { kind: "text", text: ") 和 " },
+      { kind: "webLink", href: "http://[::1]:8080", children: [{ kind: "text", text: "[::1]:8080" }] },
+      { kind: "text", text: "。" },
+    ]);
+    expect(parseInline("[demo](localhost:5173/app) and <127.0.0.1:4173>")).toEqual([
+      { kind: "webLink", href: "http://localhost:5173/app", children: [{ kind: "text", text: "demo" }] },
+      { kind: "text", text: " and " },
+      { kind: "webLink", href: "http://127.0.0.1:4173", children: [{ kind: "text", text: "127.0.0.1:4173" }] },
+    ]);
+    for (const untouched of ["ws://localhost:5173", "user@localhost:5173", "foo.localhost:5173", "bar-localhost:5173", "bind:localhost:5173", "localhost"]) {
+      expect(parseInline(untouched)).toEqual([{ kind: "text", text: untouched }]);
+    }
+    expect(parseInline("`localhost:5173`")).toEqual([{ kind: "code", text: "localhost:5173" }]);
+    expect(splitPlainTextUrls("  ➜  Local:   http://localhost:5173/\n  ➜  Alt:     localhost:4173/demo?v=1\nServing (http://127.0.0.1:8000/).")).toEqual([
+      { kind: "text", text: "  ➜  Local:   " },
+      { kind: "webLink", text: "http://localhost:5173/", href: "http://localhost:5173/" },
+      { kind: "text", text: "\n  ➜  Alt:     " },
+      { kind: "webLink", text: "localhost:4173/demo?v=1", href: "http://localhost:4173/demo?v=1" },
+      { kind: "text", text: "\nServing (" },
+      { kind: "webLink", text: "http://127.0.0.1:8000/", href: "http://127.0.0.1:8000/" },
+      { kind: "text", text: ")." },
+    ]);
+    expect(splitPlainTextUrls("plain output without links")).toEqual([{ kind: "text", text: "plain output without links" }]);
+
     // Every incomplete streaming prefix of links, images, and code spans avoids premature active links.
     const hasInteractiveNode = (nodes: ReturnType<typeof parseInline>): boolean =>
       nodes.some((node) => node.kind === "webLink" || node.kind === "link" || node.kind === "image" || ("children" in node && hasInteractiveNode(node.children)));
@@ -827,6 +871,9 @@ describe("web UI", () => {
     parseInline("[x](".repeat(4000) + ")");
     parseInline("https://example.test/a" + ")".repeat(2000));
     parseInline("*a ".repeat(1500));
+    parseInline("1,".repeat(4000));
+    parseInline("l,".repeat(4000));
+    splitPlainTextUrls("1,".repeat(4000));
     expect(performance.now() - startedAt).toBeLessThan(100);
   });
 
@@ -837,6 +884,24 @@ describe("web UI", () => {
     expect(previewErrorFile("/src/Main.js?t=1:12", files)).toBe("src/Main.js");
     expect(previewErrorFile("/dist/bundle.js:1", files)).toBeUndefined();
     expect(previewErrorFile("https://cdn.example/lib.js:1", files)).toBeUndefined();
+
+    // Project HTML subpage resolution respects the active served root and blocks engine/git internals.
+    expect(previewPagePath("demos/boss.html")).toBe("demos/boss.html");
+    expect(previewPagePath("reports/result.HTM")).toBe("reports/result.HTM");
+    expect(previewPagePath("src/main.ts")).toBeUndefined();
+    expect(previewPagePath("../outside.html")).toBeUndefined();
+    expect(previewPagePath(".git/index.html")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/chats/1/files/a.html")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/build/web/index.html")).toBeUndefined();
+    expect(previewPagePath("dist/report.html", "dist")).toBe("report.html");
+    expect(previewPagePath("dist/nested/demo.html", "dist")).toBe("nested/demo.html");
+    expect(previewPagePath("Dist/report.html", "dist")).toBeUndefined();
+    expect(previewPagePath("src/demo.html", "dist")).toBeUndefined();
+    expect(previewPagePath("dist-extra/demo.html", "dist")).toBeUndefined();
+    expect(previewPagePath(".ohmygame/build/web/demo.html", ".ohmygame/build/web")).toBe("demo.html");
+    expect(previewPageUrl("http://localhost:51234/", "demos/my stage/演示.html")).toBe("http://localhost:51234/demos/my%20stage/%E6%BC%94%E7%A4%BA.html");
+    expect(previewPageUrl("http://localhost:51234/", undefined)).toBe("http://localhost:51234/");
+    expect(previewPageUrl(undefined, "demos/boss.html")).toBeUndefined();
 
     // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
     expect(slugOf("我的游戏.zip")).toBe("my-game");
@@ -1650,6 +1715,161 @@ void initLanguage().then(() => {
     }
   });
 
+  test("plans discard stale previews and billing responses, recover a decline and settle Stripe returns per user", async () => {
+    const web = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "plans.ts");
+    const cloud = await fakeCloud();
+    await cloud.close();
+    const pro = cloud.plans[1]!;
+    pro.cloud_3d_daily_credits = 10; // Paid-tier 3D credits must not leak onto Free or Plus cards.
+    cloud.plans[0]!.price = 80; // Higher than Pro on the public list, but the subscriber pays $20.
+    cloud.plans.push(
+      { ...pro, key: "annual", name: "Annual", interval: "year" },
+      { ...pro, key: "quarter", name: "Quarter", interval_count: 3 },
+      { ...pro, key: "eur", name: "Euro", currency: "EUR" },
+    );
+    writeFileSync(entry, `
+import { createElement, StrictMode } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
+import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { DropdownMenu } from ${JSON.stringify(path.join(web, "src/ui/overlay.tsx"))};
+import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
+import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
+import * as store from ${JSON.stringify(path.join(web, "src/relay-store.ts"))};
+
+const billing = ${JSON.stringify(cloud.billing)};
+const plans = ${JSON.stringify(cloud.plans)};
+const freeTier = ${JSON.stringify(cloud.freeTier)};
+const calls = [];
+const menuChanges = [];
+const held = new Map();
+function hold(entry) {
+  let resume;
+  const wait = new Promise(resolve => { resume = resolve; });
+  held.set(entry, wait);
+  return resume;
+}
+let now = Date.now();
+Date.now = () => now;
+window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
+Object.assign(window, { store, calls, menuChanges, hold, billing, userId: "A", decline: true });
+engine.run = async (entry, input) => {
+  calls.push([entry, input]);
+  if (held.has(entry)) {
+    const wait = held.get(entry);
+    held.delete(entry);
+    await wait;
+  }
+  if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
+  if (entry === "account_plans") return { data: { plans, freeTier } };
+  if (entry === "account_plan_change_preview") return { data: {
+    kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
+    immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
+  } };
+  if (entry === "account_plan_change" && window.decline) throw { body: { reason: "subscription_payment_issue" } };
+  if (entry === "account_billing") return { data: { opened: true } };
+  const change = entry.startsWith("account_plan_change");
+  return { data: { billing: { ...billing, catalog_revision: change ? entry : "read" }, dashboardUrl: "https://" + (change ? "new" : "old") + ".example" } };
+};
+function App() {
+  window.snapshot = store.useRelayStore();
+  return createElement(
+    StrictMode,
+    null,
+    createElement(DropdownMenu, {
+      items: [{ label: "Item", onSelect: () => {} }],
+      onOpenChange: (open) => menuChanges.push(open),
+      trigger: (props) => createElement("button", { ...props, type: "button", "data-testid": "menu-probe" }, "Menu"),
+    }),
+    createElement(PlansDialogHost),
+  );
+}
+await initLanguage();
+createRoot(document.getElementById("root")).render(createElement(App));
+store.openPlansDialog();
+`);
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")], { cwd: web, stdio: "pipe" });
+    writeFileSync(path.join(home, "app", "index.html"),
+      `<!doctype html><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script><div id="root"></div><script type="module" src="/assets/plans.js"></script>`);
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US" });
+      page.setDefaultTimeout(4_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.goto(engine.url);
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const upgrade = button("Upgrade to Pro");
+      const confirm = button("Pay $60 and upgrade");
+      await upgrade.waitFor();
+      expect(await page.locator(".settings-plan-card.is-current .settings-plan-amount").textContent()).toBe("$20");
+      expect(await page.locator(".settings-plan-card.is-free").textContent()).not.toContain("Daily free 3D model generation");
+      expect(await page.locator(".settings-plan-card.is-current").textContent()).toContain("$30 monthly usage");
+      expect(await page.locator(".settings-plan-card.is-current").textContent()).not.toContain("Daily free 3D model generation");
+      const proCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Pro$/ }) });
+      expect(await proCard.textContent()).toContain("$100 monthly usage");
+      expect(await proCard.textContent()).toContain("Daily free 3D model generation");
+      expect(await page.evaluate('store.includedQuotaMeter({ totalUsd: 100, usedUsd: 80, reservedUsd: 10, remainingUsd: 10 })')).toEqual({
+        usedPct: 90,
+        settledPct: 80,
+        reservedPct: 10,
+        exhausted: false,
+        tone: " is-warning",
+      });
+      expect(await page.getByRole("button", { name: /^(Upgrade|Downgrade) to /, disabled: false }).count()).toBe(1);
+      await page.evaluate('window.resume = hold("account_plan_change_preview"); void 0');
+      await upgrade.click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.getByTestId("menu-probe").click();
+      await page.getByTestId("menu-probe").click();
+      expect(await page.evaluate("menuChanges")).toEqual([true, false]);
+      await page.evaluate("resume(); store.openPlansDialog()");
+      await upgrade.click();
+      await confirm.click();
+      await button("Manage billing").click();
+      expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_subscription" && input.refresh)')).toBe(true);
+      await page.evaluate("returnFromStripe()");
+      await page.waitForFunction('calls.some(([entry]) => entry === "account_reconcile")');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('calls.filter(([entry]) => entry === "account_reconcile").length')).toBe(1);
+      await button("Back").click();
+
+      for (const [entryName, change] of [["account_plan_change", 'store.applyPlanChange("pro", "quote")'], ["account_plan_change_cancel", "store.cancelPlanChange()"]]) {
+        await page.evaluate(`(async () => {
+          window.decline = false;
+          const release = hold("account_subscription");
+          const old = store.refreshAccountBilling("A", { refresh: true });
+          await ${change};
+          release();
+          await old;
+        })()`);
+        await page.waitForFunction(`snapshot.billing.catalog_revision === "${entryName}"`);
+        expect(await page.evaluate("[snapshot.plansUrl, snapshot.billingUrl, snapshot.billingLoading]")).toEqual(["https://new.example/plans", "https://new.example/billing", false]);
+      }
+
+      await page.evaluate(`
+        store.openStripe("A", { opened: true });
+        window.releaseChange = hold("account_plan_change_cancel");
+        window.changing = store.cancelPlanChange();
+        window.resume = hold("account_plan_change_preview");
+        void 0;
+      `);
+      await upgrade.click();
+      await page.evaluate('window.userId = "B"; billing.state = "activating"; billing.fulfillment.state = "failed"; window.dispatchEvent(new Event("focus"))');
+      await page.getByText("Subscription sync failed", { exact: true }).waitFor();
+      await page.evaluate('resume(); releaseChange(); changing');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('[snapshot.userId, snapshot.billing.catalog_revision, calls.filter(([entry]) => entry === "account_reconcile").length]')).toEqual(["B", "read", 1]);
+      expect(await confirm.count()).toBe(0);
+      expect(await page.evaluate('store.classifyRelayError("personal_exhausted", 429, undefined, "ohmygame/cloud-voxa3d/mesh")')).toEqual({ kind: "personal_exhausted" });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("PublishDialog preserves edited title and description across window focus, profile updates, and cover refreshes", async () => {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const entry = path.join(home, "publish-entry.ts");
@@ -1666,8 +1886,16 @@ import { createElement as h, useRef } from ${JSON.stringify(reactPath)};
 import { createRoot } from ${JSON.stringify(reactDomClientPath)};
 import { PublishDialog } from ${JSON.stringify(sharePath)};
 import { useUser } from ${JSON.stringify(accountPath)};
-import { projectClient } from ${JSON.stringify(enginePath)};
+import { engine, projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+// A focus during an in-flight account refresh shares the same request.
+const run = engine.run.bind(engine);
+engine.run = (entry, ...args) => {
+  const result = run(entry, ...args);
+  if (entry === "account_whoami") window.whoami = result;
+  return result;
+};
 
 function Harness() {
   const user = useUser();
@@ -1789,10 +2017,12 @@ void initLanguage().then(() => {
       // Edit both fields, then trigger repeated window focus events (previously wiped both fields back to share.json).
       await nameInput.fill("Fly v2");
       await descInput.fill("Brand new description");
-      const whoamiBeforeFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await page.waitForFunction(() => true);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeFocus);
+      const refocus = async () => {
+        const before = whoamiCalls;
+        await page.evaluate('window.dispatchEvent(new Event("focus")); window.whoami');
+        expect(whoamiCalls).toBeGreaterThan(before);
+      };
+      await refocus();
       // Unchanged account_whoami payload must not churn the user object reference or re-run share preview.
       expect(await page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("1");
       expect(previewCalls).toBe(1);
@@ -1801,9 +2031,7 @@ void initLanguage().then(() => {
 
       // Even a genuine user profile change (display name updated) must still keep the user's draft intact.
       currentUserName = "Alice Renamed";
-      const whoamiBeforeRenameFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeRenameFocus);
+      await refocus();
       await expect.poll(() => page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("2");
       expect(previewCalls).toBe(1);
       expect(await nameInput.inputValue()).toBe("Fly v2");
@@ -2015,6 +2243,74 @@ void initLanguage().then(() => {
     }
   });
 
+  test("AddPlugin and AddSkill handle GitHub rate limits inline with auto-retry", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "gh-rl-entry.ts");
+    const bundleDir = path.join(home, "app/assets");
+    mkdirSync(bundleDir, { recursive: true });
+    writeFileSync(entry, [
+      `import { createElement as h, useState } from ${JSON.stringify(path.join(webRoot, "node_modules/react/index.js"))};`,
+      `import { createRoot } from ${JSON.stringify(path.join(webRoot, "node_modules/react-dom/client.js"))};`,
+      `import { AddPlugin } from ${JSON.stringify(path.join(webRoot, "src/pages/plugins.tsx"))};`,
+      `import { AddSkill } from ${JSON.stringify(path.join(webRoot, "src/pages/skill-discover.tsx"))};`,
+      `import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/ohmygame.css"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/app.css"))};`,
+      `function Harness() { const [tab, setTab] = useState("plugin"); return tab === "plugin" ? h(AddPlugin, { from: "github", onClose: () => setTab("skill"), onAdded: async () => {} }) : h(AddSkill, { from: "github", projects: [{ root: "/tmp/g1", name: "Game 1", kind: "game" }], onClose: () => {}, onInstalled: () => {} }); }`,
+      `initLanguage("en"); createRoot(document.getElementById("root")).render(h(Harness));`,
+    ].join("\n"));
+    execFileSync(process.env.OMG_BUN || "bun", ["build", entry, "--outdir", bundleDir, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui"], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(path.join(home, "app/index.html"), `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/gh-rl-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/gh-rl-entry.js"></script></body></html>`);
+
+    let pluginCalls = 0;
+    let skillMode: "authed-rl" | "plain-403" = "authed-rl";
+    let status: { login?: string; signIn?: { code: string; url: string } } = {};
+    const browser = await launchBrowser();
+    try {
+      const page = await (await browser.newContext({ locale: "en-US" })).newPage();
+      await page.addInitScript("window.open = () => null;");
+      await page.route("**/v1/call/**", async (route) => {
+        const call = decodeURIComponent(new URL(route.request().url()).pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        const fail = (error: Record<string, unknown>) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error }) });
+        if (call === "github_status") return ok(status);
+        if (call === "github_login") { status = { signIn: { code: "RATE-2052", url: "https://github.com/login/device" } }; return ok(status); }
+        if (call === "plugin_add") {
+          pluginCalls += 1;
+          if (!status.login) return fail({ code: "unavailable", message: "GitHub API rate limit exceeded", reason: "github_rate_limit", next: "omg github login", retryable: true });
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ confirm: { text: "Install", data: { name: "demo", version: "1.0.0", description: "Demo", entries: 1, skills: 0, hosts: [], keys: [], code: false } } }) });
+        }
+        if (call === "skill_add") {
+          return skillMode === "authed-rl"
+            ? fail({ code: "unavailable", message: "GitHub API rate limit exceeded on your signed-in GitHub account; resets at 2026-12-24 12:15:00 UTC.", reason: "github_rate_limit", retryable: true })
+            : fail({ code: "unavailable", message: "GitHub answered 403 for acme/private", retryable: false });
+        }
+        return ok({});
+      });
+      await page.goto(`${engine.url}/`);
+      // 1. AddPlugin: unauthenticated rate limit -> inline Connect GitHub -> auto-retry once into preview.
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("maker/demo");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("button", { name: enLocale.settings.account.githubSignIn }).click();
+      await page.getByText("RATE-2052").waitFor({ timeout: 5_000 });
+      status = { login: "Octo" };
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await page.getByText("demo").first().waitFor({ timeout: 5_000 });
+      expect(pluginCalls).toBe(2);
+      // 2. AddSkill: authenticated rate limit omits Connect GitHub; plain 403 does not trigger rate-limit UI.
+      await page.getByRole("button", { name: "Close" }).click();
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("acme/skills");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText(enLocale.githubRateLimit.authenticatedTitle).waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.settings.account.githubSignIn }).count()).toBe(0);
+      skillMode = "plain-403";
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("acme/private");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText("GitHub answered 403 for acme/private").waitFor({ timeout: 5_000 });
+      expect(await page.locator(".github-rate-limit").count()).toBe(0);
+    } finally { await browser.close(); }
+  });
+
   test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const entry = path.join(home, "strict-entry.ts");
@@ -2040,14 +2336,22 @@ import { ToastProvider } from ${JSON.stringify(uiPath)};
 import { projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
 
+const pluginClient = projectClient("/tmp/strict-plugin");
+window.modelSignals = [];
+const modelClient = {
+  run(name, input, options) {
+    window.modelSignals.push(options.signal);
+    return pluginClient.run(name, input, options);
+  },
+};
+
 function StrictProbe() {
   const [mountCount, setMountCount] = useState(0);
   const [skillActive, setSkillActive] = useState(true);
-  const pluginClient = projectClient("/tmp/strict-plugin");
   const skillClient = projectClient("/tmp/strict-skill");
   const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
   const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
-  const { models, load } = useAgentModels(pluginClient);
+  const { models, load } = useAgentModels(modelClient);
 
   useEffect(() => {
     setMountCount((n) => n + 1);
@@ -2137,7 +2441,6 @@ void initLanguage().then(() => {
     let pluginCalls = 0;
     let skillCalls = 0;
     let deviceCalls = 0;
-    let chatModelsCalls = 0;
     let releaseFirstFiles!: () => void;
     const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
     let releaseSlowSkill!: () => void;
@@ -2247,7 +2550,6 @@ void initLanguage().then(() => {
           });
         }
         if (entryName === "chat_models") {
-          chatModelsCalls++;
           return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
         }
         if (entryName === "playtest_list") return ok({ playtests: [] });
@@ -2319,8 +2621,9 @@ void initLanguage().then(() => {
       await page.waitForTimeout(50);
       expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
 
-      // `useAgentModels` recovers cleanly when StrictMode cleanup aborts the initial request on mount.
-      await expect.poll(() => chatModelsCalls).toBeGreaterThanOrEqual(2);
+      // StrictMode aborts the first load before it necessarily reaches Playwright's route.
+      // Observe both attempts at the client and verify that the replay renders its response.
+      expect(await page.evaluate("modelSignals.map(signal => signal.aborted)")).toEqual([true, false]);
       await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
       expect(pageErrors).toEqual([]);
     } finally {
@@ -2342,6 +2645,10 @@ test("en and zh-CN locale trees have exact key parity including errorBoundary st
     expect(enLocale.errorBoundary[key].length).toBeGreaterThan(0);
     expect(zhCNLocale.errorBoundary[key].length).toBeGreaterThan(0);
   }
+  expect(enLocale.canvas.format).toBe("Format");
+  expect(enLocale.canvas.voice).toBe("Voice");
+  expect(zhCNLocale.canvas.format).toBe("格式");
+  expect(zhCNLocale.canvas.voice).toBe("音色");
 });
 
 test("generation steps fold only waits for known jobs and keep the error and command available", () => {
@@ -2366,6 +2673,44 @@ test("generation steps fold only waits for known jobs and keep the error and com
     const tools = [tool, wait(target)];
     expect(foldGenerationWaits(tools)).toEqual(tools);
   }
+});
+
+test("foldDelegateWaits folds only waits belonging exclusively to delegated workers in the same turn", () => {
+  const jobA = "11111111-1111-4111-8111-111111111111";
+  const jobB = "22222222-2222-4222-8222-222222222222";
+  const genJob = "33333333-3333-4333-8333-333333333333";
+  const user: ChatItem = { kind: "user", id: "1", at: "", text: "run parallel workers" };
+  const helperA: ChatItem = {
+    kind: "tool", id: "2", at: "", status: "running", title: "Worker A",
+    step: { action: "helper", target: "Prototype A", helper: { mode: "tracked", role: "codex", delegate: { project: "/tmp/a", chat: "aaaa1111", agent: "codex", jobId: jobA } } },
+  };
+  const helperB: ChatItem = {
+    kind: "tool", id: "3", at: "", status: "running", title: "Worker B",
+    step: { action: "helper", target: "Prototype B", helper: { mode: "tracked", role: "codex", delegate: { project: "/tmp/b", chat: "bbbb2222", agent: "codex", jobId: jobB } } },
+  };
+  const rawLaunch: ChatItem = {
+    kind: "tool", id: "4", at: "", status: "done", title: "Used OhMyGame: chat_delegate",
+    step: { action: "mcp", server: "ohmygame", name: "chat_delegate", waitForJobs: [jobA] },
+  };
+  const batchWait: ChatItem = {
+    kind: "tool", id: "5", at: "", status: "done", title: "Wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA, jobB] }),
+  };
+  const mixedWait: ChatItem = {
+    kind: "tool", id: "6", at: "", status: "done", title: "Mixed wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA, genJob] }),
+  };
+  const compoundCmd: ChatItem = {
+    kind: "tool", id: "7", at: "", status: "done", title: "Compound",
+    step: shellStep(`omg job wait ${jobA} && ls`),
+  };
+  const nextUser: ChatItem = { kind: "user", id: "8", at: "", text: "next turn" };
+  const nextTurnWait: ChatItem = {
+    kind: "tool", id: "9", at: "", status: "done", title: "Later wait",
+    step: mcpStep("ohmygame", "job_wait", { job_ids: [jobA] }),
+  };
+  const folded = foldDelegateWaits([user, helperA, helperB, rawLaunch, batchWait, mixedWait, compoundCmd, nextUser, nextTurnWait]);
+  expect(folded.map((item) => item.id)).toEqual(["1", "2", "3", "6", "7", "8", "9"]);
 });
 
 test("focus modality stays off until real keyboard navigation and clears on pointer input", () => {
@@ -2810,7 +3155,7 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   expect(fitMediaSize(9 / 16)).toEqual({ width: 180, height: 320 });
   expect(fitMediaSize(4)).toEqual({ width: 360, height: 150 });
   expect(fitMediaSize(0.25)).toEqual({ width: 180, height: 340 });
-  expect(mediaNodeSize("audio")).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("audio")).toEqual({ width: 300, height: 112 });
   expect(mediaNodeSize("image", { width: 1920, height: 1080 })).toEqual({ width: 320, height: 180 });
   expect(mediaNodeSize("image", undefined, "9:16")).toEqual({ width: 180, height: 320 });
   expect(mediaNodeSize("video", undefined, "adaptive")).toEqual({ width: 320, height: 180 });
@@ -2855,6 +3200,246 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   map = putCanvasView(map, "p\0b1", { x: 11, y: 20, zoom: 1 }, 2)!;
   map = putCanvasView(map, "p\0b3", { x: 50, y: 60, zoom: 1.5 }, 2)!;
   expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
+});
+
+/** Mirrors React's useSyncExternalStore bailout: a subscriber records only selector snapshot changes. */
+function observeCanvasUi<T>(store: CanvasUiStore, select: (ui: CanvasUiSnapshot) => T) {
+  let current = select(store.snapshot);
+  const updates: T[] = [];
+  const off = store.subscribe(() => {
+    const next = select(store.snapshot);
+    if (Object.is(next, current)) return;
+    current = next;
+    updates.push(next);
+  });
+  return { updates, current: () => current, off };
+}
+
+function deferredModelsClient() {
+  const calls: { media: string; resolve: (data: unknown) => void; reject: (cause: unknown) => void }[] = [];
+  const client: ModelsClient = {
+    run: (_command, input) =>
+      new Promise((resolve, reject) => {
+        calls.push({
+          media: (input as { media: string }).media,
+          resolve: (data) => resolve({ data }),
+          reject,
+        });
+      }),
+  };
+  return { client, calls };
+}
+
+test("canvas UI store isolates node slices, batches board fields, and guards rename state per node and board (#2090)", () => {
+  const store = new CanvasUiStore();
+  const titleA = observeCanvasUi(store, (ui) => ui.renamingId === "a");
+  const titleB = observeCanvasUi(store, (ui) => ui.renamingId === "b");
+  const designDoc = observeCanvasUi(store, (ui) => ui.mainDocument === "docs/design.md");
+  const notesDoc = observeCanvasUi(store, (ui) => ui.mainDocument === "docs/notes.md");
+  const known = observeCanvasUi(store, (ui) => ui.knownFiles);
+  const idleTools = observeCanvasUi(store, () => NO_TOOLS);
+  const notifications = vi.fn();
+  const offNotifications = store.subscribe(notifications);
+  let viewing = false;
+  const viewerTools = observeCanvasUi(store, (ui) => (viewing ? ui.tools : NO_TOOLS));
+
+  // Starting a rename re-renders only that node's title; a late finish from another node cannot clear it.
+  store.setRenamingId("a");
+  expect(titleA.updates).toEqual([true]);
+  expect(titleB.updates).toEqual([]);
+  store.clearRenaming("b");
+  expect(store.snapshot.renamingId).toBe("a");
+  expect(titleA.updates).toEqual([true]);
+  store.clearRenaming("a");
+  expect(store.snapshot.renamingId).toBeUndefined();
+  expect(titleA.updates).toEqual([true, false]);
+  expect(titleB.updates).toEqual([]);
+  // Switching boards resets whichever inline rename was open.
+  store.setRenamingId("b");
+  expect(titleB.updates).toEqual([true]);
+  store.setRenamingId(undefined);
+  expect(titleB.updates).toEqual([true, false]);
+
+  // The Board mirrors main document, known files and tools in one snapshot update: every subscriber is notified once.
+  const files = new Set(["docs/design.md"]);
+  const cropTools: CanvasTool[] = [{ name: "crop", media: ["image"], title: "Crop" }];
+  const cutTools: CanvasTool[] = [{ name: "cut", media: ["video"], title: "Cut" }];
+  notifications.mockClear();
+  store.setBoard({ knownFiles: files, tools: cutTools, mainDocument: "docs/design.md" });
+  expect(notifications).toHaveBeenCalledTimes(1);
+  expect(designDoc.updates).toEqual([true]);
+  expect(notesDoc.updates).toEqual([]);
+  expect(known.updates).toEqual([files]);
+  expect(known.updates[0]).toBe(files);
+  expect(idleTools.updates).toEqual([]);
+  expect(viewerTools.updates).toEqual([]);
+
+  // Repeating the same mirrored values neither notifies nor replaces the snapshot.
+  const beforeNoop = store.snapshot;
+  store.setBoard({ knownFiles: files, tools: cutTools, mainDocument: "docs/design.md" });
+  expect(notifications).toHaveBeenCalledTimes(1);
+  expect(store.snapshot).toBe(beforeNoop);
+
+  // A media node tracks the tool list only while its viewer is open, even as other board fields change in the same update.
+  viewing = true;
+  store.setBoard({ knownFiles: files, tools: cropTools, mainDocument: "docs/design.md" });
+  expect(notifications).toHaveBeenCalledTimes(2);
+  expect(idleTools.updates).toEqual([]);
+  expect(viewerTools.updates).toEqual([cropTools]);
+  expect(viewerTools.current()).toBe(cropTools);
+  expect(designDoc.updates).toEqual([true]);
+  expect(notesDoc.updates).toEqual([]);
+  expect(known.updates).toEqual([files]);
+
+  // Changing every mirrored field still produces one notification, and only affected selectors change.
+  const moreFiles = new Set(["docs/design.md", "docs/notes.md"]);
+  store.setBoard({ knownFiles: moreFiles, tools: cropTools, mainDocument: "docs/notes.md" });
+  expect(notifications).toHaveBeenCalledTimes(3);
+  expect(designDoc.updates).toEqual([true, false]);
+  expect(notesDoc.updates).toEqual([true]);
+  expect(known.updates).toEqual([files, moreFiles]);
+  expect(known.updates[1]).toBe(moreFiles);
+  expect(viewerTools.updates).toEqual([cropTools]);
+  expect(idleTools.updates).toEqual([]);
+
+  titleA.off();
+  offNotifications();
+  store.setRenamingId("a");
+  expect(titleA.updates).toEqual([true, false]);
+});
+
+test("canvas UI store preserves model catalog loading, invalidation, stale answers, retries, and add lookups (#2090)", async () => {
+  const store = new CanvasUiStore();
+  const image = observeCanvasUi(store, (ui) => ui.mediaModels.image ?? "loading");
+  const video = observeCanvasUi(store, (ui) => ui.mediaModels.video ?? "loading");
+  const { client, calls } = deferredModelsClient();
+
+  expect(store.models("image")).toBe("loading");
+  const firstLoad = store.loadModels(client, "image");
+  void store.loadModels(client, "image");
+  expect(calls.map((call) => call.media)).toEqual(["image"]);
+
+  // Invalidation while a request is in flight starts a fresh request; the stale answer is ignored.
+  store.invalidateModels(client);
+  expect(calls.map((call) => call.media)).toEqual(["image", "image"]);
+  calls[0]!.resolve({ media: [{ models: [{ name: "stale/old", node: { provider: "stale", id: "old" }, settings: {} }] }] });
+  await firstLoad;
+  expect(store.models("image")).toBe("loading");
+  expect(image.updates).toEqual([]);
+
+  calls[1]!.resolve({
+    media: [
+      {
+        off: true,
+        models: [
+          {
+            name: "openai/gpt-image",
+            label: "GPT Image",
+            node: { provider: "openai", id: "gpt-image" },
+            settings: { aspectRatio: { type: "string", enum: ["1:1", "16:9"] } },
+            maxImages: 4,
+            maxVideos: 0,
+            maxAudios: 2,
+            default: true,
+          },
+        ],
+      },
+    ],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const loaded = store.models("image");
+  expect(loaded).toEqual({
+    off: true,
+    models: [
+      {
+        provider: "openai",
+        id: "gpt-image",
+        catalogName: "openai/gpt-image",
+        name: "GPT Image",
+        settings: { aspectRatio: { type: "string", enum: ["1:1", "16:9"] } },
+        maxImages: 4,
+        maxVideos: 0,
+        maxAudios: 2,
+        default: true,
+      },
+    ],
+  });
+  expect(image.updates).toHaveLength(1);
+  expect(image.updates[0]).toBe(loaded);
+  expect(video.updates).toEqual([]);
+  // Later add lookups and already-asked forms share the stable object and do not refetch.
+  expect(store.models("image")).toBe(loaded);
+  await store.loadModels(client, "image");
+  expect(calls).toHaveLength(2);
+
+  // Invalidation keeps the shown list until the refreshed answer arrives.
+  store.invalidateModels(client);
+  expect(calls.map((call) => call.media)).toEqual(["image", "image", "image"]);
+  expect(store.models("image")).toBe(loaded);
+
+  // A failed load marks the kind failed and allows a retry; a successful retry updates the form snapshot.
+  const videoLoad = store.loadModels(client, "video");
+  expect(calls.map((call) => call.media)).toEqual(["image", "image", "image", "video"]);
+  calls[3]!.reject(new Error("offline"));
+  await videoLoad;
+  expect(store.models("video")).toBe("failed");
+  expect(video.updates).toEqual(["failed"]);
+  const videoRetry = store.loadModels(client, "video");
+  expect(calls.map((call) => call.media)).toEqual(["image", "image", "image", "video", "video"]);
+  calls[4]!.resolve({ media: [{ models: [{ name: "video/m1", node: { provider: "video", id: "m1" }, settings: {} }] }] });
+  await videoRetry;
+  const loadedVideo = store.models("video");
+  expect(loadedVideo).toEqual({ models: [{ provider: "video", id: "m1", catalogName: "video/m1", name: "m1", settings: {} }] });
+  expect(video.updates).toHaveLength(2);
+  expect(video.updates[1]).toBe(loadedVideo);
+
+  // A stale rejection after invalidation neither marks the kind failed nor clears the new in-flight ask.
+  const racing = deferredModelsClient();
+  const second = new CanvasUiStore();
+  const staleFailure = second.loadModels(racing.client, "audio");
+  second.invalidateModels(racing.client);
+  expect(racing.calls.map((call) => call.media)).toEqual(["audio", "audio"]);
+  racing.calls[0]!.reject(new Error("stale offline"));
+  await staleFailure;
+  expect(second.models("audio")).toBe("loading");
+  racing.calls[1]!.resolve({ media: [{ models: [] }] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(second.models("audio")).toEqual({ models: [] });
+  await second.loadModels(racing.client, "audio");
+  expect(racing.calls).toHaveLength(2);
+});
+
+test("newDocumentPath names a canvas document as typed, and keeps the default names when nothing was typed", () => {
+  expect(newDocumentPath("战斗设计", false)).toBe("docs/战斗设计.md");
+  expect(newDocumentPath(" Combat Design.md ", false)).toBe("docs/Combat Design.md");
+  expect(newDocumentPath("docs/combat", false)).toBe("docs/combat.md");
+  expect(newDocumentPath("docs\\Combat.md", false)).toBe("docs/Combat.md");
+  expect(newDocumentPath("combat.markdown", false)).toBe("docs/combat.md");
+  expect(newDocumentPath(".markdown", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("COM0", false)).toBe("docs/_COM0.md");
+  expect(newDocumentPath("LPT0", false)).toBe("docs/_LPT0.md");
+  expect(newDocumentPath("CONIN$", false)).toBe("docs/_CONIN$.md");
+  expect(newDocumentPath("CONOUT$", false)).toBe("docs/_CONOUT$.md");
+  expect(newDocumentPath("../..", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("  ", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("", true)).toBe("docs/design.md");
+});
+
+test("renamedDocumentName gives a renamed document node's file the new title in its own folder and extension", () => {
+  expect(renamedDocumentName("六边形棋盘与螺旋落位", "docs/features/hex-board/design.md")).toEqual({ kind: "rename", name: "六边形棋盘与螺旋落位.md" });
+  expect(renamedDocumentName("Combat Design.md", "docs/combat.md")).toEqual({ kind: "rename", name: "Combat Design.md" });
+  expect(renamedDocumentName("Notes.markdown", "docs/plan.md")).toEqual({ kind: "rename", name: "Notes.md" });
+  expect(renamedDocumentName("Notes.md", "docs/plan.markdown")).toEqual({ kind: "rename", name: "Notes.markdown" });
+  expect(renamedDocumentName("Notes", "docs/old.txt")).toEqual({ kind: "rename", name: "Notes.txt" });
+  expect(renamedDocumentName('Plan: "v2" draft?', "docs/plan.md")).toEqual({ kind: "rename", name: "Plan v2 draft.md" });
+  expect(renamedDocumentName("CON", "docs/plan.md")).toEqual({ kind: "rename", name: "_CON.md" });
+  expect(renamedDocumentName("Design", "docs/design.md")).toEqual({ kind: "rename", name: "Design.md" });
+  // Same filename clears any legacy title without renaming; invalid or slash-containing input is ignored without wiping title.
+  expect(renamedDocumentName("design", "docs/design.md")).toEqual({ kind: "same" });
+  expect(renamedDocumentName("  ", "docs/design.md")).toEqual({ kind: "invalid" });
+  expect(renamedDocumentName("???", "docs/design.md")).toEqual({ kind: "invalid" });
+  expect(renamedDocumentName("???", "docs/my:doc.md")).toEqual({ kind: "invalid" });
+  expect(renamedDocumentName("a/b", "docs/plan.md")).toEqual({ kind: "invalid" });
 });
 
 test("canvas remembered generation settings keep per-kind choices and filter incompatible models/params (#51)", () => {
@@ -2943,6 +3528,80 @@ test("canvas remembered generation settings keep per-kind choices and filter inc
       imageModels[1]!.settings,
     ),
   ).toEqual({ seed: 42.5, aspectRatio: "1:1" });
+
+  // Optional choice settings (not required and no default, e.g. optional audio voice) clear to `null` on deselection and drop from memory,
+  // while required or defaulted choice settings (e.g. required speech voice, audio format) stay selected.
+  const audioModels: ModelSchemaLike[] = [
+    {
+      provider: "ohmygame",
+      id: "seed-audio",
+      default: true,
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: false },
+      },
+    },
+    {
+      provider: "ohmygame",
+      id: "speak",
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: true },
+      },
+    },
+  ];
+  const audioSettings = audioModels[0]!.settings;
+  const speakSettings = audioModels[1]!.settings;
+  const formatShape = shapeOf(audioSettings.format!) as { choices: { value: string | number; label: string }[] };
+  const voiceShape = shapeOf(audioSettings.voice!) as { choices: { value: string | number; label: string }[] };
+
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Sam", [])).toBeNull();
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Sam", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "mp3", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "wav", [])).toBeUndefined();
+
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav", voice: "Pat" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+  });
+
+  // Optimistic edit clears `params.voice` via RFC 7396 null patch while keeping sibling params.
+  const audioBoard: CanvasBoardData = {
+    boards: [{ id: "b1", name: "Main" }],
+    board: {
+      id: "b1",
+      name: "Main",
+      nodes: [
+        { id: "sfx", type: "audio", position: { x: 0, y: 0 }, data: { prompt: "bell", model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } } },
+      ],
+      edges: [],
+    },
+    assets: {},
+    runs: {},
+    versions: {},
+    documents: {},
+    tables: {},
+    files: {},
+    issues: [],
+  };
+  const clearedAudio = applyOptimisticEdits(audioBoard, [{ op: "update", id: "sfx", data: { params: { voice: null } } }])!;
+  expect(clearedAudio.board!.nodes[0]!.data.params).toEqual({ format: "wav" });
 });
 
 test("cloneNodeForDuplicate preserves authored fields while stripping transient runtime fields and external node links (#230)", () => {
@@ -3003,6 +3662,15 @@ test("cloneNodeForDuplicate preserves authored fields while stripping transient 
   // Deep-cloned: mutating the copy never mutates the original node.
   (cloned.data.params as Record<string, unknown>).resolution = "4K";
   expect((imageNode.data.params as Record<string, unknown>).resolution).toBe("2K");
+
+  // Cleared default params (partial or empty `params` object) stay explicit on the `add` payload instead of being dropped.
+  const clearedImage: CanvasNode = {
+    id: "image-cleared",
+    type: "image",
+    position: { x: 0, y: 0 },
+    data: { prompt: "minimal", params: {} },
+  };
+  expect(cloneNodeForDuplicate(clearedImage, { x: 40, y: 40 }).data.params).toEqual({});
 
   // Multi-node remap preserves internal wires between duplicated siblings while still stripping external ones.
   const remapped = cloneNodeForDuplicate(imageNode, { x: 300, y: 400 }, {
@@ -3187,6 +3855,21 @@ test("chat drafts persist text + planning per chat across reloads and guard asyn
     // Deleting a chat removes its draft completely.
     deleteChatDraft(keyA);
     expect(readChatDraft(keyA)).toEqual({ text: "", planning: false });
+
+    // Panel-scoped chats (such as Skill Lab candidate/baseline) stay isolated from main project chats.
+    const mainNew = chatDraftKey("/proj", undefined);
+    const labNew = chatDraftKey("/proj", undefined, "ohmygame/skill-lab");
+    const baselineNew = chatDraftKey("/proj", undefined, "ohmygame/skill-lab-baseline");
+    expect(mainNew).toBe("/proj:new");
+    expect(labNew).not.toBe(mainNew);
+    expect(baselineNew).not.toBe(labNew);
+    writeChatDraft(mainNew, { text: "Main prompt", planning: true });
+    writeChatDraft(labNew, { text: "Candidate prompt" });
+    writeChatDraft(baselineNew, { text: "Baseline prompt" });
+    resetChatDraftsForTest();
+    expect(readChatDraft(mainNew)).toEqual({ text: "Main prompt", planning: true });
+    expect(readChatDraft(labNew)).toEqual({ text: "Candidate prompt", planning: false });
+    expect(readChatDraft(baselineNew)).toEqual({ text: "Baseline prompt", planning: false });
 
     // Bounded LRU keeps at most 50 drafts.
     for (let i = 0; i < 60; i++) writeChatDraft(chatDraftKey("/proj", `c${i}`), { text: `msg ${i}` });
@@ -3406,9 +4089,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }>("../apps/web/src/markdown.tsx");
     const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
     const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
-    const { publisherHandle, skillRepoLink } = await loadTsx<{
+    const { isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+      isMotionVideo: (url: string) => boolean;
+      MarketCover: (props: { cover?: string; motion?: string; large?: boolean }) => unknown;
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
+      SkillThumb: (props: { cover?: string; motion?: string; categories?: readonly string[]; variant?: "wide" | "square" }) => unknown;
     }>("../apps/web/src/pages/skill-discover.tsx");
     const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
@@ -3466,6 +4152,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(rendered).toContain('<a href="#docs/design.md" title="docs/design.md"><img src="/v1/files?');
     expect(rendered).not.toContain("<button");
 
+    // Chat Markdown maps h1–h2 to h3 and h3+ to h4; document mode (`levels`) keeps h1–h4 distinct.
+    const headings = "# One\n\n## Two\n\n### Three\n\n#### Four";
+    const chatHeadings = renderToStaticMarkup(createElement(Markdown, { text: headings }));
+    expect(chatHeadings).toContain("<h3>One</h3><h3>Two</h3><h4>Three</h4><h4>Four</h4>");
+    const docHeadings = renderToStaticMarkup(createElement(Markdown, { text: headings, levels: true }));
+    expect(docHeadings).toContain("<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4>");
+
     // Provider query parameter parsing.
     expect(parseProviderKind("?kind=video")).toBe("video");
     expect(parseProviderKind("?kind=3D")).toBe("3d");
@@ -3486,6 +4179,21 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
     expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
     expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+
+    // Skill cover/motion helpers classify query-string video URLs and keep static cover mounted under motion overlay.
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.mp4?v=2")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.WEBM#t=0.5")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.gif?v=2")).toBe(false);
+    const thumbHtml = renderToStaticMarkup(
+      createElement(SkillThumb, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.mp4?v=1", variant: "wide" }),
+    );
+    expect(thumbHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(thumbHtml).toContain('<video class="skills-market-motion" src="https://skills.ohmygame.ai/m.mp4?v=1"');
+    const coverHtml = renderToStaticMarkup(
+      createElement(MarketCover, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.webp?v=3" }),
+    );
+    expect(coverHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(coverHtml).toContain('<img class="skills-market-motion" src="https://skills.ohmygame.ai/m.webp?v=3"');
 
     // Plugin search matches id, name, title/displayName, description, repository, source, and categories.
     const plugin = {
@@ -3902,13 +4610,34 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 
     // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
     // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
-    const { createFrameScheduler } = await loadTsx<{
+    const { computeModelStats, createFrameScheduler, frameModel, parseModel } = await loadTsx<{
       createFrameScheduler: (options: {
         onFrame(deltaSeconds: number): boolean;
         requestFrame?: (cb: (now: number) => void) => number;
         cancelFrame?: (id: number) => void;
         now?: () => number;
       }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
+      parseModel: (bytes: ArrayBuffer, folder: string, resolve: (relative: string) => string) => Promise<{
+        scene: {
+          traverse(fn: (obj: { isMesh?: boolean; geometry?: { attributes?: { position?: { count: number } }; index?: { array: ArrayLike<number> } } }) => void): void;
+        };
+        animations: { name: string; duration: number }[];
+      }>;
+      computeModelStats: (model: unknown, clips: readonly { name: string; duration: number }[]) => {
+        triangles: number;
+        vertices: number;
+        meshes: number;
+        clips: { index: number; name: string; duration: number }[];
+      };
+      frameModel: (model: unknown, aspect?: number) => {
+        fov: number;
+        near: number;
+        far: number;
+        radius: number;
+        distance: number;
+        target: { x: number; y: number; z: number };
+        position: { x: number; y: number; z: number };
+      };
     }>("../apps/web/src/pages/model-scene.ts");
     let nextRafId = 1;
     let clockMs = 1000;
@@ -3968,9 +4697,122 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     scheduler.wake();
     expect(pendingRafs.size).toBe(0);
 
-    // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers.
-    const { stillCacheKey } = await loadTsx<{
+    // 3D model parser decodes EXT_meshopt_compression GLB buffers (e.g. gltfpack / Tripo Studio exports).
+    const meshoptPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const meshoptIndices = new Uint8Array(18); // meshopt TRIANGLES v1: 0xe1 header, 0xf0 fresh triangle [0,1,2], 16-byte tail
+    meshoptIndices[0] = 0xe1;
+    meshoptIndices[1] = 0xf0;
+    const binLen = (meshoptPositions.byteLength + meshoptIndices.byteLength + 3) & ~3;
+    const binChunk = new Uint8Array(binLen);
+    binChunk.set(new Uint8Array(meshoptPositions.buffer), 0);
+    binChunk.set(meshoptIndices, meshoptPositions.byteLength);
+    const gltfJson = Buffer.from(
+      JSON.stringify({
+        asset: { version: "2.0" },
+        extensionsUsed: ["EXT_meshopt_compression"],
+        extensionsRequired: ["EXT_meshopt_compression"],
+        scene: 0,
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+        buffers: [{ byteLength: binLen }, { byteLength: 6, extensions: { EXT_meshopt_compression: { fallback: true } } }],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: meshoptPositions.byteLength },
+          {
+            buffer: 1,
+            byteOffset: 0,
+            byteLength: 6,
+            extensions: {
+              EXT_meshopt_compression: {
+                buffer: 0,
+                byteOffset: meshoptPositions.byteLength,
+                byteLength: meshoptIndices.byteLength,
+                byteStride: 2,
+                count: 3,
+                mode: "TRIANGLES",
+              },
+            },
+          },
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] },
+          { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" },
+        ],
+      }),
+    );
+    const jsonPad = (gltfJson.byteLength + 3) & ~3;
+    const glb = new ArrayBuffer(12 + 8 + jsonPad + 8 + binLen);
+    const glbView = new DataView(glb);
+    const glbBytes = new Uint8Array(glb);
+    glbView.setUint32(0, 0x46546c67, true); // "glTF"
+    glbView.setUint32(4, 2, true);
+    glbView.setUint32(8, glb.byteLength, true);
+    glbView.setUint32(12, jsonPad, true);
+    glbView.setUint32(16, 0x4e4f534a, true); // "JSON"
+    glbBytes.set(gltfJson, 20);
+    glbBytes.fill(0x20, 20 + gltfJson.byteLength, 20 + jsonPad);
+    const binHeader = 20 + jsonPad;
+    glbView.setUint32(binHeader, binLen, true);
+    glbView.setUint32(binHeader + 4, 0x004e4942, true); // "BIN\0"
+    glbBytes.set(binChunk, binHeader + 8);
+    const parsedMeshopt = await parseModel(glb, "", (relative) => relative);
+    const decodedMeshes: { vertices: number; indices: number[] }[] = [];
+    parsedMeshopt.scene.traverse((obj) => {
+      if (obj.isMesh) {
+        decodedMeshes.push({
+          vertices: obj.geometry?.attributes?.position?.count ?? 0,
+          indices: obj.geometry?.index ? Array.from(obj.geometry.index.array) : [],
+        });
+      }
+    });
+    expect(decodedMeshes).toEqual([{ vertices: 3, indices: [0, 1, 2] }]);
+    expect(computeModelStats(parsedMeshopt.scene, [{ name: "", duration: 2.5 }, { name: "Walk", duration: 1.2 }])).toEqual({
+      triangles: 1,
+      vertices: 3,
+      meshes: 1,
+      clips: [
+        { index: 0, name: "", duration: 2.5 },
+        { index: 1, name: "Walk", duration: 1.2 },
+      ],
+    });
+    // Framing handles empty scenes without NaN/Infinity and pulls back on narrow portrait aspects.
+    const squareFrame = frameModel(parsedMeshopt.scene, 1);
+    const narrowFrame = frameModel(parsedMeshopt.scene, 0.5);
+    expect(Number.isFinite(squareFrame.position.x)).toBe(true);
+    expect(Number.isFinite(squareFrame.position.y)).toBe(true);
+    expect(Number.isFinite(squareFrame.position.z)).toBe(true);
+    expect(narrowFrame.distance).toBeGreaterThan(squareFrame.distance);
+    const emptyScene = {
+      position: { set: () => {} },
+      updateMatrixWorld: () => {},
+      updateWorldMatrix: () => {},
+      children: [],
+    };
+    const emptyFrame = frameModel(emptyScene, 1);
+    expect(emptyFrame.radius).toBe(1);
+    expect(Number.isFinite(emptyFrame.position.x)).toBe(true);
+    expect(Number.isFinite(emptyFrame.position.y)).toBe(true);
+    expect(Number.isFinite(emptyFrame.position.z)).toBe(true);
+
+    // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers;
+    // viewer shortcuts respect modifiers, IME, popovers, editable fields, native Space controls, and Dialog arrow nav.
+    const { classifyModelShortcut, formatCompactCount, stillCacheKey } = await loadTsx<{
       stillCacheKey: (url: string, version: string) => string;
+      formatCompactCount: (count: number) => string;
+      classifyModelShortcut: (
+        event: {
+          key?: string;
+          code?: string;
+          keyCode?: number;
+          isComposing?: boolean;
+          metaKey?: boolean;
+          ctrlKey?: boolean;
+          altKey?: boolean;
+          defaultPrevented?: boolean;
+          target?: unknown;
+        },
+        options: { hasClips: boolean; popoverOpen?: boolean },
+      ) => string | undefined;
     }>("../apps/web/src/pages/model-view.tsx");
     const versionedModelUrl = "/v1/files?root=%2Fproj&path=hero.glb&v=1700000000-4096";
     const keyFromAssets = stillCacheKey(versionedModelUrl, "1700000000-4096");
@@ -3978,6 +4820,26 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(keyFromAssets).toBe(keyFromChat);
     expect(keyFromAssets).not.toContain("still_theme");
     expect(stillCacheKey("/v1/files?root=%2Fproj&path=hero.glb", "fallback-v1")).toContain("v=fallback-v1");
+    expect(formatCompactCount(420)).toBe("420");
+    expect(formatCompactCount(12_400)).toBe("12.4k");
+    expect(formatCompactCount(120_000)).toBe("120k");
+    expect(formatCompactCount(1_500_000)).toBe("1.5M");
+    expect(classifyModelShortcut({ code: "Space", key: " " }, { hasClips: true })).toBe("togglePlay");
+    expect(classifyModelShortcut({ code: "Space", key: " " }, { hasClips: false })).toBeUndefined();
+    expect(classifyModelShortcut({ code: "Space", key: " ", target: { tagName: "BUTTON" } }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ code: "Space", key: " ", target: { tagName: "INPUT", type: "range" } }, { hasClips: true })).toBe("togglePlay");
+    expect(classifyModelShortcut({ key: "r" }, { hasClips: false })).toBe("reset");
+    expect(classifyModelShortcut({ key: "G" }, { hasClips: false })).toBe("toggleGrid");
+    expect(classifyModelShortcut({ key: "w" }, { hasClips: false })).toBe("toggleWireframe");
+    expect(classifyModelShortcut({ key: "+" }, { hasClips: false })).toBe("zoomIn");
+    expect(classifyModelShortcut({ key: "-" }, { hasClips: false })).toBe("zoomOut");
+    expect(classifyModelShortcut({ key: "ArrowLeft" }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "ArrowRight" }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", metaKey: true }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", isComposing: true }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r" }, { hasClips: true, popoverOpen: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", target: { tagName: "INPUT", type: "text" } }, { hasClips: true })).toBeUndefined();
+    expect(classifyModelShortcut({ key: "r", target: { isContentEditable: true } }, { hasClips: true })).toBeUndefined();
 
     // ChatItemsStoreImpl merges 5,000 items linearly, prevents stale running tools / unanswered confirms from overwriting terminal server states,
     // and chatTurns keeps steered user messages inside their active turn instead of splitting into a synthetic turn.
@@ -4074,7 +4936,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut, splitRecommendedLabel } = await loadTsx<{
       parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
         category: string;
         status?: number;
@@ -4089,13 +4951,19 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         next: ReadonlyMap<string, string> | undefined,
       ) => boolean;
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
+      splitRecommendedLabel: (raw: string) => { label: string; badge?: string };
     }>("../apps/web/src/pages/chat-thread.tsx");
     const { scrollAffects } = await loadTsx<{
       scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
     }>("../apps/web/src/ui/overlay.tsx");
-    const { hasTurnErrorNote } = await loadTsx<{
+    const { hasTurnErrorNote, visiblePickerAgents } = await loadTsx<{
       hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
+      visiblePickerAgents: <T extends { name: string; installed: boolean; hidden?: boolean }>(agents: readonly T[], chatAgent?: string) => T[];
     }>("../apps/web/src/pages/chat.tsx");
+    const { removeStoredModels, retainStoredModels } = await loadTsx<{
+      removeStoredModels: (scope: string, agents: readonly string[]) => void;
+      retainStoredModels: (scope: string, allowed: ReadonlySet<string>) => void;
+    }>("../apps/web/src/pages/model-picker.tsx");
 
     // TurnError parser extracts structured gateway JSON errors cleanly and suppresses duplicate timeline `failed` banners.
     const parsed422 = parseTurnError({
@@ -4140,6 +5008,50 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         "old error",
       ),
     ).toBe(false);
+
+    // Model picker excludes hidden and uninstalled agents even when the active chat was started on one (#2134),
+    // while keeping an enabled active chat agent ordered first.
+    const sampleAgents = [
+      { name: "pi", installed: true, hidden: false },
+      { name: "opencode", installed: true, hidden: true },
+      { name: "codex", installed: true, hidden: false },
+      { name: "claude", installed: false, hidden: false },
+    ];
+    expect(visiblePickerAgents(sampleAgents, "opencode").map((a) => a.name)).toEqual(["pi", "codex"]);
+    expect(visiblePickerAgents(sampleAgents, "codex").map((a) => a.name)).toEqual(["codex", "pi"]);
+    expect(visiblePickerAgents(sampleAgents, "claude").map((a) => a.name)).toEqual(["pi", "codex"]);
+    expect(visiblePickerAgents(sampleAgents).map((a) => a.name)).toEqual(["pi", "codex"]);
+
+    // Evicting disabled/removed plugin agents removes their cached models without touching surviving agents.
+    const prevStorage = globalThis.localStorage;
+    const modelStore = new Map<string, string>([
+      [
+        "ohmygame:agent-models:anon",
+        JSON.stringify({
+          opencode: [{ id: "opencode/gpt-5", title: "GPT-5" }],
+          pi: [{ id: "openai/gpt-5", title: "GPT-5" }],
+        }),
+      ],
+    ]);
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => modelStore.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          modelStore.set(key, value);
+        },
+      },
+    });
+    try {
+      removeStoredModels("anon", ["opencode"]);
+      expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({
+        pi: [{ id: "openai/gpt-5", title: "GPT-5" }],
+      });
+      retainStoredModels("anon", new Set(["codex"]));
+      expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({});
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+    }
 
     const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
       id,
@@ -4212,6 +5124,184 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Generating sprite", steps: 2 });
     helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "h1", progress: null }, "c1");
     expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toBeUndefined();
+    // Launch-only background helper (`done` + `mode: "launch"`) upgrades back to `running` + `mode: "tracked"` and accepts live progress.
+    helperStore.upsert(mkTool("bg1", "done", { action: "helper", name: "start", target: "Bg audit", helper: { mode: "launch" } }));
+    helperStore.upsert(mkTool("bg1", "running", { action: "helper", target: "Bg audit", helper: { mode: "tracked", role: "reviewer" } }));
+    helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "bg1", progress: { state: "running", activityTitle: "Scanning files", steps: 1 } }, "c1");
+    expect(helperStore.getSnapshot().find((item) => item.id === "bg1")).toMatchObject({
+      status: "running",
+      step: { helper: { mode: "tracked", role: "reviewer" } },
+      helperProgress: { activityTitle: "Scanning files", steps: 1 },
+    });
+    // Server snapshot `helperProgress` survives an in-flight `chat.item` running update that lacks `helperProgress`.
+    const snapStore = new ChatItemsStoreImpl();
+    const syncEpoch = snapStore.beginSync();
+    snapStore.upsert(mkTool("s-live", "running", { action: "helper", target: "Live sync", helper: { mode: "tracked" } }));
+    snapStore.mergeFromServer(
+      [{ ...mkTool("s-live", "running", { action: "helper", target: "Live sync", helper: { mode: "tracked" } }), helperProgress: { state: "running", activityTitle: "Reading code", steps: 4 } }],
+      syncEpoch,
+    );
+    expect((snapStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Reading code", steps: 4 });
+
+    // ChatPane view gating & shared chat SWR cache: cached/fetched transcripts render even before `chats` resolves,
+    // A → B → A switching reuses per-chat snapshots cleanly, SSE archive/delete evicts snapshots, and stale prefetches are dropped.
+    const { resolveChatPaneView } = await loadTsx<{
+      resolveChatPaneView: (input: {
+        chatsLoaded: boolean;
+        chatsCount: number;
+        agentsLoaded: boolean;
+        readyAgentsCount: number;
+        hasTranscript: boolean;
+        hasError: boolean;
+      }) => "error" | "loading" | "no-agent" | "pane";
+    }>("../apps/web/src/pages/chat.tsx");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: false, readyAgentsCount: 0, hasTranscript: true, hasError: false })).toBe("pane");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: false, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("loading");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 1, hasTranscript: false, hasError: false })).toBe("pane");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("loading");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 1, hasTranscript: false, hasError: true })).toBe("error");
+    expect(resolveChatPaneView({ chatsLoaded: true, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("no-agent");
+    expect(resolveChatPaneView({ chatsLoaded: true, chatsCount: 2, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("pane");
+
+    const chatCacheMod = await loadTsx<{
+      rememberChatList: (root: string, panel: string | undefined, chats: ChatSummary[], meta?: { agents?: { name: string; title: string; installed: boolean; default?: boolean }[]; defaultPermission?: "auto" }) => void;
+      cachedChatList: (root: string, panel?: string, maxAgeMs?: number) => { chats: ChatSummary[]; agents?: { name: string }[] } | undefined;
+      cachedLastAgents: () => { agents: { name: string; title: string; installed: boolean; default?: boolean }[] } | undefined;
+      loadProjectChatList: (root: string, panel?: string, options?: { client?: { run: (entry: string, input: unknown) => Promise<{ data: unknown }> }; ttlMs?: number; force?: boolean }) => Promise<{ chats: ChatSummary[]; agents?: { name: string }[] }>;
+      rememberLastChatId: (root: string, chatId: string, panel?: string) => void;
+      lastChatId: (root: string, panel?: string) => string | undefined;
+      rememberChatSnapshot: (root: string, chatId: string, snapshot: { chat?: ChatSummary; items: ChatItem[]; status: ChatSummary["status"]; queued: unknown[]; later: unknown[] }, panel?: string) => void;
+      cachedChatSnapshot: (root: string, chatId: string, panel?: string) => { chat?: ChatSummary; items: ChatItem[]; status: ChatSummary["status"]; queued: unknown[]; later: unknown[] } | undefined;
+      applyChatCacheEvent: (event: { type: string; data: unknown }) => void;
+      prefetchChatSnapshot: (root: string, chatId: string, panel?: string, fetchShow?: (chatId: string) => Promise<{ chat: ChatSummary; items: ChatItem[]; later?: unknown[] }>) => void;
+      resetChatCachesOnResync: () => void;
+      resetAllChatCachesForTest: () => void;
+    }>("../apps/web/src/chat-cache.ts");
+    chatCacheMod.resetAllChatCachesForTest();
+    const sumA: ChatSummary = { id: "c1", project: "/proj-a", agent: "codex", title: "Chat A", status: "idle", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:01Z" };
+    const sumB: ChatSummary = { id: "c2", project: "/proj-a", agent: "codex", title: "Chat B", status: "idle", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:02Z" };
+    const itemA: ChatItem = { id: "1", at: "2026-12-29T00:00:01Z", kind: "user", text: "Hello A" };
+    const itemB: ChatItem = { id: "1", at: "2026-12-29T00:00:02Z", kind: "user", text: "Hello B" };
+    chatCacheMod.rememberChatList("/proj-a", undefined, [sumB, sumA], {
+      agents: [{ name: "codex", title: "Codex", installed: true, default: true }],
+      defaultPermission: "auto",
+    });
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2", "c1"]);
+    expect(chatCacheMod.cachedLastAgents()?.agents[0]?.name).toBe("codex");
+    // plugin.changed clears both global lastAgents and per-scope cached agents while keeping chat summaries.
+    chatCacheMod.applyChatCacheEvent({ type: "plugin.changed", data: {} });
+    expect(chatCacheMod.cachedLastAgents()).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.agents).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2", "c1"]);
+    chatCacheMod.rememberLastChatId("/proj-a", "c1");
+    chatCacheMod.rememberChatSnapshot("/proj-a", "c1", { chat: sumA, items: [itemA], status: "idle", queued: [], later: [] });
+    chatCacheMod.rememberChatSnapshot("/proj-a", "c2", { chat: sumB, items: [itemB], status: "idle", queued: [], later: [] });
+    // Switching A -> B -> A keeps both snapshots hot simultaneously.
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.items[0]).toMatchObject({ text: "Hello A" });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.items[0]).toMatchObject({ text: "Hello B" });
+    // SSE status/queue/later updates keep cached list & snapshot coherent; background chat.item evicts stale snapshot; archiving evicts snapshot and lastChatId.
+    chatCacheMod.applyChatCacheEvent({ type: "chat.status", data: { project: "/proj-a", chat: "c1", status: "working" } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.status).toBe("working");
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")?.status).toBe("working");
+    chatCacheMod.applyChatCacheEvent({ type: "chat.queue", data: { project: "/proj-a", chat: "c2", queued: [{ id: "q1", text: "next", at: "2026-12-29T00:00:03Z" }] } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.queued).toHaveLength(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.later", data: { project: "/proj-a", chat: "c2", later: [{ id: "l1", text: "later", at: "2026-12-29T01:00:00Z" }] } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.later).toHaveLength(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c2", item: { id: "2", at: "2026-12-29T00:04:00Z", kind: "agent", text: "updated" } } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")).toBeUndefined();
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-a", chat: "c1", summary: { ...sumA, archivedAt: "2026-12-29T00:05:00Z" } } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")).toBeUndefined();
+    expect(chatCacheMod.lastChatId("/proj-a")).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2"]);
+    // Late loadProjectChatList replays in-flight SSE archive/item mutations so archived chats are never resurrected.
+    let resolveList!: (result: { data: { chats: ChatSummary[]; agents: { name: string; title: string; installed: boolean }[] } }) => void;
+    let listCalls = 0;
+    const listClient = {
+      run: () => {
+        listCalls += 1;
+        return new Promise<{ data: { chats: ChatSummary[]; agents: { name: string; title: string; installed: boolean }[] } }>((resolve) => {
+          resolveList = resolve;
+        });
+      },
+    };
+    const p1 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
+    const p2 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
+    expect(listCalls).toBe(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-race", chat: "r1", summary: { ...sumA, id: "r1", project: "/proj-race", archivedAt: "2026-12-29T00:06:00Z" } } });
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-race", chat: "r2", item: { id: "1", at: "2026-12-29T00:07:00Z", kind: "user", text: "Fresh title" } } });
+    resolveList({
+      data: {
+        chats: [
+          { ...sumA, id: "r1", project: "/proj-race" },
+          { ...sumB, id: "r2", project: "/proj-race", title: "" },
+        ],
+        agents: [{ name: "codex", title: "Codex", installed: true }],
+      },
+    });
+    const [loaded1, loaded2] = await Promise.all([p1, p2]);
+    expect(loaded1).toBe(loaded2);
+    expect(loaded1.chats.map((c) => c.id)).toEqual(["r2"]);
+    expect(loaded1.chats[0]?.title).toBe("Fresh title");
+    expect(chatCacheMod.cachedChatList("/proj-race")?.chats.map((c) => c.id)).toEqual(["r2"]);
+    // Prefetch deduplicates in-flight calls and discards results invalidated by an SSE event mid-flight.
+    let resolvePrefetch!: (data: { chat: ChatSummary; items: ChatItem[]; later: [] }) => void;
+    let prefetchCalls = 0;
+    const fetchMock = () => {
+      prefetchCalls += 1;
+      return new Promise<{ chat: ChatSummary; items: ChatItem[]; later: [] }>((resolve) => {
+        resolvePrefetch = resolve;
+      });
+    };
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c3", undefined, fetchMock);
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c3", undefined, fetchMock);
+    expect(prefetchCalls).toBe(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c3", item: { id: "2", at: "2026-12-29T00:06:00Z", kind: "agent", text: "newer" } } });
+    resolvePrefetch({ chat: { ...sumB, id: "c3" }, items: [{ id: "1", at: "2026-12-29T00:05:00Z", kind: "user", text: "stale" }], later: [] });
+    await Promise.resolve();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c3")).toBeUndefined();
+    // Clean prefetch populates the cache and resync clears volatile snapshots while keeping `lastChatId`.
+    chatCacheMod.rememberLastChatId("/proj-a", "c2");
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c4", undefined, async () => ({ chat: { ...sumB, id: "c4" }, items: [itemB], later: [] }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c4")?.items[0]).toMatchObject({ text: "Hello B" });
+    chatCacheMod.resetChatCachesOnResync();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c4")).toBeUndefined();
+    expect(chatCacheMod.cachedLastAgents()).toBeUndefined();
+    expect(chatCacheMod.lastChatId("/proj-a")).toBe("c2");
+    chatCacheMod.resetAllChatCachesForTest();
+    // Actual rendered HelperRow & HelperGroup: reserve checkmarks strictly for confirmed completed tracked helpers.
+    const { HelperGroup, HelperRow } = await loadTsx<{
+      HelperGroup: (props: { helpers: (ChatItem & { kind: "tool" })[]; live?: boolean; root: string }) => unknown;
+      HelperRow: (props: { helper: ChatItem & { kind: "tool" }; grouped?: boolean; root: string }) => unknown;
+    }>("../apps/web/src/pages/chat-thread.tsx");
+    const doneTrackedHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-ok", "done", { action: "helper", target: "Audit UI", helper: { mode: "tracked", outcome: "completed" } }), root: "" }));
+    expect(doneTrackedHtml).toContain("helper-row-status");
+    const launchHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-launch", "done", { action: "helper", name: "start", target: "Quick Echo", helper: { mode: "launch" } }), root: "" }));
+    expect(launchHtml).toContain("Started a helper: Quick Echo");
+    expect(launchHtml).not.toContain("helper-row-status");
+    const unknownHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-unk", "done", { action: "helper", target: "Bg task", helper: { mode: "tracked", outcome: "unknown" } }), root: "" }));
+    expect(unknownHtml).toContain("Helper still running in background");
+    expect(unknownHtml).not.toContain("helper-row-status");
+    const stoppedHtml = renderToStaticMarkup(createElement(HelperRow, { helper: mkTool("r-stop", "failed", { action: "helper", target: "Stopped task", helper: { mode: "tracked", outcome: "interrupted" } }), root: "" }));
+    expect(stoppedHtml).toContain("Helper stopped");
+    const startingOneGroupHtml = renderToStaticMarkup(
+      createElement(HelperGroup, {
+        helpers: [
+          mkTool("g-1", "running", { action: "helper", name: "start", target: "One", helper: { mode: "launch" } }),
+          mkTool("g-2", "done", { action: "helper", name: "start", target: "Two", helper: { mode: "launch" } }),
+        ],
+        live: true,
+        root: "",
+      }),
+    );
+    expect(startingOneGroupHtml).toContain("Starting 1 helper");
+    expect(
+      stepsSummary([
+        mkTool("u1", "done", { action: "helper", target: "Art", helper: { mode: "tracked", outcome: "unknown" } }),
+        mkTool("u2", "done", { action: "helper", target: "Audio", helper: { mode: "tracked", outcome: "unknown" } }),
+      ]),
+    ).toBe("2 helpers still running in background");
     expect(
       stepsSummary([
         mkTool("h1", "done", { action: "helper", target: "Art" }),
@@ -4269,6 +5359,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         mkTool("h2", "done", { action: "helper", target: "音效" }),
       ]),
     ).toBe("2 个助手完成了任务");
+    expect(
+      stepsSummary([
+        mkTool("u1", "done", { action: "helper", target: "美术", helper: { mode: "tracked", outcome: "unknown" } }),
+        mkTool("u2", "done", { action: "helper", target: "音效", helper: { mode: "tracked", outcome: "unknown" } }),
+      ]),
+    ).toBe("2 个助手仍在后台运行");
     expect(
       stepsSummary([
         mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
@@ -4377,6 +5473,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
 
+    // splitRecommendedLabel extracts trailing recommendation markers for badges while keeping bare markers intact.
+    expect(splitRecommendedLabel("Interactive demo (Recommended)")).toEqual({ label: "Interactive demo", badge: "Recommended" });
+    expect(splitRecommendedLabel("交互式首屏（推荐）")).toEqual({ label: "交互式首屏", badge: "推荐" });
+    expect(splitRecommendedLabel("标准模式 (推荐)")).toEqual({ label: "标准模式", badge: "推荐" });
+    expect(splitRecommendedLabel("(Recommended)")).toEqual({ label: "(Recommended)" });
+    expect(splitRecommendedLabel("Plain option")).toEqual({ label: "Plain option" });
+
     // scrollAffects only triggers for strict ancestors (or window/document), ignoring sibling transcript scrollers and self.
     const transcriptScroller = mainPane.append(new FakeEl("div", fakeDoc, { classes: ["agent-body"] }));
     const popoverList = body.append(new FakeEl("div", fakeDoc, { classes: ["model-picker-list"] }));
@@ -4408,6 +5511,181 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
+  }
+});
+
+test("audio waveform sampling, bounded decoding, cancellation, and single-active playback", async () => {
+  const audioWaveMod = (await import(path.join(import.meta.dirname, "../apps/web/src/audio-waveform.ts"))) as {
+    CARD_WAVEFORM_BARS: number;
+    VIEWER_WAVEFORM_BARS: number;
+    sampleWaveformPeaks: (channels: readonly ArrayLike<number>[], barCount: number) => number[];
+    downsampleWaveformPeaks: (peaks: readonly number[], barCount: number) => number[];
+    formatAudioTime: (seconds: number | undefined, referenceDuration?: number) => string;
+    audioFormatLabel: (fileName?: string) => string | undefined;
+    cachedAudioWaveform: (url: string, barCount: number) => { peaks: number[]; duration: number } | null | undefined;
+    loadAudioWaveform: (url: string, barCount: number, options?: { fileBytes?: number; signal?: AbortSignal }) => Promise<{ peaks: number[]; duration: number } | null>;
+    claimAudioPlayback: (target: { pause(): void }) => void;
+    confirmAudioPlayback: (target: { pause(): void }) => boolean;
+    releaseAudioPlayback: (target: { pause(): void }) => void;
+    isInteractiveSpaceTarget: (target: EventTarget | null) => boolean;
+    resetAudioWaveformStateForTest: () => void;
+  };
+  audioWaveMod.resetAudioWaveformStateForTest();
+
+  // 1. Alias-free sampling: silence stays flat, single-sample impulses and periodic tones never alias away.
+  expect(audioWaveMod.sampleWaveformPeaks([new Float32Array(100)], 8)).toEqual([0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12]);
+  const impulse = new Float32Array(44_100);
+  impulse[1] = 1;
+  expect(Math.max(...audioWaveMod.sampleWaveformPeaks([impulse], audioWaveMod.CARD_WAVEFORM_BARS))).toBe(1);
+  const tone1050Hz = new Float32Array(44_100);
+  for (let i = 0; i < tone1050Hz.length; i++) tone1050Hz[i] = Math.sin((2 * Math.PI * 1050 * i) / 44_100);
+  expect(Math.min(...audioWaveMod.sampleWaveformPeaks([tone1050Hz], audioWaveMod.CARD_WAVEFORM_BARS))).toBeGreaterThan(0.9);
+  const transient = new Float32Array(80);
+  transient[5] = 0.95;
+  transient[45] = -0.25;
+  const stereoRight = new Float32Array(80);
+  stereoRight[65] = 0.5;
+  const peaks = audioWaveMod.sampleWaveformPeaks([transient, stereoRight], 8);
+  expect(peaks).toHaveLength(8);
+  expect(peaks[0]).toBe(1);
+  expect(peaks[6]!).toBeGreaterThan(peaks[4]!);
+  expect(peaks[2]).toBe(0.12);
+  // Downsampling canonical 144 peaks serves both 48-bar card and 72-bar viewer without re-decoding.
+  const canonical = audioWaveMod.sampleWaveformPeaks([transient, stereoRight], 144);
+  expect(audioWaveMod.downsampleWaveformPeaks(canonical, audioWaveMod.CARD_WAVEFORM_BARS)).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+  expect(audioWaveMod.downsampleWaveformPeaks(canonical, audioWaveMod.VIEWER_WAVEFORM_BARS)).toHaveLength(audioWaveMod.VIEWER_WAVEFORM_BARS);
+
+  // 2. Formatting: sub-10s SFX use tenth-of-a-second precision; >=10s use m:ss.
+  expect(audioWaveMod.formatAudioTime(0, 1.4)).toBe("0.0s");
+  expect(audioWaveMod.formatAudioTime(0.42, 1.4)).toBe("0.4s");
+  expect(audioWaveMod.formatAudioTime(1.4, 1.4)).toBe("1.4s");
+  expect(audioWaveMod.formatAudioTime(4, 16)).toBe("0:04");
+  expect(audioWaveMod.formatAudioTime(125, 180)).toBe("2:05");
+  expect(audioWaveMod.formatAudioTime(undefined, 16)).toBe("0:00");
+  expect(audioWaveMod.audioFormatLabel("sfx/wind.wav?v=123")).toBe("WAV");
+  expect(audioWaveMod.audioFormatLabel("music/theme.ogg")).toBe("OGG");
+  expect(audioWaveMod.audioFormatLabel("no-extension")).toBeUndefined();
+  expect(audioWaveMod.isInteractiveSpaceTarget(null)).toBe(false);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "DIV", closest: () => null } as unknown as EventTarget)).toBe(false);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "TEXTAREA" } as unknown as EventTarget)).toBe(true);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "BUTTON" } as unknown as EventTarget)).toBe(true);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget)).toBe(true);
+  expect(audioWaveMod.isInteractiveSpaceTarget({ tagName: "DIV", closest: (sel: string) => (sel.includes("[role='slider']") ? {} : null) } as unknown as EventTarget)).toBe(true);
+
+  // 3. Playback coordination: new claim pauses previous owner, and delayed onPlay from a preempted player cannot steal ownership.
+  let pausedA = 0;
+  let pausedB = 0;
+  const playerA = { pause: () => { pausedA += 1; } };
+  const playerB = { pause: () => { pausedB += 1; } };
+  audioWaveMod.claimAudioPlayback(playerA);
+  audioWaveMod.claimAudioPlayback(playerA);
+  expect(pausedA).toBe(0);
+  audioWaveMod.claimAudioPlayback(playerB);
+  expect(pausedA).toBe(1);
+  expect(pausedB).toBe(0);
+  // Stale play event from A after B claimed playback pauses A again and keeps B playing.
+  expect(audioWaveMod.confirmAudioPlayback(playerA)).toBe(false);
+  expect(pausedA).toBe(2);
+  expect(pausedB).toBe(0);
+  expect(audioWaveMod.confirmAudioPlayback(playerB)).toBe(true);
+  audioWaveMod.releaseAudioPlayback(playerB);
+  expect(audioWaveMod.confirmAudioPlayback(playerA)).toBe(true);
+  expect(pausedB).toBe(0);
+
+  // 4. Shared ref-counted cancellation, single decode across card/viewer, streaming 20 MB cap, and transient error recovery.
+  const origFetch = globalThis.fetch;
+  const origOffline = (globalThis as Record<string, unknown>).OfflineAudioContext;
+  let fetchCalls = 0;
+  let decodeCalls = 0;
+  let cancelledOversize = 0;
+  let transientAttempts = 0;
+  let releaseShared!: () => void;
+  const sharedGate = new Promise<void>((resolve) => { releaseShared = resolve; });
+  let offlineContexts = 0;
+  try {
+    (globalThis as Record<string, unknown>).OfflineAudioContext = class FakeOfflineAudioContext {
+      constructor() {
+        offlineContexts += 1;
+      }
+      async decodeAudioData() {
+        decodeCalls += 1;
+        const channel = new Float32Array(256);
+        channel[10] = 0.8;
+        return { numberOfChannels: 1, duration: 1.5, getChannelData: () => channel };
+      }
+    };
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      fetchCalls += 1;
+      if (url.endsWith("/shared.wav")) {
+        await sharedGate;
+        if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/strict.wav")) {
+        if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/transient.wav")) {
+        transientAttempts += 1;
+        if (transientAttempts === 1) return new Response("unavailable", { status: 503 });
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/huge-stream.wav")) {
+        let emitted = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            emitted += 1;
+            controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+            if (emitted >= 10) controller.close();
+          },
+          cancel() {
+            cancelledOversize += 1;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    // Shared in-flight request: aborting caller 1 keeps caller 2 alive and serves both 48-bar and 72-bar from one decode.
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = audioWaveMod.loadAudioWaveform("http://local/shared.wav", audioWaveMod.CARD_WAVEFORM_BARS, { signal: c1.signal });
+    const p2 = audioWaveMod.loadAudioWaveform("http://local/shared.wav", audioWaveMod.VIEWER_WAVEFORM_BARS, { signal: c2.signal });
+    c1.abort();
+    expect(await p1).toBeNull();
+    releaseShared();
+    const viewerData = await p2;
+    expect(viewerData?.peaks).toHaveLength(audioWaveMod.VIEWER_WAVEFORM_BARS);
+    expect(viewerData?.duration).toBe(1.5);
+    expect(audioWaveMod.cachedAudioWaveform("http://local/shared.wav", audioWaveMod.CARD_WAVEFORM_BARS)?.peaks).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+    expect(decodeCalls).toBe(1);
+
+    // StrictMode immediate abort + remount starts a fresh request instead of inheriting the aborted promise.
+    const strict1 = new AbortController();
+    const sp1 = audioWaveMod.loadAudioWaveform("http://local/strict.wav", audioWaveMod.CARD_WAVEFORM_BARS, { signal: strict1.signal });
+    strict1.abort();
+    const sp2 = audioWaveMod.loadAudioWaveform("http://local/strict.wav", audioWaveMod.CARD_WAVEFORM_BARS);
+    expect(await sp1).toBeNull();
+    expect((await sp2)?.peaks).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+
+    // Transient 503 is not permanently cached as null, so the next view recovers cleanly.
+    expect(await audioWaveMod.loadAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(audioWaveMod.cachedAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeUndefined();
+    expect((await audioWaveMod.loadAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS))?.duration).toBe(1.5);
+
+    // Streaming >20 MB without Content-Length cancels the body reader immediately instead of buffering everything.
+    expect(await audioWaveMod.loadAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(cancelledOversize).toBe(1);
+    expect(audioWaveMod.cachedAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(fetchCalls).toBeGreaterThanOrEqual(5);
+    expect(offlineContexts).toBe(1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origOffline === undefined) delete (globalThis as Record<string, unknown>).OfflineAudioContext;
+    else (globalThis as Record<string, unknown>).OfflineAudioContext = origOffline;
+    audioWaveMod.resetAudioWaveformStateForTest();
   }
 });
 
@@ -4492,7 +5770,7 @@ test("command-search ranks multi-token and fuzzy queries, merges highlight range
 });
 
 test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, survives idle off, and preserves seenWaiting on resync", async () => {
-  const { createRunAlertTracker, sameAlertPath } = await import("../apps/web/src/run-alert-state.ts");
+  const { alertChatKey, createRunAlertTracker, sameAlertPath, selectProjectChatNotice } = await import("../apps/web/src/run-alert-state.ts");
   const routeOf = (root: string) => `/p/${encodeURIComponent(pathName(root))}`;
 
   expect(sameAlertPath("/p/My%20Game/", "/p/My Game")).toBe(true);
@@ -4541,7 +5819,7 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   expect(background.badgeCount()).toBe(1);
   background.onStatus({ chat: "c2", project, status: "off" }, { eventId: 50, lookingAt: "/" });
   expect(background.badgeCount()).toBe(1);
-  expect(background.unread.has("c2")).toBe(true);
+  expect(background.unread.has(alertChatKey(project, "c2"))).toBe(true);
 
   // Renaming the project updates unread's target route so visiting the new route clears the badge.
   const renamed = "/work/Space Quest";
@@ -4553,19 +5831,21 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   background.onStatus({ chat: "c3", project: renamed, status: "working" }, { eventId: 51 });
   expect(background.onStatus({ chat: "c3", project: renamed, status: "waiting" }, { eventId: 52, lookingAt: "/" }).kind).toBe("question");
   expect(background.badgeCount()).toBe(1);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
   expect(background.clearPath(routeOf(renamed))).toBe(true);
   expect(background.badgeCount()).toBe(0);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
 
   background.onResync();
+  // Resync retains working/waiting provisionally until hydrate reconciles them, avoiding false idle flickers.
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
   background.hydrate(
     [{ chat: "c3", project: renamed, status: "working" }],
     [{ chat: "c3", project: renamed, status: "waiting" }],
     "/",
   );
   expect(background.badgeCount()).toBe(0);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
 
   // A new question after resuming `working` raises the badge again, survives hydration with its eventId intact,
   // and cannot be cleared by a delayed older acknowledgement.
@@ -4586,18 +5866,261 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   focused.onStatus({ chat: "c4", project: renamed, status: "working" }, { historical: true, eventId: 55, lookingAt: routeOf(renamed) });
   focused.onStatus({ chat: "c4", project: renamed, status: "waiting" }, { historical: true, eventId: 56, lookingAt: routeOf(renamed) });
   expect(focused.badgeCount()).toBe(0);
+
+  // 4. Identical chat IDs in two distinct projects remain completely isolated across live events, items, hydration, and renames.
+  const dual = createRunAlertTracker(routeOf);
+  const projA = "/work/my-game-44";
+  const projB = "/work/breakwater-tactics";
+  dual.onStatus({ chat: "88f3ca84", project: projA, status: "working" }, { eventId: 60, lookingAt: "/" });
+  // Starting B's agent emits `idle` then `working` with the same chat ID: A must remain working throughout.
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "idle" }, { eventId: 61, lookingAt: "/" });
+  expect([...dual.working.values()]).toEqual([projA]);
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "working" }, { eventId: 62, lookingAt: "/" });
+  expect(new Set(dual.working.values())).toEqual(new Set([projA, projB]));
+  // B fails independently; A remains working and its later completion is classified as finished (not failed).
+  dual.onItem({ chat: "88f3ca84", project: projB, item: { id: "9", at: "2026-12-26T08:00:00Z", kind: "note", text: "boom", about: "error" } });
+  expect(dual.onStatus({ chat: "88f3ca84", project: projB, status: "idle" }, { eventId: 63, lookingAt: "/" }).kind).toBe("failed");
+  expect([...dual.working.values()]).toEqual([projA]);
+  expect(dual.onStatus({ chat: "88f3ca84", project: projA, status: "idle" }, { eventId: 64, lookingAt: "/" }).kind).toBe("finished");
+  expect(dual.working.size).toBe(0);
+  expect(dual.badgeCount()).toBe(2);
+
+  // Live waiting on a chat that already has an unread completion replaces unread so badgeCount never double-counts.
+  expect(dual.onStatus({ chat: "88f3ca84", project: projA, status: "waiting" }, { eventId: 65, lookingAt: "/" }).kind).toBe("question");
+  expect(dual.badgeCount()).toBe(2);
+
+  // Hydrating both projects with the same chat ID preserves both and clears stale unread entries.
+  dual.hydrate(
+    [
+      { chat: "88f3ca84", project: projA, status: "working" },
+      { chat: "88f3ca84", project: projB, status: "working" },
+    ],
+    [],
+    "/",
+    100,
+  );
+  expect(new Set(dual.working.values())).toEqual(new Set([projA, projB]));
+  expect(dual.unread.size).toBe(0);
+
+  // Renaming a working project moves its composite working key cleanly.
+  const projARenamed = "/work/blackreef-fps";
+  expect(dual.onProjectRenamed(projA, projARenamed)).toBe(true);
+  expect(new Set(dual.working.values())).toEqual(new Set([projARenamed, projB]));
+
+  // An empty authoritative snapshot rejects delayed older historical replays (no ghost working chat).
+  dual.hydrate([], [], "/", 120);
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "working" }, { historical: true, eventId: 80, lookingAt: "/" });
+  expect(dual.working.size).toBe(0);
+
+  // 5. Same-project multi-chat isolation: viewing chat B on the project route must not swallow chat A's waiting/finished alerts,
+  // and viewing null (Chat panel hidden or New Chat) clears neither chat.
+  const multi = createRunAlertTracker(routeOf);
+  const mp = "/work/frontier-fps";
+  const mpRoute = routeOf(mp);
+  multi.onStatus({ chat: "a", project: mp, status: "working" }, { eventId: 200, lookingAt: mpRoute, viewingChat: "b" });
+  multi.onStatus({ chat: "b", project: mp, status: "working" }, { eventId: 201, lookingAt: mpRoute, viewingChat: "b" });
+  // Chat B finishes while viewed -> observed directly, broadcasts chat-scoped read for "b" only.
+  const bDone = multi.onStatus({ chat: "b", project: mp, status: "idle" }, { eventId: 202, lookingAt: mpRoute, viewingChat: "b" });
+  expect(bDone.kind).toBeUndefined();
+  expect(bDone.readBroadcast).toEqual({ where: mpRoute, chat: "b", id: 202 });
+  // Chat A asks a question in the background while user is looking at chat B -> alerts and increments badge.
+  const aAsk = multi.onStatus({ chat: "a", project: mp, status: "waiting" }, { eventId: 203, lookingAt: mpRoute, viewingChat: "b" });
+  expect(aAsk.kind).toBe("question");
+  expect(multi.badgeCount()).toBe(1);
+  // Clearing "b" or null (hidden Chat panel) must leave chat A's unseen waiting alert intact.
+  expect(multi.clearPath(mpRoute, 203, "b")).toBe(false);
+  expect(multi.clearPath(mpRoute, undefined, null)).toBe(false);
+  expect(multi.badgeCount()).toBe(1);
+  // Switching to chat A marks chat A's waiting prompt seen.
+  expect(multi.clearPath(mpRoute, undefined, "a")).toBe(true);
+  expect(multi.badgeCount()).toBe(0);
+  // Chat A resumes and finishes while Chat panel is hidden (`viewingChat: null`) -> becomes unread and alerts.
+  multi.onStatus({ chat: "a", project: mp, status: "working" }, { eventId: 204, lookingAt: mpRoute, viewingChat: null });
+  const aDone = multi.onStatus({ chat: "a", project: mp, status: "idle" }, { eventId: 205, lookingAt: mpRoute, viewingChat: null });
+  expect(aDone.kind).toBe("finished");
+  expect(multi.unread.has(alertChatKey(mp, "a"))).toBe(true);
+  expect(multi.badgeCount()).toBe(1);
+  // Switching to chat A clears its unread completion.
+  expect(multi.clearPath(mpRoute, undefined, "a")).toBe(true);
+  expect(multi.unread.has(alertChatKey(mp, "a"))).toBe(false);
+  expect(multi.badgeCount()).toBe(0);
+
+  // 5b. Hydration replaying `working -> idle` preserves unseen completions AND respects read watermarks.
+  const hydrating = createRunAlertTracker(routeOf);
+  hydrating.onStatus({ chat: "h1", project: mp, status: "working" }, { eventId: 300, lookingAt: "/" });
+  hydrating.onStatus({ chat: "h1", project: mp, status: "idle" }, { eventId: 301, lookingAt: "/" });
+  expect(hydrating.badgeCount()).toBe(1);
+  hydrating.hydrate(
+    [{ chat: "h1", project: mp, status: "working" }],
+    [{ event: { chat: "h1", project: mp, status: "idle" }, id: 301 }],
+    "/",
+    300,
+  );
+  expect(hydrating.unread.has(alertChatKey(mp, "h1"))).toBe(true);
+  expect(hydrating.badgeCount()).toBe(1);
+  // Once acknowledged at event 301, a subsequent hydration replaying that same buffered idle must not resurrect it.
+  expect(hydrating.clearPath(mpRoute, 301, "h1", mp)).toBe(true);
+  hydrating.hydrate(
+    [{ chat: "h1", project: mp, status: "working" }],
+    [{ event: { chat: "h1", project: mp, status: "idle" }, id: 301 }],
+    "/",
+    300,
+  );
+  expect(hydrating.unread.has(alertChatKey(mp, "h1"))).toBe(false);
+  expect(hydrating.badgeCount()).toBe(0);
+
+  // 5c. Distinct projects sharing a folder basename and chat ID do not clear each other's alerts when `projectRoot` is supplied.
+  const sameName = createRunAlertTracker(routeOf);
+  const p1 = "/work/alpha/shared-game";
+  const p2 = "/work/beta/shared-game";
+  const sharedRoute = routeOf(p1);
+  expect(sharedRoute).toBe(routeOf(p2));
+  sameName.onStatus({ chat: "c1", project: p1, status: "working" }, { eventId: 400, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p2, status: "working" }, { eventId: 401, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p1, status: "idle" }, { eventId: 402, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p2, status: "idle" }, { eventId: 403, lookingAt: "/" });
+  expect(sameName.badgeCount()).toBe(2);
+  expect(sameName.clearPath(sharedRoute, 403, "c1", p1)).toBe(true);
+  expect(sameName.unread.has(alertChatKey(p1, "c1"))).toBe(false);
+  expect(sameName.unread.has(alertChatKey(p2, "c1"))).toBe(true);
+  expect(sameName.badgeCount()).toBe(1);
+
+  // 6. Project header chat pill prioritizes waiting > working > unread for background chats, and hides when only the visible chat is active.
+  const unreadSet = new Set([alertChatKey(mp, "c")]);
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "a",
+      currentStatus: "working",
+      chats: [{ id: "a", title: "Main", status: "working" }],
+      unreadChats: new Set(),
+    }),
+  ).toBeUndefined();
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "working" },
+        { id: "d", title: "Needs OK", status: "waiting" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "waiting", chatId: "d", title: "Needs OK", count: 1, background: true });
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "working" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "working", chatId: "a", title: "Main", count: 1, background: true });
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: true,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "c", title: "Done", status: "idle" },
+      ],
+      unreadChats: unreadSet,
+    }),
+  ).toEqual({ kind: "unread", chatId: "c", title: "Done", count: 1, background: true });
+  // When the Chat panel is hidden and the current chat is idle, a waiting sibling still surfaces with its exact chatId.
+  expect(
+    selectProjectChatNotice({
+      project: mp,
+      chatVisible: false,
+      currentChatId: "b",
+      currentStatus: "idle",
+      chats: [
+        { id: "b", title: "Side", status: "idle" },
+        { id: "a", title: "Main", status: "waiting" },
+      ],
+      unreadChats: new Set(),
+    }),
+  ).toEqual({ kind: "waiting", chatId: "a", title: "Main", count: 1, background: true });
 });
 
-test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
+test("projectClient caches per root, canManageHost follows x-omg-access, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
   vi.stubGlobal("document", { readyState: "complete" });
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("removeEventListener", () => {});
+  vi.stubGlobal("location", { hostname: "omg.example.com" });
+  let mockAccess = "local";
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ protocolVersion: 1, engineVersion: "0.0.0-test", entries: [] }), { status: 200, headers: { "content-type": "application/json", "x-omg-access": mockAccess } }));
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
-    const { projectClient } = await loadWeb<{ projectClient: (root: string) => unknown }>("../apps/web/src/engine.ts");
+    const { canManageHost, engine: webEngine, hostAccessScope, isLocal, projectClient } = await loadWeb<{
+      canManageHost: () => boolean;
+      engine: { catalog: () => Promise<unknown> };
+      hostAccessScope: () => "local" | "lan" | undefined;
+      isLocal: () => boolean;
+      projectClient: (root: string) => unknown;
+    }>("../apps/web/src/engine.ts");
+    const { followChoices, keepChoice, keepChoicesHere } = await loadWeb<{
+      followChoices: (onEvents: (listener: (event: unknown) => void) => () => void, onSettled?: (state: string) => void) => () => void;
+      keepChoice: (key: string, value: string | null) => void;
+      keepChoicesHere: () => void;
+    }>("../apps/web/src/choices.ts");
     const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
     const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
+
+    // Remote domain (`isLocal() === false`) starts with unknown scope (`undefined`), gains host-management access
+    // once the engine confirms `x-omg-access: local`, and loses it on `x-omg-access: lan` (paired phone) (#2134).
+    expect(isLocal()).toBe(false);
+    expect(hostAccessScope()).toBeUndefined();
+    expect(canManageHost()).toBe(false);
+    await webEngine.catalog();
+    expect(isLocal()).toBe(false);
+    expect(hostAccessScope()).toBe("local");
+    expect(canManageHost()).toBe(true);
+    mockAccess = "lan";
+    await webEngine.catalog();
+    expect(hostAccessScope()).toBe("lan");
+    expect(canManageHost()).toBe(false);
+
+    // Entering followChoices() after keepChoicesHere() must re-enable outgoing PUT /v1/ui writes.
+    const uiPuts: Record<string, string | null>[] = [];
+    const uiStore = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      get length() { return uiStore.size; },
+      key: (i: number) => [...uiStore.keys()][i] ?? null,
+      getItem: (k: string) => uiStore.get(k) ?? null,
+      setItem: (k: string, v: string) => { uiStore.set(k, v); },
+      removeItem: (k: string) => { uiStore.delete(k); },
+    });
+    vi.stubGlobal("dispatchEvent", () => true);
+    vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
+      if (String(url) === "/v1/ui" && init?.method === "PUT") {
+        uiPuts.push((JSON.parse(String(init.body)) as { values: Record<string, string | null> }).values);
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ values: { "omg.choicesMoved": "1" }, event: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    keepChoicesHere();
+    let settled = "";
+    const stopFollow = followChoices(() => () => {}, (state) => { settled = state; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe("synced");
+    keepChoice("omg.onboarding", "done");
+    await new Promise((r) => setTimeout(r, 250));
+    stopFollow();
+    expect(uiPuts).toContainEqual({ "omg.onboarding": "done" });
 
     const a1 = projectClient("/tmp/proj-a");
     const a2 = projectClient("/tmp/proj-a");
@@ -4854,8 +6377,9 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
-    const { isProjectBusy } = await loadWeb<{
+    const { isProjectBusy, notificationTag } = await loadWeb<{
       isProjectBusy: (alerts: { working: ReadonlySet<string>; waiting: ReadonlySet<string>; unread: ReadonlySet<string>; ready: boolean }, root: string) => boolean;
+      notificationTag: (project: string, chat: string) => string;
     }>("../apps/web/src/run-alerts.ts");
     const base = { working: new Set<string>(), waiting: new Set<string>(), unread: new Set<string>(), ready: false };
     expect(isProjectBusy(base, "/p/a")).toBe(true);
@@ -4863,6 +6387,13 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/a"]) }, "/p/a")).toBe(true);
     expect(isProjectBusy({ ...base, ready: true, waiting: new Set(["/p/a"]) }, "/p/a")).toBe(true);
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
+    // Notification tags are deterministic 16-char ASCII hex scoped by `(project, chat)` without leaking paths.
+    const tagA = notificationTag("/work/my-game-44", "88f3ca84");
+    const tagB = notificationTag("/work/breakwater-tactics", "88f3ca84");
+    expect(tagA).toMatch(/^[0-9a-f]{16}$/);
+    expect(tagB).toMatch(/^[0-9a-f]{16}$/);
+    expect(tagA).not.toBe(tagB);
+    expect(notificationTag("/work/my-game-44", "88f3ca84")).toBe(tagA);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
@@ -4930,3 +6461,748 @@ test("followAppearance syncs shell state synchronously via inShell() and only pe
     vi.unstubAllGlobals();
   }
 });
+
+test("useNativeGame reconciles focus, retries failed placement, skips capture on tab hide, and surfaces crash/failure recovery", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-native-game-"));
+  const webRoot = path.join(import.meta.dirname, "../apps/web");
+  const entry = path.join(home, "native-game-entry.ts");
+  const reactPath = path.join(webRoot, "node_modules/react/index.js");
+  const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+  const nativeGamePath = path.join(webRoot, "src/native-game.tsx");
+  writeFileSync(
+    entry,
+    `
+import { createElement as h, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { useNativeGame } from ${JSON.stringify(nativeGamePath)};
+
+function Harness() {
+  const box = useRef(null);
+  const [hidden, setHidden] = useState(false);
+  const [reload, setReload] = useState(0);
+  const { status, error } = useNativeGame(box, "http://localhost:54321/", reload);
+  window.__ctrl = { setHidden, bumpReload: () => setReload((n) => n + 1) };
+  return h(
+    "div",
+    { id: "panel", hidden, style: { width: "400px", height: "300px" } },
+    h("div", { ref: box, id: "box", "data-status": status, "data-error": error ?? "", style: { width: "100%", height: "100%" } }),
+  );
+}
+
+createRoot(document.getElementById("root")!).render(h(Harness));
+`,
+  );
+  execFileSync(
+    "bun",
+    ["build", entry, "--target=browser", "--format=esm", "--outdir", path.join(home, "app")],
+    { cwd: webRoot, stdio: "pipe" },
+  );
+  writeFileSync(
+    path.join(home, "app/index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><style>[hidden]{display:none!important}</style></head><body style="margin:0">
+      <div id="root"></div>
+      <script>
+        window.__calls = [];
+        window.__failPlace = false;
+        window.__TAURI_INTERNALS__ = {
+          invoke: async (command, args) => {
+            window.__calls.push({ command, args });
+            if (command === "game_place" && window.__failPlace) {
+              throw new Error("temporary failure");
+            }
+          },
+        };
+      </script>
+      <script type="module" src="/native-game-entry.js"></script>
+    </body></html>`,
+  );
+  const server = createHttpServer((req, res) => {
+    const file = (req.url ?? "/") === "/" ? "index.html" : (req.url ?? "/").replace(/^\/+/, "");
+    const target = path.join(home, "app", file);
+    if (!existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8" });
+    res.end(readFileSync(target));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+    await page.evaluate(`window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: "http://localhost:54321/" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'ready'");
+
+    // Switching tabs (`hidden` -> 0x0) immediately sends `visible: false` without calling `game_capture`.
+    await page.evaluate("window.__calls.length = 0; window.__ctrl.setHidden(true);");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === false)");
+    expect(await page.evaluate("window.__calls.some((c) => c.command === 'game_capture')")).toBe(false);
+
+    // Background process termination (`deferred: true`) clears cache without entering terminal crashed state.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-crashed", { detail: { url: "http://localhost:54321/", reloading: false, deferred: true, reason: "terminated" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'loading'");
+
+    // Showing the tab again retries cleanly after a rejected `game_place` on `omg-window-focus`.
+    // Keep failures enabled until MutationObserver and ResizeObserver settle across animation frames so a second
+    // layout tick cannot consume a single-shot fault before `omg-window-focus` fires.
+    await page.evaluate("window.__calls.length = 0; window.__failPlace = true; window.__ctrl.setHidden(false);");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+    await page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    await page.evaluate(`window.__failPlace = false; window.__calls.length = 0; window.dispatchEvent(new Event("omg-window-focus"))`);
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.visible === true)");
+
+    // Foreground navigation failure pauses and exposes status="failed"; bumping reload resumes placement.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-failed", { detail: { url: "http://localhost:54321/", error: "Could not connect" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'failed'");
+    expect(await page.evaluate("document.getElementById('box')?.dataset.error")).toBe("Could not connect");
+    await page.evaluate("window.__ctrl.bumpReload()");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.reload === 1 && c.args.visible === true)");
+    expect(await page.evaluate("document.getElementById('box')?.dataset.status")).toBe("loading");
+
+    // Terminal foreground crash-loop pauses with status="crashed" until reload increments.
+    await page.evaluate(`window.__calls.length = 0; window.dispatchEvent(new CustomEvent("omg-game-crashed", { detail: { url: "http://localhost:54321/", reloading: false, deferred: false, reason: "oom" } }))`);
+    await page.waitForFunction("document.getElementById('box')?.dataset.status === 'crashed'");
+    await page.evaluate("window.__ctrl.bumpReload()");
+    await page.waitForFunction("window.__calls.some((c) => c.command === 'game_place' && c.args.reload === 2 && c.args.visible === true)");
+  } finally {
+    await browser.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("ImageFileView, ImageDialog context menu, LAN copy fallback, Dialog nav/overlay isolation, and Code Markdown lightbox", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-image-viewer-"));
+  mkdirSync(path.join(home, "app"), { recursive: true });
+  const webRoot = path.join(import.meta.dirname, "../apps/web");
+  const entry = path.join(home, "image-viewer-entry.ts");
+  const reactPath = path.join(webRoot, "node_modules/react/index.js");
+  const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+  const viewerPath = path.join(webRoot, "src/image-viewer.tsx");
+  const codePath = path.join(webRoot, "src/pages/project-code.tsx");
+  const projectPath = path.join(webRoot, "src/pages/project.tsx");
+  const uiPath = path.join(webRoot, "src/ui/index.ts");
+  const i18nPath = path.join(webRoot, "src/i18n.ts");
+  const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+  const ohmygameCssPath = path.join(webRoot, "src/ohmygame.css");
+  const appCssPath = path.join(webRoot, "src/app.css");
+  writeFileSync(
+    entry,
+    `
+import { createElement as h, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(ohmygameCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { ImageDialog, ImageFileView } from ${JSON.stringify(viewerPath)};
+import { CodePanel } from ${JSON.stringify(codePath)};
+import { useOpenFile } from ${JSON.stringify(projectPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const MARKDOWN_FILES = [
+  { path: "README.md", size: 256 },
+  { path: "docs/guide.md", size: 64 },
+  { path: "sprites/hero.png", size: 80 },
+  { path: "sprites/boss.png", size: 80 },
+  { path: "sprites/badge.png", size: 80 },
+  { path: "sprites/other.avif", size: 80 },
+];
+const EMPTY_ACTIONS = {
+  local: false,
+  dialogs: null,
+  menu: () => [],
+  fileItems: () => [],
+  openItems: () => [],
+  deleteItem: () => ({ label: "Delete", onSelect: () => {} }),
+};
+
+function CodeMarkdownHarness() {
+  const [selected, setSelected] = useState("README.md");
+  const [openCodeCalls, setOpenCodeCalls] = useState(0);
+  const [openFile, fileDialog] = useOpenFile("/tmp/demo", undefined, {
+    onOpenCode: (path) => {
+      setOpenCodeCalls((n) => n + 1);
+      setSelected(path);
+    },
+    editable: false,
+  });
+  return h(
+    "div",
+    {
+      id: "code-markdown-host",
+      "data-selected": selected ?? "",
+      "data-open-code-calls": String(openCodeCalls),
+      style: { width: "860px", height: "560px", display: "grid" },
+    },
+    h(CodePanel, {
+      root: "/tmp/demo",
+      files: MARKDOWN_FILES,
+      folders: ["docs", "sprites"],
+      git: undefined,
+      actions: EMPTY_ACTIONS,
+      selected,
+      onSelect: (path) => setSelected(path),
+      onOpenFile: openFile,
+      onRefresh: () => {},
+      narrow: false,
+    }),
+    fileDialog,
+  );
+}
+
+function Harness() {
+  const [mode, setMode] = useState("dialog");
+  const [index, setIndex] = useState(0);
+  const [version, setVersion] = useState("v1");
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [parentMenus, setParentMenus] = useState(0);
+  const [dialogOpen, setDialogOpen] = useState(true);
+  const files = ["sprites/hero.png", "sprites/boss.png"];
+  window.__ctrl = { setMode, setVersion, bumpRefresh: () => setRefreshTick((n) => n + 1), setDialogOpen };
+
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      {
+        id: "canvas-node-sim",
+        "data-parent-menus": String(parentMenus),
+        "data-index": String(index),
+        "data-open": String(dialogOpen),
+        onContextMenu: () => setParentMenus((n) => n + 1),
+      },
+      mode === "dialog" && dialogOpen
+        ? h(ImageDialog, {
+            root: "/tmp/demo",
+            path: files[index],
+            version,
+            editable: true,
+            nav: {
+              index,
+              total: files.length,
+              onPrev: index > 0 ? () => setIndex((n) => n - 1) : undefined,
+              onNext: index < files.length - 1 ? () => setIndex((n) => n + 1) : undefined,
+            },
+            onClose: () => setDialogOpen(false),
+            onSaved: () => {},
+          })
+        : null,
+      mode === "inline"
+        ? h(
+            "div",
+            { id: "inline-host", className: "workspace-media-preview", style: { width: "480px", height: "320px", display: "grid", overflow: "auto" } },
+            h(ImageFileView, {
+              root: "/tmp/demo",
+              path: "sprites/strip.png",
+              url: "/img/strip.png",
+              refreshTick,
+            }),
+          )
+        : null,
+      mode === "markdown" ? h(CodeMarkdownHarness) : null,
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+  );
+  execFileSync(
+    "bun",
+    ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app")],
+    { cwd: webRoot, stdio: "pipe" },
+  );
+  writeFileSync(
+    path.join(home, "app/index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script><link rel="stylesheet" href="/image-viewer-entry.css"></head><body style="margin:0"><div id="root"></div><script type="module" src="/image-viewer-entry.js"></script></body></html>`,
+  );
+  // Minimal valid 16x4 RGBA PNG (non-square pixel art) for verifying aspect-ratio sizing and load recovery.
+  const png16x4 = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAECAYAAACHtL/sAAAAE0lEQVR4nGP4z8DwnxLMMPQNAADDxH+BwX0thgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const readmeText = [
+    "# Demo",
+    "",
+    "![Hero](sprites/hero.png)",
+    "",
+    "![Missing](sprites/missing.png)",
+    "",
+    "[![Badge](sprites/badge.png)](https://example.com)",
+    "",
+    "![Boss](sprites/boss.png)",
+    "",
+    "[Other image](sprites/other.avif)",
+    "",
+    "[Guide](docs/guide.md)",
+  ].join("\n");
+  const guideText = "# Guide\n\nSecond document.\n";
+  let failStrip = true;
+  const server = createHttpServer((req, res) => {
+    const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pathname = parsedUrl.pathname;
+    if (pathname === "/v1/files" || pathname === "/img/strip.png") {
+      const requested = parsedUrl.searchParams.get("path");
+      if (pathname === "/img/strip.png" && failStrip) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (requested === "README.md") {
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" });
+        res.end(readmeText);
+        return;
+      }
+      if (requested === "docs/guide.md") {
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" });
+        res.end(guideText);
+        return;
+      }
+      if (requested === "sprites/missing.png") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+      res.end(png16x4);
+      return;
+    }
+    const file = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const target = path.join(home, "app", file);
+    if (!existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const type = file.endsWith(".js")
+      ? "text/javascript; charset=utf-8"
+      : file.endsWith(".css")
+        ? "text/css; charset=utf-8"
+        : "text/html; charset=utf-8";
+    res.writeHead(200, { "content-type": type });
+    res.end(readFileSync(target));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const browser = await launchBrowser();
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 900, height: 640 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".image-viewer-dialog img", { timeout: 10_000 });
+    expect(errors).toEqual([]);
+
+    // 1. Right-click inside ImageDialog opens Copy image / Save image without bubbling to the Canvas-like ancestor.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    expect(await page.locator(".ui-popover-menu [role='menuitem']").allTextContents()).toEqual(["Copy image", "Save image"]);
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-parent-menus")).toBe("0");
+
+    // 2. ArrowRight is blocked while the context menu is open; Escape closes only the menu, restores focus into the dialog, and resumes ArrowRight nav.
+    await page.keyboard.press("ArrowRight");
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-index")).toBe("0");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.ui-popover-menu')");
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-open")).toBe("true");
+    expect(await page.evaluate("Boolean(document.querySelector('.image-viewer-dialog')?.contains(document.activeElement))")).toBe(true);
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction("document.getElementById('canvas-node-sim')?.dataset.index === '1'");
+
+    // 3. Updating the image version dismisses an open context menu so it never acts on a stale target.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    await page.evaluate("window.__ctrl.setVersion('v2')");
+    await page.waitForFunction("!document.querySelector('.ui-popover-menu')");
+
+    // 4. Entering Crop mode disables the menu and right-clicking still stays isolated from parent context menus.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    await page.keyboard.press("Escape");
+    await page.locator(".image-viewer-dialog button[aria-label='Image tools']").click();
+    await page.locator(".ui-popover-menu [role='menuitem']", { hasText: "Crop" }).click();
+    await page.waitForSelector(".image-crop");
+    await page.locator(".image-crop").click({ button: "right" });
+    expect(await page.locator(".ui-popover-menu").count()).toBe(0);
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-parent-menus")).toBe("0");
+
+    // 5. ImageFileView shows a broken-image message with Retry, disables Copy, keeps Download enabled, and recovers on refreshTick / Retry with exact pixel-art aspect ratio.
+    await page.evaluate("window.__ctrl.setMode('inline')");
+    await page.waitForSelector(".image-viewer-broken");
+    expect(await page.locator(".image-file-viewer button[aria-label='Copy image']").isDisabled()).toBe(true);
+    expect(await page.locator(".image-file-viewer button[aria-label='Download']").isDisabled()).toBe(false);
+    failStrip = false;
+    await page.evaluate("window.__ctrl.bumpRefresh()");
+    await page.waitForSelector(".image-file-viewer img.is-pixelated");
+    expect(await page.locator(".image-file-viewer .image-viewer-size").textContent()).toBe("16 × 4");
+    const box = await page.locator(".image-file-viewer img.is-pixelated").boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width / box!.height).toBeCloseTo(4, 1);
+
+    // 5b. Short dock (116px content height) keeps the image stage usable rather than shrinking the image to slivers.
+    await page.evaluate("document.getElementById('inline-host').style.height = '116px'");
+    const shortStage = await page.locator(".image-file-viewer .image-viewer-stage").boundingBox();
+    const shortImg = await page.locator(".image-file-viewer img.is-pixelated").boundingBox();
+    expect(shortStage).not.toBeNull();
+    expect(shortImg).not.toBeNull();
+    expect(shortStage!.height).toBeGreaterThanOrEqual(80);
+    expect(shortImg!.height).toBeGreaterThanOrEqual(48);
+
+    // 6. Non-secure LAN context (no ClipboardItem) preserves the Copy link fallback in the right-click menu.
+    const lanPage = await context.newPage();
+    await lanPage.addInitScript("delete window.ClipboardItem;");
+    await lanPage.goto(`http://127.0.0.1:${port}/`);
+    await lanPage.waitForSelector(".image-viewer-dialog img");
+    await lanPage.locator(".image-viewer-dialog img").click({ button: "right" });
+    await lanPage.waitForSelector(".ui-popover-menu [role='menuitem']");
+    expect(await lanPage.locator(".ui-popover-menu [role='menuitem']").allTextContents()).toEqual(["Copy link", "Save image"]);
+    await lanPage.close();
+
+    // 7. Code panel Markdown opens embedded images in ImageDialog with document gallery nav while keeping README selected,
+    // skips degraded missing images and linked badges, opens non-embedded media links standalone, and keeps text links in CodePanel.
+    await page.evaluate("window.__ctrl.setMode('markdown')");
+    await page.waitForSelector(".design-doc-text .markdown-image-open[data-markdown-image='sprites/hero.png']");
+    await page.waitForSelector(".design-doc-text code[title='sprites/missing.png']");
+    expect(
+      await page.evaluate("[...document.querySelectorAll('.design-doc-text .markdown-image-open')].map((el) => el.getAttribute('data-markdown-image'))"),
+    ).toEqual([
+      "sprites/hero.png",
+      "sprites/boss.png",
+    ]);
+    await page.locator(".design-doc-text .markdown-image-open[data-markdown-image='sprites/hero.png']").click();
+    await page.waitForSelector(".image-viewer-dialog img");
+    expect(await page.locator("#code-markdown-host").getAttribute("data-selected")).toBe("README.md");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-title").textContent()).toBe("hero.png");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-count").textContent()).toBe("1 / 2");
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction("document.querySelector('.image-viewer-dialog .ui-dialog-title')?.textContent === 'boss.png'");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-count").textContent()).toBe("2 / 2");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.image-viewer-dialog')");
+    expect(await page.locator("#code-markdown-host").getAttribute("data-selected")).toBe("README.md");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-markdown-image')")).toBe("sprites/hero.png");
+
+    // Non-embedded media link (including .avif) opens standalone ImageDialog (no gallery nav).
+    await page.locator(".design-doc-text a[title='sprites/other.avif']").click();
+    await page.waitForSelector(".image-viewer-dialog img");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-title").textContent()).toBe("other.avif");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-count").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.image-viewer-dialog')");
+    expect(await page.locator("#code-markdown-host").getAttribute("data-selected")).toBe("README.md");
+
+    // Non-media Markdown link navigates in-place via CodePanel's onSelect (never invoking useOpenFile's onOpenCode).
+    await page.locator(".design-doc-text a[title='docs/guide.md']").click();
+    await page.waitForFunction("document.getElementById('code-markdown-host')?.dataset.selected === 'docs/guide.md'");
+    await page.waitForSelector(".design-doc-text h1:has-text('Guide')");
+    expect(await page.locator(".image-viewer-dialog").count()).toBe(0);
+    expect(await page.locator("#code-markdown-host").getAttribute("data-open-code-calls")).toBe("0");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("sent-message editor keeps IME/caret intact, clears composer fade, isolates chats, and guards sibling IME keys", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-chat-edit-ime-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    mkdirSync(path.join(home, "app"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "chat-edit-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const threadPath = path.join(webRoot, "src/pages/chat-thread.tsx");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    const clientPath = path.join(import.meta.dirname, "../packages/client/src/index.ts");
+    const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+    const ohmygameCssPath = path.join(webRoot, "src/ohmygame.css");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { EngineCallError } from ${JSON.stringify(clientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(ohmygameCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { Thread } from ${JSON.stringify(threadPath)};
+import { CommandMenu, Input, ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const makeItems = (prefix) => [
+  { id: "1", kind: "user", text: prefix + " first message", at: "2026-12-29T00:00:00Z" },
+  { id: "2", kind: "agent", text: Array.from({ length: 14 }, (_, i) => "Line " + (i + 1) + " of reply").join("\\n\\n"), at: "2026-12-29T00:00:01Z" },
+  { id: "3", kind: "user", text: prefix + " bottom message\\nline two", at: "2026-12-29T00:00:02Z" },
+  { id: "4", kind: "agent", text: "Short trailing reply", at: "2026-12-29T00:00:03Z" },
+];
+
+function Harness() {
+  const [chatId, setChatId] = useState("chat-1");
+  const [itemsByChat] = useState(() => ({ "chat-1": makeItems("Alpha"), "chat-2": makeItems("Beta") }));
+  const [paneEscapes, setPaneEscapes] = useState(0);
+  const [formSubmits, setFormSubmits] = useState(0);
+  const [inputVal, setInputVal] = useState("");
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const pendingResolvers = useRef([]);
+  const editMode = useRef("resolve");
+
+  window.__editCalls = window.__editCalls || [];
+  window.__ctrl = {
+    setChat: setChatId,
+    setEditMode: (mode) => { editMode.current = mode; },
+    resolveNext: () => {
+      const fn = pendingResolvers.current.shift();
+      if (fn) fn();
+    },
+    setCmdOpen,
+  };
+
+  const state = {
+    root: "/tmp/demo-project",
+    current: chatId,
+    status: "idle",
+    later: [],
+    agents: [],
+    canCompact: false,
+    agent: "pi",
+    mentions: [],
+    loadMentions: () => {},
+    edit: (id, text, conflicts) => {
+      window.__editCalls.push({ chatId, id, text, conflicts });
+      if (editMode.current === "hold") {
+        return new Promise((resolve) => { pendingResolvers.current.push(resolve); });
+      }
+      if (editMode.current === "conflict") {
+        return Promise.reject(new EngineCallError({ code: "conflict", message: "files changed after the turn (--conflicts)" }));
+      }
+      return Promise.resolve();
+    },
+    fail: () => {},
+    undo: () => Promise.resolve({ changed: [], kept: [] }),
+    diff: () => Promise.resolve({ path: "", hunks: [] }),
+    branch: () => {},
+    setPlanning: () => {},
+    send: () => Promise.resolve(chatId),
+    schedule: () => Promise.resolve(chatId),
+    openDelegate: () => {},
+    stopDelegate: () => {},
+  };
+
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      {
+        id: "pane",
+        className: "agent-pane",
+        "data-pane-escapes": String(paneEscapes),
+        style: { position: "relative", height: "360px", width: "480px", display: "flex", flexDirection: "column", "--chat-input-height": "96px" },
+        onKeyDown: (e) => { if (e.key === "Escape") setPaneEscapes((n) => n + 1); },
+      },
+      h(
+        "div",
+        { className: "agent-body", id: "body" },
+        h("div", { className: "timeline" }, h(Thread, { state, items: itemsByChat[chatId] })),
+      ),
+      h("div", { className: "chat-input", style: { height: "96px" } }),
+    ),
+    h(
+      "form",
+      {
+        id: "ime-form",
+        "data-submits": String(formSubmits),
+        onSubmit: (e) => { e.preventDefault(); setFormSubmits((n) => n + 1); },
+      },
+      h(Input, { id: "ime-input", value: inputVal, onChange: (e) => setInputVal(e.target.value) }),
+    ),
+    h(CommandMenu, {
+      open: cmdOpen,
+      onClose: () => setCmdOpen(false),
+      commands: [
+        { id: "first", label: "First command", group: "General", run: () => {} },
+        { id: "second", label: "Second command", group: "General", run: () => {} },
+      ],
+    }),
+  );
+}
+
+void initLanguage("en").then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app")],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/chat-edit-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/chat-edit-entry.js"></script></body></html>`,
+    );
+    server = createHttpServer((req, res) => {
+      const file = (req.url ?? "/") === "/" ? "index.html" : (req.url ?? "/").replace(/^\/+/, "");
+      const target = path.join(home, "app", file);
+      if (!existsSync(target)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript; charset=utf-8" : file.endsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8" });
+      res.end(readFileSync(target));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 900, height: 700 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".user-message");
+    expect(errors).toEqual([]);
+
+    // 1. Editing near the bottom keeps the entire editor (including Cancel/Send actions) clear of the bottom composer fade.
+    await page.evaluate("document.getElementById('body').scrollTop = document.getElementById('body').scrollHeight;");
+    const editButtons = page.locator("button[data-edit-message]");
+    await editButtons.nth(1).click({ force: true });
+    const editor = page.locator(".user-message-editor");
+    const textarea = editor.locator("textarea");
+    await textarea.waitFor();
+    const geometry = (await page.evaluate(`(() => {
+      const body = document.getElementById("body").getBoundingClientRect();
+      const ed = document.querySelector(".user-message-editor").getBoundingClientRect();
+      const ta = document.querySelector(".user-message-editor textarea");
+      return { bodyBottom: body.bottom, edBottom: ed.bottom, selStart: ta.selectionStart, selEnd: ta.selectionEnd, len: ta.value.length };
+    })()`)) as { bodyBottom: number; edBottom: number; selStart: number; selEnd: number; len: number };
+    expect(geometry.selStart).toBe(geometry.len);
+    expect(geometry.selEnd).toBe(geometry.len);
+    // 96px composer + 16px ::before gradient fade = 112px from bottom of .agent-body.
+    expect(geometry.edBottom).toBeLessThanOrEqual(geometry.bodyBottom - 112);
+
+    // 2. Typing in the middle keeps the caret in place (no ref-callback caret snap to end).
+    await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      ta.focus();
+      ta.setSelectionRange(5, 5);
+    })()`);
+    await page.keyboard.type("XYZ");
+    const midState = (await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      return { value: ta.value, selStart: ta.selectionStart, selEnd: ta.selectionEnd };
+    })()`)) as { value: string; selStart: number; selEnd: number };
+    expect(midState.value.startsWith("AlphaXYZ bottom")).toBe(true);
+    expect(midState.selStart).toBe(8);
+    expect(midState.selEnd).toBe(8);
+
+    // 3. Real CDP IME composition commits Chinese cleanly with zero duplicated pinyin letters.
+    const cdp = await context.newCDPSession(page);
+    await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    })()`);
+    for (const partial of ["g", "ga", "gan", "ganj", "ganju", "ganjue"]) {
+      await cdp.send("Input.imeSetComposition", { text: partial, selectionStart: partial.length, selectionEnd: partial.length });
+    }
+    await cdp.send("Input.insertText", { text: "感觉" });
+    const afterIme = await textarea.inputValue();
+    expect(afterIme.endsWith("line two感觉")).toBe(true);
+    expect(afterIme).not.toContain("gan");
+
+    // 4. Escape (and keyboard Enter on Cancel) closes the editor, never bubbles to .agent-pane, and restores focus to Edit.
+    await editor.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.locator("#pane").getAttribute("data-pane-escapes")).toBe("0");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-edit-message')")).toBe("3");
+
+    await editButtons.nth(1).click({ force: true });
+    await textarea.waitFor();
+    await editor.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-edit-message')")).toBe("3");
+
+    // 5. Switching chats closes the editor and never leaks a draft into another chat's same message id.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await textarea.fill("Chat 1 secret draft");
+    await page.evaluate("window.__ctrl.setChat('chat-2')");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.locator(".user-message").first().textContent()).toContain("Beta first message");
+
+    // 6. Double-submit lock blocks Enter/click re-entry while pending, and a late resolution after chat switch does not close the new chat's editor.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__editCalls.length = 0; window.__ctrl.setEditMode('hold');");
+    const sendBtn = editor.getByRole("button", { name: "Send" });
+    await sendBtn.click();
+    expect(await sendBtn.isDisabled()).toBe(true);
+    await textarea.focus();
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate("window.__editCalls.length")).toBe(1);
+    await page.evaluate("window.__ctrl.setChat('chat-1')");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__ctrl.resolveNext()");
+    await page.evaluate("() => new Promise((r) => setTimeout(r, 20))");
+    expect(await editor.isVisible()).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+
+    // Conflict clears as soon as the user edits the draft.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__ctrl.setEditMode('conflict');");
+    await sendBtn.click();
+    await page.waitForSelector(".chat-edit-conflict");
+    await textarea.type(" more");
+    await page.waitForFunction("!document.querySelector('.chat-edit-conflict')");
+
+    // 7. Input centralizes WebKit IME Enter (keyCode 229) guard so forms never submit prematurely.
+    await page.locator("#ime-input").focus();
+    const imeEnterPrevented = (await page.evaluate(`(() => {
+      const input = document.getElementById("ime-input");
+      const ev = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
+      input.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()`)) as boolean;
+    expect(imeEnterPrevented).toBe(true);
+    expect(await page.locator("#ime-form").getAttribute("data-submits")).toBe("0");
+    await page.keyboard.press("Enter");
+    expect(await page.locator("#ime-form").getAttribute("data-submits")).toBe("1");
+
+    // 8. CommandMenu ignores ArrowDown during IME composition and navigates normally otherwise.
+    await page.evaluate("window.__ctrl.setCmdOpen(true)");
+    await page.waitForSelector(".ui-command input");
+    await page.evaluate(`(() => {
+      const input = document.querySelector(".ui-command input");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 229, bubbles: true, cancelable: true }));
+    })()`);
+    expect(await page.locator(".ui-command [role='option']").nth(0).getAttribute("aria-selected")).toBe("true");
+    await page.locator(".ui-command input").press("ArrowDown");
+    expect(await page.locator(".ui-command [role='option']").nth(1).getAttribute("aria-selected")).toBe("true");
+  } finally {
+    if (browser) await browser.close();
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);

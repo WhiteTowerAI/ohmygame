@@ -13,6 +13,9 @@ describe("client addresses", () => {
     // Without trust, the connecting address, whatever the headers say.
     expect(clientAddress(forged, "10.0.0.1", {})).toBe("10.0.0.1");
     expect(clientAddress(forged, "10.0.0.1", { clientIpHeader: "x-real-ip" })).toBe("7.7.7.7");
+    // Comma-separated clientIpHeader takes the rightmost trusted ingress value and ignores non-IPs.
+    expect(clientAddress({ "x-real-ip": "6.6.6.6, 203.0.113.42" }, "10.0.0.1", { clientIpHeader: "x-real-ip" })).toBe("203.0.113.42");
+    expect(clientAddress({ "x-real-ip": "not-an-ip" }, "10.0.0.1", { clientIpHeader: "x-real-ip" })).toBe("10.0.0.1");
     // One trusted proxy appended the address it saw; what the client wrote before it does not count.
     expect(clientAddress({ "x-forwarded-for": "6.6.6.6, 203.0.113.9" }, "10.0.0.1", { trustProxyHops: 1 })).toBe("203.0.113.9");
     expect(clientAddress({ "x-forwarded-for": "6.6.6.6, 203.0.113.9, 10.1.1.1" }, "10.0.0.1", { trustProxyHops: 2 })).toBe("203.0.113.9");

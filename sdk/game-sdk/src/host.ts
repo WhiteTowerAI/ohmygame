@@ -7,6 +7,7 @@
  */
 import {
   isRecord,
+  REALTIME_ACTIONS_PER_TICK,
   sameJson,
   type MultiplayerGameState,
   type RealtimeAction,
@@ -162,16 +163,23 @@ export function startTicker(ms: number, tick: () => void): () => void {
       url = URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${ms});`], { type: "text/javascript" }));
       const worker = new Worker(url);
       let fallback: (() => void) | undefined;
+      const created = url;
+      let revoked = false;
+      const revoke = () => {
+        if (revoked) return;
+        revoked = true;
+        URL.revokeObjectURL(created);
+      };
       worker.onmessage = () => tick();
       worker.onerror = () => {
         worker.terminate();
+        revoke();
         fallback ??= startPageTicker(ms, tick);
       };
-      const created = url;
       return () => {
         worker.terminate();
         fallback?.();
-        URL.revokeObjectURL(created);
+        revoke();
       };
     } catch {
       if (url) URL.revokeObjectURL(url);
@@ -213,8 +221,13 @@ export class HostLoop {
   start(state: MultiplayerGameState): void {
     this.state = state;
     this.due = Date.now() + this.tickMs;
-    this.stopTicker ??= startTicker(this.tickMs, () => this.tick());
-    if (state.phase === "playing") this.show?.(state);
+    if (state.phase === "playing") {
+      this.stopTicker ??= startTicker(this.tickMs, () => this.tick());
+      this.show?.(state);
+    } else {
+      this.stopTicker?.();
+      this.stopTicker = undefined;
+    }
   }
   /** The room changed without this player's rules, for example a seat was taken. */
   sync(state: MultiplayerGameState): void {
@@ -223,12 +236,21 @@ export class HostLoop {
     if (state.phase !== "playing") {
       this.inputs.clear();
       this.actions = [];
-    } else this.show?.(this.state);
+      this.stopTicker?.();
+      this.stopTicker = undefined;
+    } else {
+      if (!this.stopTicker) {
+        this.due = Date.now() + this.tickMs;
+        this.stopTicker = startTicker(this.tickMs, () => this.tick());
+      }
+      this.show?.(this.state);
+    }
   }
   input(playerId: string, input: RealtimeInput): void {
     this.inputs.set(playerId, { input, at: Date.now() });
   }
   action(playerId: string, action: RealtimeAction): void {
+    if (this.actions.filter((entry) => entry.playerId === playerId).length >= REALTIME_ACTIONS_PER_TICK) return;
     this.actions.push({ playerId, action });
   }
   stop(): void {
@@ -250,16 +272,27 @@ export class HostLoop {
     // A held-back timer makes up missed ticks, up to a few, so the round keeps its pace.
     let state = start;
     let ticks = 0;
-    while (now >= this.due - this.tickMs / 2 && ticks < MAX_CATCH_UP_TICKS && state.phase === "playing") {
-      const actions = ticks === 0 ? this.actions : [];
-      if (ticks === 0) this.actions = [];
-      state = this.adapter.step(state, this.inputs, now, this.tickMs / 1000, actions);
-      this.due += this.tickMs;
-      ticks++;
+    try {
+      while (now >= this.due - this.tickMs / 2 && ticks < MAX_CATCH_UP_TICKS && state.phase === "playing") {
+        const actions = ticks === 0 ? this.actions : [];
+        if (ticks === 0) this.actions = [];
+        const tickNow = Math.min(now, Math.round(this.due));
+        state = this.adapter.step(state, this.inputs, tickNow, this.tickMs / 1000, actions);
+        this.due += this.tickMs;
+        ticks++;
+      }
+    } catch (cause) {
+      console.error("Host rules tick failed:", cause);
+      this.due = now + this.tickMs;
+      return;
     }
     if (now >= this.due) this.due = now + this.tickMs;
     if (sameJson(state, start)) return;
     this.state = state;
+    if (state.phase !== "playing") {
+      this.stopTicker?.();
+      this.stopTicker = undefined;
+    }
     this.show?.(state);
     this.send(state, this.playerView ? hostViews(this.adapter, state) : undefined);
   }

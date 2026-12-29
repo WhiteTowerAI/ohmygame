@@ -8,7 +8,6 @@ import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
-import { isComposing } from "../keys.ts";
 import { joinPath, pathName, pathParent, windowsPath } from "../paths.ts";
 import { forgetProject } from "../preferences.ts";
 import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Terminal, Trash2 } from "../icons.ts";
@@ -20,7 +19,7 @@ import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../she
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
 import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Select, Tabs, useToast } from "../ui/index.ts";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
-import { ProviderMark } from "./model-picker.tsx";
+import { ProviderMark } from "../providers/mark.tsx";
 import { Group, Row } from "./settings-shared.tsx";
 
 const loadMediaPicker = () => import("./media-picker.tsx");
@@ -261,6 +260,10 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   const kind = projectKind(project);
   const studio = kind !== "game";
   const dirtyName = !studio && Boolean(typed) && typed !== currentTitle;
+  const nameFieldRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!studio) nameFieldRef.current?.select();
+  }, [studio]);
 
   useEffect(() => {
     let live = true;
@@ -406,6 +409,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
               </label>
               <div className="project-settings-name">
                 <Input
+                  ref={nameFieldRef}
                   id="project-settings-name"
                   data-modal-initial-focus={tab === "general" ? "" : undefined}
                   aria-describedby={renameError ? "project-settings-name-error" : undefined}
@@ -413,10 +417,6 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
                   placeholder={t("projects.untitled")}
                   value={name}
                   onChange={(event) => setName(event.target.value)}
-                  onFocus={(event) => event.target.select()}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && isComposing(event)) event.preventDefault();
-                  }}
                   spellCheck={false}
                 />
                 <Button variant="primary" type="submit" disabled={renaming || !dirtyName}>
@@ -592,7 +592,14 @@ function ProjectModelsPanel({ project, compact = false }: { project: Project; co
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "providers.changed" || event.type === "plugin.changed") void load();
+        if (
+          event.type === "providers.changed" ||
+          event.type === "plugin.changed" ||
+          event.type === "catalog.changed" ||
+          event.type === "relay.catalog.changed"
+        ) {
+          void load();
+        }
       }),
     [project.root],
   );
@@ -728,6 +735,10 @@ export function RenameProjectDialog({ project, onClose }: { project: Project; on
   const [name, setName] = useState(currentTitle);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
+  const fieldRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    fieldRef.current?.select();
+  }, []);
   const typed = name.trim();
   const save = async () => {
     setBusy(true);
@@ -769,16 +780,13 @@ export function RenameProjectDialog({ project, onClose }: { project: Project; on
         <div className="ui-field">
           <div className="ui-field-control">
             <Input
+              ref={fieldRef}
               aria-label={t("projectMenu.name")}
               aria-describedby={failed ? "rename-project-error" : undefined}
               aria-invalid={failed ? true : undefined}
               placeholder={t("projects.untitled")}
               value={name}
               onChange={(event) => setName(event.target.value)}
-              onFocus={(event) => event.target.select()}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
-              }}
               spellCheck={false}
             />
             {failed ? (

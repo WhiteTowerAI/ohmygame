@@ -8,7 +8,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { advanceVersionChoice, useChoice } from "../choices.ts";
-import { engine, isGameProject, isLocal, onNewEvents, pluginTitle, type Project, projectDisplayName } from "../engine.ts";
+import { engine, isGameProject, isLocal, onNewEvents, pluginTitle, type Project, projectDisplayName, useCanManageHost } from "../engine.ts";
 import { EXAMPLE_IFRAME_ALLOW, EXAMPLE_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ChevronRight, Download, Maximize, Pencil, Play, Plug, Skill as SkillMark, Sparkles, Spinner, X } from "../icons.ts";
@@ -16,6 +16,7 @@ import { keep, keepLocal, kept, keptLocal } from "../kept.ts";
 import { pathName } from "../paths.ts";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
+import { SkillCategoryIcon } from "../skill-tile.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
 import { projectPath, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, Loading, Skeleton, useModal } from "../ui/index.ts";
@@ -48,7 +49,7 @@ export function Home() {
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
   const { collapsed } = useSidebarLayout();
-  const local = isLocal();
+  const local = useCanManageHost();
   const [creatingKey, setCreatingKey] = useState<string>();
   const [createError, setCreateError] = useState<string>();
   const [newsOpen, setNewsOpen] = useState(false);
@@ -113,7 +114,7 @@ export function Home() {
   };
 
   return (
-    <main className="home-page scroll-on-hover">
+    <main className="home-page">
       <div className="home-body">
         <Missing />
         {!projects && projectsError ? (
@@ -396,7 +397,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
 interface HomeSkillMarket {
   off?: true;
   collections?: { id: string; title: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; cover?: string; skills: string[] }[];
-  skills?: { id: string; name: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; cover?: string; scripts?: boolean }[];
+  skills?: { id: string; name: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; categories?: string[]; cover?: string; scripts?: boolean }[];
   installed?: string[];
 }
 
@@ -408,6 +409,7 @@ interface HomeSkillEntry {
   displayName?: Record<string, string>;
   description: string;
   summary?: Record<string, string>;
+  categories?: string[];
   cover?: string;
   count?: number;
   sources: string[];
@@ -435,6 +437,7 @@ function selectFeaturedSkills(market: HomeSkillMarket): HomeSkillEntry[] {
       displayName: each.displayName,
       description: each.description,
       summary: each.summary,
+      categories: [...new Set(each.skills.flatMap((id) => skillsById.get(id)?.categories ?? []))],
       cover: each.cover,
       count: each.skills.length,
       sources: each.skills,
@@ -449,6 +452,7 @@ function selectFeaturedSkills(market: HomeSkillMarket): HomeSkillEntry[] {
       displayName: each.displayName,
       description: each.description,
       summary: each.summary,
+      categories: each.categories,
       cover: each.cover,
       sources: [each.id],
       hasScripts: Boolean(each.scripts),
@@ -482,7 +486,7 @@ function FeaturedSkills() {
   const [installingId, setInstallingId] = useState<string>();
   const [installError, setInstallError] = useState<string>();
   const [brokenCovers, setBrokenCovers] = useState<ReadonlySet<string>>(() => new Set());
-  const local = isLocal();
+  const local = useCanManageHost();
 
   const loadMarket = useCallback(async () => {
     try {
@@ -507,6 +511,7 @@ function FeaturedSkills() {
     key: `${each.kind}:${each.id}`,
     title: localizedMap(each.displayName, each.title),
     description: localizedMap(each.summary, each.description),
+    categories: each.categories,
     cover: each.cover,
     count: each.count,
     sources: each.sources,
@@ -568,15 +573,22 @@ function FeaturedSkills() {
                       onError={() => item.cover && setBrokenCovers((current) => new Set([...current, item.cover!]))}
                     />
                   ) : (
-                    <SkillMark size="md" />
+                    <SkillCategoryIcon categories={item.categories} size="md" />
                   )}
                 </span>
                 <span className="home-store-body">
                   <span className="home-store-title-line">
                     <strong className="home-store-name">{item.title}</strong>
-                    {item.count !== undefined ? <span className="home-pack-pill">{t("skillDiscover.count", { count: item.count })}</span> : null}
                   </span>
-                  <span className="home-store-desc">{item.description}</span>
+                  <span className="home-store-desc">
+                    {item.count !== undefined ? (
+                      <>
+                        <span className="home-store-pack-count">{t("skillDiscover.count", { count: item.count })}</span>
+                        <span aria-hidden="true"> · </span>
+                      </>
+                    ) : null}
+                    {item.description}
+                  </span>
                 </span>
               </button>
               <button
@@ -767,7 +779,7 @@ function HomeNewsDrawer({ releases, onClose }: { releases: readonly ReleaseNoteE
             <X size="sm" />
           </button>
         </header>
-        <div className="home-news-drawer-body scroll-on-hover">
+        <div className="home-news-drawer-body">
           {empty ? <p className="home-news-empty">{t("home.newsEmpty")}</p> : null}
           {releases.map((release) => (
             <article key={release.version} className="home-news-entry">

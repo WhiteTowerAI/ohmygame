@@ -2,9 +2,14 @@
   "version": 1,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "2ce6cbf94e610b1bd6beb31d151b4888aabdc3bf"
+    "commit": "682c1c59b3ca723034bcbcce88b2f74770081bbc"
   },
   "examples": [
+    {
+      "id": "suzu-no-ne",
+      "name": "Under One Roof, Sound of Bells",
+      "description": "A heartwarming Japanese-Chinese bilingual visual novel at a mountain-foot shrine: help Koharu, Mameta and Haku prepare a secret anniversary surprise for the Fox Miko across 21 scenes, 5 Live2D characters, day/dusk/night lighting and 3 endings."
+    },
     {
       "id": "storm-chasers",
       "name": "Storm Chasers Island",

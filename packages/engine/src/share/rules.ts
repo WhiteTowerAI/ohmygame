@@ -93,11 +93,13 @@ if (workerData.mode === "inspect") {
       const started = Date.now();
       try {
         await run();
+        await new Promise((resolve) => setImmediate(resolve));
         parentPort.postMessage({ done: { name, ok: true, ms: Date.now() - started } });
       } catch (error) {
         parentPort.postMessage({ done: { name, ok: false, error: String((error && error.message) || error), ms: Date.now() - started } });
       }
     }
+    await new Promise((resolve) => setImmediate(resolve));
     parentPort.postMessage({ finished: true });
   }, fail);
 }
@@ -157,28 +159,51 @@ export async function inspectRules(file: string, timeoutMs = INSPECT_MS): Promis
 export async function runRulesTests(file: string, timeoutMs = TESTS_MS): Promise<{ results: RulesTestOutcome[]; timedOut?: string }> {
   const worker = startWorker("test", file, await sdkEntries());
   const results: RulesTestOutcome[] = [];
+  const pendingStray = new Map<string, string>();
   let current: string | undefined;
+  let lastTest: string | undefined;
+  let settled = false;
   try {
     return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => resolve({ results, ...(current === undefined ? {} : { timedOut: current }) }), timeoutMs);
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
+      const timer = setTimeout(() => done(() => resolve({ results, timedOut: current ?? `(loading ${path.basename(file)})` })), timeoutMs);
       worker.on("message", (message: { start?: string; done?: RulesTestOutcome; finished?: true; stray?: string; error?: string }) => {
-        if (message.start !== undefined) current = message.start;
-        else if (message.done) {
-          results.push(message.done);
+        if (message.start !== undefined) {
+          current = message.start;
+          lastTest = message.start;
+        } else if (message.done) {
+          const outcome = { ...message.done };
+          const stray = pendingStray.get(outcome.name);
+          if (stray !== undefined) {
+            pendingStray.delete(outcome.name);
+            if (outcome.ok) Object.assign(outcome, { ok: false, error: `unhandled rejection: ${stray}` });
+          }
+          results.push(outcome);
           current = undefined;
         } else if (message.stray !== undefined) {
-          // An error after a test finished (a promise it didn't await) fails that test.
-          const test = results.find((result) => result.name === message.stray);
-          if (test && test.ok) Object.assign(test, { ok: false, error: `after it finished: ${message.error}` });
+          // An unhandled rejection during or after a test fails that test, even if it arrives before done.
+          const targetName = message.stray ?? lastTest;
+          const test = targetName ? [...results].reverse().find((result) => result.name === targetName) : undefined;
+          if (test) {
+            if (test.ok) Object.assign(test, { ok: false, error: `after it finished: ${message.error}` });
+          } else if (targetName && !pendingStray.has(targetName)) {
+            pendingStray.set(targetName, message.error ?? "unknown error");
+          }
         } else if (message.finished) {
-          clearTimeout(timer);
-          resolve({ results });
+          done(() => resolve({ results }));
         } else if (message.error) {
-          clearTimeout(timer);
-          reject(new EngineError("invalid_input", `${path.basename(file)} failed to load:\n${firstLines(message.error)}`));
+          done(() => reject(new EngineError("invalid_input", `${path.basename(file)} failed to load:\n${firstLines(message.error!)}`)));
         }
       });
-      worker.once("error", (error) => (clearTimeout(timer), reject(error)));
+      worker.once("error", (error) => done(() => reject(error)));
+      worker.once("exit", (code) => {
+        if (!settled) done(() => reject(new EngineError("failed", `${path.basename(file)} exited before tests finished (code ${code}).`)));
+      });
     });
   } finally {
     await worker.terminate();

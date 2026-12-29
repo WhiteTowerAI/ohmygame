@@ -5,18 +5,20 @@
 import { envValue, killProcessTree, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
+import { getPiBuiltinModelIndex } from "../providers/pi-runtime.ts";
+import type { NativeAgentModelEfforts } from "../relay-catalog/project.ts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readSkill, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, CHAT_INTRO, COMPACTION_STEP, COMPACTION_TITLE, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the \`omg\` command for OhMyGame (generating images and sounds, playtesting with \`omg play\`; see \`omg help\`). ${chatApprovalInstructions("cli")} Each \`omg\` command run on its own (no \`cd\`, \`&&\`, \`;\`, pipes or loops around it) runs without the person approving it; every other shell command waits for their approval, so edit files with your edit tools rather than sed or scripts, and use \`omg\` for pictures: \`omg gen image\` (several at once: run each with \`--wait 0\`, then \`omg job wait <id> <id>…\`).`;
+const INSTRUCTIONS = `${CHAT_INTRO} Use the \`omg\` CLI for OhMyGame (media generation, playtesting with \`omg play\`; see \`omg help\`). ${chatApprovalInstructions("cli")} Run each \`omg\` command on its own (no \`cd\`, \`&&\`, \`;\`, pipes, or loops) so OhMyGame can approve it directly; prefer your file-editing tools over shell scripts.`;
 /** How long `omg` waits before it hands back a job id: under the two minutes Claude Code gives a command,
  * so a generation answers in one command rather than a round of `omg job wait`. */
 const COMMAND_WAIT_S = 110;
@@ -244,26 +246,43 @@ function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills" | "env">): stri
 const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
 
 /** Claude Code's models, from its answer to `initialize` (falling back to `list_models` when empty): no model request is made. */
-async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+async function listModels(
+  program: string,
+  first: string[],
+  start: Omit<StartOptions, "resume" | "model">,
+): Promise<{ models: ChatModel[]; nativeEfforts: Map<string, NativeAgentModelEfforts> }> {
   const init = await initialize(program, first, start, "models");
   const listed: Message[] = init.models ?? [];
   const disabledReason = typeof init.fast_mode_disabled_reason === "string" ? init.fast_mode_disabled_reason : undefined;
   // Headless Claude Code reports `sdk_opt_in_required` until the client opts in via flag settings; other reasons (e.g. org policy) mean fast mode is unavailable.
   const fastAllowed = !disabledReason || disabledReason === "sdk_opt_in_required";
   const fastOn = init.fast_mode_state === "on";
-  return listed
-    .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
-    .map((model) => {
-      const hasFast = fastAllowed && model.supportsFastMode === true;
-      return {
-        id: model.value,
-        title: model.displayName,
-        ...(typeof model.description === "string" ? { description: model.description } : {}),
-        ...(model.value === "default" ? { default: true } : {}),
-        ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
-        ...(hasFast ? { speeds: [{ id: "fast", label: "Fast" }], ...(fastOn ? { defaultSpeed: "fast" } : {}) } : {}),
-      };
+  const nativeEfforts = new Map<string, NativeAgentModelEfforts>();
+  const models: ChatModel[] = [];
+  for (const model of listed) {
+    if (typeof model.value !== "string" || typeof model.displayName !== "string") continue;
+    const hasFast = fastAllowed && model.supportsFastMode === true;
+    const levels = model.supportsEffort === false ? [] : model.supportedEffortLevels;
+    const effortInfo = effortsOf(levels);
+    if (Array.isArray(levels)) {
+      const nativeEntry: NativeAgentModelEfforts = effortInfo.efforts
+        ? { supportsEffort: true, efforts: effortInfo.efforts }
+        : { supportsEffort: false };
+      const resolved = typeof model.resolvedModel === "string" && model.resolvedModel.trim() ? model.resolvedModel.trim().toLowerCase() : undefined;
+      if (resolved) nativeEfforts.set(resolved, nativeEntry);
+      const val = model.value.trim().toLowerCase();
+      if (val && val !== "default") nativeEfforts.set(val, nativeEntry);
+    }
+    models.push({
+      id: model.value,
+      title: model.displayName,
+      ...(typeof model.description === "string" ? { description: model.description } : {}),
+      ...(model.value === "default" ? { default: true } : {}),
+      ...effortInfo,
+      ...(hasFast ? { speeds: [{ id: "fast", label: "Fast" }], ...(fastOn ? { defaultSpeed: "fast" } : {}) } : {}),
     });
+  }
+  return { models, nativeEfforts };
 }
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
@@ -480,7 +499,11 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     async models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
       // OhMyGame's Claude models after its own: paid from the OhMyGame account, through the engine's gateway.
-      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "anthropic")];
+      const [{ models, nativeEfforts }, builtinIndex] = await Promise.all([
+        listModels(program!, first, start),
+        getPiBuiltinModelIndex().catch(() => undefined),
+      ]);
+      return [...models, ...ownModels(start.env.OMG_HOME, "claude", { nativeEfforts, builtinIndex })];
     },
     commands(start) {
       const [program, ...first] = options.command ?? [claudePath()];
@@ -531,7 +554,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
 
 /** Claude Code's tool that proposes a plan and leaves plan mode: the chat shows the plan, the person carries it out. */
 const PLAN_TOOL = "ExitPlanMode";
-const PLAN_SHOWN = "The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.";
+const PLAN_SHOWN = "The plan is visible in chat. Stop here and wait for the person's response.";
 
 /** Claude Code's tool for questions with choices, answered from the chat's card. */
 const QUESTION_TOOL = "AskUserQuestion";
@@ -871,7 +894,7 @@ class ClaudeSession {
             const helper = this.#helpers.get(block.tool_use_id);
             const detail = resultText(block.content) || undefined;
             if (helper) {
-              if (helper.isBackground && !block.is_error) {
+              if ((helper.isBackground || helper.taskTracked) && !block.is_error) {
                 // Background launch returned a launch receipt: if `task_started` already bound a live lifecycle, keep it
                 // running until `task_notification`; otherwise settle honestly as `launch` without claiming completion.
                 if (helper.taskTracked) continue;
@@ -1014,11 +1037,10 @@ class ClaudeSession {
     }
     if (!changed) return;
     const running = [...helper.activeTools.values()].at(-1);
-    const tail = running ?? helper.recent.at(-1);
     this.#sink.helperProgress?.(parentId, {
       state: "running",
-      ...(tail?.step ? { activity: tail.step } : {}),
-      ...(tail?.title ? { activityTitle: tail.title } : {}),
+      ...(running?.step ? { activity: running.step } : {}),
+      ...(running?.title ? { activityTitle: running.title } : {}),
       steps: helper.steps,
       recent: helper.recent.map((entry) => ({ ...entry })),
       lastActivityAt: new Date().toISOString(),
@@ -1048,10 +1070,11 @@ class ClaudeSession {
     if (message.subtype === "task_progress" || message.subtype === "task_updated") {
       const toolUses = count(message.usage?.tool_uses);
       if (toolUses > helper.steps) helper.steps = toolUses;
+      const active = [...helper.activeTools.values()].at(-1);
       const lastTool = typeof message.last_tool_name === "string" && message.last_tool_name.trim() ? message.last_tool_name.trim() : undefined;
       const desc = typeof message.description === "string" && message.description.trim() ? message.description.trim().slice(0, 160) : undefined;
-      const activityStep = lastTool ? toolStep(lastTool, {}, this.#cwd) : undefined;
-      const activityTitle = lastTool ? describeTool(lastTool, {}, this.#cwd) : desc;
+      const activityStep = active?.step ?? (lastTool ? toolStep(lastTool, {}, this.#cwd) : undefined);
+      const activityTitle = active?.title ?? desc;
       this.#sink.helperProgress?.(toolId, {
         state: "running",
         ...(activityStep ? { activity: activityStep } : {}),

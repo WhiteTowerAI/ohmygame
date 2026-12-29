@@ -1,0 +1,271 @@
+/* 和风神社与木屋日常主题：和纸竖排匾额首页、温润朱红、暖木墨褐半透明对话框与中日双语排版 */
+@font-face {
+  font-family: "VN Title";
+  src: local("Noto Serif CJK JP Bold"), local("Source Han Serif JP Bold"), url("assets/fonts/title-serif-jp-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --gal-font: "Hiragino Sans", "Noto Sans JP", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --gal-title-font: "VN Title", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Songti SC", "STSong", Georgia, serif;
+
+  --gal-accent: #b8424e;
+  --gal-text: #faf4e8;
+  --gal-muted: #c8b8a2;
+  --gal-narration: #eadfcf;
+  --gal-name-text: #ffffff;
+  --gal-hover: rgb(184 66 78 / 0.24);
+
+  --gal-box-bg: linear-gradient(180deg, rgb(32 23 19 / 0.88), rgb(20 14 11 / 0.95));
+  --gal-box-border: 1.5px solid rgb(232 204 156 / 0.48);
+  --gal-box-shadow: 0 22px 54px rgb(10 6 4 / 0.62), inset 0 1px 0 rgb(255 244 222 / 0.16);
+  --gal-blur: 14px;
+  --gal-radius: 20px;
+  --gal-box-inset: 112px;
+  --gal-box-bottom: 30px;
+  --gal-box-height: 288px;
+  --gal-text-size: 33px;
+  --gal-text-shadow: 0 2px 8px rgb(0 0 0 / 0.5);
+
+  --gal-choice-bg: linear-gradient(90deg, rgb(38 27 22 / 0.92), rgb(48 33 26 / 0.88));
+  --gal-choice-hover: linear-gradient(90deg, rgb(164 56 66 / 0.95), rgb(110 40 46 / 0.94));
+  --gal-panel-bg: linear-gradient(180deg, rgb(34 25 20 / 0.96), rgb(22 16 13 / 0.98));
+  --gal-veil: rgb(14 10 8 / 0.62);
+
+  --gal-title-size: 92px;
+  --gal-title-color: #fffbf2;
+  --gal-title-shadow: 0 8px 30px rgb(18 10 6 / 0.86), 0 0 24px rgb(184 66 78 / 0.28);
+  --gal-title-veil: linear-gradient(90deg, rgb(24 14 14 / 0.42) 0%, rgb(24 14 14 / 0.12) 48%, rgb(24 14 14 / 0.24) 100%);
+}
+
+/* ============================================================================
+   和风竖排匾额标题页（还原示例视觉）
+   ============================================================================ */
+.gal-title.plaque {
+  padding: 0;
+  display: block;
+  background: var(--gal-title-veil);
+}
+
+.gal-title.plaque .gal-title-kicker {
+  position: absolute;
+  left: 150px;
+  top: 70px;
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: 0.4em;
+  color: rgb(250 236 218 / 0.88);
+  text-shadow: 0 2px 10px rgb(20 10 10 / 0.72);
+}
+
+.gal-title.plaque .gal-title-plaque {
+  position: absolute;
+  right: 150px;
+  top: 70px;
+  width: 330px;
+  height: 820px;
+  padding: 56px 0 0;
+  box-sizing: border-box;
+  background: linear-gradient(180deg, #fbf5ea, #f1e5cf);
+  box-shadow:
+    0 24px 60px rgb(20 10 12 / 0.55),
+    inset 0 0 0 10px #fbf5ea,
+    inset 0 0 0 11px rgb(184 66 78 / 0.55),
+    inset 0 0 0 15px #fbf5ea,
+    inset 0 0 0 16px rgb(184 66 78 / 0.3);
+  border-radius: 3px;
+  display: flex;
+  justify-content: center;
+  animation: gal-plaque-in 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gal-title.plaque .gal-title-vert {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-family: var(--gal-title-font);
+  font-weight: 700;
+  color: #2c1e1c;
+  letter-spacing: 0.14em;
+  line-height: 1.1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  user-select: none;
+}
+
+.gal-title.plaque .gal-title-vert .l1 {
+  font-size: 64px;
+  margin-left: 26px;
+}
+
+.gal-title.plaque .gal-title-vert .l2 {
+  font-size: 112px;
+  letter-spacing: 0.2em;
+  padding-top: 245px;
+  color: #241816;
+}
+
+.gal-title.plaque .gal-title-seal {
+  position: absolute;
+  left: 44px;
+  bottom: 54px;
+  width: 70px;
+  height: 70px;
+  border-radius: 6px;
+  background: #b8424e;
+  color: #fbf0e4;
+  font-family: var(--gal-title-font);
+  font-weight: 700;
+  font-size: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow:
+    inset 0 0 0 3px #b8424e,
+    inset 0 0 0 5px rgb(251 240 228 / 0.8),
+    0 4px 12px rgb(60 16 20 / 0.35);
+  transform: rotate(-4deg);
+  user-select: none;
+}
+
+.gal-title.plaque .gal-title-sub {
+  position: absolute;
+  right: 150px;
+  top: 912px;
+  width: 330px;
+  margin: 0;
+  text-align: center;
+  font-size: 22px;
+  letter-spacing: 0.3em;
+  color: #f6e9d8;
+  opacity: 0.96;
+  text-shadow: 0 2px 12px rgb(20 10 10 / 0.85);
+}
+
+.gal-title.plaque .gal-title-menu {
+  position: absolute;
+  left: 150px;
+  bottom: 110px;
+  margin: 0;
+  width: 400px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  animation: gal-plaque-in 760ms 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gal-title.plaque .gal-title-item {
+  position: relative;
+  width: 100%;
+  height: 60px;
+  padding: 0 28px 0 34px;
+  box-sizing: border-box;
+  border: 1px solid rgb(255 245 232 / 0.55);
+  border-radius: 4px;
+  background: linear-gradient(180deg, rgb(251 245 234 / 0.95), rgb(240 228 208 / 0.95));
+  color: #2f221f;
+  font-family: var(--gal-title-font);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-shadow:
+    0 6px 18px rgb(20 10 12 / 0.28),
+    inset 0 1px 0 rgb(255 255 255 / 0.8);
+  transition: transform 150ms ease, background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.gal-title.plaque .gal-title-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  height: auto;
+  margin: 0;
+  background: #b8424e;
+  border-radius: 4px 0 0 4px;
+  transition: width 150ms ease;
+}
+
+.gal-title.plaque .gal-title-item small {
+  font-family: var(--gal-font);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  color: #7c5e54;
+}
+
+.gal-title.plaque .gal-title-item:not(:disabled):hover,
+.gal-title.plaque .gal-title-item:not(:disabled):focus-visible {
+  transform: translateX(8px);
+  background: linear-gradient(180deg, #fffdf8, #f8ecdc);
+  color: #b8424e;
+  box-shadow: 0 10px 24px rgb(20 10 12 / 0.38);
+}
+
+.gal-title.plaque .gal-title-item:not(:disabled):hover::before,
+.gal-title.plaque .gal-title-item:not(:disabled):focus-visible::before {
+  width: 8px;
+}
+
+.gal-title.plaque .gal-title-item:disabled {
+  opacity: 0.56;
+  cursor: default;
+}
+
+.gal-title.plaque .gal-title-endings {
+  position: absolute;
+  left: 150px;
+  bottom: 46px;
+  margin: 0;
+  padding: 6px 18px;
+  font-size: 17px;
+  letter-spacing: 0.14em;
+  color: #f9e4bc;
+  background: rgb(28 18 16 / 0.66);
+  border: 1px solid rgb(238 206 154 / 0.42);
+  border-radius: 999px;
+}
+
+@keyframes gal-plaque-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 对话框微调：为双语排版留出舒适上下间距 */
+.gal-box {
+  padding: 46px 60px 64px;
+}
+
+.gal-text {
+  line-height: 1.58;
+}
+
+.gal-text-sub {
+  margin-top: 10px;
+  font-size: 25px;
+  line-height: 1.5;
+  color: #e4d5be;
+  opacity: 0.9;
+}
+
+.portrait {
+  --gal-box-inset: 36px;
+  --gal-box-height: 420px;
+  --gal-text-size: 38px;
+  --gal-title-size: 78px;
+}

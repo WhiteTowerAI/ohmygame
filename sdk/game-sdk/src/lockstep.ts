@@ -62,6 +62,19 @@ interface SentInput {
   frame: number;
   input: RealtimeInput;
 }
+interface Held {
+  input: RealtimeInput;
+  frame: number;
+}
+interface PredictedStep {
+  state: MultiplayerGameState;
+  inputs: Record<string, RealtimeInput>;
+  actions: { playerId: string; action: RealtimeAction }[];
+  heldAfter: Map<string, Held>;
+}
+
+const MAX_QUEUED_INPUTS = 128;
+const MAX_EARLY_PER_PEER = 64;
 
 export class LockstepRunner {
   private round?: number;
@@ -72,7 +85,7 @@ export class LockstepRunner {
   private tickMs = 50;
   private finished = false;
   /** Each player's input in the newest frame, and the frame it first counted in. */
-  private held = new Map<string, { input: RealtimeInput; frame: number }>();
+  private held = new Map<string, Held>();
   /** This page's inputs the service has not yet counted. */
   private sent: SentInput[] = [];
   /** This page's actions no frame has carried yet, each with the frame it was sent for. */
@@ -87,8 +100,9 @@ export class LockstepRunner {
   private lastShown?: MultiplayerGameState;
   /** The frame last shown ahead to, so a check between frames redraws only when it moves on. */
   private shownFrame = -1;
-  /** Cached predicted states for frames `this.frame + 1 + index`, invalidated from the earliest change. */
-  private predicted: MultiplayerGameState[] = [];
+  /** Cached predicted states for frames `this.frame + 1 + (index - predictedHead)`, invalidated from the earliest change. */
+  private predicted: PredictedStep[] = [];
+  private predictedHead = 0;
   private predictedEnded = false;
   private earlyShowPending = false;
 
@@ -129,13 +143,22 @@ export class LockstepRunner {
     if (value.checkpoint) {
       this.state = structuredClone(value.checkpoint.state);
       this.frame = value.checkpoint.frame;
+      if (sameRound) {
+        // Drop local inputs/actions already baked into the checkpoint so they cannot replay as ghosts.
+        this.sent = this.sent.filter((entry) => entry.frame > this.frame);
+        this.actions = this.actions.filter((entry) => entry.frame > this.frame);
+      }
     } else {
       const finished = start.previous ? { ...start.state, game: start.previous } : undefined;
       this.state = this.adapter.onRoundStart(structuredClone(start.state), start.startedAt, finished);
       this.frame = 0;
     }
     this.finished = this.state.phase !== "playing";
-    for (const frame of value.frames as LockstepSync["frames"]) if (frame.frame > this.frame) this.apply(frame, false);
+    for (const frame of value.frames as LockstepSync["frames"]) {
+      if (frame.frame <= this.frame) continue;
+      if (frame.frame !== this.frame + 1) break;
+      this.apply(frame, false);
+    }
     this.invalidatePrediction();
     this.earlyShowPending = false;
     this.startClock();
@@ -152,8 +175,37 @@ export class LockstepRunner {
     const now = this.clock();
     this.arrivals.push({ at: now, base: now - value.frame * this.tickMs });
     while (this.arrivals.length > 1 && this.arrivals[0]!.at < now - CLOCK_WINDOW_MS) this.arrivals.shift();
+    const hadSentBefore = this.sent.length;
+    const hadActionsBefore = this.actions.length;
+    const predictedFirst = this.predictedHead < this.predicted.length ? this.predicted[this.predictedHead] : undefined;
+    const noEvents = !value.events || value.events.length === 0;
+    const canReuse =
+      predictedFirst !== undefined &&
+      noEvents &&
+      this.state.phase === "playing" &&
+      sameJson(value.inputs, predictedFirst.inputs) &&
+      sameJson(value.actions ?? [], predictedFirst.actions);
     this.apply(value, true);
-    this.invalidatePrediction();
+    if (
+      canReuse &&
+      sameJson(this.state, predictedFirst.state) &&
+      sameHeld(this.held, predictedFirst.heldAfter) &&
+      this.sent.length === hadSentBefore &&
+      this.actions.length === hadActionsBefore &&
+      this.early.size === 0
+    ) {
+      // Confirmed frame matched our predicted first step and future simulation inputs are unchanged: advance in O(1).
+      this.predictedHead++;
+      if (this.predictedHead >= this.predicted.length) {
+        this.predicted.length = 0;
+        this.predictedHead = 0;
+      } else if (this.predictedHead >= 32) {
+        this.predicted = this.predicted.slice(this.predictedHead);
+        this.predictedHead = 0;
+      }
+    } else {
+      this.invalidatePrediction();
+    }
     this.earlyShowPending = false;
     this.show(true);
   }
@@ -162,8 +214,11 @@ export class LockstepRunner {
   receiveEarly(value: unknown): void {
     if (!isLockstepEarlyInput(value) || !this.state || value.round !== this.round || value.frame <= this.frame) return;
     if (value.playerId === this.hooks.playerId()) return;
-    const waiting = this.early.get(value.playerId) ?? [];
+    const waiting = (this.early.get(value.playerId) ?? []).filter(
+      (entry) => !(entry.frame >= value.frame && entry.inputId < value.inputId),
+    );
     waiting.push({ inputId: value.inputId, frame: value.frame, input: value.input });
+    if (waiting.length > MAX_EARLY_PER_PEER) waiting.splice(0, waiting.length - MAX_EARLY_PER_PEER);
     this.early.set(value.playerId, waiting);
     this.invalidatePrediction(value.frame);
     // Coalesce bursts of early inputs arriving in the same turn into one redraw.
@@ -193,7 +248,10 @@ export class LockstepRunner {
    */
   input(inputId: number, input: RealtimeInput): LockstepInput {
     const frame = this.state?.phase === "playing" ? Math.max(this.frame + 1, this.aheadFrame(this.clock()) + 1) : this.frame + 1;
+    // If RTT dropped, discard older inputs still scheduled for this frame or later so they cannot supersede the newer press.
+    this.sent = this.sent.filter((entry) => !(entry.frame >= frame && entry.inputId < inputId));
     this.sent.push({ inputId, frame, input });
+    if (this.sent.length > MAX_QUEUED_INPUTS) this.sent.splice(0, this.sent.length - MAX_QUEUED_INPUTS);
     this.invalidatePrediction(frame);
     return { inputId, frame, input };
   }
@@ -206,6 +264,7 @@ export class LockstepRunner {
     if (this.state?.phase !== "playing") return;
     const frame = Math.max(this.frame + 1, this.aheadFrame(this.clock()) + 1);
     this.actions.push({ frame, action });
+    if (this.actions.length > MAX_QUEUED_INPUTS) this.actions.splice(0, this.actions.length - MAX_QUEUED_INPUTS);
     this.invalidatePrediction(frame);
     this.show(true);
   }
@@ -219,6 +278,8 @@ export class LockstepRunner {
     this.held.clear();
     this.early.clear();
     this.arrivals = [];
+    this.trips = [];
+    this.cachedTrip = undefined;
     this.lastShown = undefined;
     this.shownFrame = -1;
     this.invalidatePrediction();
@@ -245,11 +306,13 @@ export class LockstepRunner {
 
   private invalidatePrediction(fromFrame = this.frame + 1): void {
     const keep = fromFrame - (this.frame + 1);
+    const cached = this.predicted.length - this.predictedHead;
     if (keep <= 0) {
       this.predicted.length = 0;
+      this.predictedHead = 0;
       this.predictedEnded = false;
-    } else if (keep <= this.predicted.length) {
-      this.predicted.length = keep;
+    } else if (keep <= cached) {
+      this.predicted.length = this.predictedHead + keep;
       this.predictedEnded = false;
     }
   }
@@ -274,8 +337,12 @@ export class LockstepRunner {
   private aheadFrame(now: number): number {
     const trip = this.cachedTrip;
     if (trip === undefined || !this.arrivals.length) return this.frame;
+    // Discard stale arrival timestamps after tab sleep so prediction does not jump straight to max ahead.
     let base = Infinity;
-    for (const arrival of this.arrivals) if (arrival.base < base) base = arrival.base;
+    for (const arrival of this.arrivals) {
+      if (arrival.at >= now - CLOCK_WINDOW_MS && arrival.base < base) base = arrival.base;
+    }
+    if (!Number.isFinite(base)) return this.frame;
     // base is when frame 0 would have arrived, which is half a trip after the service sent it.
     const frame = Math.ceil((now - base + trip) / this.tickMs);
     return Math.min(Math.max(frame, this.frame), this.frame + Math.floor(LOCKSTEP_MAX_AHEAD_MS / this.tickMs));
@@ -289,8 +356,9 @@ export class LockstepRunner {
     const target = this.aheadFrame(now);
     if (target <= this.frame) return state;
     const needed = target - this.frame;
-    if (this.predicted.length >= needed) return this.predicted[needed - 1]!;
-    if (this.predictedEnded) return this.predicted.at(-1) ?? state;
+    const cached = this.predicted.length - this.predictedHead;
+    if (cached >= needed) return this.predicted[this.predictedHead + needed - 1]!.state;
+    if (this.predictedEnded) return (cached > 0 ? this.predicted.at(-1)!.state : undefined) ?? state;
     const lifetime = Math.ceil(Math.max(250, 5 * this.tickMs) / this.tickMs);
     const remotes: string[] = [];
     for (const playerId of this.held.keys()) if (playerId !== me) remotes.push(playerId);
@@ -298,18 +366,29 @@ export class LockstepRunner {
       for (const playerId of this.early.keys())
         if (playerId !== me && !this.held.has(playerId)) remotes.push(playerId);
     }
-    let guess = this.predicted.at(-1) ?? state;
-    for (let frame = this.frame + 1 + this.predicted.length; frame <= target; frame++) {
+    let guess = (cached > 0 ? this.predicted.at(-1)!.state : undefined) ?? state;
+    let simHeld = cached > 0 ? new Map(this.predicted.at(-1)!.heldAfter) : new Map(this.held);
+    for (let frame = this.frame + 1 + cached; frame <= target; frame++) {
       const at = this.startedAt + frame * this.tickMs;
       const inputs = new Map<string, { input: RealtimeInput; at: number }>();
+      const frameInputs: Record<string, RealtimeInput> = {};
+      const nextHeld = new Map<string, Held>();
       // Everyone else: the newest input the service passed on that counts by this frame,
       // else their last one, until it would run out on the service too.
       for (const playerId of remotes) {
-        const known = this.latest(this.early.get(playerId), frame) ?? this.held.get(playerId);
-        if (known && frame - known.frame <= lifetime) inputs.set(playerId, { input: known.input, at });
+        const known = this.latest(this.early.get(playerId), frame) ?? simHeld.get(playerId);
+        if (known && frame - known.frame <= lifetime) {
+          inputs.set(playerId, { input: known.input, at });
+          frameInputs[playerId] = known.input;
+          nextHeld.set(playerId, { input: known.input, frame: known.frame });
+        }
       }
       const mine = this.mine(frame);
-      if (mine && frame - mine.frame <= lifetime) inputs.set(me, { input: mine.input, at });
+      if (mine && frame - mine.frame <= lifetime) {
+        inputs.set(me, { input: mine.input, at });
+        frameInputs[me] = mine.input;
+        nextHeld.set(me, { input: mine.input, frame: mine.frame });
+      }
       // This page's own actions, in the frame they were sent for, or the next one if it passed.
       const actions = this.actions
         .filter((entry) => Math.max(entry.frame, this.frame + 1) === frame)
@@ -321,7 +400,8 @@ export class LockstepRunner {
         break;
       }
       guess = next;
-      this.predicted.push(guess);
+      simHeld = nextHeld;
+      this.predicted.push({ state: guess, inputs: frameInputs, actions, heldAfter: nextHeld });
     }
     return guess;
   }
@@ -409,4 +489,13 @@ export class LockstepRunner {
       players: state.players.map((player) => player.playerId === event.playerId ? { ...player, connected: event.connected } : player),
     };
   }
+}
+
+function sameHeld(a: Map<string, Held>, b: Map<string, Held>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [id, entry] of a) {
+    const other = b.get(id);
+    if (!other || other.frame !== entry.frame || !sameJson(entry.input, other.input)) return false;
+  }
+  return true;
 }

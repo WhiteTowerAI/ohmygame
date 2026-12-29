@@ -64,8 +64,8 @@ export const gameSdkSetup = defineEntry({
     return {
       text: [
         `Added the game SDK: ${client}, its guide ${relative(path.join(sdk, "AGENT_GUIDE.md"))}${made ? `, and ${relative(manifest)}` : ` (kept ${relative(manifest)})`}.`,
-        `Use it: import { init } from ${client} (relative to the importing file); const game = await init({ allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) }); then game.storage.set/get, game.leaderboard, game.auth. The guide has the rules and limits.`,
-        "Keep that allowLocalhost check as written: the preview's manifest names the game service on this computer (test accounts: any name signs in; everything is gone when the engine stops), and `omg share publish` replaces it with OhMyGame's in the shared copy, so the same code runs locally while published builds accept HTTPS only. Don't edit cloud or account in manifest.json.",
+        `Use it: import { init } from "./${client}" (adjust relative to the importing file); const game = await init({ allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) }); then use game.storage, game.leaderboard, and game.auth. The guide has the rules and limits.`,
+        "Keep that allowLocalhost check as written: local preview uses the local game service (test accounts: any name signs in; data resets when the engine stops), and `omg share publish` rewrites the shared copy for OhMyGame's online service. Don't edit cloud or account in manifest.json.",
       ].join("\n"),
       data: { client, guide: relative(path.join(sdk, "AGENT_GUIDE.md")), manifest: relative(manifest), madeManifest: made },
     };
@@ -136,7 +136,18 @@ export async function registerDeployment(
     throw new EngineError("failed", `OhMyGame's game service refused the game's rooms: ${why}`);
   }
   const same = (url: string) => url.replace(/\/+$/, "");
-  if (!isMultiplayerManifestConfig(value) || value.gameId !== gameId || same(value.serverUrl) !== same(gamesUrl) || value.adapterId !== adapterId || value.mode !== mode || value.maxClients !== maxClients || value.roomPolicy !== roomPolicy || value.tickMs !== tickMs)
+  const canonicalPolicy = (policy: MultiplayerManifestConfig["roomPolicy"]) => (policy === "public" ? "invite-or-public" : policy);
+  if (
+    !isMultiplayerManifestConfig(value) ||
+    value.gameId !== gameId ||
+    same(value.serverUrl) !== same(gamesUrl) ||
+    value.adapterId !== adapterId ||
+    value.mode !== mode ||
+    value.maxClients !== maxClients ||
+    canonicalPolicy(value.roomPolicy) !== canonicalPolicy(roomPolicy) ||
+    value.reconnectSeconds !== reconnectSeconds ||
+    value.tickMs !== tickMs
+  )
     throw new EngineError("failed", "OhMyGame's game service answered with different rooms than the game's.");
   return value;
 }

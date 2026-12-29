@@ -42,6 +42,7 @@ const VENDOR_ALIASES: Readonly<Record<string, string>> = {
   "cloudflare-workers-ai": "cloudflare",
   deepseek: "deepseek",
   "deepseek-ai": "deepseek",
+  fal: "fal",
   fireworks: "fireworks",
   "github-copilot": "github-copilot",
   huggingface: "huggingface",
@@ -92,8 +93,10 @@ const VENDOR_ALIASES: Readonly<Record<string, string>> = {
   tripo: "tripo",
   tripo3d: "tripo",
   hyper3d: "hyper3d",
+  "cloud-hyper3d": "hyper3d",
   rodin: "hyper3d",
   voxa3d: "voxa3d",
+  "cloud-voxa3d": "voxa3d",
   groq: "groq",
   "lm-studio": "lmstudio",
 };
@@ -119,7 +122,8 @@ const BARE_VENDOR_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/^meshy/i, "meshy"],
   [/^tripo/i, "tripo"],
   [/^(?:rodin|gen-\d)/i, "hyper3d"],
-  [/^voxa/i, "voxa3d"],
+  [/^(?:cloud-)?voxa/i, "voxa3d"],
+  [/^fal(?:[-/]|$)/i, "fal"],
 ];
 
 const PROVIDER_LABELS: Readonly<Record<string, string>> = {

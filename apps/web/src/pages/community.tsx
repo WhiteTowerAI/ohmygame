@@ -18,7 +18,7 @@ import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Game
 import { keep, kept } from "../kept.ts";
 import { useListPage } from "../list-window.tsx";
 import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
-import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
+import { nativeGame, NativeGameFallback, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, projectPath, useProjects } from "../shell.tsx";
 import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
@@ -1015,12 +1015,30 @@ function EditGame({
 }
 
 /** The game in the desktop shell on macOS: the shell's own view over this box (native-game.tsx), as the project's. */
-function NativePlayer({ url, title }: { url: string; title: string }) {
+function NativePlayer({
+  url,
+  title,
+  reload,
+  onRetry,
+  onStatusChange,
+}: {
+  url: string;
+  title: string;
+  reload: number;
+  onRetry: () => void;
+  onStatusChange: (stopped: boolean) => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
-  const still = useNativeGame(box, url, 0);
+  const { still, status, error } = useNativeGame(box, url, reload);
+  const stopped = status === "crashed" || status === "failed";
+  useEffect(() => {
+    onStatusChange(stopped);
+    return () => onStatusChange(false);
+  }, [stopped, onStatusChange]);
   return (
     <div ref={box} className="community-player-native" role="region" aria-label={title}>
       {still ? <img className="preview-frame-still" src={still} alt="" /> : null}
+      <NativeGameFallback status={status} error={error} onRetry={onRetry} />
     </div>
   );
 }
@@ -1067,6 +1085,13 @@ export function CommunityGame({ id }: { id: string }) {
   const away = gameWindow.open;
   const [windowFailed, setWindowFailed] = useState<string>();
   const [sharing, setSharing] = useState(false);
+  const [nativeReloads, setNativeReloads] = useState(0);
+  const [nativeStopped, setNativeStopped] = useState(false);
+
+  useEffect(() => {
+    setNativeReloads(0);
+    setNativeStopped(false);
+  }, [standaloneUrl]);
 
   useEffect(() => {
     const heard = (event: Event) => setLoaded((event as CustomEvent<{ url: string }>).detail.url);
@@ -1193,7 +1218,17 @@ export function CommunityGame({ id }: { id: string }) {
                     </div>
                   </div>
                 ) : game && useNative && standaloneUrl ? (
-                  <NativePlayer url={standaloneUrl} title={game.title} />
+                  <NativePlayer
+                    url={standaloneUrl}
+                    title={game.title}
+                    reload={nativeReloads}
+                    onRetry={() => {
+                      setLoaded(undefined);
+                      setNativeStopped(false);
+                      setNativeReloads((count) => count + 1);
+                    }}
+                    onStatusChange={setNativeStopped}
+                  />
                 ) : game ? (
                   <iframe
                     src={game.playUrl}
@@ -1205,7 +1240,7 @@ export function CommunityGame({ id }: { id: string }) {
                     referrerPolicy="no-referrer"
                   />
                 ) : null}
-                <GameLoader loading={!away && loaded !== activeUrl} />
+                <GameLoader loading={!away && !nativeStopped && loaded !== activeUrl} />
               </div>
             </div>
             {game ? (

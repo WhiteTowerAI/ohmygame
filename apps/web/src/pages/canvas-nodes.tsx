@@ -1,23 +1,29 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
-import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
+import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
-import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { type CompositionEvent, createContext, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, memo, type PointerEvent as ReactPointerEvent, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { navigate } from "../app.tsx";
 import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { classifyRelayError, findRelayModel, openPlansDialog, useRelayStore } from "../relay-store.ts";
+import { openSignIn } from "./account.tsx";
 import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
-import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
+import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pause, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, Volume2, VolumeX, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
-import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
+import { Button, Dialog, type DialogNav, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecycle } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
-import { ImageDialog } from "../image-viewer.tsx";
-import type { MediaTool } from "../media-tools.ts";
+import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
+import { AudioPlayer } from "../audio-player.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, formatAudioTime, releaseAudioPlayback } from "../audio-waveform.ts";
+import { type CanvasUiSnapshot, type CanvasUiStore, type MediaModelList, NO_TOOLS } from "./canvas-store.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
+import { ProviderMark } from "../providers/mark.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 
 /** Compact expandable & copyable error strip for narrow canvas generation nodes. */
@@ -64,6 +70,9 @@ export interface NodeMediaInput {
   label: string;
   kind: "image" | "video" | "audio" | "model";
   file?: string;
+  /** Project-relative file path when available, used for preview dialogs. */
+  path?: string;
+  version?: string;
   missing?: boolean;
 }
 
@@ -93,10 +102,9 @@ export type Shown = Node<{
   canPickOnCanvas?: boolean;
   /** True while this node is being Option/Alt-dragged to create a duplicate. */
   altCopying?: boolean;
+  /** True on a selected media node while more than one node is selected (keeps node composers collapsed and 3D stills unloaded). */
+  multiSelected?: boolean;
 }>;
-
-/** The models returned for a media kind, including whether default generation is turned off. */
-export type MediaModelList = { models: MediaModel[]; off?: boolean } | "loading" | "failed";
 
 /** Outcome of saving a document node's Markdown via `file_write`. */
 export type SaveDocumentResult =
@@ -104,35 +112,26 @@ export type SaveDocumentResult =
   | { status: "conflict" }
   | { status: "failed" };
 
-/** The board's actions, for nodes to reach without passing them through React Flow's data. */
-export const Actions = createContext<{
+/** The board's stable actions, for nodes to reach without passing them through React Flow's data. */
+export interface CanvasActions {
   boardId: string;
   root: string;
-  knownFiles?: ReadonlySet<string>;
   readOnly: boolean;
-  /** True when more than one node is selected (keeps individual node composers collapsed). */
-  multiSelected: boolean;
+  /** Stable per-Board store for reactive UI state nodes subscribe to (renaming, models, tools, main design document, known files). */
+  ui: CanvasUiStore;
   /** Changes the board and remembers how to change it back; resolves to the ids it added, or undefined when it failed. */
   change(edits: unknown[]): Promise<string[] | undefined>;
   run(node: string): Promise<void>;
   cancelRun(jobId: string): Promise<void>;
-  /** The models a kind of node can run on, once `loadModels` has asked the engine. */
-  models(media: string): MediaModelList;
   loadModels(media: string): void;
   /** Puts files made from node `from` (a trimmed video, a crop, a grid's pieces; paths in the project) on the board beside it. */
   placeBeside(from: string, paths: string[]): Promise<void>;
   /** A port of node `node` was clicked at `x`, `y`: offers the nodes that can be added connected to it. */
   openPort(menu: PortMenu): void;
-  /** Plugin tools for files, and running one on a node's file. */
-  tools: MediaTool[];
   applyTool(node: string, tool: string, path: string): Promise<void>;
-  /** The game's main design document's project-relative path (`design` in ohmygame.json), and changing it. */
-  mainDocument?: string;
   setMain(filePath: string): Promise<void>;
   /** Saves edited Markdown directly to the referenced project file (`file_write`), merging non-overlapping edits with `base`. */
   saveDocument(filePath: string, content: string, base?: string, notifyOnConflict?: boolean): Promise<SaveDocumentResult>;
-  /** Node id currently being renamed inline in its header. */
-  renamingId?: string;
   /** Starts inline title editing on `nodeId`. */
   startRename(nodeId: string): void;
   /** Ends inline title editing; persists `next` when defined and non-empty. */
@@ -145,33 +144,34 @@ export const Actions = createContext<{
   pickReferences(node: CanvasNode, max: number, kinds: ("image" | "video" | "audio")[]): void;
   /** Removes a library reference atomically against the latest board state. */
   removeLibraryReference(nodeId: string, field: "images" | "references", assetId: string): void;
-  /** Target node id currently in visual "Pick on canvas" reference mode. */
-  pickingOnCanvas?: string;
   /** Toggles visual "Pick on canvas" reference mode for `nodeId`. */
   togglePickOnCanvas(nodeId: string): void;
   /** Remembers the user's last-chosen generation model & params for a media kind within this session. */
   rememberGeneration(media: GenerationMediaKind, settings: RememberedGenerationSettings): void;
-}>(null!);
-
-/** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
-export interface MediaModel {
-  provider: string;
-  id: string;
-  name: string;
-  /** What can be set for it, by input name (aspectRatio, seconds, the model's own). */
-  settings: Record<string, Setting>;
-  /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
-  maxImages?: number;
-  /** Maximum reference videos the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
-  maxVideos?: number;
-  /** Maximum reference audio clips the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
-  maxAudios?: number;
-  /** What a node without a model of its own runs with. */
-  default?: boolean;
 }
 
+export const Actions = createContext<CanvasActions>(null!);
+
+/** Node id currently in visual "Pick on canvas" reference mode, provided synchronously so nodes update in the same render. */
+export const PickingOnCanvas = createContext<string | undefined>(undefined);
+
+/** Subscribes to one slice of the Board's UI store; selectors return primitives or stable references so unrelated changes bail out. */
+export function useCanvasUi<T>(select: (ui: CanvasUiSnapshot) => T): T {
+  const { ui } = useContext(Actions);
+  return useSyncExternalStore(ui.subscribe, () => select(ui.snapshot));
+}
+
+/** Shared empty list used before a media node's kind is known. */
+const EMPTY_MODEL_LIST: MediaModelList = { models: [] };
+
 export type { Setting };
-const NAMED: Record<string, string> = { aspectRatio: "canvas.aspectRatio", resolution: "canvas.resolution", seconds: "canvas.seconds" };
+const NAMED: Record<string, string> = {
+  aspectRatio: "canvas.aspectRatio",
+  resolution: "canvas.resolution",
+  seconds: "canvas.seconds",
+  format: "canvas.format",
+  voice: "canvas.voice",
+};
 
 /** A model's settings for a node, kept in its `params`, behind one chip that says the chosen choices. */
 function Settings({ node, settings }: { node: CanvasNode; settings: Record<string, Setting> }) {
@@ -222,8 +222,8 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
                 options={shape.choices.map((choice) => ({ value: String(choice.value), label: choice.label }))}
                 value={value === undefined ? [] : [String(value)]}
                 onChange={(picked) => {
-                  const choice = shape.choices.find((option) => String(option.value) === picked.at(-1));
-                  if (choice && choice.value !== value) set(key, choice.value);
+                  const next = nextChoiceSettingValue(setting, shape.choices, value, picked);
+                  if (next !== undefined) set(key, next);
                 }}
               />
             ) : shape === "switch" ? (
@@ -515,28 +515,31 @@ const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform
 
 /** Inline editable node title: double-click (or context-menu Rename) edits in place; Enter commits, Escape cancels. */
 function InlineNodeTitle({ node, label, placeholder, title, className }: { node: CanvasNode; label: string; placeholder?: string; title?: string; className?: string }) {
-  const { readOnly, renamingId, startRename, finishRename } = useContext(Actions);
-  const editing = !readOnly && renamingId === node.id;
+  const { readOnly, startRename, finishRename } = useContext(Actions);
+  const renaming = useCanvasUi((ui) => ui.renamingId === node.id);
+  const editing = !readOnly && renaming;
   const cancelled = useRef(false);
   const committed = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (editing) {
       cancelled.current = false;
       committed.current = false;
+      inputRef.current?.select();
     }
   }, [editing]);
 
   if (editing) {
     return (
       <input
+        ref={inputRef}
         className={`canvas-node-rename nodrag nopan nokey${className ? ` ${className}` : ""}`}
         aria-label={t("canvas.renameNode")}
         placeholder={placeholder ?? label}
         autoFocus
         maxLength={200}
         defaultValue={label}
-        onFocus={(event) => event.currentTarget.select()}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
         onDoubleClick={(event) => event.stopPropagation()}
@@ -548,7 +551,8 @@ function InlineNodeTitle({ node, label, placeholder, title, className }: { node:
             return;
           }
           const value = event.currentTarget.value.trim();
-          finishRename(node, !value || value === label.trim() ? undefined : [...value].slice(0, 200).join(""));
+          const unchanged = value === label.trim() && !(node.type === "document" && Boolean(node.title));
+          finishRename(node, !value || unchanged ? undefined : [...value].slice(0, 200).join(""));
         }}
         onKeyDown={(event) => {
           event.stopPropagation();
@@ -598,7 +602,8 @@ export interface PortMenu {
 /** A node's connection point, as OhMyGame's: drag it onto another node to connect them, or click it for a node to add connected. */
 function Port({ type, className = "" }: { type: "source" | "target"; className?: string }) {
   const node = useNodeId();
-  const { readOnly, pickingOnCanvas, openPort } = useContext(Actions);
+  const { readOnly, openPort } = useContext(Actions);
+  const pickingOnCanvas = useContext(PickingOnCanvas);
   const disabled = readOnly || Boolean(pickingOnCanvas);
   const down = useRef<{ x: number; y: number }>(undefined);
   const label = t(type === "target" ? "canvas.addContext" : "canvas.continueFromNode");
@@ -682,49 +687,279 @@ function CanvasVideoStage({
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const scrubbingRef = useRef(false);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
-  const [playingFile, setPlayingFile] = useState<string>();
-  const playing = playingFile === file && near && !suspended;
-  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing && !suspended });
-  useVideoLifecycle(videoRef, playing ? file : undefined);
-  useForegroundVideo(playing);
+  const [activeFile, setActiveFile] = useState<string>();
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [metaDuration, setMetaDuration] = useState<number>();
+  const [currentTime, setCurrentTime] = useState(0);
+  const [scrubRatio, setScrubRatio] = useState<number>();
+  const active = activeFile === file && near && !suspended;
+  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !active && !suspended });
+  useVideoLifecycle(videoRef, active ? file : undefined);
+  useForegroundVideo(active && isPlaying);
+
+  const duration = metaDuration ?? (thumb.duration !== undefined && thumb.duration > 0 ? thumb.duration : undefined);
+  const seekable = duration !== undefined && Number.isFinite(duration) && duration > 0;
 
   useEffect(() => {
-    if ((!near || suspended) && playingFile) setPlayingFile(undefined);
-  }, [near, suspended, playingFile]);
+    setMetaDuration(undefined);
+    setCurrentTime(0);
+    setScrubRatio(undefined);
+    setIsPlaying(false);
+    scrubbingRef.current = false;
+  }, [file]);
+
+  // Clear any in-progress scrub whenever the active inline player unmounts (e.g., dragging to 100% triggers `ended` before pointerup).
+  useEffect(() => {
+    if (active) return;
+    scrubbingRef.current = false;
+    setScrubRatio(undefined);
+    setIsPlaying(false);
+  }, [active]);
+
+  useEffect(() => {
+    if ((!near || suspended) && activeFile) setActiveFile(undefined);
+  }, [near, suspended, activeFile]);
+
+  // Coordinate inline video playback with the workspace-wide single-active audio/media coordinator.
+  useEffect(() => {
+    if (!active) return;
+    const el = videoRef.current;
+    if (!el) return;
+    claimAudioPlayback(el);
+    return () => releaseAudioPlayback(el);
+  }, [active, file]);
+
+  // Smooth 60 fps progress updates while playing.
+  useEffect(() => {
+    if (!active || !isPlaying) return;
+    let frame = 0;
+    const tick = () => {
+      const el = videoRef.current;
+      if (el && !scrubbingRef.current) setCurrentTime(el.currentTime);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [active, isPlaying]);
+
+  const togglePlay = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused) {
+      if (duration && el.currentTime >= duration - 0.02) el.currentTime = 0;
+      claimAudioPlayback(el);
+      void el.play().catch(() => {
+        releaseAudioPlayback(el);
+        setIsPlaying(false);
+      });
+    } else {
+      el.pause();
+    }
+  }, [duration]);
+
+  const seekToRatio = useCallback(
+    (ratio: number) => {
+      const clamped = Math.min(1, Math.max(0, ratio));
+      const el = videoRef.current;
+      if (!el) return;
+      const total = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
+      if (!total || total <= 0) return;
+      const nextTime = clamped * total;
+      if (Number.isFinite(el.duration) && el.duration > 0) el.currentTime = nextTime;
+      setCurrentTime(nextTime);
+    },
+    [duration],
+  );
+
+  const ratioFromClientX = (clientX: number): number => {
+    const rect = progressRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  };
+
+  const onProgressPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !seekable) return;
+    event.stopPropagation();
+    scrubbingRef.current = true;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Best-effort capture; pointerup still fires on the element.
+    }
+    const ratio = ratioFromClientX(event.clientX);
+    setScrubRatio(ratio);
+    seekToRatio(ratio);
+  };
+
+  const onProgressPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!scrubbingRef.current) return;
+    event.stopPropagation();
+    const ratio = ratioFromClientX(event.clientX);
+    setScrubRatio(ratio);
+    seekToRatio(ratio);
+  };
+
+  const finishScrub = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!scrubbingRef.current) return;
+    event.stopPropagation();
+    scrubbingRef.current = false;
+    const ratio = ratioFromClientX(event.clientX);
+    setScrubRatio(undefined);
+    seekToRatio(ratio);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // Already released.
+    }
+  };
+
+  const onProgressKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      togglePlay();
+      return;
+    }
+    const isSeekKey = event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowLeft" || event.key === "ArrowDown" || event.key === "Home" || event.key === "End";
+    if (!isSeekKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!seekable) return;
+    const total = duration;
+    const step = Math.min(total < 10 ? 0.5 : 5, Math.max(0.05, total / 10));
+    let next = currentTime;
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") next = Math.min(total, currentTime + step);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowDown") next = Math.max(0, currentTime - step);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = total;
+    seekToRatio(next / total);
+  };
+
+  const progress = scrubRatio ?? (duration && duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0);
+  const shownTime = scrubRatio !== undefined && duration ? scrubRatio * duration : currentTime;
 
   return (
     <div
       ref={stageRef}
-      className="canvas-video-stage"
+      className={`canvas-video-stage${active ? " is-active" : ""}${active && !isPlaying ? " is-paused" : ""}`}
       onDoubleClick={
-        !playing && onOpen
+        onOpen
           ? (event) => {
+              if ((event.target as HTMLElement).closest(".canvas-video-controls, .canvas-video-play")) return;
               event.stopPropagation();
               onOpen();
             }
           : undefined
       }
     >
-      {playing ? (
-        <video
-          key={file}
-          ref={videoRef}
-          className="nodrag"
-          src={file}
-          controls
-          autoPlay
-          playsInline
-          preload="metadata"
-          onLoadedMetadata={(event) => onDimensions?.(event.currentTarget.videoWidth, event.currentTarget.videoHeight)}
-          onEnded={() => setPlayingFile(undefined)}
-        />
+      {active ? (
+        <>
+          <video
+            key={file}
+            ref={videoRef}
+            className="nodrag"
+            src={file}
+            autoPlay
+            playsInline
+            muted={muted}
+            preload="metadata"
+            onClick={(event) => {
+              event.stopPropagation();
+              togglePlay();
+            }}
+            onLoadedMetadata={(event) => {
+              const el = event.currentTarget;
+              onDimensions?.(el.videoWidth, el.videoHeight);
+              if (Number.isFinite(el.duration) && el.duration > 0) setMetaDuration(el.duration);
+            }}
+            onDurationChange={(event) => {
+              const d = event.currentTarget.duration;
+              if (Number.isFinite(d) && d > 0) setMetaDuration(d);
+            }}
+            onPlay={(event) => setIsPlaying(confirmAudioPlayback(event.currentTarget))}
+            onPause={(event) => {
+              if (!event.currentTarget.paused) return;
+              releaseAudioPlayback(event.currentTarget);
+              setIsPlaying(false);
+            }}
+            onEnded={(event) => {
+              releaseAudioPlayback(event.currentTarget);
+              setIsPlaying(false);
+              setCurrentTime(0);
+              setActiveFile(undefined);
+            }}
+            onTimeUpdate={(event) => {
+              if (!scrubbingRef.current) setCurrentTime(event.currentTarget.currentTime);
+            }}
+          />
+          <div className="canvas-video-controls nodrag nopan" onPointerDown={(event) => event.stopPropagation()}>
+            <div
+              ref={progressRef}
+              className={`canvas-video-progress${seekable ? "" : " is-disabled"}`}
+              role="slider"
+              tabIndex={seekable ? 0 : undefined}
+              aria-disabled={seekable ? undefined : true}
+              aria-label={t("audio.videoSeek")}
+              aria-valuemin={0}
+              aria-valuemax={seekable ? Math.round(duration * 10) / 10 : 0}
+              aria-valuenow={seekable ? Math.round(shownTime * 10) / 10 : 0}
+              aria-valuetext={`${formatAudioTime(shownTime, duration)} / ${seekable ? formatAudioTime(duration, duration) : "--:--"}`}
+              onPointerDown={onProgressPointerDown}
+              onPointerMove={onProgressPointerMove}
+              onPointerUp={finishScrub}
+              onPointerCancel={finishScrub}
+              onKeyDown={onProgressKeyDown}
+            >
+              <div className="canvas-video-progress-rail">
+                <div className="canvas-video-progress-fill" style={{ width: `${progress * 100}%` }} />
+              </div>
+            </div>
+            <div className="canvas-video-controls-row">
+              <button
+                type="button"
+                className="canvas-video-ctrl"
+                aria-label={t(isPlaying ? "assets.pause" : "assets.play")}
+                title={t(isPlaying ? "assets.pause" : "assets.play")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  togglePlay();
+                }}
+              >
+                {isPlaying ? <Pause size={12} /> : <Play size={12} />}
+              </button>
+              <span className="canvas-video-time">
+                {formatAudioTime(shownTime, duration)}
+                <span className="canvas-video-time-total"> / {duration !== undefined ? formatAudioTime(duration, duration) : "--:--"}</span>
+              </span>
+              <button
+                type="button"
+                className="canvas-video-ctrl is-mute"
+                aria-label={t(muted ? "audio.unmute" : "audio.mute")}
+                title={t(muted ? "audio.unmute" : "audio.mute")}
+                aria-pressed={muted}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMuted((value) => !value);
+                }}
+              >
+                {muted ? <VolumeX size="xs" /> : <Volume2 size="xs" />}
+              </button>
+            </div>
+          </div>
+        </>
       ) : (
         <>
           {thumb.src ? (
             <img src={thumb.src} alt={label} draggable={false} decoding="async" />
           ) : (
             <Film size={34} className="canvas-video-mark" aria-hidden="true" />
+          )}
+          {thumb.duration !== undefined && thumb.duration > 0 && (
+            <span className="canvas-video-duration">{formatAudioTime(thumb.duration, thumb.duration)}</span>
           )}
           <button
             type="button"
@@ -733,7 +968,7 @@ function CanvasVideoStage({
             title={t("assets.play")}
             onClick={(event) => {
               event.stopPropagation();
-              setPlayingFile(file);
+              setActiveFile(file);
             }}
             onDoubleClick={(event) => event.stopPropagation()}
           >
@@ -751,6 +986,7 @@ function CanvasModelStage({
   version,
   label,
   active,
+  suspended,
   autoLive,
   onOpen,
 }: {
@@ -758,6 +994,7 @@ function CanvasModelStage({
   version: string;
   label: string;
   active: boolean;
+  suspended?: boolean;
   autoLive?: boolean;
   onOpen?: () => void;
 }) {
@@ -765,18 +1002,18 @@ function CanvasModelStage({
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [liveFile, setLiveFile] = useState<string | undefined>(() => (autoLive ? file : undefined));
   const wasActive = useRef(active);
-  const live = liveFile === file && active && near;
+  const live = liveFile === file && active && near && !suspended;
 
   useEffect(() => {
     const deselected = wasActive.current && !active;
     wasActive.current = active;
-    if ((deselected || !near) && liveFile) setLiveFile(undefined);
-  }, [active, near, liveFile]);
+    if ((deselected || !near || suspended) && liveFile) setLiveFile(undefined);
+  }, [active, near, suspended, liveFile]);
 
   return (
     <div ref={stageRef} className="canvas-model-stage" onDoubleClick={!live ? onOpen : undefined}>
       {live ? (
-        <ModelView url={file} label={label} interactive controls posterVersion={version} />
+        <ModelView url={file} label={label} posterVersion={version} />
       ) : (
         <>
           <ModelStill url={file} version={version} />
@@ -786,6 +1023,7 @@ function CanvasModelStage({
             aria-label={t("modelView.interact")}
             title={t("modelView.interact")}
             onClick={() => setLiveFile(file)}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             <RotateCcw size="xs" aria-hidden="true" />
             <span>{t("modelView.interact")}</span>
@@ -808,9 +1046,12 @@ function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
 }
 
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
-export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying }, selected }: NodeProps<Shown>) {
-  const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
+export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying, multiSelected }, selected }: NodeProps<Shown>) {
+  const { readOnly, change, root, placeBeside } = useContext(Actions);
   const [viewing, setViewing] = useState(false);
+  const renaming = useCanvasUi((ui) => ui.renamingId === node.id);
+  const picking = Boolean(useContext(PickingOnCanvas));
+  const tools = useCanvasUi((ui) => (viewing ? ui.tools : NO_TOOLS));
   const [loadedLargeFile, setLoadedLargeFile] = useState<string>();
   const [intrinsic, setIntrinsic] = useState<{ file?: string; width: number; height: number }>();
   const filePath = file ? fileOfUrl(file) : undefined;
@@ -837,7 +1078,6 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
     if (dimensions || width <= 0 || height <= 0) return;
     setIntrinsic((prev) => (prev && prev.file === file && prev.width === width && prev.height === height ? prev : { file, width, height }));
   };
-  const renaming = renamingId === node.id;
   return (
     <div
       className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}
@@ -874,7 +1114,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             </button>
           </div>
         )}
-        {(kind === "image" || kind === "video") && filePath && (
+        {(kind === "image" || kind === "video" || kind === "audio") && filePath && (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("imageViewer.open", { name: label })} title={t("imageViewer.open", { name: label })} onClick={() => setViewing(true)}>
             <Maximize size="xs" />
           </button>
@@ -886,9 +1126,10 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         )}
       </header>
       {viewing && kind === "video" && filePath && <VideoDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("video"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
-      {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && kind === "audio" && filePath && <AudioDialog root={root} path={filePath} version={version} onClose={() => setViewing(false)} />}
       {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
-      <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
+      <div className={`canvas-media-stage${kind === "audio" ? " is-audio" : ""}${running ? " is-generating" : ""}`}>
         {file && kind === "image" && (
           <img
             src={file}
@@ -897,11 +1138,22 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             decoding="async"
             draggable={false}
             onLoad={(event) => rememberDims(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)}
-            onDoubleClick={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined}
+            onDoubleClick={filePath && !picking ? () => setViewing(true) : undefined}
           />
         )}
-        {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined} />}
-        {file && kind === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
+        {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !picking ? () => setViewing(true) : undefined} />}
+        {file && kind === "audio" && (
+          <AudioPlayer
+            key={file}
+            variant="card"
+            src={file}
+            fileName={filePath ?? label}
+            fileBytes={fileBytes}
+            suspended={viewing}
+            spaceShortcut={selected && !multiSelected && !viewing && !renaming && !picking ? "tap" : undefined}
+            onOpen={filePath && !picking ? () => setViewing(true) : undefined}
+          />
+        )}
         {file && kind === "model" && turnable && largeModelGate && (
           <div className="canvas-media-empty canvas-model-gate">
             <Box size={30} aria-hidden="true" />
@@ -922,8 +1174,9 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             version={version ?? file}
             label={label}
             active={modelActive}
+            suspended={viewing}
             autoLive={loadedLargeFile === file}
-            onOpen={!pickingOnCanvas ? () => setViewing(true) : undefined}
+            onOpen={!picking ? () => setViewing(true) : undefined}
           />
         )}
         {file && kind === "model" && !turnable && <span className="canvas-media-file">{filePath ? pathName(filePath) : ""}</span>}
@@ -942,7 +1195,18 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {node.type === "asset" ? assetHandles : mediaHandles}
-      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && <Form node={node} inputs={inputs} canPickOnCanvas={canPickOnCanvas} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
+      {generatable && selected && !multiSelected && !readOnly && !picking && (
+        <Form
+          node={node}
+          inputs={inputs}
+          canPickOnCanvas={canPickOnCanvas}
+          running={running}
+          jobId={run?.jobId}
+          error={run?.status === "failed" ? run.error : undefined}
+          errorCode={run?.status === "failed" ? run.errorCode : undefined}
+          errorMeta={run?.status === "failed" ? run.errorMeta : undefined}
+        />
+      )}
     </div>
   );
 });
@@ -989,32 +1253,73 @@ function Generating({ at, jobId }: { at: string; jobId?: string }) {
 }
 
 /** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
-function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; canPickOnCanvas?: boolean; running: boolean; jobId?: string; error?: string }) {
-  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+function Form({
+  node,
+  inputs,
+  canPickOnCanvas,
+  running,
+  jobId,
+  error,
+  errorCode,
+  errorMeta,
+}: {
+  node: CanvasNode;
+  inputs?: NodeInputs;
+  canPickOnCanvas?: boolean;
+  running: boolean;
+  jobId?: string;
+  error?: string;
+  errorCode?: string;
+  errorMeta?: ChatErrorDiagnostics["meta"];
+}) {
+  const { boardId, root, change, run, loadModels, openProjectModels, pickReferences, removeLibraryReference, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+  const relayStore = useRelayStore();
   const { cancelling, cancel } = useCancelRun(jobId);
+  const media = GEN_MEDIA[node.type];
+  const list = useCanvasUi((ui): MediaModelList => (media ? (ui.mediaModels[media] ?? "loading") : EMPTY_MODEL_LIST));
+  const isPickingThis = useContext(PickingOnCanvas) === node.id;
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const promptField = useDebouncedCommit({
     saved,
-    resetKey: node.id,
+    resetKey: `${boardId}\0${node.id}`,
     commit: (next) => change([{ op: "update", id: node.id, data: { prompt: next } }]),
     isActive: () => document.activeElement === promptRef.current,
   });
   const prompt = promptField.value;
   // A long prompt is written in a dialog, the same form made big.
   const [expanded, setExpanded] = useState(false);
+  const [viewingRefKey, setViewingRefKey] = useState<string>();
   const submitting = useRef(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
-  const media = GEN_MEDIA[node.type];
   useEffect(() => {
     if (media) loadModels(media);
   }, [media, loadModels]);
-  const list = media ? models(media) : { models: [] };
   const options = typeof list === "object" ? list.models : [];
   const isDefaultOff = typeof list === "object" && Boolean(list.off) && !model;
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
+  const isTombstonedOhMyGame = Boolean(
+    typeof list === "object" &&
+      model?.provider === "ohmygame" &&
+      model.id &&
+      !chosen,
+  );
+  const chosenRelayMeta = chosen?.provider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, chosen.id) : undefined;
+  const isTemporarilyUnavailableOhMyGame = Boolean(
+    chosenRelayMeta && (!chosenRelayMeta.routable || chosenRelayMeta.health === "unavailable"),
+  );
   // A node without a model of its own runs with the default: its settings are that one's.
+  // Never fall back to a BYOK paid model when a node explicitly pins a tombstoned `ohmygame/*` model.
   const shaped = chosen ?? (model || isDefaultOff ? undefined : options.find((option) => option.default));
+  const relayClassified = error
+    ? classifyRelayError(
+        errorCode,
+        undefined,
+        errorMeta,
+        model?.provider && model.id ? `${model.provider}/${model.id}` : undefined,
+        model?.provider,
+      )
+    : undefined;
   const hasVideoRef = Boolean(inputs?.media.some((item) => item.kind === "video"));
   const hasAudioRef = Boolean(inputs?.media.some((item) => item.kind === "audio"));
   const unsupportedVideo = Boolean(node.type === "video" && shaped && hasVideoRef && shaped.maxVideos === 0);
@@ -1034,10 +1339,22 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         ? [{ label: t("canvas.modelsFailed"), disabled: true }]
         : options.length
           ? options.map((option) => {
+              const slash = option.catalogName.indexOf("/");
+              const catalogProvider = slash > 0 ? option.catalogName.slice(0, slash) : option.provider;
               const repeated = options.some((other) => other !== option && other.name === option.name);
+              const relayMeta = catalogProvider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, option.id) : undefined;
+              const descParts: string[] = [];
+              if (repeated || catalogProvider === "ohmygame") descParts.push(providerLabel(catalogProvider));
+              if (relayMeta) {
+                if (relayMeta.billing_type === "free_daily_credits") descParts.push(t("settings.ownFreeDaily"));
+                else if (relayMeta.active_multiplier !== null && relayMeta.active_multiplier !== 1) descParts.push(`${relayMeta.active_multiplier}×`);
+                if (relayMeta.health === "unavailable" || !relayMeta.routable) descParts.push(t("settings.healthUnavailable"));
+                else if (relayMeta.health === "degraded") descParts.push(t("settings.healthDegraded"));
+              }
               return {
                 label: option.name,
-                ...(repeated ? { description: providerLabel(option.provider) } : {}),
+                icon: <ProviderMark provider={catalogProvider} model={option.catalogName} />,
+                ...(descParts.length ? { description: descParts.join(" · ") } : {}),
                 checked: option === chosen,
                 radio: true,
                 onSelect: () => {
@@ -1069,7 +1386,6 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
   const refCount = inputs?.media.length ?? 0;
   const canAddRefs = acceptsRefs && refCount < maxRefs;
   const hasCanvasRefs = Boolean(canPickOnCanvas);
-  const isPickingThis = pickingOnCanvas === node.id;
   const showReferences = Boolean(inputs?.prompt || inputs?.source || refCount || canAddRefs || hasCanvasRefs || isPickingThis);
   const hasLinkedPrompt = Boolean(inputs?.prompt?.text.trim());
   const canRun = Boolean(prompt.trim() || hasLinkedPrompt || (node.type === "model-3d" && refCount));
@@ -1098,6 +1414,23 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
     const field = node.type === "video" ? "references" : "images";
     removeLibraryReference(node.id, field, item.id);
   };
+  const previewableRefs = (inputs?.media ?? []).flatMap((item) => {
+    if (item.missing || !item.file || !item.path) return [];
+    if (item.kind === "model" && !viewable(item.path)) return [];
+    return [{ key: `${item.type}:${item.id}`, item, file: item.file, path: item.path }];
+  });
+  const previewableKeys = new Set(previewableRefs.map((entry) => entry.key));
+  const viewingRefIndex = viewingRefKey ? previewableRefs.findIndex((entry) => entry.key === viewingRefKey) : -1;
+  const viewingRef = viewingRefIndex >= 0 ? previewableRefs[viewingRefIndex] : undefined;
+  const refNav: DialogNav | undefined =
+    viewingRef && previewableRefs.length > 1
+      ? {
+          index: viewingRefIndex,
+          total: previewableRefs.length,
+          onPrev: viewingRefIndex > 0 ? () => setViewingRefKey(previewableRefs[viewingRefIndex - 1]!.key) : undefined,
+          onNext: viewingRefIndex < previewableRefs.length - 1 ? () => setViewingRefKey(previewableRefs[viewingRefIndex + 1]!.key) : undefined,
+        }
+      : undefined;
   const promptPreview = inputs?.prompt?.text.replace(/\s+/g, " ").trim();
   const promptTitle = inputs?.prompt
     ? promptPreview
@@ -1137,22 +1470,40 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
             </div>
           )}
           {inputs?.media.map((item) => {
+            const itemKey = `${item.type}:${item.id}`;
             const label = item.type === "node" ? t("canvas.referenceFromNode", { title: item.label }) : item.label;
             const removeLabel = item.type === "node" ? t("canvas.disconnect") : t("canvas.removeReference");
+            const canPreview = previewableKeys.has(itemKey);
+            const thumb =
+              item.file && item.kind === "image" ? (
+                <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
+              ) : item.file && item.kind === "video" ? (
+                <ReferenceVideoThumb url={item.file} label={item.label} />
+              ) : item.missing ? (
+                <TriangleAlert size="md" aria-hidden="true" />
+              ) : item.kind === "video" ? (
+                <Film size="md" aria-hidden="true" />
+              ) : item.kind === "audio" ? (
+                <Music2 size="md" aria-hidden="true" />
+              ) : item.kind === "model" ? (
+                <Box size="md" aria-hidden="true" />
+              ) : (
+                <Image size="md" aria-hidden="true" />
+              );
             return (
-              <div key={`${item.type}:${item.id}`} className={`canvas-media-reference${item.missing ? " is-missing" : ""}`} title={label}>
-                {item.file && item.kind === "image" ? (
-                  <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
-                ) : item.file && item.kind === "video" ? (
-                  <ReferenceVideoThumb url={item.file} label={item.label} />
-                ) : item.missing ? (
-                  <TriangleAlert size="md" aria-hidden="true" />
-                ) : item.kind === "video" ? (
-                  <Film size="md" aria-hidden="true" />
-                ) : item.kind === "audio" ? (
-                  <Music2 size="md" aria-hidden="true" />
+              <div key={itemKey} className={`canvas-media-reference${item.missing ? " is-missing" : ""}${canPreview ? " is-previewable" : ""}`} title={canPreview ? undefined : label}>
+                {canPreview ? (
+                  <button
+                    type="button"
+                    className="canvas-media-reference-preview"
+                    aria-label={t(item.kind === "model" ? "canvas.openModel" : "imageViewer.open", { name: label })}
+                    title={label}
+                    onClick={() => setViewingRefKey(itemKey)}
+                  >
+                    {thumb}
+                  </button>
                 ) : (
-                  <Image size="md" aria-hidden="true" />
+                  thumb
                 )}
                 <button type="button" aria-label={removeLabel} title={removeLabel} disabled={running} onClick={() => removeMedia(item)}>
                   <X size={10} />
@@ -1217,18 +1568,65 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         />
       </div>
       {refIssue && <p role="alert">{refIssue}</p>}
-      {error && <CanvasNodeError text={error} />}
+      {isTombstonedOhMyGame && model?.id ? (
+        <div className="canvas-node-error-recovery" role="status">
+          <p>{t("canvas.tombstoneModelHint", { model: model.id })}</p>
+          <div className="canvas-node-error-actions">
+            <Button size="sm" variant="secondary" onClick={() => openPlansDialog({ highlightModel: model.id })}>
+              {t("settings.account.viewPlans")}
+            </Button>
+          </div>
+        </div>
+      ) : isTemporarilyUnavailableOhMyGame && model?.id ? (
+        <div className="canvas-node-error-recovery" role="status">
+          <p>{t("canvas.temporaryUnavailableHint", { model: model.id })}</p>
+        </div>
+      ) : null}
+      {error ? (
+        <div className="canvas-node-error-recovery">
+          <CanvasNodeError text={error} />
+          {relayClassified ? (
+            <div className="canvas-node-error-actions">
+              {(relayClassified.kind === "subscription_required" || relayClassified.kind === "model_not_entitled" || relayClassified.kind === "quota_exhausted") ? (
+                <Button size="sm" variant="primary" onClick={() => openPlansDialog("model" in relayClassified ? { highlightModel: relayClassified.model } : {})}>
+                  {t("settings.account.viewPlans")}
+                </Button>
+              ) : null}
+              {relayClassified.kind === "auth_required" ? (
+                <Button size="sm" variant="primary" onClick={openSignIn}>
+                  {t("sidebar.signIn")}
+                </Button>
+              ) : null}
+              {relayClassified.kind === "provider_disabled" ? (
+                <Button size="sm" variant="secondary" onClick={() => navigate("/settings/providers/ohmygame")}>
+                  {t("chat.openProviders")}
+                </Button>
+              ) : null}
+              {(relayClassified.kind === "route_unavailable" || relayClassified.kind === "rate_limited") && !running ? (
+                <Button size="sm" variant="secondary" onClick={() => void submit()}>
+                  {relayClassified.kind === "rate_limited" && relayClassified.retryAfterSeconds
+                    ? t("chat.relayError.rateLimitedWaitHint", { seconds: relayClassified.retryAfterSeconds })
+                    : t("common.retry")}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="canvas-media-controls">
         {media && (
           <DropdownMenu
             items={modelItems}
             trigger={(props) => {
+              const rawName = chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel"));
               const modelLabel = isDefaultOff
                 ? t("canvas.modelOff")
-                : (chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel")));
+                : isTombstonedOhMyGame
+                  ? `${rawName} (${t("settings.healthUnavailable")})`
+                  : rawName;
               return (
-                <button {...props} type="button" className={`canvas-chip${isDefaultOff ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
-                  {isDefaultOff && <Ban size="xs" aria-hidden="true" />}
+                <button {...props} type="button" className={`canvas-chip${isDefaultOff || isTombstonedOhMyGame ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
+                  {(isDefaultOff || isTombstonedOhMyGame) && <Ban size="xs" aria-hidden="true" />}
                   <span>{modelLabel}</span>
                   <ChevronDown size="xs" />
                 </button>
@@ -1273,25 +1671,35 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
       ) : (
         composer
       )}
+      {viewingRef &&
+        (viewingRef.item.kind === "image" ? (
+          <ImageDialog root={root} path={viewingRef.path} version={viewingRef.item.version} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : viewingRef.item.kind === "video" ? (
+          <VideoDialog root={root} path={viewingRef.path} version={viewingRef.item.version} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : viewingRef.item.kind === "audio" ? (
+          <AudioDialog root={root} path={viewingRef.path} version={viewingRef.item.version} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : (
+          <ModelDialog url={viewingRef.file} name={viewingRef.item.label} root={root} path={viewingRef.path} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ))}
     </div>
   );
 }
 
 /** A note on the board, as OhMyGame's: a selected one is written in place or in an expanded dialog; auto-saves after pauses and flushes on leave. */
 export const TextNode = memo(function TextNode({ data: { node, altCopying }, selected }: NodeProps<Shown>) {
-  const { change, readOnly, renamingId } = useContext(Actions);
+  const { boardId, change, readOnly } = useContext(Actions);
   const saved = typeof node.data.text === "string" ? node.data.text : "";
   // An agent's instruction for a text not written yet.
   const hint = typeof node.data.instruction === "string" && node.data.instruction ? node.data.instruction : t("canvas.emptyText");
   const title = node.title || t("canvas.kind.text");
-  const renaming = renamingId === node.id;
+  const renaming = useCanvasUi((ui) => ui.renamingId === node.id);
   const [expanded, setExpanded] = useState(false);
   const expandedRef = useRef(false);
   expandedRef.current = expanded;
   const editor = useRef<HTMLTextAreaElement>(null);
   const textField = useDebouncedCommit({
     saved,
-    resetKey: node.id,
+    resetKey: `${boardId}\0${node.id}`,
     disabled: readOnly,
     commit: (next) => change([{ op: "update", id: node.id, data: { text: next } }]),
     isActive: () => expandedRef.current || document.activeElement === editor.current,
@@ -1384,9 +1792,10 @@ export const TextNode = memo(function TextNode({ data: { node, altCopying }, sel
  * through `file_write`, toggles main design document status, and jumps straight to the Design panel for full reading.
  */
 export const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { boardId, readOnly, root, knownFiles, mainDocument, setMain, saveDocument, openDesign } = useContext(Actions);
+  const { boardId, readOnly, root, setMain, saveDocument, openDesign } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : undefined;
-  const main = filePath !== undefined && filePath === mainDocument;
+  const main = useCanvasUi((ui) => filePath !== undefined && ui.mainDocument === filePath);
+  const knownFiles = useCanvasUi((ui) => ui.knownFiles);
   const title = node.title || (filePath ? documentTitle(filePath) : t("canvas.kind.document"));
   const saved = document?.markdown ?? "";
   // A very long or missing document is read-only here.

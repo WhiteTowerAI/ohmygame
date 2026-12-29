@@ -1,11 +1,11 @@
 # A Godot game
 
-Godot 4 with GDScript; the Compatibility renderer, so it runs in a browser. Commands, from this folder:
+Godot 4.3+ with GDScript and the Compatibility renderer (required for browser exports).
 
-- `omg godot run` runs the main scene headless for 60 frames and lists script and resource errors. Run it after every edit; `--scene res://other.tscn`, `--frames 600`, `--args a b` (read with `OS.get_cmdline_user_args()`).
-- For a rendering check in a real window, try `omg godot run --input '{"window":true,"frames":600,"args":["--trace"],"env":{"DC_QUIET":"1"}}'`. The environment overrides apply only to this run.
-- `omg play` builds the web export when the project changed (`omg godot export`, into .ohmygame/build/web) and playtests it with screenshots. `omg share publish` shares that build.
-- `omg godot open` opens the project in the Godot editor, for the person.
-- `omg godot status` says which Godot is used and whether the web export can be made.
+- Run `omg godot run` after script, scene, or resource edits: it runs the main scene headless for 60 frames and reports script/resource errors and exit code. Use `--scene res://other.tscn`, `--frames 600`, or repeated `--args a --args b` (read via `OS.get_cmdline_user_args()`).
+- For a visible rendering check in a window, run `omg godot run --window --frames 600`.
+- `omg play` builds the web export automatically when project files change (`omg godot export` into `.ohmygame/build/web`) and playtests it with screenshots.
+- `omg godot open` opens the project in the Godot editor; `omg godot status` checks the Godot binary and web export template availability.
+- Only when asked to publish to Community: preview with `omg share publish`, then run with `--yes` after approval.
 
-Name the game in `project.godot` (`config/name`, also the web page's title). Keep its renderer, the `Web` preset in `export_presets.cfg`, and `.uid` files. The web build has no threads and no GDExtension. Edit `.tscn` files carefully (resource ids, `load_steps`); new scenes are often simpler made from code. Leave `.godot/` alone: Godot rebuilds it.
+Name the game in `project.godot` (`config/name`, also the web page title). Keep the Compatibility renderer, the `Web` preset in `export_presets.cfg`, and `.uid` files. Web builds have no threads and no GDExtension. Edit `.tscn` files carefully (`resource_id`, `load_steps`), and leave `.godot/` untouched.

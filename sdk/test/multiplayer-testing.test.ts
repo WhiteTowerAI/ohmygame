@@ -165,6 +165,15 @@ describe("simulated rooms for realtime rules", () => {
     expect(room.game!.x).toEqual({ a: 5, b: 0 });
   });
 
+  it("preserves fractional tick remainders across multiple advance() calls", () => {
+    const room = simulateRoom(race, { players: ["a", "b"] }).start();
+    room.input("a", { dir: 1 }).advance(50);
+    expect(room.game!.x).toEqual({ a: 0, b: 0 });
+    room.advance(50);
+    expect(room.game!.x).toEqual({ a: 1, b: 0 });
+    expect(room.now).toBe(100);
+  });
+
   it("restarts a finished drop-in round and lets players come and go", () => {
     const room = simulateRoom(race, { players: ["a"], dropIn: true });
     expect(room.phase).toBe("lobby");

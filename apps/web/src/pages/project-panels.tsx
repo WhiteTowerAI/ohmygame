@@ -1,17 +1,18 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
 import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, releaseAudioElement, releaseAudioPlayback } from "../audio-waveform.ts";
 import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX } from "../game-frame.ts";
-import { nativeGame, useNativeGame } from "../native-game.tsx";
+import { nativeGame, NativeGameFallback, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Globe2, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
-import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, ContextMenu, Empty, IconButton, Loading, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
@@ -39,6 +40,8 @@ export interface GameRuntimeError {
 export function GamePanel({
   title,
   preview,
+  subpage,
+  onResetSubpage,
   empty,
   reloads,
   size = "fit",
@@ -50,6 +53,8 @@ export function GamePanel({
   onFix,
   frame,
   picking,
+  visible = true,
+  graphicsLost = false,
   away = false,
   onPlayHere,
   onShowWindow,
@@ -57,6 +62,8 @@ export function GamePanel({
 }: {
   title: string;
   preview?: string;
+  subpage?: string;
+  onResetSubpage?: () => void;
   empty: false | "empty" | "taptap-maker";
   reloads: number;
   size?: GameSize;
@@ -68,6 +75,8 @@ export function GamePanel({
   onFix: (what: "start" | "crash", error: string) => void;
   frame: RefObject<HTMLIFrameElement | null>;
   picking: boolean;
+  visible?: boolean;
+  graphicsLost?: boolean;
   away?: boolean;
   onPlayHere?: () => void;
   onShowWindow?: () => void;
@@ -75,7 +84,7 @@ export function GamePanel({
 }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
   // window, from the TapTap Maker plugin's panel; without the plugin, the Plugins page adds it.
-  if (empty && !error)
+  if (empty && !error && (empty === "taptap-maker" || !preview))
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
@@ -121,16 +130,50 @@ export function GamePanel({
   return (
     <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
       <div className="coding-workspace-preview-panel">
+        {subpage ? (
+          <div className="game-subpage" role="status">
+            <Globe2 size="sm" aria-hidden="true" />
+            {onOpenFile ? (
+              <button type="button" className="game-subpage-path" title={subpage} onClick={() => onOpenFile(subpage)}>
+                <code>{subpage}</code>
+              </button>
+            ) : (
+              <span className="game-subpage-path" title={subpage}>
+                <code>{subpage}</code>
+              </span>
+            )}
+            {onResetSubpage ? (
+              empty ? (
+                <IconButton size="sm" label={t("game.closePage")} onClick={onResetSubpage}>
+                  <X size="xs" />
+                </IconButton>
+              ) : (
+                <Button size="sm" variant="ghost" onClick={onResetSubpage}>
+                  {t("game.backToGame")}
+                </Button>
+              )
+            ) : null}
+          </div>
+        ) : null}
         <div className="viewer-stage viewer-stage-fit">
           {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
           <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
-            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} />)}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} onRetry={onRetry} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} visible={visible} onRetry={onRetry} />)}
           </div>
         </div>
         {picking ? (
           <span className="preview-pick-hint" role="status">
             {t("game.pickHint")}
           </span>
+        ) : null}
+        {graphicsLost ? (
+          <div className="game-error" role="alert">
+            <DangerCircle size="sm" aria-hidden="true" />
+            <span className="game-error-text">{t("game.graphicsLost")}</span>
+            <Button size="sm" onClick={onRetry}>
+              {t("game.reload")}
+            </Button>
+          </div>
         ) : null}
         {crashes.length ? (
           <GameError
@@ -271,22 +314,95 @@ function GameError({
   );
 }
 
-/** Browser game preview iframe: hides the unstyled document until `load` so project switches and reloads never flash white. */
-function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string }) {
-  const loadKey = `${url}#${reload}`;
+const FRAME_CRASH_WINDOW_MS = 30_000;
+const FRAME_CRASH_LIMIT = 3;
+const NATIVE_LOAD_SPINNER_DELAY_MS = 1200;
+
+/** Browser & Windows game preview iframe: defers remounts while hidden so 3D games never boot at 0×0, hides unstyled loads until ready, and recovers from WebView2 iframe crashes. */
+function IframeGamePreview({
+  frame,
+  url,
+  reload,
+  title,
+  visible,
+  onRetry,
+}: {
+  frame: RefObject<HTMLIFrameElement | null>;
+  url: string;
+  reload: number;
+  title: string;
+  visible: boolean;
+  onRetry: () => void;
+}) {
+  const [applied, setApplied] = useState(() => ({ url, reload }));
+  const [frameBump, setFrameBump] = useState(0);
+  const [frameCrashed, setFrameCrashed] = useState(false);
+  const pendingRecover = useRef(false);
+  const crashTimes = useRef<number[]>([]);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+
+  useEffect(() => {
+    if (!visible) return;
+    if (applied.url !== url || applied.reload !== reload) {
+      setApplied({ url, reload });
+      setFrameCrashed(false);
+      pendingRecover.current = false;
+      crashTimes.current = [];
+    } else if (pendingRecover.current) {
+      pendingRecover.current = false;
+      setFrameBump((count) => count + 1);
+    }
+  }, [visible, url, reload, applied]);
+
+  useEffect(() => {
+    const onFrameCrashed = () => {
+      if (!visibleRef.current) {
+        pendingRecover.current = true;
+        return;
+      }
+      const now = Date.now();
+      crashTimes.current = crashTimes.current.filter((at) => now - at <= FRAME_CRASH_WINDOW_MS);
+      crashTimes.current.push(now);
+      if (crashTimes.current.length <= FRAME_CRASH_LIMIT) {
+        setFrameBump((count) => count + 1);
+      } else {
+        setFrameCrashed(true);
+      }
+    };
+    window.addEventListener("omg-frame-crashed", onFrameCrashed);
+    return () => window.removeEventListener("omg-frame-crashed", onFrameCrashed);
+  }, []);
+
+  const loadKey = `${applied.url}#${applied.reload}#${frameBump}`;
   const [loadedKey, setLoadedKey] = useState<string>();
   const ready = loadedKey === loadKey;
   useEffect(() => {
-    if (ready) return;
+    if (ready || frameCrashed) return;
     const timer = setTimeout(() => setLoadedKey(loadKey), 1500);
     return () => clearTimeout(timer);
-  }, [loadKey, ready]);
+  }, [loadKey, ready, frameCrashed]);
+
+  if (frameCrashed) {
+    return (
+      <div className="preview-frame" role="region" aria-label={title}>
+        <NativeGameFallback
+          status="crashed"
+          onRetry={() => {
+            crashTimes.current = [];
+            setFrameCrashed(false);
+            onRetry();
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <iframe
       ref={frame}
       key={loadKey}
       className={`preview-frame${ready ? "" : " is-loading"}`}
-      src={url}
+      src={applied.url}
       title={title}
       sandbox={GAME_IFRAME_SANDBOX}
       allow={GAME_IFRAME_ALLOW}
@@ -296,13 +412,48 @@ function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTM
   );
 }
 
-/** The game in the desktop shell: its own view over this box (native-game.tsx), a still of it while a menu covers it. */
-function NativeGamePreview({ url, reload, title }: { url: string; reload: number; title: string }) {
+/** The game in the desktop shell: its own view over this box (native-game.tsx), a still while a menu covers it, and inline recovery if loading fails or crashes repeatedly. */
+function NativeGamePreview({ url, reload, title, onRetry }: { url: string; reload: number; title: string; onRetry: () => void }) {
   const box = useRef<HTMLDivElement>(null);
-  const still = useNativeGame(box, url, reload);
+  const { still, status, error } = useNativeGame(box, url, reload);
+  const [showSpinner, setShowSpinner] = useState(false);
+  const recoveredUrl = useRef<string | undefined>(undefined);
+  const onRetryRef = useRef(onRetry);
+  onRetryRef.current = onRetry;
+
+  // Attempt one automatic preview re-acquisition when navigation fails (e.g. an evicted or restarted preview port).
+  useEffect(() => {
+    if (status === "ready") {
+      recoveredUrl.current = undefined;
+      return;
+    }
+    if (status !== "failed") return;
+    if (recoveredUrl.current === url) return;
+    recoveredUrl.current = url;
+    onRetryRef.current();
+  }, [status, url]);
+
+  useEffect(() => {
+    if (status !== "loading") {
+      setShowSpinner(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowSpinner(true), NATIVE_LOAD_SPINNER_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [status, url, reload]);
+
   return (
     <div ref={box} className="preview-frame" data-native-game-preview="" role="region" aria-label={title}>
       {still ? <img className="preview-frame-still" src={still} alt="" /> : null}
+      {status === "loading" && showSpinner && !still ? <Loading /> : null}
+      <NativeGameFallback
+        status={status}
+        error={error}
+        onRetry={() => {
+          recoveredUrl.current = url;
+          onRetry();
+        }}
+      />
     </div>
   );
 }
@@ -399,7 +550,7 @@ export function PlaytestPanel({
     );
   const { text, tone, problems } = outcome(playtest);
   return (
-    <div className="playtest scroll-on-hover">
+    <div className="playtest">
       <div className="playtest-head">
         {playtests.length > 1 ? (
           <Select
@@ -485,6 +636,8 @@ type AssetsProps = {
   root: string;
   cover: string | undefined;
   icon: string | undefined;
+  /** False in Plugin and Skill Studios, which own their visual mark outside ohmygame.json. */
+  canSetProjectMedia?: boolean;
   assets: Asset[] | undefined;
   jobs: { id: string; subject: string; startedAt: string }[];
   /** The project's file actions: rename and delete. */
@@ -773,17 +926,7 @@ export function useAssetImport(root: string, onImported: () => void) {
   };
 }
 
-/** Pauses an audio element and drops its src/decoder so Chromium/WebKit/Windows release open file handles immediately. */
-function releaseAudio(audio: HTMLAudioElement | null): void {
-  if (!audio) return;
-  audio.pause();
-  if (audio.hasAttribute("src") || audio.currentSrc) {
-    audio.removeAttribute("src");
-    audio.load();
-  }
-}
-
-export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
+export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const assetVersions = useMemo(() => {
     const map = new Map<string, string>();
     for (const asset of assets ?? []) {
@@ -819,7 +962,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const player = useRef<HTMLAudioElement | null>(null);
   const setPlayer = useCallback((node: HTMLAudioElement | null) => {
     if (player.current && player.current !== node) {
-      releaseAudio(player.current);
+      releaseAudioElement(player.current);
     }
     player.current = node;
   }, []);
@@ -841,7 +984,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     }
   };
   const stop = useCallback(() => {
-    releaseAudio(player.current);
+    releaseAudioElement(player.current);
     setPlaying(undefined);
   }, []);
   useEffect(() => {
@@ -856,13 +999,14 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     const audio = player.current;
     if (!audio) return;
     if (playing === path) return stop();
-    releaseAudio(audio);
+    releaseAudioElement(audio);
     const nextUrl = fileUrl(root, path, assetVersions.get(path));
     audio.src = nextUrl;
+    claimAudioPlayback(audio);
     setPlaying(path);
     // A sound picked before this one started is stopped by this one, not the other way round.
     audio.play().catch(() => {
-      if (audio.getAttribute("src") === nextUrl) releaseAudio(audio);
+      if (audio.getAttribute("src") === nextUrl) releaseAudioElement(audio);
       setPlaying((current) => (current === path ? undefined : current));
     });
   };
@@ -925,9 +1069,9 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
         </h3>
         <div className="asset-grid">
           {shownItems.map((asset) => {
-            const isCover = !!cover && within(root, cover) === asset.path;
-            const isIcon = !!icon && within(root, icon) === asset.path;
-            const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            const isCover = canSetProjectMedia && !!cover && within(root, cover) === asset.path;
+            const isIcon = canSetProjectMedia && !!icon && within(root, icon) === asset.path;
+            const canCover = canSetProjectMedia && asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
             const version = fileVersion(asset);
             const url = fileUrl(root, asset.path, version);
             const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
@@ -1003,7 +1147,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       {!assets.length && !jobs.length ? (
         <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} action={uploadButton} />
       ) : (
-        <div ref={listRef} className="assets scroll-on-hover">
+        <div ref={listRef} className="assets">
           {assets.length > 0 && (
             <div className="assets-toolbar">
               {kinds.length > 1 && (
@@ -1069,7 +1213,19 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           )}
         </div>
       )}
-      <audio ref={setPlayer} hidden onEnded={stop} />
+      <audio
+        ref={setPlayer}
+        hidden
+        onPlay={(event) => {
+          if (!confirmAudioPlayback(event.currentTarget)) setPlaying(undefined);
+        }}
+        onPause={(event) => {
+          if (!event.currentTarget.paused) return;
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(undefined);
+        }}
+        onEnded={stop}
+      />
       {dialog}
     </div>
   );

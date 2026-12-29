@@ -2,7 +2,7 @@
 import { type ReactNode } from "react";
 import { framelessWindow, inShell } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { isLocal, reconnectEngine, useEngineConnection, useGenerating } from "../engine.ts";
+import { reconnectEngine, useCanManageHost, useEngineConnection, useGenerating } from "../engine.ts";
 import { useCopied } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { Check, Copy, ExternalLink, TriangleAlert } from "../icons.ts";
@@ -81,6 +81,7 @@ export function AgentInstall({ title, install }: { title: string; install: NonNu
 /** Floating status banner shown only when the engine connection drops after consecutive reconnect failures. */
 export function EngineConnectionBanner() {
   const connection = useEngineConnection();
+  const local = useCanManageHost();
   if (connection.status === "connected") return null;
   if (connection.status === "reconnecting") {
     return (
@@ -93,7 +94,6 @@ export function EngineConnectionBanner() {
     );
   }
   const desktop = inShell();
-  const local = isLocal();
   const detail = desktop ? connection.error : local ? <WithCommand text="engine.disconnectedBrowserHint" command="omg open" /> : t("engine.disconnectedPhone");
   return (
     <div className="engine-banner is-disconnected" role="alert" data-native-preview-overlay="">

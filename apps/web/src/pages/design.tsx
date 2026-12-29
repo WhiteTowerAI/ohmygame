@@ -17,7 +17,7 @@ import { keepChoice } from "../choices.ts";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { download } from "../download.ts";
 import type { useFileActions } from "./code-actions.tsx";
-import type { ProjectFile } from "./project.tsx";
+import type { MediaItem, OpenFile, ProjectFile } from "./project.tsx";
 
 export type DocumentView = "read" | "edit" | "split";
 
@@ -31,8 +31,6 @@ interface Heading {
 const SAVE_AFTER_MS = 600;
 /** Largest Markdown file read in full (matches `file_write`'s 1 MB limit); larger files open read-only, truncated. */
 const MAX_MARKDOWN_BYTES = 1024 * 1024;
-/** What the agent is asked when there is no design document yet. */
-const WRITE_ONE = "Write a game design document in docs/design.md for this project and set it as the main design document with `omg project design docs/design.md`.";
 
 export interface DesignReference {
   /** Project-relative path (e.g. docs/design.md). */
@@ -233,6 +231,18 @@ export function useMarkdownFile({
   );
 
   useEffect(() => () => void flush(), [filePath, flush]);
+  useEffect(() => {
+    const onPageHide = () => void flush();
+    const onVisibilityChange = () => {
+      if (document.hidden) void flush();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [flush]);
 
   useEffect(() => {
     if (!active || !filePath) {
@@ -371,7 +381,7 @@ export function useDesign({
   onReference: (document: DesignReference | undefined) => void;
   onQuote: (text: string) => void;
   onAskAgent: (text: string) => void;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: OpenFile;
   onChanged: () => void;
   onFailed: (message: string) => void;
 }): {
@@ -596,9 +606,9 @@ export function useDesign({
     </div>
   ) : null;
 
-  const openRelative = (target: string) => {
+  const openRelative: OpenFile = (target, details, gallery) => {
     if (isMarkdownFile(target) && documents?.includes(target)) choose(target);
-    else onOpenFile?.(target);
+    else onOpenFile?.(target, details, gallery);
   };
 
   let content: ReactNode;
@@ -611,7 +621,7 @@ export function useDesign({
         title={t("designDoc.empty")}
         action={
           <>
-            <Button variant="primary" onClick={() => onAskAgent(WRITE_ONE)}>
+            <Button variant="primary" onClick={() => onAskAgent(t("designDoc.writePrompt"))}>
               {t("designDoc.askAgent")}
             </Button>
             <Button onClick={() => void create()}>{t("designDoc.newDocument")}</Button>
@@ -685,7 +695,7 @@ export function CodeMarkdownView({
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
   onQuote?: (text: string) => void;
-  onOpenFile: (path: string) => void;
+  onOpenFile: OpenFile;
   onOpenInDesign?: (path: string) => void;
   onFailed: (message: string) => void;
 }) {
@@ -733,7 +743,7 @@ export function CodeMarkdownView({
         onCursor={file.setCursor}
         onTyping={file.setTyping}
         onQuote={onQuote}
-        onFile={(target) => onOpenFile(target)}
+        onFile={onOpenFile}
       />
       {file.picking && (
         <MediaPicker
@@ -776,13 +786,28 @@ export function MarkdownDocument({
   onCursor: (at: number) => void;
   onTyping: (typing: boolean) => void;
   onQuote?: (text: string) => void;
-  onFile?: (path: string) => void;
+  onFile?: OpenFile;
 }) {
   const page = useRef<HTMLDivElement>(null);
   const [outline, setOutline] = useState<Heading[]>([]);
   const [current, setCurrent] = useState<HTMLElement>();
   const noop = useCallback(() => {}, []);
   const pick = useTextPick(page, t("designDoc.addToChat"), onQuote ?? noop);
+  const openMarkdownFile = useCallback(
+    (target: string) => {
+      if (!onFile) return;
+      const gallery: MediaItem[] = [];
+      const seen = new Set<string>();
+      for (const node of page.current?.querySelectorAll<HTMLElement>("[data-markdown-image]") ?? []) {
+        const imagePath = node.dataset.markdownImage;
+        if (!imagePath || seen.has(imagePath)) continue;
+        seen.add(imagePath);
+        gallery.push({ path: imagePath });
+      }
+      onFile(target, undefined, gallery.length > 1 ? gallery : undefined);
+    },
+    [onFile],
+  );
 
   useLayoutEffect(() => {
     const headings = [...(page.current?.querySelectorAll<HTMLElement>(".markdown-content h2, .markdown-content h3") ?? [])];
@@ -831,7 +856,7 @@ export function MarkdownDocument({
       <div ref={page} className="design-doc-page" hidden={view === "edit"} onMouseUp={onQuote ? pick.onMouseUp : undefined} onScroll={follow}>
         <div className="design-doc-text">
           {text.trim() ? (
-            <Markdown text={text} root={root} baseDir={folder || undefined} knownFiles={knownFiles} levels {...(onFile ? { onFile } : {})} />
+            <Markdown text={text} root={root} baseDir={folder || undefined} knownFiles={knownFiles} levels {...(onFile ? { onFile: openMarkdownFile } : {})} />
           ) : (
             <p className="design-doc-blank">{t("canvas.emptyDocument")}</p>
           )}

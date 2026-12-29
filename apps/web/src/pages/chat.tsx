@@ -2,24 +2,39 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatHelperEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatDelegateRef, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatHelperEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
+import {
+  type ChatAgentInfo,
+  applyChatCacheEvent,
+  cachedChatList,
+  cachedChatSnapshot,
+  cachedLastAgents,
+  evictChatSnapshot,
+  lastChatId,
+  loadProjectChatList,
+  rememberChatSnapshot,
+  rememberLastChatId,
+} from "../chat-cache.ts";
 import { useChoiceValue } from "../choices.ts";
 import { isComposing } from "../keys.ts";
 import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
-import { onNewEvents } from "../engine.ts";
+import { engine, listProjects, onNewEvents, onResync } from "../engine.ts";
+import { pathName, samePath } from "../paths.ts";
+import { projectPath } from "../shell.tsx";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowDown, DangerCircle, MessageSquarePlus, RefreshCw } from "../icons.ts";
 import { AgentInstall, CopyCommand } from "./parts.tsx";
-import { Alert, Button, Empty, FLOATING_OVERLAY_SELECTOR, IconButton, Loading } from "../ui/index.ts";
+import { Alert, Button, Empty, FLOATING_OVERLAY_SELECTOR, IconButton, Loading, Skeleton } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
 import { CHAT_SCROLL_REPIN_GAP, gapFromBottom, initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, type ChatScrollMetrics } from "./chat-scroll.ts";
 import { lastModel, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { Event, isEditableTarget, Thread, Question, Questions, waitsForAnswer } from "./chat-thread.tsx";
+import { isLaunchHelperStep } from "./steps.ts";
 import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
 import { chatDraftKey, deleteChatDraft, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
@@ -40,22 +55,40 @@ export function hasTurnErrorNote(items: readonly ChatItem[], message?: string): 
   return false;
 }
 
-interface Agent {
-  name: string;
-  title: string;
-  /** Whether its program is on this computer; the engine looks each time it lists chats. */
-  installed: boolean;
-  /** The one new chats use when no model chosen lately is ready: the first installed and signed in, Pi last. */
-  default?: boolean;
-  install?: { command: string; url: string; signIn: string };
-  /** A message sent now goes into the turn running rather than stopping it. */
-  steers?: boolean;
-  /** It has a plan mode (`chat_send --plan`). */
-  plans?: boolean;
-  /** What it needs before its own models answer: signing in to its program, or a language model's key (Pi). */
-  needs?: "signIn" | "key";
-  /** Left out of the pickers (Settings › Agent, chat.hidden); a chat already on it keeps it. */
-  hidden?: boolean;
+/** Ready, non-hidden agents offered by the model picker, putting the current chat's agent first when still visible. */
+export function visiblePickerAgents<T extends { name: string; installed: boolean; hidden?: boolean }>(
+  agents: readonly T[],
+  chatAgent?: string,
+): T[] {
+  const visible = agents.filter((candidate) => candidate.installed && !candidate.hidden);
+  if (!chatAgent) return visible;
+  const active = visible.find((candidate) => candidate.name === chatAgent);
+  return active ? [active, ...visible.filter((candidate) => candidate.name !== chatAgent)] : visible;
+}
+
+type Agent = ChatAgentInfo;
+
+export type ChatPaneView = "error" | "loading" | "no-agent" | "pane";
+
+/**
+ * Decides what `ChatPane` renders without letting an uncached `chats` list hide an already-available transcript
+ * or tear down the composer once agent readiness is known.
+ */
+export function resolveChatPaneView(input: {
+  chatsLoaded: boolean;
+  chatsCount: number;
+  agentsLoaded: boolean;
+  readyAgentsCount: number;
+  hasTranscript: boolean;
+  hasError: boolean;
+}): ChatPaneView {
+  if (input.hasTranscript) return "pane";
+  if (!input.chatsLoaded) {
+    if (input.hasError) return "error";
+    return input.agentsLoaded && input.readyAgentsCount > 0 ? "pane" : "loading";
+  }
+  if (input.agentsLoaded && input.readyAgentsCount === 0 && input.chatsCount === 0) return "no-agent";
+  return "pane";
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -88,6 +121,8 @@ export interface Mention {
   title?: string;
   description?: string;
   icon?: string;
+  categories?: string[];
+  plugin?: { slug: string; name: string; icon?: string };
   starred?: boolean;
 }
 
@@ -112,6 +147,7 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
       }[];
     }
   ).plugins;
+  const pluginByName = new Map(pluginRows.map((plugin) => [plugin.name, plugin]));
   return [
     ...pluginRows.flatMap((plugin): Mention[] => {
       if (plugin.disabled) return [];
@@ -130,9 +166,36 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
         },
       ];
     }),
-    ...(skills.data as { skills: { name: string; description: string; on: boolean; off?: string }[] }).skills
+    ...(
+      skills.data as {
+        skills: {
+          name: string;
+          description: string;
+          displayName?: Record<string, string>;
+          summary?: Record<string, string>;
+          categories?: string[];
+          scope?: string;
+          plugin?: string;
+          on: boolean;
+          off?: string;
+        }[];
+      }
+    ).skills
       .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
-      .map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description, ...(skill.on ? { starred: true } : {}) })),
+      .map((skill): Mention => {
+        const owner = skill.scope === "plugin" && skill.plugin ? pluginByName.get(skill.plugin) : undefined;
+        return {
+          kind: "skill",
+          name: skill.name,
+          ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
+          description: skill.summary ? wordsIn(skill.summary) : skill.description,
+          ...(skill.categories?.length ? { categories: skill.categories } : {}),
+          ...(skill.scope === "plugin" && skill.plugin
+            ? { plugin: { slug: skill.plugin, name: owner?.displayName ? wordsIn(owner.displayName) : skill.plugin, ...(owner?.icon ? { icon: owner.icon } : {}) } }
+            : {}),
+          ...(skill.on ? { starred: true } : {}),
+        };
+      }),
   ];
 }
 
@@ -148,12 +211,6 @@ export const MAX_PICKS = 6;
 /** `<button> "Start"`: a picked element as the chat names it, the engine's words for it. */
 export const pickLabel = (pick: Pick<PickedElement, "tag" | "text">) => `<${pick.tag}>${pick.text?.trim() ? ` "${pick.text.trim()}"` : ""}`;
 
-/**
- * The chat each project showed last and what it said then, so coming back to a project shows it at once while it is
- * read again (#1810). Kept for the few projects visited last, only in this page.
- */
-const lastShown = new Map<string, { chat: string; items: ChatItem[]; status: ChatStatus }>();
-const LAST_SHOWN = 8;
 /** Minimum interval between live `chat.delta` flushes: leading delta flushes immediately, subsequent ones batch. */
 const DELTA_THROTTLE_MS = 50;
 
@@ -252,10 +309,8 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       this.#removed.delete(item.id);
       this.#touched.set(item.id, this.#epoch);
     }
-    const existing = item.kind === "tool" && item.status === "running" && !item.helperProgress ? this.#raw.find((each) => each.id === item.id) : undefined;
-    const preserved = existing?.kind === "tool" && existing.helperProgress ? { ...item, helperProgress: existing.helperProgress } : item;
-    const nextRaw = upsert(this.#raw, preserved);
-    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, preserved) : this.#standIn;
+    const nextRaw = upsert(this.#raw, item);
+    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, item) : this.#standIn;
     if (nextRaw === this.#raw && nextStandIn === this.#standIn) return;
     this.#raw = nextRaw;
     this.#standIn = nextStandIn;
@@ -283,7 +338,8 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       let next = list;
       for (let i = 0; i < list.length; i++) {
         const item = list[i]!;
-        if (item.kind === "tool" && item.helperProgress) {
+        // Delegated worker chats outlive the parent turn; clear only native turn-scoped helper progress here.
+        if (item.kind === "tool" && item.helperProgress && !item.step?.helper?.delegate) {
           if (next === list) next = [...list];
           const { helperProgress: _dropped, ...rest } = item;
           next[i] = rest;
@@ -310,6 +366,7 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
     const item = this.#raw[index] as ChatItem & { kind: "tool" };
     if (event.progress === null) {
       if (!item.helperProgress) return;
+      this.#touched.set(event.item, this.#epoch);
       const next = [...this.#raw];
       const { helperProgress: _dropped, ...rest } = item;
       next[index] = rest;
@@ -318,6 +375,7 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       return;
     }
     if (item.status !== "running") return;
+    this.#touched.set(event.item, this.#epoch);
     const next = [...this.#raw];
     next[index] = { ...item, helperProgress: event.progress };
     this.#raw = next;
@@ -367,13 +425,30 @@ export function useChatStructuralItems(state: ChatState): ChatItem[] {
 /** One project's chats: the list, the one shown, what it says, and what can be done with it. */
 /** `fresh`: start on a new chat instead of the latest ("Try it" from the plugins page puts its words in its box). */
 export function useChat(client: EngineClient, root: string, { fresh = false, initialChat, panel }: { fresh?: boolean; initialChat?: string; panel?: string } = {}) {
-  const cacheKey = panel ? `${root}\0${panel}` : root;
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [chats, setChats] = useState<ChatSummary[]>();
-  /** What this project showed last, shown until the chat is read again. */
-  const [shownBefore] = useState(() => (fresh || initialChat ? undefined : lastShown.get(cacheKey)));
+  const [initialState] = useState(() => {
+    const listEntry = cachedChatList(root, panel);
+    const sharedAgents = listEntry?.agents ? { agents: listEntry.agents, defaultPermission: listEntry.defaultPermission } : cachedLastAgents();
+    const requested = !fresh && initialChat ? initialChat : undefined;
+    const restoredId = !fresh && !requested ? lastChatId(root, panel) : undefined;
+    const startId = requested ?? restoredId;
+    const snapshot = startId ? cachedChatSnapshot(root, startId, panel) : undefined;
+    return {
+      chats: listEntry?.chats,
+      agents: sharedAgents?.agents ?? [],
+      agentsLoaded: Boolean(sharedAgents),
+      defaultPermission: sharedAgents?.defaultPermission ?? DEFAULT_CHAT_PERMISSION,
+      restoredId,
+      startId,
+      snapshot,
+    };
+  });
+  const [agents, setAgents] = useState<Agent[]>(initialState.agents);
+  const [agentsLoaded, setAgentsLoaded] = useState(initialState.agentsLoaded);
+  const [chats, setChats] = useState<ChatSummary[] | undefined>(initialState.chats);
   /** The chat shown; undefined while writing the first message of a new one. */
-  const [current, setCurrent] = useState<string | undefined>(shownBefore?.chat);
+  const [current, setCurrent] = useState<string | undefined>(initialState.startId);
+  /** Summary from the most recent `chat_show` (or cached snapshot) so headers and controls work before `chats` resolves. */
+  const [loadedChat, setLoadedChat] = useState<ChatSummary | undefined>(initialState.snapshot?.chat);
   const [newAgent, setNewAgent] = useState<string>();
   /**
    * The model and effort picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as
@@ -381,24 +456,29 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
    */
   /** A model chosen in the menu for the next message; `agent`: another agent's, which the chat moves to with it. */
   const [picked, setPicked] = useState<{ chat?: string; agent?: string; model?: string; effort?: string; speed?: string }>();
-  const { models, load: loadLists } = useAgentModels(client);
+  const visibleAgentNames = useMemo(
+    () => (agents.length ? visiblePickerAgents(agents).map((candidate) => candidate.name) : undefined),
+    [agents],
+  );
+  const visibleAgentSet = useMemo(() => (visibleAgentNames ? new Set(visibleAgentNames) : undefined), [visibleAgentNames]);
+  const { models, load: loadLists } = useAgentModels(client, visibleAgentNames);
   const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
   /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
-  const [itemsStore] = useState(() => new ChatItemsStoreImpl(shownBefore?.items));
+  const [itemsStore] = useState(() => new ChatItemsStoreImpl(initialState.snapshot?.items));
   const [attention, setAttention] = useState(() => itemsStore.getStructureSnapshot().some(waitsForAnswer));
   /** Text picked in the chat, quoted into the box; a new `at` quotes again. */
   const [quote, setQuote] = useState<{ text: string; at: number }>();
-  const [loadingChat, setLoadingChat] = useState(Boolean(shownBefore));
-  /** The chat read through; only a read one is kept for coming back. */
+  const [loadingChat, setLoadingChat] = useState(Boolean(initialState.startId));
+  /** The chat currently displaying a cached SWR snapshot while `chat_show` revalidates in the background. */
+  const [prefilledChat, setPrefilledChat] = useState<string | undefined>(initialState.snapshot ? initialState.startId : undefined);
+  /** The chat read through; only a read one is kept in the snapshot cache. */
   const read = useRef<string>(undefined);
-  /** Whether what was shown before still stands in: only until the first chat is read. */
-  const standIn = useRef(Boolean(shownBefore));
-  const [status, setStatus] = useState<ChatStatus>("off");
+  const [status, setStatus] = useState<ChatStatus>(initialState.snapshot?.status ?? "off");
   /** Messages waiting for the agent's turn to end. */
-  const [queued, setQueued] = useState<ChatQueued[]>([]);
+  const [queued, setQueued] = useState<ChatQueued[]>(initialState.snapshot?.queued ?? []);
   /** Messages set to go later (`/later`). */
-  const [later, setLater] = useState<ChatLater[]>([]);
+  const [later, setLater] = useState<ChatLater[]>(initialState.snapshot?.later ?? []);
   const [failed, setFailed] = useState<string>();
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -418,8 +498,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     if (pendingStart.current?.timer !== undefined) clearTimeout(pendingStart.current.timer);
   }, []);
   /** Plan mode, as OhMyGame's composer: on until turned off, persisted per chat (#119). */
-  const [planning, setPlanningState] = useState(() => readChatDraft(chatDraftKey(root, shownBefore?.chat)).planning);
-  const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>(DEFAULT_CHAT_PERMISSION);
+  const [planning, setPlanningState] = useState(() => readChatDraft(chatDraftKey(root, initialState.startId, panel)).planning);
+  const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>(initialState.defaultPermission);
   const rememberedPermission = useChoiceValue(readPermissionChoice);
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
@@ -432,50 +512,67 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     (next: boolean | ((prev: boolean) => boolean)) => {
       const value = typeof next === "function" ? next(planningRef.current) : next;
       planningRef.current = value;
-      writeChatDraft(chatDraftKey(root, currentRef.current), { planning: value });
+      writeChatDraft(chatDraftKey(root, currentRef.current, panel), { planning: value });
       setPlanningState(value);
     },
-    [root],
+    [root, panel],
   );
   useEffect(() => {
-    const next = readChatDraft(chatDraftKey(root, current)).planning;
+    const next = readChatDraft(chatDraftKey(root, current, panel)).planning;
     planningRef.current = next;
     setPlanningState(next);
-  }, [root, current]);
+  }, [root, current, panel]);
 
-  const loadList = useCallback(
-    () =>
-      client.run("chats", panel ? { panel } : {}).then((result) => {
-        const data = result.data as { chats: ChatSummary[]; agents: Agent[]; defaultPermission?: ChatPermissionMode };
-        setAgents(data.agents);
-        setChats(data.chats);
-        if (data.defaultPermission) setDefaultPermission(data.defaultPermission);
-        return data;
-      }),
-    [client, panel],
-  );
-
+  const mountedRef = useRef(true);
+  const listSeq = useRef(0);
   const startFresh = useRef(fresh);
   const startChat = useRef(initialChat);
   const userChose = useRef(false);
+  const initialSelectionApplied = useRef(false);
   useEffect(() => {
-    loadList().then(
-      (data) => {
-        if (userChose.current) return;
-        setCurrent(
-          (chosen) =>
-            // The one shown last, unless it has gone since (deleted, archived, or from another page).
-            (chosen && (chosen !== shownBefore?.chat || data.chats.some((each) => each.id === chosen)) ? chosen : undefined) ??
-            (startFresh.current
-              ? undefined
-              : startChat.current && data.chats.some((each) => each.id === startChat.current)
-                ? startChat.current
-                : data.chats[0]?.id),
-        );
-      },
-      fail,
-    );
-  }, [loadList, fail, shownBefore]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listSeq.current += 1;
+    };
+  }, []);
+  const loadList = useCallback(() => {
+    const seq = ++listSeq.current;
+    return loadProjectChatList(root, panel, { client, force: true }).then((entry) => {
+      if (!mountedRef.current || seq !== listSeq.current) return undefined;
+      if (entry.agents) {
+        setAgents(entry.agents);
+        setAgentsLoaded(true);
+      }
+      const merged = entry.chats;
+      setChats(merged);
+      if (entry.defaultPermission) setDefaultPermission(entry.defaultPermission);
+      if (!initialSelectionApplied.current) {
+        initialSelectionApplied.current = true;
+        if (!userChose.current) {
+          const requested = !startFresh.current ? startChat.current : undefined;
+          const requestedFound = requested ? merged.some((each) => each.id === requested) : false;
+          if (requested && !requestedFound) {
+            evictChatSnapshot(root, requested, panel);
+            setCurrent(undefined);
+            setFailed(t("chat.linkedChatMissing"));
+          } else {
+            setCurrent(
+              (chosen) =>
+                // The one shown last, unless it has gone since (deleted, archived, or from another page).
+                (chosen && (chosen !== initialState.restoredId || merged.some((each) => each.id === chosen)) ? chosen : undefined) ??
+                (startFresh.current ? undefined : requestedFound ? requested : merged[0]?.id),
+            );
+          }
+        }
+      }
+      return entry;
+    });
+  }, [client, root, panel, initialState.restoredId]);
+
+  useEffect(() => {
+    loadList().catch(fail);
+  }, [loadList, fail]);
 
   // Without an agent, the person is likely installing one in a terminal: look again when they come back.
   const ready = useMemo(() => agents.filter((candidate) => candidate.installed), [agents]);
@@ -491,29 +588,53 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // The chosen chat: what it holds now, then what changes.
   const pendingJobs = useRef<Set<string>>(new Set());
   const failedJobs = useRef<Set<string>>(new Set());
+  /** Tracks `chat_send` jobs still awaiting initial admission (placed in chat or rejected with conflict) so failed sends keep composer drafts. */
+  const pendingAdmission = useRef(new Map<string, { chat: string; accept: () => void; reject: (error: EngineCallError) => void; timer: ReturnType<typeof setTimeout> }>());
+  const acceptAdmissionsForChat = useCallback((chatId: string) => {
+    for (const [jobId, entry] of pendingAdmission.current) {
+      if (entry.chat !== chatId) continue;
+      clearTimeout(entry.timer);
+      pendingAdmission.current.delete(jobId);
+      entry.accept();
+    }
+  }, []);
+  useEffect(
+    () => () => {
+      for (const entry of pendingAdmission.current.values()) {
+        clearTimeout(entry.timer);
+        entry.accept();
+      }
+      pendingAdmission.current.clear();
+    },
+    [],
+  );
+  const readJobError = useCallback(
+    async (jobId: string): Promise<{ error?: EngineCallError; ignored?: boolean }> => {
+      const result = await client.job(jobId, 0).catch(() => undefined);
+      if (!result || result.ok || !("error" in result)) return {};
+      // Removing a message from the queue or cancelling a job is user-initiated, not an error.
+      if (result.error.code === "cancelled" || result.error.reason === "unqueued") return { ignored: true };
+      return { error: new EngineCallError(result.error) };
+    },
+    [client],
+  );
   const reportJobFailure = useCallback(
     (jobId: string) => {
-      void client
-        .job(jobId, 0)
-        .then((result) => {
-          if (!result.ok && "error" in result) {
-            // Removing a message from the queue or cancelling a job is user-initiated, not an error.
-            if (result.error.code === "cancelled" || result.error.reason === "unqueued") return;
-            // Turn errors are already persisted as a terminal `note` item and rendered by `<TurnError>`.
-            if (hasTurnErrorNote(itemsStore.getSnapshot(), result.error.message)) return;
-            fail(new EngineCallError(result.error));
-          }
-        })
-        .catch(() => {});
+      void readJobError(jobId).then(({ error }) => {
+        if (!error) return;
+        // Turn errors are already persisted as a terminal `note` item and rendered by `<TurnError>`.
+        if (hasTurnErrorNote(itemsStore.getSnapshot(), error.message)) return;
+        fail(error);
+      });
     },
-    [client, fail, itemsStore],
+    [readJobError, fail, itemsStore],
   );
   const syncSeq = useRef(0);
   const statusEpoch = useRef(0);
   const queuedEpoch = useRef(0);
   const laterEpoch = useRef(0);
-  const resyncChat = useCallback(
-    (chatId: string) => {
+  const fetchChat = useCallback(
+    (chatId: string, { silent = false }: { silent?: boolean } = {}) => {
       const seq = ++syncSeq.current;
       const since = itemsStore.beginSync();
       const s0 = statusEpoch.current;
@@ -522,75 +643,88 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       void client
         .run("chat_show", { chat: chatId })
         .then((result) => {
-          if (currentRef.current !== chatId || seq !== syncSeq.current) return;
+          if (!mountedRef.current || currentRef.current !== chatId || seq !== syncSeq.current) return;
           const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
+          const outOfScope = Boolean(data.chat.archivedAt) || (data.chat.panel ?? undefined) !== panel;
+          if (outOfScope) {
+            evictChatSnapshot(root, chatId, panel);
+            itemsStore.reset(undefined);
+            setLoadedChat(undefined);
+            setPrefilledChat(undefined);
+            setLoadingChat(false);
+            setCurrent(undefined);
+            if (!startFresh.current && startChat.current === chatId && !userChose.current) {
+              setFailed(t("chat.linkedChatMissing"));
+            }
+            return;
+          }
+          // Events seen while reading may carry newer items or streaming text; server snapshot wins for older entries.
           itemsStore.mergeFromServer(data.items, since);
+          setLoadedChat(data.chat);
           if (statusEpoch.current === s0) {
-            if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
+            if (data.chat.status === "idle" || data.chat.status === "off") {
+              itemsStore.clearRetryingNotes();
+              itemsStore.clearHelperProgress();
+            }
             setStatus(data.chat.status);
+            if (data.chat.status === "working" || data.chat.status === "waiting") clearStarting();
           }
           if (queuedEpoch.current === q0) setQueued(data.chat.queued ?? []);
           if (laterEpoch.current === l0) setLater(data.later ?? []);
+          read.current = chatId;
+          rememberLastChatId(root, chatId, panel);
+          setPrefilledChat(undefined);
+          setLoadingChat(false);
         })
-        .catch(() => {});
+        .catch((cause: unknown) => {
+          if (!mountedRef.current || currentRef.current !== chatId || seq !== syncSeq.current) return;
+          itemsStore.clearStandIn();
+          setPrefilledChat(undefined);
+          setLoadingChat(false);
+          if (silent) return;
+          const notFound = cause instanceof EngineCallError && cause.body.code === "not_found";
+          if (notFound) evictChatSnapshot(root, chatId, panel);
+          // The explicitly linked `?chat=<id>` is gone or out of scope.
+          if (notFound && !startFresh.current && startChat.current === chatId && !userChose.current) {
+            setCurrent(undefined);
+            setFailed(t("chat.linkedChatMissing"));
+            return;
+          }
+          // The one shown last went while away: the list picks another.
+          if (notFound && initialState.restoredId === chatId && !userChose.current) return;
+          fail(cause);
+        });
     },
-    [client, itemsStore],
+    [client, root, panel, fail, initialState.restoredId, itemsStore, clearStarting],
   );
+  const resyncChat = useCallback((chatId: string) => fetchChat(chatId, { silent: true }), [fetchChat]);
   useEffect(() => {
-    const seq = ++syncSeq.current;
-    const useStandIn = standIn.current && current !== undefined && current === shownBefore?.chat;
     const createdBySend = Boolean(current && pendingStart.current?.chat === current);
-    itemsStore.reset(useStandIn ? shownBefore!.items : undefined);
-    setStatus(useStandIn ? shownBefore!.status : "off");
+    const cached = current ? cachedChatSnapshot(root, current, panel) : undefined;
+    itemsStore.reset(cached?.items);
+    setLoadedChat(cached?.chat);
+    setStatus(cached?.status ?? "off");
+    setQueued(cached?.queued ?? []);
+    setLater(cached?.later ?? []);
     if (!createdBySend) {
       clearStarting();
       setStopping(false);
     }
-    setQueued([]);
-    setLater([]);
     if (!current) {
+      syncSeq.current += 1;
+      read.current = undefined;
+      setPrefilledChat(undefined);
       setLoadingChat(false);
       return;
     }
-    let stopped = false;
     read.current = undefined;
+    setPrefilledChat(cached ? current : undefined);
     setLoadingChat(true);
-    const since = itemsStore.beginSync();
-    const s0 = statusEpoch.current;
-    const q0 = queuedEpoch.current;
-    const l0 = laterEpoch.current;
-    void client
-      .run("chat_show", { chat: current })
-      .then((result) => {
-        if (stopped || seq !== syncSeq.current) return;
-        const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
-        // Events seen while reading may carry newer items or streaming text; server snapshot wins for older entries.
-        itemsStore.mergeFromServer(data.items, since);
-        if (statusEpoch.current === s0) {
-          if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
-          setStatus(data.chat.status);
-          if (data.chat.status === "working" || data.chat.status === "waiting") clearStarting();
-        }
-        if (queuedEpoch.current === q0) setQueued(data.chat.queued ?? []);
-        if (laterEpoch.current === l0) setLater(data.later ?? []);
-        read.current = current;
-        setLoadingChat(false);
-        standIn.current = false;
-      })
-      .catch((cause: unknown) => {
-        if (!stopped && seq === syncSeq.current) {
-          itemsStore.clearStandIn();
-          setLoadingChat(false);
-        }
-        standIn.current = false;
-        // The one shown last went while away: the list picks another.
-        if (current === shownBefore?.chat && cause instanceof EngineCallError && cause.body.code === "not_found") return;
-        fail(cause);
-      });
+    fetchChat(current);
     return () => {
-      stopped = true;
+      syncSeq.current += 1;
     };
-  }, [client, current, fail, shownBefore, itemsStore, clearStarting]);
+  }, [root, panel, current, itemsStore, clearStarting, fetchChat]);
 
   // Keep Workspace's header pill boolean in sync without subscribing Workspace to streaming deltas.
   useEffect(() => {
@@ -599,24 +733,41 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     return itemsStore.subscribeStructure(syncAttention);
   }, [itemsStore]);
 
-  // Kept for coming back: what the chat says once read (and as it goes on), not a half-read one.
+  // Kept for coming back and rapid A ↔ B switching: only a fully read chat, never a half-read stand-in.
   const statusRef = useRef(status);
   statusRef.current = status;
+  const queuedRef = useRef(queued);
+  queuedRef.current = queued;
+  const laterRef = useRef(later);
+  laterRef.current = later;
   const loadingRef = useRef(loadingChat);
   loadingRef.current = loadingChat;
-  const persistLastShown = useCallback(() => {
+  const loadedChatRef = useRef(loadedChat);
+  loadedChatRef.current = loadedChat;
+  const persistSnapshot = useCallback(() => {
     const id = currentRef.current;
     if (!id || loadingRef.current || read.current !== id) return;
-    lastShown.delete(cacheKey);
-    lastShown.set(cacheKey, { chat: id, items: itemsStore.getSnapshot(), status: statusRef.current });
-    for (const oldest of lastShown.keys()) if (lastShown.size > LAST_SHOWN) lastShown.delete(oldest);
-  }, [cacheKey, itemsStore]);
+    rememberLastChatId(root, id, panel);
+    const summary = chatsRef.current?.find((candidate) => candidate.id === id) ?? (loadedChatRef.current?.id === id ? loadedChatRef.current : undefined);
+    rememberChatSnapshot(
+      root,
+      id,
+      {
+        ...(summary ? { chat: summary } : {}),
+        items: itemsStore.getSnapshot(),
+        status: statusRef.current,
+        queued: queuedRef.current,
+        later: laterRef.current,
+      },
+      panel,
+    );
+  }, [root, panel, itemsStore]);
   useEffect(() => {
-    persistLastShown();
-    return itemsStore.subscribe(persistLastShown);
-  }, [persistLastShown, itemsStore, current, status, loadingChat]);
-  // Until it is read again, what it said before, with what has come since.
-  const prefilled = standIn.current && loadingChat && current !== undefined && current === shownBefore?.chat;
+    persistSnapshot();
+    return itemsStore.subscribe(persistSnapshot);
+  }, [persistSnapshot, itemsStore, current, status, queued, later, loadingChat, loadedChat]);
+  // Until it is read again, the cached snapshot stands in cleanly while SSE updates layer on top.
+  const prefilled = loadingChat && current !== undefined && prefilledChat === current;
 
   useEffect(() => {
     if (!starting && status !== "working" && status !== "waiting") setStopping(false);
@@ -646,8 +797,34 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       itemsStore.applyDeltas(batch, currentRef.current, scheduleResync);
     };
     const stop = onNewEvents((event) => {
+      if (event.type === "job.progress") {
+        const job = event.data as { id?: string };
+        const admitting = job.id ? pendingAdmission.current.get(job.id) : undefined;
+        if (admitting && job.id) {
+          clearTimeout(admitting.timer);
+          pendingAdmission.current.delete(job.id);
+          admitting.accept();
+        }
+        return;
+      }
       if (event.type === "job.finished") {
         const job = event.data as JobState;
+        const admitting = pendingAdmission.current.get(job.id);
+        if (admitting) {
+          clearTimeout(admitting.timer);
+          pendingAdmission.current.delete(job.id);
+          pendingJobs.current.delete(job.id);
+          if (job.status === "failed") {
+            void readJobError(job.id).then(({ error, ignored }) => {
+              if (ignored) admitting.accept();
+              else admitting.reject(error ?? new EngineCallError({ code: "failed", message: "Could not send the message.", retryable: false }));
+            });
+          } else {
+            if (job.status === "cancelled" && admitting.chat === currentRef.current) clearStarting();
+            admitting.accept();
+          }
+          return;
+        }
         if (job.status === "failed") {
           if (pendingJobs.current.delete(job.id)) {
             clearStarting();
@@ -661,6 +838,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         }
         return;
       }
+      if (event.type === "config.changed") {
+        if ((event.data as { key?: string } | undefined)?.key === "chat.hidden") void loadList().catch(() => {});
+        return;
+      }
       if (!event.type.startsWith("chat.")) return;
       const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatHelperEvent | ChatQueueEvent | ChatLaterEvent;
       if (data.project !== root) return;
@@ -670,10 +851,16 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
         // Scope strictly to this panel (or non-panel project chats when `panel` is undefined).
         if (summary && (summary.panel ?? undefined) !== panel) return;
-        if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto, permission: summary.permission } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
-        else {
-          deleteChatDraft(chatDraftKey(root, data.chat));
-          setChats((list) => list?.filter((chat) => chat.id !== data.chat));
+        if (summary && !summary.archivedAt) {
+          const applyUpsert = (list: ChatSummary[]) =>
+            list.some((chat) => chat.id === summary.id)
+              ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto, permission: summary.permission, ...(summary.parent ? { parent: summary.parent } : {}) } : chat))
+              : [summary, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          setChats((list) => (list ? applyUpsert(list) : list));
+        } else {
+          const applyRemove = (list: ChatSummary[]) => list.filter((chat) => chat.id !== data.chat);
+          deleteChatDraft(chatDraftKey(root, data.chat, panel));
+          setChats((list) => (list ? applyRemove(list) : list));
           if (data.chat === currentRef.current) setCurrent(undefined);
         }
         return;
@@ -688,6 +875,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       }
       if (event.type === "chat.queue") {
         flushDeltas();
+        acceptAdmissionsForChat(data.chat);
         if (data.chat === currentRef.current) {
           queuedEpoch.current += 1;
           setQueued((data as ChatQueueEvent).queued);
@@ -697,9 +885,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if (event.type === "chat.status") {
         flushDeltas();
         const { status: next } = data as ChatStatusEvent;
+        if (next === "working") acceptAdmissionsForChat(data.chat);
         if (next !== "working") lastDeltaFlushAt = 0;
-        setChats((list) => {
-          if (!list) return list;
+        const applyStatus = (list: ChatSummary[]) => {
           let changed = false;
           const updated = list.map((chat) => {
             if (chat.id !== data.chat || chat.status === next) return chat;
@@ -707,7 +895,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
             return { ...chat, status: next };
           });
           return changed ? updated : list;
-        });
+        };
+        setChats((list) => (list ? applyStatus(list) : list));
         if (data.chat === currentRef.current) {
           statusEpoch.current += 1;
           clearStarting();
@@ -724,6 +913,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if (event.type === "chat.item") {
         flushDeltas();
         const { item } = data as ChatItemEvent;
+        if (item.kind === "user") acceptAdmissionsForChat(data.chat);
         // A chat started elsewhere (the CLI, another device) joins the list.
         if (chatsRef.current && !chatsRef.current.some((chat) => chat.id === data.chat)) void loadList().catch(() => {});
         setChats((list) => {
@@ -760,49 +950,62 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         deltaTimer = window.setTimeout(flushDeltas, DELTA_THROTTLE_MS - elapsed);
       }
     });
+    const stopResync = onResync(() => {
+      void loadList().catch(() => {});
+      if (currentRef.current) resyncChat(currentRef.current);
+    });
     return () => {
       stop();
+      stopResync();
       if (deltaTimer !== null) clearTimeout(deltaTimer);
       if (resyncTimer !== null) clearTimeout(resyncTimer);
     };
   }, [root, panel, loadList, resyncChat, reportJobFailure, itemsStore, clearStarting]);
 
-  const chat = chats?.find((candidate) => candidate.id === current);
+  // Clear staged agent/model selections if that agent was hidden, disabled, or removed.
+  useEffect(() => {
+    if (!visibleAgentSet) return;
+    if (newAgent && !visibleAgentSet.has(newAgent)) setNewAgent(undefined);
+    if (picked?.agent && !visibleAgentSet.has(picked.agent)) setPicked(undefined);
+  }, [visibleAgentSet, newAgent, picked]);
+
+  const chat = chats?.find((candidate) => candidate.id === current) ?? (loadedChat?.id === current ? loadedChat : undefined);
   // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
-  const usual = ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const usual = ready.find((candidate) => candidate.default)?.name ?? ready.find((candidate) => !candidate.hidden)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const activeNewAgent = newAgent && (!visibleAgentSet || visibleAgentSet.has(newAgent)) ? newAgent : undefined;
+  const activePicked = picked && (!picked.agent || !visibleAgentSet || visibleAgentSet.has(picked.agent)) ? picked : undefined;
   const last = useMemo(
-    () => (current || newAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
-    [current, newAgent, ready, models, picked],
+    () => (current || activeNewAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
+    [current, activeNewAgent, ready, models, activePicked],
   );
-  const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
+  const mine = activePicked && activePicked.chat === current ? activePicked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
   // Another agent's model chosen in a chat: the chat moves to it with the next message.
   const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
-  const agent = moving ?? chat?.agent ?? newAgent ?? last?.agent ?? usual;
-  const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
+  const agent = moving ?? chat?.agent ?? activeNewAgent ?? last?.agent ?? usual;
+  const activeAgent = agents.find((candidate) => candidate.name === agent);
+  const agentTitle = activeAgent?.title ?? agent ?? "the agent";
   const model = mine?.model ?? (moving ? undefined : chat?.model);
   // Another model starts at its own effort and speed, as the engine does it.
   const effort = mine?.effort !== undefined ? (mine.effort === "default" ? undefined : mine.effort) : mine?.model && mine.model !== chat?.model ? undefined : chat?.effort;
   const speed = mine?.speed !== undefined ? (mine.speed === "default" ? undefined : mine.speed) : mine?.model && mine.model !== chat?.model ? undefined : chat?.speed;
 
-  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Every
-  // ready agent's models are offered, so choosing one chooses its agent; in a chat, its own agent's come first.
+  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Only
+  // ready, visible agents are offered in the picker; a chat already on a hidden agent keeps its button label via fallback.
   const chatAgent = chat?.agent;
-  const listedAgents = useMemo(
-    () => (chatAgent ? [...agents.filter((candidate) => candidate.name === chatAgent), ...ready.filter((candidate) => candidate.name !== chatAgent && !candidate.hidden)] : ready.filter((candidate) => !candidate.hidden)),
-    [chatAgent, agents, ready],
-  );
+  const listedAgents = useMemo(() => visiblePickerAgents(agents, chatAgent), [agents, chatAgent]);
   const loadModels = useCallback(() => {
-    if (!agent) return;
-    client.run("chat_limits", { agent }).then(
-      (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
-      () => {},
-    );
+    if (agent && activeAgent?.installed && !activeAgent.hidden) {
+      client.run("chat_limits", { agent }).then(
+        (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
+        () => {},
+      );
+    }
     loadLists(listedAgents.map(({ name }) => name));
-  }, [client, agent, listedAgents, loadLists]);
-  // The button names the model: an agent whose models were never listed here has them asked now.
+  }, [client, agent, activeAgent?.installed, activeAgent?.hidden, listedAgents, loadLists]);
+  // The button names the model: an active visible agent whose models were never listed here has them asked now.
   useEffect(() => {
-    if (agent && !models[agent]) loadLists([agent]);
-  }, [agent, models, loadLists]);
+    if (agent && activeAgent?.installed && !activeAgent.hidden && !models[agent]) loadLists([agent]);
+  }, [agent, activeAgent?.installed, activeAgent?.hidden, models, loadLists]);
   /** What the picker lists: undefined while none has answered yet. */
   const picker = useMemo(() => {
     const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));
@@ -814,6 +1017,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const ownList = Array.isArray(ownModels) ? ownModels : [];
   const shownModel = ownList.find((option) => option.id === model) ?? (model ? undefined : ownList.find((option) => option.default));
   const shownSpeed = validSpeed(shownModel, speed);
+  const valueAgentListed = !agent || !agents.length || listedAgents.some((candidate) => candidate.name === agent);
   // Until the list is asked for (the menu opens), the chat's model by its id, or its agent on its default, as the
   // new-game dialog shows it: nothing is loading yet.
   const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? pickerFallback(agent, agentTitle, model) : undefined);
@@ -879,31 +1083,56 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
    * `elements`: what was picked in the game. `skill`: save what the chat worked out as a Skill.
    */
-  /** The chat shown, or a new one made for the first message. */
-  const ensureChat = async (): Promise<string> => {
-    if (currentRef.current) return currentRef.current;
-    const newKey = chatDraftKey(root, undefined);
+  const isTargetActive = (target: string | null | undefined, resolvedId?: string): boolean => {
+    if (resolvedId !== undefined) return currentRef.current === resolvedId;
+    if (target === undefined) return true;
+    return target === null ? currentRef.current === undefined : currentRef.current === target;
+  };
+  /** The chat shown, or a new one made for the first message. `target`: explicit chat ID, `null` for a new chat, or `undefined` to follow the active view. */
+  const ensureChat = async (target?: string | null, onStarted?: (id: string) => void): Promise<string> => {
+    if (typeof target === "string") return target;
+    if (target === undefined && currentRef.current) return currentRef.current;
+    const newKey = chatDraftKey(root, undefined, panel);
     const carriedPlan = readChatDraft(newKey).planning;
     const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(panel ? { panel } : {}), ...(rememberedPermission ? { mode: rememberedPermission } : {}) })).data as ChatSummary;
-    if (pendingStart.current) pendingStart.current.chat = started.id;
-    currentRef.current = started.id;
     if (carriedPlan) {
-      writeChatDraft(chatDraftKey(root, started.id), { planning: true });
+      writeChatDraft(chatDraftKey(root, started.id, panel), { planning: true });
       writeChatDraft(newKey, { planning: false });
     }
-    setChats((list) => [started, ...(list ?? [])]);
-    setCurrent(started.id);
+    const applyStarted = (list: ChatSummary[]) => (list.some((chat) => chat.id === started.id) ? list : [started, ...list]);
+    applyChatCacheEvent({ type: "chat.changed", data: { project: root, chat: started.id, summary: started } });
+    setChats((list) => applyStarted(list ?? []));
+    // Only navigate to the newly started chat if the user is still on the new-chat view.
+    if (currentRef.current === undefined) {
+      userChose.current = true;
+      if (pendingStart.current) pendingStart.current.chat = started.id;
+      onStarted?.(started.id);
+      currentRef.current = started.id;
+      setCurrent(started.id);
+    }
     return started.id;
   };
   const [sentCount, setSentCount] = useState(0);
   /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
-  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole; `now` sends immediately while busy. */
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = [], extra: { style?: boolean; document?: string; now?: boolean } = {}) => {
-    setFailed(undefined);
-    const wasIdle = statusRef.current !== "working" && statusRef.current !== "waiting";
+  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole; `now` sends immediately while busy; `chat` locks the destination across async uploads. */
+  const send = async (
+    text: string,
+    images: string[] = [],
+    focus?: CanvasFocus,
+    elements: PickedElement[] = [],
+    skill = false,
+    plan = false,
+    files: { path: string; name: string }[] = [],
+    extra: { style?: boolean; document?: string; now?: boolean; chat?: string | null; onStarted?: (id: string) => void } = {},
+  ): Promise<string> => {
+    userChose.current = true;
+    const targetChat = extra.chat;
+    if (isTargetActive(targetChat)) setFailed(undefined);
+    const wasIdle = isTargetActive(targetChat) && statusRef.current !== "working" && statusRef.current !== "waiting";
     if (wasIdle) markStarting();
+    let id: string | undefined;
     try {
-      const id = await ensureChat();
+      id = await ensureChat(targetChat, extra.onStarted);
       // A model changed in the menu goes with the message, with its agent when that is another; the chat keeps them.
       const change = model && (moving || model !== chats?.find((candidate) => candidate.id === id)?.model) ? model : undefined;
       const level = mine?.effort;
@@ -917,25 +1146,38 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if ("job" in response && response.job?.id) {
         const jobId = response.job.id;
         if (response.job.status === "failed" || failedJobs.current.delete(jobId)) {
-          clearStarting();
-          reportJobFailure(jobId);
+          if (isTargetActive(targetChat, id)) clearStarting();
+          const { error, ignored } = await readJobError(jobId);
+          if (!ignored) throw error ?? new EngineCallError({ code: "failed", message: "Could not send the message.", retryable: false });
         } else {
           pendingJobs.current.add(jobId);
+          // Wait briefly for initial admission (`chat.item`/`chat.queue`/`chat.status`/`job.progress`) or immediate pre-turn rejection
+          // (such as a delegation reservation conflict) so rejected sends preserve composer drafts and attachments.
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              pendingAdmission.current.delete(jobId);
+              resolve();
+            }, 250);
+            pendingAdmission.current.set(jobId, { chat: id!, accept: resolve, reject, timer });
+          });
         }
       }
-      if (pendingStart.current?.stop) {
+      if (pendingStart.current?.stop && pendingStart.current.chat === id) {
         pendingStart.current.stop = false;
         void client.run("chat_stop", { chat: id }).catch(() => {});
       }
       if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : moving ? { model: undefined } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
-      setPicked(undefined);
-      setSentCount((count) => count + 1);
+      if (isTargetActive(targetChat, id)) {
+        setPicked(undefined);
+        setSentCount((count) => count + 1);
+      }
+      return id;
     } catch (cause) {
-      if (wasIdle) {
+      if (wasIdle && isTargetActive(targetChat, id)) {
         clearStarting();
         setStopping(false);
       }
-      fail(cause);
+      if (isTargetActive(targetChat, id)) fail(cause);
       throw cause;
     }
   };
@@ -959,8 +1201,25 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       agent === "pi" ||
       (agent && Array.isArray(commands[agent]) && commands[agent].some((command) => command.name === "compact")),
   );
+  const openChat = (id: string | undefined) => {
+    userChose.current = true;
+    currentRef.current = id;
+    setFailed(undefined);
+    setCurrent(id);
+    setFocusRequest((count) => count + 1);
+  };
+  const targetReady =
+    current === undefined
+      ? startFresh.current || chats !== undefined || userChose.current
+      : Boolean(
+          chats?.some((candidate) => candidate.id === current) ||
+            (loadedChat?.id === current && !loadedChat.archivedAt && (loadedChat.panel ?? undefined) === panel),
+        );
   return {
     agents,
+    agentsLoaded,
+    fresh: startFresh.current,
+    targetReady,
     /** Plan mode is on, for an agent that has one; `plans`: the chat's agent has one. */
     planning: planning && plans,
     plans,
@@ -974,12 +1233,28 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     chats,
     chat,
     current,
-    open: (id: string | undefined) => {
-      userChose.current = true;
-      currentRef.current = id;
-      setFailed(undefined);
-      setCurrent(id);
-      setFocusRequest((count) => count + 1);
+    open: openChat,
+    openDelegate: async (delegate: ChatDelegateRef) => {
+      if (samePath(delegate.project, root)) {
+        openChat(delegate.chat);
+        return;
+      }
+      const listed = await listProjects().catch(() => []);
+      const name = pathName(delegate.project);
+      const exact = listed.find((each) => samePath(each.root, delegate.project));
+      const sameName = listed.filter((each) => pathName(each.root) === name);
+      if (!exact || sameName.length > 1) {
+        setFailed(t("chat.delegateProjectAmbiguous", { project: delegate.projectName || name }));
+        return;
+      }
+      navigate(`${projectPath({ name })}?chat=${encodeURIComponent(delegate.chat)}`);
+    },
+    stopDelegate: async (jobId: string) => {
+      try {
+        await engine.cancel(jobId);
+      } catch (cause) {
+        fail(cause);
+      }
     },
     /** A new chat starts with the next message. */
     startNew: () => {
@@ -994,6 +1269,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     },
     focusRequest,
     root,
+    panel,
     agent,
     agentTitle,
     chooseAgent: (name: string) => {
@@ -1003,7 +1279,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     model,
     models: ownModels,
     /** The models the picker lists, its choice, and whether none could be listed. */
-    picker: { ...picker, value: pickerValue },
+    picker: { ...picker, value: pickerValue, valueAgentListed },
     loadModels,
     /** The agent's subscription windows, once the model menu asked for them. */
     limits: agent ? (limits[agent] ?? []) : [],
@@ -1056,10 +1332,13 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     queued,
     later,
     /** Sets a message to go later (`omg chat later`): `when` is 30m, 2h, 1d, 02:30 or limit. Rejects when it can't. */
-    schedule: async (when: string, text?: string) => {
-      setFailed(undefined);
-      const id = await ensureChat();
+    schedule: async (when: string, text?: string, options?: { chat?: string | null; onStarted?: (id: string) => void }): Promise<string> => {
+      userChose.current = true;
+      const targetChat = options?.chat;
+      if (isTargetActive(targetChat)) setFailed(undefined);
+      const id = await ensureChat(targetChat, options?.onStarted);
       await client.run("chat_later", { when, chat: id, ...(text ? { text } : {}) });
+      return id;
     },
     unschedule: (id: string) =>
       client.run("chat_unschedule", { id, chat: current }).then(
@@ -1143,7 +1422,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
               : candidate,
           ),
         );
-        setPicked(undefined);
+        if (currentRef.current === current) setPicked(undefined);
       }
     },
     rename: (id: string, title: string) => client.run("chat_rename", { title, chat: id }).then(() => undefined),
@@ -1196,7 +1475,19 @@ const JUMP_SETTLE_MS = 160;
 const JUMP_START_SETTLE_MS = 400;
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: ChatState; input: ReactNode; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
+export function ChatPane({
+  state,
+  input,
+  onOpenFile,
+  previewHtml,
+  fileVersions,
+}: {
+  state: ChatState;
+  input: ReactNode;
+  onOpenFile?: OpenFile;
+  previewHtml?: (file: string) => (() => void) | undefined;
+  fileVersions?: ReadonlyMap<string, string>;
+}) {
   const { chats, agents, failed } = state;
   const items = useChatItems(state);
   const paneRef = useRef<HTMLElement>(null);
@@ -1206,7 +1497,15 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
   const jumpTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // Scrolled well above the end: Back to latest shows above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
-  const readyPane = Boolean(chats && (state.ready.length || chats.length));
+  const paneView = resolveChatPaneView({
+    chatsLoaded: chats !== undefined,
+    chatsCount: chats?.length ?? 0,
+    agentsLoaded: state.agentsLoaded,
+    readyAgentsCount: state.ready.length,
+    hasTranscript: items.length > 0 || (state.current !== undefined && !state.loadingChat),
+    hasError: Boolean(failed),
+  });
+  const readyPane = paneView === "pane";
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   const readMetrics = (element: HTMLDivElement): ChatScrollMetrics => ({
@@ -1324,8 +1623,8 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
     };
   }, [readyPane, finishJump, syncScroll]);
 
-  if (chats === undefined)
-    return failed ? (
+  if (paneView === "error")
+    return (
       <Empty
         fill
         tone="error"
@@ -1337,14 +1636,17 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
           </Button>
         }
       />
-    ) : (
+    );
+  if (paneView === "loading")
+    return (
       <section className="agent-pane" aria-label={t("panels.chat")}>
         <div className="chat-empty-loading">
           <Loading />
         </div>
       </section>
     );
-  if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
+  if (paneView === "no-agent") return <NoAgent agents={agents} onCheck={state.checkAgain} />;
+  const loadingTimeline = state.loadingChat || (chats === undefined && state.current === undefined && !state.fresh && !failed);
   const showLatest = behind && items.length > 0;
   const streaming = state.status === "working";
   return (
@@ -1384,7 +1686,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
     >
       <div
         ref={body}
-        className="agent-body scroll-on-hover"
+        className="agent-body"
         onWheel={(event) => {
           if (event.deltaY < 0) interruptJump();
         }}
@@ -1400,11 +1702,9 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
           {pick.button}
           {items.length ? (
-            <Thread state={state} items={items} onOpenFile={onOpenFile} fileVersions={fileVersions} />
-          ) : state.loadingChat ? (
-            <div className="chat-empty-loading">
-              <Loading />
-            </div>
+            <Thread state={state} items={items} onOpenFile={onOpenFile} previewHtml={previewHtml} fileVersions={fileVersions} />
+          ) : loadingTimeline ? (
+            <ChatTimelineSkeleton />
           ) : null}
           {failed && !hasTurnErrorNote(items, failed) && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
@@ -1431,6 +1731,29 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
   );
 }
 
+/** Calm conversation-shaped placeholder for cold transcript loads; fades in after a brief delay so fast hits stay invisible. */
+function ChatTimelineSkeleton() {
+  return (
+    <div className="chat-timeline-skeleton" role="status" aria-label={t("common.loading")}>
+      <div className="chat-timeline-skeleton-user">
+        <Skeleton width="52%" height={34} radius={12} />
+      </div>
+      <div className="chat-timeline-skeleton-agent">
+        <Skeleton width="88%" height={13} radius={6} />
+        <Skeleton width="74%" height={13} radius={6} />
+        <Skeleton width="42%" height={13} radius={6} />
+      </div>
+      <div className="chat-timeline-skeleton-user">
+        <Skeleton width="38%" height={34} radius={12} />
+      </div>
+      <div className="chat-timeline-skeleton-agent">
+        <Skeleton width="80%" height={13} radius={6} />
+        <Skeleton width="62%" height={13} radius={6} />
+      </div>
+    </div>
+  );
+}
+
 /** The question waiting for an answer and the composer, which the chat panel and the floating bar take turns to hold. */
 export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: ChatState; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   const { status, agentTitle } = state;
@@ -1443,11 +1766,12 @@ export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: Cha
   // OhMyGame's models run without the agent's own sign-in.
   const agent = state.agents.find((candidate) => candidate.name === state.agent);
   const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
+  const questionDraftKey = asking ? `${state.root}\0${state.current ?? ""}:${asking.id}` : "";
   return (
     <>
-      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={`${state.current ?? ""}:${asking.id}`} chatId={state.current ?? ""} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
+      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={questionDraftKey} draftKey={questionDraftKey} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} onCheck={state.checkAgain} /> : null}
-      <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs)} autoFocus={Boolean(autoFocus && !items.length)} focus={focus} picks={picks} asks={asks} />
+      <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs) || !state.targetReady} autoFocus={Boolean(autoFocus && !items.length)} focus={focus} picks={picks} asks={asks} />
     </>
   );
 }
@@ -1513,8 +1837,19 @@ function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) 
 }
 
 function mergeOne(before: ChatItem, incoming: ChatItem): ChatItem {
-  // Never let a stale `running` client event overwrite a terminal tool state from the server snapshot.
-  if (before.kind === "tool" && incoming.kind === "tool" && before.status !== "running" && incoming.status === "running") return before;
+  // Never let a stale `running` client event overwrite a terminal tool state from the server snapshot,
+  // except when a launch-only background helper upgrades into a tracked lifecycle (`task_started`).
+  const upgradingLaunchHelper =
+    before.kind === "tool" &&
+    incoming.kind === "tool" &&
+    isLaunchHelperStep(before.step) &&
+    incoming.step?.action === "helper" &&
+    incoming.step.helper?.mode === "tracked";
+  if (before.kind === "tool" && incoming.kind === "tool" && before.status !== "running" && incoming.status === "running" && !upgradingLaunchHelper) return before;
+  // Preserve overlaid live helper progress when a running tool item update arrives without ephemeral progress.
+  if (before.kind === "tool" && incoming.kind === "tool" && incoming.status === "running" && before.helperProgress && !incoming.helperProgress) {
+    return { ...incoming, helperProgress: before.helperProgress };
+  }
   // Never regress an answered confirmation or question back to unanswered.
   if (before.kind === "confirm" && incoming.kind === "confirm" && before.answer !== undefined && incoming.answer === undefined) return before;
   if (before.kind === "questions" && incoming.kind === "questions" && (before.answers !== undefined || before.skipped) && incoming.answers === undefined && !incoming.skipped) return before;
