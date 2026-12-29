@@ -483,7 +483,7 @@ export function AudioDialog({ root, path, version, details, nav, onClose }: { ro
           <span className="audio-viewer-mark" aria-hidden="true">
             <CategoryMark category="audio" size={28} />
           </span>
-          <AudioPlayer key={url} variant="viewer" src={url} fileName={name} autoPlay />
+          <AudioPlayer key={url} variant="viewer" src={url} fileName={name} autoPlay spaceShortcut="direct" />
         </div>
         <div className="image-viewer-footer">
           <RevealFileButton root={root} path={path} />
