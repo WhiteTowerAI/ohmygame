@@ -567,7 +567,8 @@ function InlineNodeTitle({ node, label, placeholder, title, className }: { node:
             return;
           }
           const value = event.currentTarget.value.trim();
-          finishRename(node, !value || value === label.trim() ? undefined : [...value].slice(0, 200).join(""));
+          const unchanged = value === label.trim() && !(node.type === "document" && Boolean(node.title));
+          finishRename(node, !value || unchanged ? undefined : [...value].slice(0, 200).join(""));
         }}
         onKeyDown={(event) => {
           event.stopPropagation();

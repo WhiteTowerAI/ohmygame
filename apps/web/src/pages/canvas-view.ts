@@ -307,6 +307,48 @@ export function canvasDownloadName(title: string | undefined, filePath: string):
   return `${truncated.replace(/[.\s]+$/g, "") || "asset"}${extension}`;
 }
 
+export type DocumentRenameResult =
+  | { kind: "rename"; name: string }
+  | { kind: "same" }
+  | { kind: "invalid" };
+
+/** Derives the target filename for a renamed canvas document node in its own folder and extension, distinguishing invalid input from an unchanged name. */
+export function renamedDocumentName(title: string, filePath: string): DocumentRenameResult {
+  const originalName = pathName(filePath);
+  const extension = originalName.match(/\.[a-z0-9]{1,10}$/i)?.[0] ?? "";
+  const raw = title.trim();
+  if (!raw || /[\\/]/.test(raw)) return { kind: "invalid" };
+  const clean = [...raw]
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("")
+    .replace(/[<>:"|?*]/g, "")
+    .trim();
+  const isMarkdownExt = extension.toLowerCase() === ".md" || extension.toLowerCase() === ".markdown";
+  const withoutExt = isMarkdownExt
+    ? clean.replace(/\.(?:md|markdown)$/i, "")
+    : extension && clean.toLowerCase().endsWith(extension.toLowerCase())
+      ? clean.slice(0, -extension.length)
+      : clean;
+  let stem = withoutExt.replace(/^[.\s]+|[.\s]+$/g, "");
+  if (!stem) return { kind: "invalid" };
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(?:\.|$)/i.test(stem)) stem = `_${stem}`;
+  const encoder = new TextEncoder();
+  let truncated = "";
+  let bytes = encoder.encode(extension).length;
+  for (const character of stem) {
+    bytes += encoder.encode(character).length;
+    if (bytes > 200) break;
+    truncated += character;
+  }
+  const finalStem = truncated.replace(/[.\s]+$/g, "");
+  if (!finalStem) return { kind: "invalid" };
+  const name = `${finalStem}${extension}`;
+  return name === originalName ? { kind: "same" } : { kind: "rename", name };
+}
+
 /** Where a document made from the canvas goes: named by the last part of what was typed, or the default name. */
 export function newDocumentPath(typed: string, first: boolean): string {
   const leaf = pathName(typed.trim().replaceAll("\\", "/")).replace(/\.markdown$/i, "");
