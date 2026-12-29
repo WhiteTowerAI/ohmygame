@@ -22,7 +22,7 @@ import { Button, Dialog, DropdownMenu, IconButton, Input, MenuAtPoint, type Menu
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { isEditableTarget } from "./chat-thread.tsx";
 import { Actions, type CanvasActions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, PickingOnCanvas, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
-import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
+import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, prepareSnapContext, remapNodeRefs, SNAP_THRESHOLD, type SnapContext, snapNodeWithContext } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
 import { AUDIO_STAGE_SIZE, canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, renamedDocumentName, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
@@ -37,6 +37,7 @@ import type { ProjectFile } from "./project.tsx";
 /** What "From assets" puts on the board at once, as many as canvas import takes. */
 const MAX_PICKED = 20;
 const CANVAS_VIEWS_KEY = "ohmygame:canvas-views";
+const MOTION_SETTLE_MS = 140;
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
 /** Reads the last saved viewport for `(root, boardId)`, or undefined when none was saved yet. */
@@ -446,6 +447,21 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     assetCacheRef.current.clear();
   }, [root]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
+  const snapSessionRef = useRef<{ id: string; context: SnapContext } | undefined>(undefined);
+  const moveSettleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const beginViewportMotion = useCallback(() => {
+    clearTimeout(moveSettleTimerRef.current);
+    moveSettleTimerRef.current = undefined;
+    uiStore.setViewportMoving(true);
+  }, [uiStore]);
+  const endViewportMotion = useCallback(() => {
+    clearTimeout(moveSettleTimerRef.current);
+    moveSettleTimerRef.current = setTimeout(() => {
+      moveSettleTimerRef.current = undefined;
+      uiStore.setViewportMoving(false);
+    }, MOTION_SETTLE_MS);
+  }, [uiStore]);
+  useEffect(() => () => clearTimeout(moveSettleTimerRef.current), []);
   const [altCopyIds, setAltCopyIds] = useState<ReadonlySet<string>>();
   const altCopyRef = useRef<{
     origins: Map<string, { x: number; y: number }>;
@@ -497,6 +513,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         setBoardId(result.board.id);
       }
       dataRef.current = result;
+      snapSessionRef.current = undefined;
       setData(result);
       const selectIds = pendingSelectionRef.current;
       const applyPending = Boolean(selectIds && result.board?.nodes.some((node) => selectIds.has(node.id)));
@@ -600,6 +617,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       const patched = applyOptimisticEdits(currentData, edits, assetCacheRef.current);
       if (!patched) return false;
       dataRef.current = patched;
+      snapSessionRef.current = undefined;
       setData(patched);
       setNodes((before) => toFlow(patched, root, before));
       setEdges((before) => lines(patched.board, before));
@@ -611,6 +629,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const [readyBoard, setReadyBoard] = useState<string>();
   const [settledBoard, setSettledBoard] = useState<string>();
   const viewportReady = Boolean(data) && (!boardKey || readyBoard === boardKey);
+  useLayoutEffect(() => {
+    uiStore.setViewportReady(viewportReady);
+  }, [uiStore, viewportReady]);
   const markBoardReady = useCallback((key: string) => setReadyBoard(key), []);
   const markBoardSettled = useCallback((key: string) => setSettledBoard(key), []);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -753,6 +774,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     history.current = { undo: [], redo: [] };
     counted();
     setGuides((prev) => (prev.length ? [] : prev));
+    snapSessionRef.current = undefined;
+    clearTimeout(moveSettleTimerRef.current);
+    moveSettleTimerRef.current = undefined;
+    uiStore.setViewportMoving(false);
     altCopyRef.current = undefined;
     setAltCopyIds(undefined);
     pendingSelectionRef.current = undefined;
@@ -1628,10 +1653,14 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     return () => document.removeEventListener("keydown", onKey, true);
   }, [altCopyIds, setNodes]);
 
-  // Snap single-node drags to sibling edges/centers purely from React Flow's measured bounds (zero DOM reads).
+  // Snap single-node drags to sibling edges/centers purely from React Flow's measured bounds (zero DOM reads),
+  // reusing one precomputed candidate snapshot across pointermove frames for the active drag.
   const handleNodesChange = useCallback<OnNodesChange<Shown>>(
     (changes) => {
-      const clearGuides = () => setGuides((prev) => (prev.length ? [] : prev));
+      const clearGuides = () => {
+        snapSessionRef.current = undefined;
+        setGuides((prev) => (prev.length ? [] : prev));
+      };
       const cancelledOrigins = altCopyRef.current?.cancelled ? altCopyRef.current.origins : undefined;
       if (cancelledOrigins) {
         clearGuides();
@@ -1646,17 +1675,35 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         onNodesChange(changes);
         return;
       }
+      if (changes.getByType("dimensions").length || changes.getByType("add").length || changes.getByType("remove").length) {
+        snapSessionRef.current = undefined;
+      }
       const positions = changes.getByType("position");
       const moving = positions.filter((item) => item.dragging === true && item.position !== undefined);
       if (moving.length === 1) {
-        const all = flow.getNodes();
         const changeItem = moving[0]!;
-        const otherDragging = all.some((node) => node.dragging && node.id !== changeItem.id);
-        const dragged = all.find((node) => node.id === changeItem.id);
-        if (!otherDragging && dragged) {
-          const snapshot = all.map((node) => toDragNode(node, node.id === changeItem.id ? changeItem.position! : node.position));
-          const active = snapshot.find((node) => node.id === changeItem.id)!;
-          const snapped = snapNodeAlignment(active, snapshot, SNAP_THRESHOLD);
+        if (positions.some((item) => item.id !== changeItem.id)) {
+          snapSessionRef.current = undefined;
+        }
+        let session = snapSessionRef.current;
+        let dragged: Shown | undefined;
+        if (!session || session.id !== changeItem.id) {
+          const all = flow.getNodes();
+          const otherDragging = all.some((node) => node.dragging && node.id !== changeItem.id);
+          dragged = all.find((node) => node.id === changeItem.id);
+          if (!otherDragging && dragged) {
+            const snapshot = all.map((node) => toDragNode(node, node.id === changeItem.id ? changeItem.position! : node.position));
+            session = { id: changeItem.id, context: prepareSnapContext(changeItem.id, snapshot) };
+            snapSessionRef.current = session;
+          } else {
+            snapSessionRef.current = undefined;
+          }
+        } else {
+          dragged = flow.getNode(changeItem.id);
+        }
+        if (session && dragged) {
+          const active = toDragNode(dragged, changeItem.position!);
+          const snapped = snapNodeWithContext(active, session.context, SNAP_THRESHOLD);
           setGuides((prev) => (sameGuides(prev, snapped.guides) ? prev : snapped.guides));
           if (snapped.position.x !== changeItem.position!.x || snapped.position.y !== changeItem.position!.y) {
             changes.remove(changeItem);
@@ -1674,6 +1721,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
 
   // Starts Option/Alt-drag duplication when the user initiates a drag while holding Alt/Option.
   const handleNodeDragStart = (event: MouseEvent | TouchEvent, _node: Shown, dragged: Shown[]) => {
+    snapSessionRef.current = undefined;
     setAddMenu(undefined);
     setPortMenu(undefined);
     setContextMenu(undefined);
@@ -1712,6 +1760,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   // Saves moved positions, reparents nodes dragged into or out of groups, and expands groups when children overflow an edge;
   // during an Option/Alt-drag, snaps originals back locally and commits cloned copy nodes atomically at the drop spots.
   const handleNodeDragStop = (moved: Shown[]) => {
+    snapSessionRef.current = undefined;
     setGuides((prev) => (prev.length ? [] : prev));
     const session = altCopyRef.current;
     if (session) {
@@ -2004,12 +2053,15 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           }}
           onMoveStart={() => {
             surface.current?.classList.add("is-moving");
+            beginViewportMotion();
             setAddMenu(undefined);
             setPortMenu(undefined);
             setContextMenu(undefined);
           }}
           onMoveEnd={(_event, viewport) => {
             surface.current?.classList.remove("is-moving");
+            uiStore.setViewportZoom(viewport.zoom);
+            endViewportMotion();
             if (viewportReady && current) scheduleSaveViewport(root, current, viewport);
           }}
           deleteKeyCode={phone || pickTarget ? null : ["Backspace", "Delete"]}
@@ -2033,12 +2085,15 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           </svg>
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
           {guides.length > 0 && <AlignmentGuides guides={guides} />}
-          <ZoomVariable target={surface} />
+          <ZoomVariable target={surface} ui={uiStore} />
           <PinchZoomOverScrollingContent
             target={surface}
             minZoom={MIN_ZOOM}
             maxZoom={MAX_ZOOM}
             onZoom={(viewport) => {
+              beginViewportMotion();
+              uiStore.setViewportZoom(viewport.zoom);
+              endViewportMotion();
               if (viewportReady && current) scheduleSaveViewport(root, current, viewport);
             }}
           />
@@ -2372,12 +2427,21 @@ function PinchZoomOverScrollingContent({ target, minZoom, maxZoom, onZoom }: { t
   return null;
 }
 
-/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen. */
-function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
+/** Tells CSS the zoom (throttled to ~2.5% steps during active gestures, snapped to exact zoom once motion settles) and updates the quantized zoom tier. */
+function ZoomVariable({ target, ui }: { target: React.RefObject<HTMLDivElement | null>; ui: CanvasUiStore }) {
   const zoom = useViewportStore((state) => state.transform[2]);
+  const moving = useSyncExternalStore(ui.subscribe, () => ui.snapshot.mediaPolicy.moving);
+  const lastCssZoom = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
-    target.current?.style.setProperty("--canvas-zoom", String(zoom));
-  }, [target, zoom]);
+    ui.setViewportZoom(zoom);
+    const host = target.current;
+    if (!host) return;
+    const prev = lastCssZoom.current;
+    if (moving && prev !== undefined && Math.abs(zoom - prev) / Math.max(prev, 0.05) < 0.025) return;
+    if (prev === zoom) return;
+    lastCssZoom.current = zoom;
+    host.style.setProperty("--canvas-zoom", String(zoom));
+  }, [target, ui, zoom, moving]);
   return null;
 }
 

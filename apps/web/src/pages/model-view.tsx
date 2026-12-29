@@ -2,7 +2,7 @@
 // double-click or R to reset camera, Space to play/pause animations, G for floor grid, W for wireframe.
 // three.js loads only when a model is on screen (model-scene.ts); stills persist in CacheStorage and share the
 // ref-counted Object URL LRU so reloading or scrolling shows 3D tiles with zero WebGL work.
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { download } from "../download.ts";
 import { fileUrl } from "../engine.ts";
 import { formatDuration } from "../format.ts";
@@ -10,7 +10,7 @@ import { t } from "../i18n.ts";
 import { Box, Download, GridLines, MoreHorizontal, Pause, Play, RotateCcw, TriangleAlert, WandSparkles, Wireframe } from "../icons.ts";
 import { RevealFileButton } from "../image-viewer.tsx";
 import { isComposing, type KeyEventLike } from "../keys.ts";
-import { acquireExistingMem, acquireMem, readCachedBlob, releaseMem, useNearViewport, writeCachedBlob } from "../media-thumbnails.ts";
+import { acquireExistingMem, acquireMem, readCachedBlob, useHeldMemKey, useNearViewport, writeCachedBlob } from "../media-thumbnails.ts";
 import { type MediaTool, runTool } from "../media-tools.ts";
 import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, FLOATING_OVERLAY_SELECTOR, IconButton, type MenuEntry, Select, Spinner } from "../ui/index.ts";
 import type { ModelClipInfo, ModelPayload, ModelScene, ModelStats } from "./model-scene.ts";
@@ -119,8 +119,16 @@ function formatModelMeta(pathOrUrl: string, stats?: ModelStats): string {
 }
 
 /** The file at `url` (`fileUrl`), the folder it is in and how its own files (a .gltf's) are found. */
+class MissingModelError extends Error {
+  constructor(status: number) {
+    super(String(status));
+    this.name = "MissingModelError";
+  }
+}
+
 async function source(url: string, signal?: AbortSignal): Promise<ModelPayload> {
   const response = await fetch(url, { signal });
+  if (response.status === 404 || response.status === 410) throw new MissingModelError(response.status);
   if (!response.ok) throw new Error(`${response.status}`);
   const query = new URL(url, location.href).searchParams;
   const root = query.get("root") ?? "";
@@ -131,8 +139,38 @@ async function source(url: string, signal?: AbortSignal): Promise<ModelPayload> 
 /** Stills persisted in CacheStorage across reloads; theme-independent because stills render on alpha with RoomEnvironment. */
 const STILL_CACHE = "omg-3d-stills-v3";
 const LEGACY_STILL_CACHES = ["omg-3d-stills-v1", "omg-3d-stills-v2"];
-const MAX_STILL_CACHE_ENTRIES = 160;
+const MAX_STILL_CACHE_ENTRIES = 600;
+const MAX_FAILED_STILLS = 256;
+const TRANSIENT_STILL_BACKOFF_MS = 30_000;
 let legacyStillCachePruned = false;
+const failedStills = new Map<string, { until: number }>();
+
+/** Records a failed 3D still attempt: permanent for 404/410 on this version, bounded cooldown for transient failures. */
+export function recordStillFailure(key: string, permanent: boolean, now = Date.now()): void {
+  failedStills.delete(key);
+  failedStills.set(key, { until: permanent ? Number.POSITIVE_INFINITY : now + TRANSIENT_STILL_BACKOFF_MS });
+  if (failedStills.size > MAX_FAILED_STILLS) {
+    const oldest = failedStills.keys().next().value;
+    if (oldest !== undefined) failedStills.delete(oldest);
+  }
+}
+
+/** Returns whether `key` is currently suppressed by a recent still failure; expires elapsed transient backoffs. */
+export function isStillFailureSuppressed(key: string, now = Date.now()): boolean {
+  const entry = failedStills.get(key);
+  if (!entry) return false;
+  if (now >= entry.until) {
+    failedStills.delete(key);
+    return false;
+  }
+  return true;
+}
+
+/** Clears a recorded failure once a still renders successfully (or between tests). */
+export function clearStillFailure(key?: string): void {
+  if (key === undefined) failedStills.clear();
+  else failedStills.delete(key);
+}
 
 function pruneLegacyStillCache(): void {
   if (legacyStillCachePruned || typeof caches === "undefined") return;
@@ -194,45 +232,84 @@ function requestStill(key: string, url: string): { promise: Promise<Blob>; cance
 }
 
 /** A model as a picture for a tile, drawn once it's near the viewport and kept warm in the ref-counted LRU; `version` busts cache on edit. */
-export const ModelStill = memo(function ModelStill({ url, version }: { url: string; version: string }) {
+export const ModelStill = memo(function ModelStill({
+  url,
+  version,
+  deferCold = false,
+  scrollRoot,
+}: {
+  url: string;
+  version: string;
+  /** When true, resolves warm memory/CacheStorage stills immediately and keeps already-displayed stills, while deferring cold GLB fetches/WebGL renders. */
+  deferCold?: boolean;
+  /** Optional scroll container passed to `IntersectionObserver` for real lookahead inside nested scrollers. */
+  scrollRoot?: RefObject<Element | null>;
+}) {
   const holder = useRef<HTMLSpanElement>(null);
-  const near = useNearViewport(holder, { rootMargin: "160px", trackExit: true });
+  const near = useNearViewport(holder, { root: scrollRoot, rootMargin: "160px", trackExit: true });
   const key = stillCacheKey(url, version);
   const memKey = `model:${key}`;
   const [loaded, setLoaded] = useState<{ memKey: string; src: string }>();
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const held = useHeldMemKey();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!near) {
+      held.release();
       setLoaded(undefined);
       return;
     }
+    if (held.current === memKey && loadedRef.current?.memKey === memKey) return;
+
+    const swapHeld = (nextKey: string, objectUrl: string) => {
+      held.hold(nextKey);
+      setLoaded({ memKey: nextKey, src: objectUrl });
+    };
+
     const existing = acquireExistingMem(memKey);
     if (existing) {
-      setLoaded({ memKey, src: existing.objectUrl });
-      return () => releaseMem(memKey);
+      swapHeld(memKey, existing.objectUrl);
+      return;
     }
 
+    held.release();
+    setLoaded(undefined);
+
     let cancelled = false;
-    let heldKey: string | undefined;
+    if (deferCold) {
+      pruneLegacyStillCache();
+      void readCachedBlob(STILL_CACHE, key).then((stored) => {
+        if (cancelled || !stored) return;
+        const acquired = acquireMem(memKey, stored);
+        swapHeld(memKey, acquired.objectUrl);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (isStillFailureSuppressed(key)) return;
+
     const { promise, cancel } = requestStill(key, url);
     promise.then(
       (blob) => {
         if (cancelled) return;
-        heldKey = memKey;
+        clearStillFailure(key);
         const acquired = acquireMem(memKey, blob);
-        setLoaded({ memKey, src: acquired.objectUrl });
+        swapHeld(memKey, acquired.objectUrl);
       },
       (cause: unknown) => {
         if (cancelled || (cause instanceof DOMException && cause.name === "AbortError")) return;
+        recordStillFailure(key, cause instanceof MissingModelError);
         console.error("3D still failed", cause);
       },
     );
     return () => {
       cancelled = true;
       cancel();
-      if (heldKey) releaseMem(heldKey);
     };
-  }, [url, key, memKey, near]);
+  }, [url, key, memKey, near, deferCold, held]);
 
   const shownSrc = near && loaded?.memKey === memKey ? loaded.src : undefined;
   return (

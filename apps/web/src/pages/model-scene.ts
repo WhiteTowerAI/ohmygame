@@ -24,7 +24,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import { createSemaphore, encodeCanvasBlob } from "../media-thumbnails.ts";
+import { createSemaphore, encodeCanvasBlob, imageBitmapResizeOptions, inspectImageHeader } from "../media-thumbnails.ts";
 
 /** How a .gltf's own files (buffers, textures) are fetched: `relative` is a path like "textures/wood.png". */
 export type Resolve = (relative: string) => string;
@@ -165,6 +165,7 @@ export function createFrameScheduler({
 
 const BASE = "omg-model:/";
 const STILL_IDLE_DISPOSE_MS = 30_000;
+const STILL_MAX_TEXTURE_SIZE = 512;
 const DPR_SETTLE_MS = 120;
 const SLOW_FRAME_MS = 12;
 const SPIKE_FRAME_MS = 20;
@@ -200,8 +201,19 @@ function clean(path: string): string | undefined {
   return parts.join("/");
 }
 
+export interface ParseModelOptions {
+  /** Caps decoded texture dimensions during offscreen still rendering so 2K/4K PBR maps aren't uploaded full-size for 320px thumbnails. */
+  maxTextureSize?: number;
+}
+
 /** Parses a GLB/GLTF payload under the 2-concurrent parse semaphore. */
-export async function parseModel(bytes: ArrayBuffer, folder: string, resolve: Resolve, signal?: AbortSignal) {
+export async function parseModel(
+  bytes: ArrayBuffer,
+  folder: string,
+  resolve: Resolve,
+  signal?: AbortSignal,
+  options?: ParseModelOptions,
+) {
   return parseSemaphore.run(() => {
     if (signal?.aborted) throw abortError();
     const manager = new LoadingManager();
@@ -212,6 +224,67 @@ export async function parseModel(bytes: ArrayBuffer, folder: string, resolve: Re
     });
     const loader = new GLTFLoader(manager);
     loader.setMeshoptDecoder(MeshoptDecoder);
+    const maxTextureSize = options?.maxTextureSize;
+    if (maxTextureSize && maxTextureSize > 0 && typeof createImageBitmap === "function") {
+      loader.register((parser) => {
+        const textureLoader = parser.textureLoader as {
+          isImageBitmapLoader?: boolean;
+          path?: string;
+          load?: (
+            url: string,
+            onLoad?: (bitmap: ImageBitmap) => void,
+            onProgress?: (event: ProgressEvent) => void,
+            onError?: (err: unknown) => void,
+          ) => unknown;
+        };
+        if (textureLoader?.isImageBitmapLoader && typeof textureLoader.load === "function") {
+          const originalLoad = textureLoader.load.bind(textureLoader);
+          textureLoader.load = (url, onLoad, onProgress, onError) => {
+            const fullUrl = textureLoader.path ? `${textureLoader.path}${url}` : url;
+            const resolvedUrl = manager.resolveURL(fullUrl);
+            // GLTFLoader creates `blob:` object URLs for embedded bufferViews and only revokes them on success.
+            const isEmbeddedBlobUrl = resolvedUrl.startsWith("blob:");
+            const fail = (cause: unknown) => {
+              if (isEmbeddedBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+                URL.revokeObjectURL(resolvedUrl);
+              }
+              onError?.(cause);
+            };
+            manager.itemStart(resolvedUrl);
+            void (async () => {
+              try {
+                const response = await fetch(resolvedUrl, { signal });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                const header = await inspectImageHeader(blob);
+                const resizeOptions = imageBitmapResizeOptions(header, maxTextureSize);
+                const bitmap = await createImageBitmap(blob, {
+                  premultiplyAlpha: "none",
+                  colorSpaceConversion: "none",
+                  ...resizeOptions,
+                });
+                if (signal?.aborted) {
+                  bitmap.close();
+                  throw abortError();
+                }
+                onLoad?.(bitmap);
+              } catch (cause) {
+                if (signal?.aborted) {
+                  fail(cause);
+                } else {
+                  // Fall back to Three.js's built-in loader if header/resize decoding fails on an unusual image format.
+                  originalLoad(url, onLoad, onProgress, fail);
+                }
+              } finally {
+                manager.itemEnd(resolvedUrl);
+              }
+            })();
+            return undefined;
+          };
+        }
+        return { name: "OMG_still_texture_downscale" };
+      });
+    }
     return loader.parseAsync(bytes, `${BASE}${folder ? `${folder}/` : ""}`);
   }, signal);
 }
@@ -294,8 +367,15 @@ function prepareModel(model: Object3D): void {
   });
 }
 
-/** Releases all geometries, materials, textures, and skinned-mesh skeletons owned by `model`. */
-function disposeModel(model: Object3D): void {
+/** Releases all geometries, materials, textures, ImageBitmaps, and skinned-mesh skeletons owned by `model`. */
+export function disposeModel(model: Object3D): void {
+  const textures = new Set<{ dispose(): void; image?: unknown; source?: { data?: unknown } }>();
+  const bitmaps = new Set<{ close(): void }>();
+  const collectBitmap = (candidate: unknown) => {
+    if (candidate && typeof candidate === "object" && "close" in candidate && typeof (candidate as { close?: unknown }).close === "function") {
+      bitmaps.add(candidate as { close(): void });
+    }
+  };
   model.traverse((thing) => {
     const mesh = thing as {
       geometry?: { dispose(): void };
@@ -307,11 +387,25 @@ function disposeModel(model: Object3D): void {
     for (const material of [mesh.material].flat() as ({ dispose(): void; [key: string]: unknown } | undefined)[]) {
       if (!material) continue;
       for (const value of Object.values(material)) {
-        if (value && typeof value === "object" && "isTexture" in value) (value as unknown as { dispose(): void }).dispose();
+        if (value && typeof value === "object" && "isTexture" in value) {
+          const tex = value as unknown as { dispose(): void; image?: unknown; source?: { data?: unknown } };
+          textures.add(tex);
+          collectBitmap(tex.image);
+          collectBitmap(tex.source?.data);
+        }
       }
       material.dispose();
     }
   });
+  for (const texture of textures) texture.dispose();
+  // Three.js `Texture.dispose()` frees GPU handles only and does not close GLTFLoader's ImageBitmaps.
+  for (const bitmap of bitmaps) {
+    try {
+      bitmap.close();
+    } catch {
+      // Already closed.
+    }
+  }
 }
 
 function buildEnvironment(renderer: WebGLRenderer): Texture {
@@ -422,34 +516,34 @@ export function renderModelStill(fetchSource: (signal: AbortSignal) => Promise<M
     if (signal.aborted) throw abortError();
     const { bytes, folder, resolve } = await fetchSource(signal);
     if (signal.aborted) throw abortError();
-    const gltf = await parseModel(bytes, folder, resolve, signal);
+    const gltf = await parseModel(bytes, folder, resolve, signal, { maxTextureSize: STILL_MAX_TEXTURE_SIZE });
     const model: Object3D = gltf.scene;
-    if (signal.aborted) {
-      disposeModel(model);
-      throw abortError();
-    }
-    prepareModel(model);
-    const host = ensureStillHost(size);
-    const framing = frameModel(model, 1);
-    host.camera.fov = framing.fov;
-    host.camera.aspect = 1;
-    host.camera.near = framing.near;
-    host.camera.far = framing.far;
-    host.camera.position.copy(framing.position);
-    host.camera.lookAt(framing.target);
-    host.camera.updateProjectionMatrix();
-    host.scene.add(model);
+    let host: StillHost | undefined;
     try {
+      if (signal.aborted) throw abortError();
+      prepareModel(model);
+      host = ensureStillHost(size);
+      const framing = frameModel(model, 1);
+      host.camera.fov = framing.fov;
+      host.camera.aspect = 1;
+      host.camera.near = framing.near;
+      host.camera.far = framing.far;
+      host.camera.position.copy(framing.position);
+      host.camera.lookAt(framing.target);
+      host.camera.updateProjectionMatrix();
+      host.scene.add(model);
       host.renderer.clear();
       host.renderer.render(host.scene, host.camera);
       // Copy synchronously into 2D canvas so WebGL doesn't need preserveDrawingBuffer: true.
       host.copyCtx.clearRect(0, 0, size, size);
       host.copyCtx.drawImage(host.canvas, 0, 0, size, size);
     } finally {
-      host.scene.remove(model);
+      host?.scene.remove(model);
       disposeModel(model);
-      host.renderer.renderLists.dispose();
-      scheduleStillIdleDispose();
+      if (host) {
+        host.renderer.renderLists.dispose();
+        scheduleStillIdleDispose();
+      }
     }
     if (signal.aborted) throw abortError();
     try {

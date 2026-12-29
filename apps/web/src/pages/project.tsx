@@ -1954,7 +1954,7 @@ export function useOpenFile(
     </Suspense>
   ) : kind === "image" ? (
     editable ? (
-      <PictureDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={made} />
+      <PictureDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
     ) : (
       <ImageDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
     )
@@ -1965,7 +1965,7 @@ export function useOpenFile(
 }
 
 /** A project picture in the viewer, with the tools there are for pictures. */
-function PictureDialog(props: { root: string; path: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
+function PictureDialog(props: { root: string; path: string; version?: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
 }
