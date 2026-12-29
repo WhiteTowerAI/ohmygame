@@ -712,7 +712,7 @@ export function Dialog({
       if (modalFor(event.target) !== panel) return;
       if (document.querySelector(FLOATING_OVERLAY_SELECTOR)) return;
       const target = event.target as HTMLElement | null;
-      if (target && (["INPUT", "TEXTAREA", "SELECT", "AUDIO", "VIDEO"].includes(target.tagName) || target.isContentEditable)) return;
+      if (target && (["INPUT", "TEXTAREA", "SELECT", "AUDIO", "VIDEO"].includes(target.tagName) || target.isContentEditable || target.getAttribute("role") === "slider")) return;
       if (event.key === "ArrowLeft" && onPrev) {
         event.preventDefault();
         onPrev();

@@ -925,6 +925,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined} />}
         {file && kind === "audio" && (
           <AudioPlayer
+            key={file}
             variant="card"
             src={file}
             fileName={filePath ?? label}
