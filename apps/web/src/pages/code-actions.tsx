@@ -3,7 +3,6 @@
 // Deleting can be undone: the engine keeps 7 days of recently deleted (OhMyGame deleted for good).
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { isComposing } from "../keys.ts";
 import { ago, isLocal, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Code2, Copy, ExternalLink, FilePlus, FileText, FolderOpen, FolderPlus, Pencil, Play, RotateCcw, Trash2 } from "../icons.ts";
@@ -253,9 +252,6 @@ function NameDialog({ title, initial, onClose, onSave }: { title: string; initia
               value={name}
               onChange={(event) => setName(event.target.value)}
               ref={field}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
-              }}
               spellCheck={false}
             />
             {failed ? (

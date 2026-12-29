@@ -11,6 +11,7 @@ import { gameLink, useGameWindow } from "../native-game.tsx";
 import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useCanManageHost, useGenerating } from "../engine.ts";
 import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import {
   ArrowLeft,
   Check,
@@ -871,7 +872,9 @@ function Workspace({
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
-    const escape = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setPicking(false);
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) setPicking(false);
+    };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [picking]);

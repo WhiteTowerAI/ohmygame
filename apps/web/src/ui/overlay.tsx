@@ -928,16 +928,17 @@ export function CommandMenu({
               setActiveId(undefined);
             }}
             onKeyDown={(event) => {
+              if (isComposing(event)) return;
               if (event.key === "ArrowDown" && filtered.length) {
                 event.preventDefault();
                 setActiveId(filtered[(active + 1) % filtered.length]?.command.id);
               } else if (event.key === "ArrowUp" && filtered.length) {
                 event.preventDefault();
                 setActiveId(filtered[(active - 1 + filtered.length) % filtered.length]?.command.id);
-              } else if (event.key === "Enter" && !isComposing(event)) {
+              } else if (event.key === "Enter") {
                 event.preventDefault();
                 run(filtered[active]?.command);
-              } else if (event.key === "Escape" && !isComposing(event)) {
+              } else if (event.key === "Escape") {
                 // Closes the menu before Escape reaches a dialog beneath that
                 // listens for it on the document or window.
                 event.preventDefault();

@@ -1398,7 +1398,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
               : candidate,
           ),
         );
-        setPicked(undefined);
+        if (currentRef.current === current) setPicked(undefined);
       }
     },
     rename: (id: string, title: string) => client.run("chat_rename", { title, chat: id }).then(() => undefined),

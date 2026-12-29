@@ -6543,3 +6543,296 @@ void initLanguage().then(() => {
     rmSync(home, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("sent-message editor keeps IME/caret intact, clears composer fade, isolates chats, and guards sibling IME keys", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-chat-edit-ime-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    mkdirSync(path.join(home, "app"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "chat-edit-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const threadPath = path.join(webRoot, "src/pages/chat-thread.tsx");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    const clientPath = path.join(import.meta.dirname, "../packages/client/src/index.ts");
+    const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+    const ohmygameCssPath = path.join(webRoot, "src/ohmygame.css");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { EngineCallError } from ${JSON.stringify(clientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(ohmygameCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { Thread } from ${JSON.stringify(threadPath)};
+import { CommandMenu, Input, ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const makeItems = (prefix) => [
+  { id: "1", kind: "user", text: prefix + " first message", at: "2026-12-29T00:00:00Z" },
+  { id: "2", kind: "agent", text: Array.from({ length: 14 }, (_, i) => "Line " + (i + 1) + " of reply").join("\\n\\n"), at: "2026-12-29T00:00:01Z" },
+  { id: "3", kind: "user", text: prefix + " bottom message\\nline two", at: "2026-12-29T00:00:02Z" },
+  { id: "4", kind: "agent", text: "Short trailing reply", at: "2026-12-29T00:00:03Z" },
+];
+
+function Harness() {
+  const [chatId, setChatId] = useState("chat-1");
+  const [itemsByChat] = useState(() => ({ "chat-1": makeItems("Alpha"), "chat-2": makeItems("Beta") }));
+  const [paneEscapes, setPaneEscapes] = useState(0);
+  const [formSubmits, setFormSubmits] = useState(0);
+  const [inputVal, setInputVal] = useState("");
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const pendingResolvers = useRef([]);
+  const editMode = useRef("resolve");
+
+  window.__editCalls = window.__editCalls || [];
+  window.__ctrl = {
+    setChat: setChatId,
+    setEditMode: (mode) => { editMode.current = mode; },
+    resolveNext: () => {
+      const fn = pendingResolvers.current.shift();
+      if (fn) fn();
+    },
+    setCmdOpen,
+  };
+
+  const state = {
+    root: "/tmp/demo-project",
+    current: chatId,
+    status: "idle",
+    later: [],
+    agents: [],
+    canCompact: false,
+    agent: "pi",
+    mentions: [],
+    loadMentions: () => {},
+    edit: (id, text, conflicts) => {
+      window.__editCalls.push({ chatId, id, text, conflicts });
+      if (editMode.current === "hold") {
+        return new Promise((resolve) => { pendingResolvers.current.push(resolve); });
+      }
+      if (editMode.current === "conflict") {
+        return Promise.reject(new EngineCallError({ code: "conflict", message: "files changed after the turn (--conflicts)" }));
+      }
+      return Promise.resolve();
+    },
+    fail: () => {},
+    undo: () => Promise.resolve({ changed: [], kept: [] }),
+    diff: () => Promise.resolve({ path: "", hunks: [] }),
+    branch: () => {},
+    setPlanning: () => {},
+    send: () => Promise.resolve(chatId),
+    schedule: () => Promise.resolve(chatId),
+    openDelegate: () => {},
+    stopDelegate: () => {},
+  };
+
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      {
+        id: "pane",
+        className: "agent-pane",
+        "data-pane-escapes": String(paneEscapes),
+        style: { position: "relative", height: "360px", width: "480px", display: "flex", flexDirection: "column", "--chat-input-height": "96px" },
+        onKeyDown: (e) => { if (e.key === "Escape") setPaneEscapes((n) => n + 1); },
+      },
+      h(
+        "div",
+        { className: "agent-body", id: "body" },
+        h("div", { className: "timeline" }, h(Thread, { state, items: itemsByChat[chatId] })),
+      ),
+      h("div", { className: "chat-input", style: { height: "96px" } }),
+    ),
+    h(
+      "form",
+      {
+        id: "ime-form",
+        "data-submits": String(formSubmits),
+        onSubmit: (e) => { e.preventDefault(); setFormSubmits((n) => n + 1); },
+      },
+      h(Input, { id: "ime-input", value: inputVal, onChange: (e) => setInputVal(e.target.value) }),
+    ),
+    h(CommandMenu, {
+      open: cmdOpen,
+      onClose: () => setCmdOpen(false),
+      commands: [
+        { id: "first", label: "First command", group: "General", run: () => {} },
+        { id: "second", label: "Second command", group: "General", run: () => {} },
+      ],
+    }),
+  );
+}
+
+void initLanguage("en").then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app")],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/chat-edit-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/chat-edit-entry.js"></script></body></html>`,
+    );
+    server = createHttpServer((req, res) => {
+      const file = (req.url ?? "/") === "/" ? "index.html" : (req.url ?? "/").replace(/^\/+/, "");
+      const target = path.join(home, "app", file);
+      if (!existsSync(target)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript; charset=utf-8" : file.endsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8" });
+      res.end(readFileSync(target));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 900, height: 700 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".user-message");
+    expect(errors).toEqual([]);
+
+    // 1. Editing near the bottom keeps the entire editor (including Cancel/Send actions) clear of the bottom composer fade.
+    await page.evaluate("document.getElementById('body').scrollTop = document.getElementById('body').scrollHeight;");
+    const editButtons = page.locator("button[data-edit-message]");
+    await editButtons.nth(1).click({ force: true });
+    const editor = page.locator(".user-message-editor");
+    const textarea = editor.locator("textarea");
+    await textarea.waitFor();
+    const geometry = (await page.evaluate(`(() => {
+      const body = document.getElementById("body").getBoundingClientRect();
+      const ed = document.querySelector(".user-message-editor").getBoundingClientRect();
+      const ta = document.querySelector(".user-message-editor textarea");
+      return { bodyBottom: body.bottom, edBottom: ed.bottom, selStart: ta.selectionStart, selEnd: ta.selectionEnd, len: ta.value.length };
+    })()`)) as { bodyBottom: number; edBottom: number; selStart: number; selEnd: number; len: number };
+    expect(geometry.selStart).toBe(geometry.len);
+    expect(geometry.selEnd).toBe(geometry.len);
+    // 96px composer + 16px ::before gradient fade = 112px from bottom of .agent-body.
+    expect(geometry.edBottom).toBeLessThanOrEqual(geometry.bodyBottom - 112);
+
+    // 2. Typing in the middle keeps the caret in place (no ref-callback caret snap to end).
+    await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      ta.focus();
+      ta.setSelectionRange(5, 5);
+    })()`);
+    await page.keyboard.type("XYZ");
+    const midState = (await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      return { value: ta.value, selStart: ta.selectionStart, selEnd: ta.selectionEnd };
+    })()`)) as { value: string; selStart: number; selEnd: number };
+    expect(midState.value.startsWith("AlphaXYZ bottom")).toBe(true);
+    expect(midState.selStart).toBe(8);
+    expect(midState.selEnd).toBe(8);
+
+    // 3. Real CDP IME composition commits Chinese cleanly with zero duplicated pinyin letters.
+    const cdp = await context.newCDPSession(page);
+    await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    })()`);
+    for (const partial of ["g", "ga", "gan", "ganj", "ganju", "ganjue"]) {
+      await cdp.send("Input.imeSetComposition", { text: partial, selectionStart: partial.length, selectionEnd: partial.length });
+    }
+    await cdp.send("Input.insertText", { text: "感觉" });
+    const afterIme = await textarea.inputValue();
+    expect(afterIme.endsWith("line two感觉")).toBe(true);
+    expect(afterIme).not.toContain("gan");
+
+    // 4. Escape (and keyboard Enter on Cancel) closes the editor, never bubbles to .agent-pane, and restores focus to Edit.
+    await editor.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.locator("#pane").getAttribute("data-pane-escapes")).toBe("0");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-edit-message')")).toBe("3");
+
+    await editButtons.nth(1).click({ force: true });
+    await textarea.waitFor();
+    await editor.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-edit-message')")).toBe("3");
+
+    // 5. Switching chats closes the editor and never leaks a draft into another chat's same message id.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await textarea.fill("Chat 1 secret draft");
+    await page.evaluate("window.__ctrl.setChat('chat-2')");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.locator(".user-message").first().textContent()).toContain("Beta first message");
+
+    // 6. Double-submit lock blocks Enter/click re-entry while pending, and a late resolution after chat switch does not close the new chat's editor.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__editCalls.length = 0; window.__ctrl.setEditMode('hold');");
+    const sendBtn = editor.getByRole("button", { name: "Send" });
+    await sendBtn.click();
+    expect(await sendBtn.isDisabled()).toBe(true);
+    await textarea.focus();
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate("window.__editCalls.length")).toBe(1);
+    await page.evaluate("window.__ctrl.setChat('chat-1')");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__ctrl.resolveNext()");
+    await page.evaluate("() => new Promise((r) => setTimeout(r, 20))");
+    expect(await editor.isVisible()).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+
+    // Conflict clears as soon as the user edits the draft.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__ctrl.setEditMode('conflict');");
+    await sendBtn.click();
+    await page.waitForSelector(".chat-edit-conflict");
+    await textarea.type(" more");
+    await page.waitForFunction("!document.querySelector('.chat-edit-conflict')");
+
+    // 7. Input centralizes WebKit IME Enter (keyCode 229) guard so forms never submit prematurely.
+    await page.locator("#ime-input").focus();
+    const imeEnterPrevented = (await page.evaluate(`(() => {
+      const input = document.getElementById("ime-input");
+      const ev = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
+      input.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()`)) as boolean;
+    expect(imeEnterPrevented).toBe(true);
+    expect(await page.locator("#ime-form").getAttribute("data-submits")).toBe("0");
+    await page.keyboard.press("Enter");
+    expect(await page.locator("#ime-form").getAttribute("data-submits")).toBe("1");
+
+    // 8. CommandMenu ignores ArrowDown during IME composition and navigates normally otherwise.
+    await page.evaluate("window.__ctrl.setCmdOpen(true)");
+    await page.waitForSelector(".ui-command input");
+    await page.evaluate(`(() => {
+      const input = document.querySelector(".ui-command input");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 229, bubbles: true, cancelable: true }));
+    })()`);
+    expect(await page.locator(".ui-command [role='option']").nth(0).getAttribute("aria-selected")).toBe("true");
+    await page.locator(".ui-command input").press("ArrowDown");
+    expect(await page.locator(".ui-command [role='option']").nth(1).getAttribute("aria-selected")).toBe("true");
+  } finally {
+    if (browser) await browser.close();
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
