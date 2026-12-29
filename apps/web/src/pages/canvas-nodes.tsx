@@ -534,24 +534,26 @@ function InlineNodeTitle({ node, label, placeholder, title, className }: { node:
   const editing = !readOnly && renamingId === node.id;
   const cancelled = useRef(false);
   const committed = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (editing) {
       cancelled.current = false;
       committed.current = false;
+      inputRef.current?.select();
     }
   }, [editing]);
 
   if (editing) {
     return (
       <input
+        ref={inputRef}
         className={`canvas-node-rename nodrag nopan nokey${className ? ` ${className}` : ""}`}
         aria-label={t("canvas.renameNode")}
         placeholder={placeholder ?? label}
         autoFocus
         maxLength={200}
         defaultValue={label}
-        onFocus={(event) => event.currentTarget.select()}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
         onDoubleClick={(event) => event.stopPropagation()}
