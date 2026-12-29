@@ -5992,6 +5992,10 @@ a.project-row-open {
   color: var(--color-text-tertiary);
 }
 
+.canvas-chip.is-required {
+  color: var(--color-warning);
+}
+
 /* The media picker (media-picker.tsx): kinds, project and search on one row, then the files. */
 .media-picker { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; }
 .media-picker-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -8565,6 +8569,8 @@ button.game-subpage-path:hover {
 /* A model's settings for a canvas node: a name over its choices, number or switch. */
 .canvas-settings { display: grid; gap: var(--space-3); width: 264px; padding: var(--space-3); }
 .canvas-setting { display: grid; gap: 6px; font-size: 12px; color: var(--color-text-secondary); }
+.canvas-setting-label { display: inline-flex; align-items: center; gap: 2px; }
+.canvas-setting-required { color: var(--color-danger); }
 .canvas-setting:has(> .ui-switch) { grid-template-columns: 1fr auto; align-items: center; }
 
 /* Settings › Providers: disabled state, model visibility controls, and fetched model picker. */

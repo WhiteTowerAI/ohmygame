@@ -8,7 +8,7 @@
 // - Expandable full model & multiplier comparison matrix for power users
 // - Native Upgrade (immediate full-cycle reset keeping extra credit) & Downgrade (next cycle) preview confirmation flow
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AccountPlan, AccountPlanModel, PlanChangePreview } from "@omg/protocol";
+import { isDedicatedAudioRelayModel, type AccountPlan, type AccountPlanModel, type PlanChangePreview } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -73,7 +73,7 @@ function planCreativeBullets(plan: AccountPlan): string[] {
         const eff = p.per_request_usd * model.multiplier;
         if (minImageCost === undefined || eff < minImageCost) minImageCost = eff;
       }
-      if (model.modalities.output.includes("audio") && p.per_minute_usd && p.per_minute_usd > 0) {
+      if (isDedicatedAudioRelayModel(model.endpoints) && p.per_minute_usd && p.per_minute_usd > 0) {
         const eff = p.per_minute_usd * model.multiplier;
         if (minAudioCost === undefined || eff < minAudioCost) minAudioCost = eff;
       }

@@ -59,6 +59,26 @@ export function nextChoiceSettingValue(
   return choice && choice.value !== current ? choice.value : undefined;
 }
 
+/** Returns schema keys of required canvas-configurable settings missing a valid chosen value or default. */
+export function missingRequiredSettings(
+  params: Record<string, unknown> | undefined,
+  settings: Record<string, Setting>,
+): string[] {
+  const missing: string[] = [];
+  for (const [key, setting] of Object.entries(settings)) {
+    if (!setting.required) continue;
+    const shape = shapeOf(setting);
+    if (!shape) continue;
+    const value = params?.[paramOf(key)] ?? setting.default;
+    if (value === undefined || value === null || value === "") {
+      missing.push(key);
+    } else if (typeof shape === "object" && !shape.choices.some((choice) => choice.value === value)) {
+      missing.push(key);
+    }
+  }
+  return missing;
+}
+
 /** Filters remembered generation params strictly to keys and values supported by `settings`. */
 export function filterParamsForSettings(
   params: Record<string, unknown> | undefined,

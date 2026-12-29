@@ -4,7 +4,7 @@
 // `/settings/account/plans` sub-page navigation (without adding a top-level Settings nav entry),
 // sign-in methods link, and GitHub publishing account status.
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usdQuotas, type AccountPlan, type RelayModel } from "@omg/protocol";
+import { isDedicatedAudioRelayModel, usdQuotas, type AccountPlan, type RelayModel } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import mark from "../brand/mark.svg";
 import { copyText } from "../clipboard.ts";
@@ -155,14 +155,27 @@ interface SuiteGroups {
   threeD: SuiteItem[];
 }
 
-function classifySuiteModality(modalities: { output: string[] }, billingType?: string): "code" | "art" | "3d" {
+function classifySuiteModality(modalities: { output: string[] }, endpoints?: readonly string[], billingType?: string): "code" | "art" | "3d" {
   if (billingType === "free_daily_credits" || modalities.output.includes("3d")) return "3d";
-  if (modalities.output.includes("image") || modalities.output.includes("video") || modalities.output.includes("audio")) return "art";
+  if (
+    modalities.output.includes("image") ||
+    modalities.output.includes("video") ||
+    endpoints?.includes("image-generation") ||
+    endpoints?.includes("video-generation") ||
+    endpoints?.includes("openai-video") ||
+    isDedicatedAudioRelayModel(endpoints)
+  ) {
+    return "art";
+  }
   return "code";
 }
 
-function hasNonImageMedia(modalities: { output: string[] }): boolean {
-  return modalities.output.includes("video") || modalities.output.includes("audio");
+function hasNonImageMedia(modalities: { output: string[] }, endpoints?: readonly string[]): boolean {
+  return (
+    modalities.output.includes("video") ||
+    Boolean(endpoints?.includes("video-generation") || endpoints?.includes("openai-video")) ||
+    isDedicatedAudioRelayModel(endpoints)
+  );
 }
 
 /** Builds D3 Creative Suite tiles from real live gateway models (or public plans fallback). */
@@ -179,7 +192,7 @@ function buildSuiteGroups(
   if (gatewayModels && gatewayModels.length > 0) {
     const planNameByKey = new Map((plans ?? []).map((p) => [p.key, p.name]));
     for (const model of gatewayModels) {
-      const bucket = classifySuiteModality(model.modalities, model.billing_type);
+      const bucket = classifySuiteModality(model.modalities, model.endpoints, model.billing_type);
       const isFree3d = model.billing_type === "free_daily_credits";
       const minUpgrade = model.upgrade_plans[0] ? (planNameByKey.get(model.upgrade_plans[0]) ?? model.upgrade_plans[0]) : undefined;
       // Exception-only multiplier: hide baseline 1× so discounts (0.8×) and premium rates (1.5×) stand out.
@@ -206,7 +219,7 @@ function buildSuiteGroups(
       if (bucket === "3d") threeD.push(item);
       else if (bucket === "art") {
         art.push(item);
-        if (hasNonImageMedia(model.modalities)) artMixed = true;
+        if (hasNonImageMedia(model.modalities, model.endpoints)) artMixed = true;
       } else code.push(item);
     }
     return { code, art, artMixed, threeD };
@@ -226,10 +239,10 @@ function buildSuiteGroups(
           }
           continue;
         }
-        const bucket = classifySuiteModality(model.modalities);
+        const bucket = classifySuiteModality(model.modalities, model.endpoints);
         seen.set(model.id, {
           bucket,
-          nonImage: bucket === "art" && hasNonImageMedia(model.modalities),
+          nonImage: bucket === "art" && hasNonImageMedia(model.modalities, model.endpoints),
           item: {
             id: model.id,
             name: displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id }),

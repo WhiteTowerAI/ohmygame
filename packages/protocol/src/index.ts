@@ -470,6 +470,30 @@ export interface AccountCatalog {
   models: RelayModel[];
 }
 
+/** Whether a relay model is a dedicated audio-generation model (audio-capable chat models stay in language/code). */
+export function isDedicatedAudioRelayModel(endpoints: readonly string[] | undefined): boolean {
+  return Boolean(endpoints && endpoints.length === 1 && endpoints[0] === "audio-generation");
+}
+
+/** Classifies an OhMyGame relay model for provider/account UI lists, matching the engine's catalog projection. */
+export function relayModelKind(
+  model: Pick<RelayModel, "id" | "billing_type" | "modalities" | "endpoints">,
+  gateway?: RelayStateSnapshot,
+): "language" | "image" | "video" | "3d" | "audio" {
+  if (gateway?.media["3d"].includes(model.id) || model.billing_type === "free_daily_credits" || model.modalities.output.includes("3d")) return "3d";
+  if (gateway?.media.image.includes(model.id) || model.modalities.output.includes("image") || model.endpoints.includes("image-generation")) return "image";
+  if (
+    gateway?.media.video.includes(model.id) ||
+    model.modalities.output.includes("video") ||
+    model.endpoints.includes("video-generation") ||
+    model.endpoints.includes("openai-video")
+  ) {
+    return "video";
+  }
+  if (gateway?.media.audio.includes(model.id) || isDedicatedAudioRelayModel(model.endpoints)) return "audio";
+  return "language";
+}
+
 /** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
 export interface ConfigChangedEvent {
   key: string;
