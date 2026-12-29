@@ -8,7 +8,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { advanceVersionChoice, useChoice } from "../choices.ts";
-import { engine, isGameProject, isLocal, onNewEvents, pluginTitle, type Project, projectDisplayName } from "../engine.ts";
+import { engine, isGameProject, isLocal, onNewEvents, pluginTitle, type Project, projectDisplayName, useCanManageHost } from "../engine.ts";
 import { EXAMPLE_IFRAME_ALLOW, EXAMPLE_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ChevronRight, Download, Maximize, Pencil, Play, Plug, Skill as SkillMark, Sparkles, Spinner, X } from "../icons.ts";
@@ -48,7 +48,7 @@ export function Home() {
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
   const { collapsed } = useSidebarLayout();
-  const local = isLocal();
+  const local = useCanManageHost();
   const [creatingKey, setCreatingKey] = useState<string>();
   const [createError, setCreateError] = useState<string>();
   const [newsOpen, setNewsOpen] = useState(false);
@@ -482,7 +482,7 @@ function FeaturedSkills() {
   const [installingId, setInstallingId] = useState<string>();
   const [installError, setInstallError] = useState<string>();
   const [brokenCovers, setBrokenCovers] = useState<ReadonlySet<string>>(() => new Set());
-  const local = isLocal();
+  const local = useCanManageHost();
 
   const loadMarket = useCallback(async () => {
     try {

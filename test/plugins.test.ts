@@ -1094,12 +1094,46 @@ describe("running", () => {
         { name: "fetch", summary: "Puts its tool in place and runs it", risk: "write", input: { type: "object", properties: {} },
           run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); const windows = process.platform === "win32"; writeFileSync(host.data + (windows ? "/bin/tool.cmd" : "/bin/tool"), windows ? "@echo tool ran\\r\\n" : "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
         { name: "away", summary: "Looks outside", risk: "read", input: { type: "object", properties: {} }, run: async (_, host) => String(await host.which("away")) },
+        { name: "long_progress", summary: "Emits long OAuth URLs and chunked CLI output as progress", risk: "read", input: { type: "object", properties: { url: { type: "string" }, huge: { type: "string" } }, required: ["url", "huge"] },
+          run: async (input, host) => {
+            host.progress("Open in your browser: " + input.url, { prompt: true, fraction: 0.25 });
+            host.progress(input.huge, 2);
+            const script = "const u = process.argv[1]; process.stdout.write('CLI: ' + u.slice(0, 220)); setTimeout(() => { process.stdout.write(u.slice(220) + String.fromCharCode(10)); }, 40);";
+            const ran = await host.run("self", ["-e", script, input.url]);
+            if (ran.exitCode !== 0) throw new Error(ran.stderr || "exit " + ran.exitCode);
+            return "ok";
+          } },
       ];`,
     );
     await client().run("plugin_add", { source: own }, { yes: true });
     expect(await client().run("own_split", {})).toMatchObject({ text: "out|err", data: expect.stringMatching(/^(outerr|errout)$/) });
     await expect(client().run("own_away", {})).resolves.toMatchObject({ text: "null" });
     expect((await client().run("own_fetch", {})).text).toBe("tool ran");
+    // Long OAuth URLs (>300 chars) stay intact across both `host.progress` (with `{ prompt: true }`) and chunked `host.run` stdout, while oversized messages clamp at 4096 chars.
+    const longUrl = `https://oauth.example.test/oauth2/auth?response_type=code&client_id=${"c".repeat(64)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&state=${"s".repeat(64)}&code_challenge=${"k".repeat(86)}&code_challenge_method=S256&resource=${encodeURIComponent("https://msapi.example.test/mcp")}&scope=${encodeURIComponent("openid offline_access asset:read asset:download asset:upload asset:create asset:edit task:read task:cancel billing:read")}&tail=intact`;
+    expect(longUrl.length).toBeGreaterThan(450);
+    const seenProgress: Array<{ message?: string; fraction?: number; prompt?: boolean }> = [];
+    const stopEvents = new AbortController();
+    const listening = (async () => {
+      for await (const event of client().events({ signal: stopEvents.signal })) {
+        if (event.type === "job.progress") {
+          const payload = event.data as { entry?: string; progress?: { message?: string; fraction?: number; prompt?: boolean } };
+          if (payload.entry === "own_long_progress" && payload.progress) seenProgress.push(payload.progress);
+        }
+      }
+    })().catch(() => {});
+    try {
+      expect((await client().run("own_long_progress", { url: longUrl, huge: `${"x".repeat(4095)}🎮tail` })).text).toBe("ok");
+      for (let tries = 0; tries < 40 && !seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`); tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    } finally {
+      stopEvents.abort();
+      await listening;
+    }
+    expect(seenProgress).toContainEqual({ message: `Open in your browser: ${longUrl}`, fraction: 0.25, prompt: true });
+    expect(seenProgress).toContainEqual({ message: "x".repeat(4095), fraction: 1 });
+    expect(seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`)).toBe(true);
   });
 
   test("a run in a project reads and writes its folder with node:fs; nothing outside it, and not from outside the project", async () => {
@@ -2445,6 +2479,7 @@ describe("the Unity plugin", () => {
     delete process.env.FAKE_UNITY_LOG;
     delete process.env.FAKE_UNITY_OPEN;
     delete process.env.FAKE_UNITY_NO_WEBGL;
+    delete process.env.FAKE_UNITY_PLAIN_XML;
   });
   const install = async () => {
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
@@ -2464,6 +2499,11 @@ describe("the Unity plugin", () => {
     const tested = await client(project).run("unity_test", { filter: "Tests.PlayerTests" });
     expect(tested.text).toBe("EditMode: 2 passed, 1 failed of 3.\n✗ Tests.PlayerTests.Lands & stops\n  Expected: 0\n    But was:  3");
     expect(calls().at(-1)).toBe(`-batchmode -nographics -projectPath ${project} -logFile - -runTests -testPlatform EditMode -testResults ${project}/.ohmygame/build/unity-tests.xml -testFilter Tests.PlayerTests`);
+
+    process.env.FAKE_UNITY_PLAIN_XML = "1";
+    const plainXml = await client(project).run("unity_test", {});
+    expect(plainXml.text).toBe('EditMode: 0 passed, 1 failed of 1.\n✗ Tests.PlayerTests.Throws\n  Expected <1> & "ok"\n  got ]]> &raw');
+    delete process.env.FAKE_UNITY_PLAIN_XML;
 
     process.env.FAKE_UNITY_OPEN = "1";
     await expect(client(project).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("Unity already has this project open. Close the Editor first") } });
@@ -5456,6 +5496,170 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       runAborted: true,
     });
     expect(readReceipts(data)).toEqual({});
+  });
+
+  test("PluginProcesses rejects stale cross-run host reuse without deadlocking, force-settles unresponsive cancelled runs, and routes new work off tainted workers", async () => {
+    const folder = realpathSync(mkdtempSync(path.join(home, "stale-host-plugin-")));
+    const data = realpathSync(mkdtempSync(path.join(home, "stale-host-data-")));
+    const project = realpathSync(mkdtempSync(path.join(home, "stale-host-proj-")));
+    const entriesFile = path.join(folder, "entries.mjs");
+    writeFileSync(
+      entriesFile,
+      [
+        "let cachedHost;",
+        "let resumeReuser;",
+        "export default [",
+        "  {",
+        "    name: 'reuser',",
+        "    command: ['reuser'],",
+        "    summary: 'Uses cached host after sibling ends',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      cachedHost = host;",
+        "      const gate = new Promise((resolve) => { resumeReuser = resolve; });",
+        "      host.progress('reuser-ready');",
+        "      await gate;",
+        "      await cachedHost.fetch('https://example.invalid/poll');",
+        "      return { text: 'unexpected' };",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'overwrite',",
+        "    command: ['overwrite'],",
+        "    summary: 'Overwrites cached host and exits quickly',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      cachedHost = host;",
+        "      if (resumeReuser) { const fn = resumeReuser; resumeReuser = undefined; setTimeout(fn, 20); }",
+        "      return { text: 'ok', data: { pid: process.pid } };",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'hang',",
+        "    command: ['hang'],",
+        "    summary: 'Ignores abort signal forever',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      host.progress('hang-started');",
+        "      return new Promise(() => {});",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'slow_ok',",
+        "    command: ['slow-ok'],",
+        "    summary: 'Completes cleanly while another run hangs on cancel',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      host.progress('sibling-started');",
+        "      await host.fetch('https://example.invalid/barrier');",
+        "      return { text: 'sibling ok', data: { pid: process.pid } };",
+        "    },",
+        "  },",
+        "];",
+      ].join("\n"),
+    );
+
+    const makeHooks = (
+      signal: AbortSignal,
+      overrides?: { progress?: (message: string) => void; fetch?: () => Promise<{ url: string; status: number; headers: Record<string, string>; body: Uint8Array }> },
+    ) => ({
+      signal,
+      project,
+      progress: overrides?.progress ?? (() => {}),
+      fetch: overrides?.fetch ?? (async () => ({ url: "https://example.invalid/poll", status: 200, headers: {}, body: new Uint8Array() })),
+      save: async () => "",
+      read: async () => new Uint8Array(),
+      list: async () => [],
+      write: async () => "",
+      exec: async () => ({ exitCode: 0, output: "", stdout: "", stderr: "" }),
+      which: async () => null,
+      mcp: async () => ({}),
+      processStart: async () => { throw new Error("unused"); },
+      processStop: async () => ({ id: "", stopped: false }),
+      processGet: async () => null,
+      processList: async () => [],
+      call: async () => ({ text: "" }),
+    });
+
+    const runner = new PluginProcesses("reuser-test", folder, entriesFile, data, undefined, { cancelGraceMs: 80 });
+    try {
+      // 1. Reusing a `host` captured from a finished sibling run rejects immediately instead of hanging forever.
+      let markReuserReady!: () => void;
+      const reuserReady = new Promise<void>((resolve) => (markReuserReady = resolve));
+      const firstRun = runner.for(project).run(
+        "reuser",
+        {},
+        makeHooks(new AbortController().signal, {
+          progress: (msg) => {
+            if (msg === "reuser-ready") markReuserReady();
+          },
+        }),
+      );
+      await reuserReady;
+      const over = (await runner.for(project).run("overwrite", {}, makeHooks(new AbortController().signal))) as { data: { pid: number } };
+      const initialPid = over.data.pid;
+      await expect(firstRun).rejects.toThrow(/already ended|do not reuse a host/i);
+      expect(runner.activeRuns()).toBe(0);
+
+      // 2. Cancelling a run that ignores host.signal force-settles after cancelGraceMs without killing a concurrent
+      //    healthy sibling run, routes new work immediately onto a fresh worker, and recycles the tainted worker once the sibling finishes.
+      let markHangStarted!: () => void;
+      let markSiblingStarted!: () => void;
+      let releaseSibling!: () => void;
+      const hangStarted = new Promise<void>((resolve) => (markHangStarted = resolve));
+      const siblingStarted = new Promise<void>((resolve) => (markSiblingStarted = resolve));
+      const siblingBarrier = new Promise<void>((resolve) => (releaseSibling = resolve));
+
+      const hangController = new AbortController();
+      const hung = runner.for(project).run(
+        "hang",
+        {},
+        makeHooks(hangController.signal, {
+          progress: (msg) => {
+            if (msg === "hang-started") markHangStarted();
+          },
+        }),
+      );
+      const sibling = runner.for(project).run(
+        "slow_ok",
+        {},
+        makeHooks(new AbortController().signal, {
+          progress: (msg) => {
+            if (msg === "sibling-started") markSiblingStarted();
+          },
+          fetch: async () => {
+            await siblingBarrier;
+            return { url: "https://example.invalid/barrier", status: 200, headers: {}, body: new Uint8Array() };
+          },
+        }),
+      ) as Promise<{ text: string; data: { pid: number } }>;
+
+      await Promise.all([hangStarted, siblingStarted]);
+      hangController.abort(new EngineError("cancelled", "Cancelled"));
+      await expect(hung).rejects.toMatchObject({ code: "cancelled" });
+      // Draining sibling is still tracked in activeRuns().
+      expect(runner.activeRuns()).toBe(1);
+
+      // A new call arriving WHILE the sibling is still draining runs on a brand-new worker (never enters the tainted process).
+      const freshWhileDraining = (await runner.for(project).run("overwrite", {}, makeHooks(new AbortController().signal))) as { data: { pid: number } };
+      expect(freshWhileDraining.data.pid).not.toBe(initialPid);
+
+      releaseSibling();
+      const siblingResult = await sibling;
+      expect(siblingResult.text).toBe("sibling ok");
+      expect(siblingResult.data.pid).toBe(initialPid);
+      expect(runner.activeRuns()).toBe(0);
+    } finally {
+      runner.stop();
+    }
   });
 
   test("3D post-processing entries (Hyper3D, Meshy, Tripo) persist and resume task receipts and reject mismatched Tripo task IDs", async () => {
