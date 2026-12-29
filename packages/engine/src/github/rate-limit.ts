@@ -1,6 +1,6 @@
 // Shared GitHub public-read fetch (same-origin token, 401 invalidation/fallback, 429 fail-fast) and 403/429 rate-limit errors.
 import { EngineError } from "../core/errors.ts";
-import { netFetch, readResponseText, retryBackoffMs, waitAbortable } from "../core/network.ts";
+import { fetchWithRetry, readResponseText } from "../core/network.ts";
 
 export const GITHUB_RATE_LIMIT_REASON = "github_rate_limit";
 export interface GitHubTokenRef { token?: string; onInvalid?: (token: string) => void }
@@ -56,23 +56,19 @@ export async function githubRateLimitError(response: Response, options: { authen
 export async function fetchGitHubPublic(url: string, options: { apiBase?: string; auth?: GitHubTokenRef; headers?: Record<string, string>; timeoutMs: number; retries?: number; target?: string }): Promise<Response> {
   const apiBase = options.apiBase ?? (process.env.OMG_GITHUB_API || "https://api.github.com");
   const canAuthInitial = sameOrigin(url, apiBase);
-  const maxRetries = Math.max(0, options.retries ?? 0);
-  const send = async (token: string | undefined): Promise<Response> => {
+  const send = (token: string | undefined): Promise<Response> => {
     const headers: Record<string, string> = { ...options.headers, ...(token && canAuthInitial ? { authorization: `Bearer ${token}` } : {}) };
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const res = await netFetch(url, { ...(Object.keys(headers).length ? { headers } : {}), signal: AbortSignal.timeout(options.timeoutMs) });
-        if (attempt >= maxRetries || !TRANSIENT.has(res.status)) return res;
-        const after = res.headers.get("retry-after");
-        await res.body?.cancel().catch(() => {});
-        await waitAbortable(retryBackoffMs(attempt, after, 200, 2_000));
-      } catch (cause) { if (attempt >= maxRetries) throw cause; await waitAbortable(retryBackoffMs(attempt, null, 200, 2_000)); }
-    }
+    return fetchWithRetry(
+      url,
+      Object.keys(headers).length ? { headers } : undefined,
+      { retries: Math.max(0, options.retries ?? 0), timeoutMs: options.timeoutMs, retryStatuses: TRANSIENT },
+    );
   };
   const initialToken = canAuthInitial ? options.auth?.token : undefined;
   let sentToken = Boolean(initialToken);
   let response = await send(initialToken);
-  if (response.status === 401 && initialToken) {
+  const stayedSameOrigin = !response.url || sameOrigin(response.url, apiBase);
+  if (response.status === 401 && initialToken && stayedSameOrigin) {
     await response.body?.cancel().catch(() => {});
     options.auth?.onInvalid?.(initialToken);
     if (options.auth?.token === initialToken) options.auth.token = undefined;

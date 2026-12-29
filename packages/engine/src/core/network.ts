@@ -329,6 +329,8 @@ export interface NetFetchRetryOptions {
   baseDelayMs?: number;
   /** Maximum backoff or Retry-After delay in ms (default 2_000). */
   maxDelayMs?: number;
+  /** HTTP statuses eligible for retry (defaults to `RETRYABLE_HTTP_STATUS`). */
+  retryStatuses?: ReadonlySet<number>;
   /** Underlying fetch implementation (defaults to `netFetch`). */
   fetcher?: typeof fetch;
 }
@@ -345,6 +347,7 @@ export async function fetchWithRetry(
   const maxRetries = Math.max(0, options.retries ?? 2);
   const baseDelayMs = options.baseDelayMs ?? 200;
   const maxDelayMs = options.maxDelayMs ?? 2_000;
+  const retryStatuses = options.retryStatuses ?? RETRYABLE_HTTP_STATUS;
   const runFetch = options.fetcher ?? netFetch;
   const callerSignal = init?.signal ?? undefined;
   for (let attempt = 0; ; attempt++) {
@@ -366,7 +369,7 @@ export async function fetchWithRetry(
       await waitAbortable(retryBackoffMs(attempt, null, baseDelayMs, maxDelayMs), callerSignal);
       continue;
     }
-    if (canRetry && RETRYABLE_HTTP_STATUS.has(response.status)) {
+    if (canRetry && retryStatuses.has(response.status)) {
       const retryAfter = response.headers.get("retry-after");
       await response.body?.cancel().catch(() => {});
       await waitAbortable(retryBackoffMs(attempt, retryAfter, baseDelayMs, maxDelayMs), callerSignal);

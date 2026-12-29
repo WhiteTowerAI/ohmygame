@@ -576,10 +576,14 @@ describe("installing", () => {
   test("plugin_add handles rate limits, 429 fail-fast, cross-origin redirects, and 401 token invalidation", async () => {
     execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
     const archive = readFileSync(path.join(home, "demo.tar.gz"));
-    let mode: "403" | "429" | "redirect-429" | "401-then-tarball-403" | "ok" = "403";
+    let mode: "403" | "429" | "redirect-429" | "redirect-401" | "401-then-tarball-403" | "ok" = "403";
     let apiHits = 0;
     const assetAuths: (string | undefined)[] = [];
-    const assetServer = createServer((req, res) => { assetAuths.push(req.headers.authorization); res.writeHead(429, { "retry-after": "30" }).end("slow"); });
+    const assetServer = createServer((req, res) => {
+      assetAuths.push(req.headers.authorization);
+      if (mode === "redirect-401") return void res.writeHead(401).end("unauthorized asset");
+      res.writeHead(429, { "retry-after": "30" }).end("slow");
+    });
     await new Promise<void>((r) => assetServer.listen(0, "127.0.0.1", r));
     const assetOrigin = `http://127.0.0.1:${(assetServer.address() as AddressInfo).port}`;
     const apiServer = createServer((req, res) => {
@@ -587,7 +591,7 @@ describe("installing", () => {
       const url = req.url ?? "";
       if (mode === "403") return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
       if (mode === "429") return void res.writeHead(429, { "retry-after": "10" }).end("too many");
-      if (mode === "redirect-429") return void res.writeHead(302, { location: `${assetOrigin}/demo.tar.gz` }).end();
+      if (mode === "redirect-429" || mode === "redirect-401") return void res.writeHead(302, { location: `${assetOrigin}/demo.tar.gz` }).end();
       if (mode === "401-then-tarball-403") {
         if (url.endsWith("/releases/latest") && req.headers.authorization) return void res.writeHead(401).end('{"message":"Bad credentials"}');
         if (url.endsWith("/releases/latest")) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1", tarball_url: `${apiOrigin}/tarball` }));
@@ -616,6 +620,10 @@ describe("installing", () => {
       expect(redir).toMatchObject({ body: { reason: "github_rate_limit", retryable: true } });
       expect(redir.body.next).toBeUndefined();
       expect(assetAuths).toEqual([undefined]);
+      // Cross-origin 401 after redirect (where Authorization was stripped) must NOT delete the saved GitHub token.
+      mode = "redirect-401";
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { code: "unavailable" } });
+      expect(account.token()).toBe("gho_fresh");
       // 401 in fetchReleaseMeta clears the revoked token so the chained download stays unauthenticated.
       mode = "401-then-tarball-403";
       await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login" } });

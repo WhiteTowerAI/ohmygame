@@ -1,7 +1,7 @@
 // Inline GitHub Device Flow prompt shown when AddPlugin / AddSkill hits GitHub's 403/429 rate limit.
 import { useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { engine } from "../engine.ts";
+import { engine, useCanManageHost } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Check, Copy, ExternalLink, Spinner } from "../icons.ts";
 import { Alert, Button, IconButton } from "../ui/index.ts";
@@ -19,6 +19,7 @@ export const rateLimitKind = (cause: unknown): "unauthenticated" | "authenticate
 
 export function GitHubRateLimitNotice({ failed, disabled }: { failed: GitHubRetryError; disabled?: boolean }) {
   const kind = rateLimitKind(failed.error);
+  const canManage = useCanManageHost();
   const [signIn, setSignIn] = useState<{ code: string; url: string }>();
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -39,7 +40,11 @@ export function GitHubRateLimitNotice({ failed, disabled }: { failed: GitHubRetr
       try {
         const view = (await engine.run("github_status", {})).data as GitHubView;
         if (!active || firedRef.current) return;
-        if (view.signIn) { setAuthError(undefined); return; }
+        if (view.signIn) {
+          setAuthError(undefined);
+          setSignIn((prev) => (prev?.code === view.signIn!.code && prev.url === view.signIn!.url ? prev : view.signIn));
+          return;
+        }
         setSignIn(undefined);
         if (view.problem) setAuthError(view.problem);
         else if (view.login) { firedRef.current = true; retryRef.current?.(); }
@@ -52,7 +57,7 @@ export function GitHubRateLimitNotice({ failed, disabled }: { failed: GitHubRetr
     return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
   }, [signIn, busy]);
 
-  if (kind === "authenticated") return <Alert tone="danger" title={t("githubRateLimit.authenticatedTitle")}>{errorText(failed.error)}</Alert>;
+  if (kind === "authenticated" || (kind === "unauthenticated" && !canManage)) return <Alert tone="danger" title={t(kind === "authenticated" ? "githubRateLimit.authenticatedTitle" : "githubRateLimit.title")}>{errorText(failed.error)}</Alert>;
   if (kind !== "unauthenticated") return null;
 
   const open = (pending: { code: string; url: string }) => { void copyText(pending.code); window.open(pending.url, "_blank", "noopener"); };
