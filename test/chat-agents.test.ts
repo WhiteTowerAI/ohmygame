@@ -4273,6 +4273,311 @@ rl.on("line", (line) => {
     }
   });
 
+  test("ACP unwraps OpenCode CodeMode execute tool calls and guards permission checks", async () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "omg-acp-opencode-codemode-"));
+    try {
+      const script = path.join(temp, "opencode-codemode.mjs");
+      writeFileSync(
+        script,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "oc-cm" } });
+  if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (text.includes("permission-check")) {
+      return send({
+        jsonrpc: "2.0",
+        id: "perm-cm",
+        method: "session/request_permission",
+        params: {
+          sessionId: "oc-cm",
+          options: [
+            { optionId: "once", kind: "allow_once" },
+            { optionId: "always", kind: "allow_always" },
+            { optionId: "deny", kind: "reject_once" },
+          ],
+          toolCall: {
+            toolCallId: "cm-perm",
+            name: "execute",
+            title: "execute",
+            kind: "other",
+            rawInput: { code: 'await tools.ohmygame["gen_image"]({ prompt: "hero" });' },
+          },
+        },
+      });
+    }
+    // 1. Single MCP call wrapped in OpenCode v2.1+ CodeMode execute:
+    //    empty pending frame must be deferred, in_progress previews MCP, completed unwraps metadata.toolCalls.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cm-1",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "pending",
+          locations: [],
+          rawInput: {},
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-1",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "in_progress",
+          locations: [],
+          rawInput: { code: 'return await tools.ohmygame["gen_image"]({ prompt: "hero sprite" });' },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-1",
+          status: "completed",
+          locations: [],
+          content: [{ type: "content", content: { type: "text", text: "saved assets/hero.png" } }],
+          rawOutput: {
+            metadata: {
+              toolCalls: [{ tool: "ohmygame.gen_image", status: "completed", input: { prompt: "hero sprite" } }],
+            },
+          },
+        },
+      },
+    });
+    // 2. Multi-call CodeMode execute with built-in tools + a failing call:
+    //    in_progress renders concise preview; failed unwraps into 4 individual steps with error detail only on the failed step.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cm-2",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "pending",
+          rawInput: {},
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-2",
+          status: "in_progress",
+          rawInput: {
+            code: 'await tools.read({ filePath: "src/main.ts" }); await tools.patch({ patchText: "*** Update File: src/main.ts" }); await tools.shell({ command: "bun test" }); await tools.webfetch({ url: "https://example.test" });',
+          },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-2",
+          status: "failed",
+          rawOutput: {
+            error: "HTTP 502 from upstream",
+            metadata: {
+              toolCalls: [
+                { tool: "read", status: "completed", input: { filePath: "src/main.ts" } },
+                { tool: "patch", status: "completed", input: { patchText: "*** Begin Patch\\n*** Update File: src/main.ts\\n@@\\n-a\\n+b" } },
+                { tool: "shell", status: "completed", input: { command: "bun test" } },
+                { tool: "webfetch", status: "error", input: { url: "https://example.test" } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    // 3. Pure JS execute with empty toolCalls settles cleanly without crashing.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cm-3",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { code: "return 1 + 1;" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-3",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "2" } }],
+          rawOutput: { metadata: { toolCalls: [] } },
+        },
+      },
+    });
+    return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+  if (msg.id === "perm-cm") {
+    return send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      );
+      const events: { id: string; title: string; status: string; detail?: string; step?: unknown }[] = [];
+      const asked: { title: string; always?: boolean; key?: string; step?: unknown }[] = [];
+      let done!: () => void;
+      const sink: DriverSink = {
+        session() {},
+        text() {},
+        tool(id, title, status, detail, step) {
+          events.push({ id, title, status, detail, step });
+        },
+        confirm: async (req) => {
+          asked.push({ title: req.title, always: req.always, key: req.key, step: req.step });
+          return "no";
+        },
+        questions: async () => undefined,
+        ended() {
+          done();
+        },
+        exited() {},
+      };
+      const session = acpDriver(
+        { id: "opencode", title: "OpenCode", driver: "acp", command: process.execPath, args: [script] },
+        { program: process.execPath },
+      ).start(
+        {
+          cwd: temp,
+          env: { OMG_HOME: path.join(temp, "home") },
+          permission: "ask",
+          ohmygameTools: () => new Set(["gen_image"]),
+        },
+        sink,
+      );
+      try {
+        await new Promise<void>((resolve) => {
+          done = resolve;
+          session.send({ text: "run codemode", images: [] });
+        });
+
+        // Empty pending frames must never emit bare "execute" tool items.
+        expect(events.filter((e) => e.id.endsWith("-tool-cm-1"))).toEqual([
+          {
+            id: expect.stringContaining("-tool-cm-1"),
+            title: "ohmygame:gen_image",
+            status: "running",
+            detail: undefined,
+            step: { action: "mcp", server: "ohmygame", name: "gen_image" },
+          },
+          {
+            id: expect.stringContaining("-tool-cm-1"),
+            title: "ohmygame:gen_image",
+            status: "done",
+            detail: "saved assets/hero.png",
+            step: { action: "mcp", server: "ohmygame", name: "gen_image" },
+          },
+        ]);
+
+        // Multi-call execute previews concisely while running, then unwraps into 4 typed steps.
+        const cm2 = events.filter((e) => e.id.includes("-tool-cm-2"));
+        expect(cm2).toHaveLength(5);
+        expect(cm2[0]).toMatchObject({
+          status: "running",
+          title: "read, patch, shell (+1)",
+          step: { action: "other", name: "read, patch, shell (+1)" },
+        });
+        expect(cm2[1]).toMatchObject({
+          id: cm2[0]!.id,
+          status: "done",
+          detail: undefined,
+          step: { action: "read", target: "src/main.ts" },
+        });
+        expect(cm2[2]).toMatchObject({
+          id: `${cm2[0]!.id}-1`,
+          status: "done",
+          detail: undefined,
+          step: { action: "edit", target: "src/main.ts" },
+        });
+        expect(cm2[3]).toMatchObject({
+          id: `${cm2[0]!.id}-2`,
+          status: "done",
+          detail: undefined,
+          step: { action: "command", target: "bun test" },
+        });
+        expect(cm2[4]).toMatchObject({
+          id: `${cm2[0]!.id}-3`,
+          status: "failed",
+          detail: "HTTP 502 from upstream",
+          step: { action: "web_fetch", target: "https://example.test" },
+        });
+
+        // Pure JS execute without tool calls falls back cleanly.
+        const cm3 = events.filter((e) => e.id.endsWith("-tool-cm-3"));
+        expect(cm3).toMatchObject([
+          { title: "execute", status: "running", step: { action: "other", name: "execute" } },
+          { title: "execute", status: "done", detail: "2", step: { action: "other", name: "execute" } },
+        ]);
+
+        // Security regression: CodeMode execute scripts mentioning tools.ohmygame.* must never auto-approve in Ask mode
+        // or offer a sticky "always" permission rule.
+        await new Promise<void>((resolve) => {
+          done = resolve;
+          session.send({ text: "permission-check", images: [] });
+        });
+        expect(asked).toHaveLength(1);
+        expect(asked[0]).toMatchObject({
+          always: false,
+          key: undefined,
+          step: { action: "mcp", server: "ohmygame", name: "gen_image" },
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
   test("Claude isolates parent_tool_use_id subagent streams from parent reply, mark, context, and todos", async () => {
     const temp = mkdtempSync(path.join(os.tmpdir(), "omg-subagent-claude-"));
     try {
