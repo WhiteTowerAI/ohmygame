@@ -8,9 +8,10 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
-import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
+import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useCanManageHost, useGenerating } from "../engine.ts";
 import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import {
   ArrowLeft,
   Check,
@@ -424,6 +425,7 @@ function Workspace({
 
   // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
   // wrong shows in the game panel, where the game would be.
+  const host = useCanManageHost();
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
   const activePreview = useMemo(
@@ -870,7 +872,9 @@ function Workspace({
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
-    const escape = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setPicking(false);
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) setPicking(false);
+    };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [picking]);
@@ -1138,6 +1142,7 @@ function Workspace({
         root={project.root}
         cover={project.cover}
         icon={project.icon}
+        canSetProjectMedia={isGameProject(project)}
         assets={assets}
         jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))}
         actions={fileActions}
@@ -1236,7 +1241,7 @@ function Workspace({
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && hasActivePreview && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
             ...(activePreview ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(activePreview, "_blank", "noreferrer") }] : []),
-            ...(hasActivePreview && (activePreviewLan || isLocal()) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
+            ...(hasActivePreview && (activePreviewLan || host) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
             ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
@@ -1255,7 +1260,12 @@ function Workspace({
   const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files"]);
   const SKILL_PANELS = new Set<PanelId>(["chat", "skill", "lab", "game", "playtest", "design", "canvas", "assets", "files"]);
   const ownPluginTitle = validOwnPlugin ? pluginTitle(validOwnPlugin) : projectDisplayName(project);
-  const ownSkillTitle = ownSkillState.studio?.skills[0]?.name ?? projectDisplayName(project);
+  const ownSkillPrimary = ownSkillState.studio?.skills[0];
+  const ownSkillTitle =
+    (ownSkillState.studio && ownSkillState.studio.skills.length > 1 && ownSkillState.studio.collection?.title) ||
+    (ownSkillPrimary?.displayName ? wordsIn(ownSkillPrimary.displayName) : "") ||
+    ownSkillPrimary?.name ||
+    projectDisplayName(project);
   const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
   const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
   const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
@@ -1353,7 +1363,7 @@ function Workspace({
         // Keep Chat (unsent attachments), Canvas (board/undo state), Skill Lab (active A/B runs), and an actively recording Game alive across close/reopen.
         keepMounted: id === "chat" || id === "canvas" || (id === "lab" && skillProject) || (id === "game" && recording.status !== "idle"),
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
-        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined } : {}),
+        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined && !chat.chat } : {}),
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
@@ -1881,7 +1891,7 @@ interface PairingOffer {
 
 /** Local network QR code, phone pairing, and paired-device management for playing the current preview on a phone. */
 function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string | undefined; onRefreshPreview: () => Promise<void>; onClose: () => void }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const { copied, copy } = useCopied();
   const { copied: codeCopied, copy: copyCode } = useCopied();
   const [devices, setDevices] = useState<PairedDevice[] | undefined>(local ? undefined : []);

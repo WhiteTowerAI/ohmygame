@@ -6,6 +6,7 @@ import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactN
 import { createPortal } from "react-dom";
 import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Skill, Sparkles, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { Button, ContextMenu, DropdownMenu, Empty, IconButton, Popover, Skeleton, type MenuEntry } from "../ui/index.ts";
 import { keepChoice, readChoice } from "../choices.ts";
@@ -211,6 +212,7 @@ function DockAddPicker({
     : otherClosed;
 
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(event)) return;
     const inSearch = event.target === searchRef.current;
     if (inSearch && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;

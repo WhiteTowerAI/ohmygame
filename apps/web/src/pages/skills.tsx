@@ -7,15 +7,15 @@ import { ConfirmRequired } from "@omg/client";
 import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
-import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
+import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
-import { PluginTile } from "../plugin-tile.tsx";
 import { PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
 import {
@@ -27,7 +27,6 @@ import {
   MarketCover,
   type MarketReadmeTarget,
   searchableWords,
-  SkillCategoryIcon,
   SkillDiscover,
   skillRepoLink,
   type Target,
@@ -96,27 +95,6 @@ const samePack = (pack: InstalledPack, chosen: Chosen | undefined) =>
 const isGlobalDisabled = (skill: Skill) => skill.scope === "global" && skill.off === "disabled";
 /** The SKILL.md without its front matter, which the head shows as the name and description. */
 const body = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
-
-/** Skill / pack square tile: shows its cover picture, plugin icon, or semantic category icon. */
-function SkillTile({
-  cover,
-  categories,
-  plugin,
-  large = false,
-}: {
-  cover?: string;
-  categories?: readonly string[];
-  plugin?: { slug: string; name: string; icon?: string };
-  large?: boolean;
-}) {
-  const [broken, setBroken] = useState<string>();
-  if (plugin) return <PluginTile slug={plugin.slug} name={plugin.name} icon={plugin.icon} size={large ? "lg" : undefined} />;
-  return (
-    <span className={`plugin-tile${large ? " plugin-tile-large" : ""} skill-icon`} aria-hidden="true">
-      {cover && broken !== cover ? <img src={cover} alt="" onError={() => setBroken(cover)} /> : <SkillCategoryIcon categories={categories} size={large ? "lg" : "md"} />}
-    </span>
-  );
-}
 
 type SkillsTab = "discover" | "installed" | "mine";
 
@@ -228,7 +206,7 @@ export function Skills() {
     return () => removeEventListener("popstate", syncFromLocation);
   }, []);
   const [adding, setAdding] = useState<"github" | "computer">();
-  const local = isLocal();
+  const local = useCanManageHost();
   const projectsId = useId();
   const bundledId = useId();
   const { narrow } = useSidebarLayout();
@@ -523,7 +501,7 @@ export function Skills() {
           aria-current={active ? "true" : undefined}
           onClick={() => setChosen({ kind: "pack", collectionId: pack.collection.id, scope: pack.scope, ...(pack.root ? { root: pack.root } : {}) })}
         >
-          <SkillTile cover={pack.collection.cover} categories={packCategoriesOf(pack)} />
+          <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} categories={packCategoriesOf(pack)} />
           <span className="skills-dir-label">
             <span className="skills-dir-title">
               <span className="skills-dir-name">{packTitle}</span>
@@ -578,7 +556,7 @@ export function Skills() {
               <SkillCategoryIcon categories={categoriesOf(skill)} size="sm" />
             </span>
           ) : (
-            <SkillTile cover={cover} categories={categoriesOf(skill)} plugin={pluginTile} />
+            <SkillTile slug={skill.name} name={skillTitle} cover={cover} categories={categoriesOf(skill)} plugin={pluginTile} />
           )}
           <span className="skills-dir-label">
             <span className="skills-dir-title">
@@ -835,11 +813,14 @@ export function Skills() {
       const info = studio.skillInfo;
       const count = info?.skills.length ?? 0;
       const title = projectDisplayName(studio);
-      const about = info?.description || t("skills.studioDefaultAbout");
+      const about = (info?.summary ? wordsIn(info.summary) : "") || info?.description || t("skills.studioDefaultAbout");
+      const cover = info?.cover ? fileUrl(studio.root, info.cover, info.coverVersion) : undefined;
       return {
         key: studio.root,
+        slug: info?.slug ?? studio.name,
         title,
         about,
+        cover,
         count,
         status: linked.length ? t("skills.studioInUse") : t("skills.studioDraft"),
         linked: linked.length > 0,
@@ -850,8 +831,10 @@ export function Skills() {
       .filter((skill) => !skillStudios.some((studio) => skill.source && within(studio.root, skill.source) !== undefined))
       .map((skill) => ({
         key: `dev:${skill.name}`,
+        slug: skill.name,
         title: titleOf(skill),
         about: summaryOf(skill) || t("skills.noDescription"),
+        cover: coverOf(skill),
         count: 1,
         status: t("skills.studioInUse"),
         linked: true,
@@ -889,7 +872,7 @@ export function Skills() {
             {rows.map((row) => (
               <div key={row.key} className="skills-store-row" role="listitem">
                 <button className="skills-row-main" type="button" onClick={row.open}>
-                  <SkillTile large />
+                  <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" preferMonogram />
                   <span className="skills-row-body">
                     <span className="skills-row-title-line">
                       <strong className="skills-row-name">{row.title}</strong>
@@ -1048,7 +1031,7 @@ function InstalledCollectionPage({
   const [descExpanded, setDescExpanded] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
   const readme = useMarketReadme({ kind: "collection", id: pack.collection.id, readme: pack.collection.readme, readmes: pack.collection.readmes });
-  const local = isLocal();
+  const local = useCanManageHost();
   const client = useMemo(() => (pack.root ? projectClient(pack.root) : engine), [pack.root]);
   const outdated = pack.skills.filter((skill) => skill.update);
   const usedIn = projectName ?? t("skills.everyProject");
@@ -1139,7 +1122,7 @@ function InstalledCollectionPage({
   return (
     <article className="skills-reader-article">
       <header className="skills-reader-head">
-        <SkillTile cover={pack.collection.cover} categories={categories} large />
+        <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} categories={categories} size="lg" />
         <div className="skills-reader-head-copy">
           <h1>
             <span>{packTitle}</span>
@@ -1234,7 +1217,7 @@ function InstalledCollectionPage({
             <div className="skills-reader-body">
               {pack.collection.cover ? (
                 <div className="skills-reader-media">
-                  <MarketCover cover={pack.collection.cover} large />
+                  <MarketCover cover={pack.collection.cover} categories={categories} large />
                 </div>
               ) : null}
               <div className="skill-markdown">
@@ -1319,7 +1302,7 @@ function SkillPage({
   const [promoting, setPromoting] = useState(false);
   const [modeBusy, setModeBusy] = useState(false);
   const client = useMemo(() => (root ? projectClient(root) : engine), [root]);
-  const local = isLocal();
+  const local = useCanManageHost();
   const claudeOnly = isClaudeOnly(skill);
   const manageable = local && (skill.scope === "global" || skill.scope === "project");
   const removable = manageable && !claudeOnly;
@@ -1459,7 +1442,7 @@ function SkillPage({
         </button>
       ) : null}
       <header className="skills-reader-head">
-        <SkillTile cover={cover} categories={categories} plugin={pluginTile} large />
+        <SkillTile slug={skill.name} name={displayTitle} cover={cover} categories={categories} plugin={pluginTile} size="lg" />
         <div className="skills-reader-head-copy">
           <h1>
             <span>{displayTitle}</span>
@@ -1592,7 +1575,7 @@ function SkillPage({
         <div className="skills-reader-body">
           {cover || motion ? (
             <div className="skills-reader-media">
-              <MarketCover cover={cover} motion={motion} large />
+              <MarketCover cover={cover} motion={motion} categories={categories} large />
             </div>
           ) : null}
           <div className="skill-markdown">

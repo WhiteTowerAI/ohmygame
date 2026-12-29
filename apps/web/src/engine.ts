@@ -1,6 +1,6 @@
 // The page the engine served talks to that engine, signed in by its cookie.
 import { EngineCallError, EngineClient } from "@omg/client";
-import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, UNTITLED_PROJECT, WEB_HEADER } from "@omg/protocol";
+import { ACCESS_SCOPE_HEADER, type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, UNTITLED_PROJECT, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { inShell, shellInvoke } from "./appearance.ts";
 import { language, t, type Words, wordsIn } from "./i18n.ts";
@@ -36,9 +36,25 @@ function noteEventBaseline(boot: string, latest: number, startedBeforeStream: bo
   }
 }
 
-const trackedFetch: typeof fetch = async (input, init) => {
+let hostAccess: "local" | "lan" | undefined;
+const accessListeners = new Set<() => void>();
+
+function noteAccessScope(value: string | null): void {
+  const next = value === "local" || value === "lan" ? value : undefined;
+  if (!next || next === hostAccess) return;
+  hostAccess = next;
+  for (const listener of accessListeners) listener();
+}
+
+function subscribeAccess(listener: () => void): () => void {
+  accessListeners.add(listener);
+  return () => accessListeners.delete(listener);
+}
+
+export const trackedFetch: typeof fetch = async (input, init) => {
   const startedBeforeStream = !streamOpened;
   const response = await fetch(input, init);
+  noteAccessScope(response.headers.get(ACCESS_SCOPE_HEADER));
   if (startedBeforeStream) {
     const boot = response.headers.get(EVENTS_BOOT_HEADER);
     const latest = response.headers.get(EVENTS_LATEST_HEADER);
@@ -49,9 +65,33 @@ const trackedFetch: typeof fetch = async (input, init) => {
 
 export const engine = new EngineClient({ url: "", fetch: trackedFetch });
 
-/** Opened on this computer, not from a paired device on the network. */
+/** Opened directly on loopback (`127.0.0.1`, `localhost`, `[::1]`): same physical machine as the engine. */
 export function isLocal(): boolean {
   return typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost" || location.hostname === "[::1]");
+}
+
+/** Tri-state host access reported by `x-omg-access`, or `undefined` before the first engine response. */
+export function hostAccessScope(): "local" | "lan" | undefined {
+  return hostAccess;
+}
+
+/** Reactive `hostAccessScope()` hook so startup effects can distinguish unknown from confirmed `"lan"`. */
+export function useHostAccessScope(): "local" | "lan" | undefined {
+  return useSyncExternalStore(subscribeAccess, hostAccessScope, hostAccessScope);
+}
+
+/**
+ * Whether this session talks to the engine's main host listener (allowed to run `localOnly` entries like custom
+ * providers, keys, plugins, and settings) rather than the restricted LAN paired-device listener. Falls back to
+ * `isLocal()` until the first response carrying `x-omg-access` arrives.
+ */
+export function canManageHost(): boolean {
+  return hostAccess !== undefined ? hostAccess === "local" : isLocal();
+}
+
+/** Reactive `canManageHost()` hook for React components; updates automatically when the engine reports `x-omg-access`. */
+export function useCanManageHost(): boolean {
+  return useSyncExternalStore(subscribeAccess, canManageHost, canManageHost);
 }
 
 const PROJECT_CLIENT_LIMIT = 64;
@@ -85,7 +125,13 @@ export interface ProjectPluginInfo {
 
 export interface ProjectSkillInfo {
   name: string;
+  slug?: string;
+  displayName?: Record<string, string>;
   description?: string;
+  summary?: Record<string, string>;
+  categories?: string[];
+  cover?: string;
+  coverVersion?: string;
   skills: string[];
   collection?: { repository?: string; title?: string; description?: string };
 }
@@ -137,7 +183,9 @@ export const pluginSecretTitle = (plugin: { keyTitles?: Record<string, Words> } 
 /** Human-facing label for a project: plugin manifest displayName, Skill Studio primary name, ohmygame.json `title`, else folder name. */
 export const projectDisplayName = (project: Pick<Project, "name" | "title" | "kind" | "plugin" | "pluginInfo" | "skill" | "skillInfo">): string => {
   if (projectKind(project) === "plugin" && project.pluginInfo) return pluginTitle(project.pluginInfo);
-  if (projectKind(project) === "skill" && project.skillInfo) return project.skillInfo.collection?.title || project.skillInfo.name;
+  if (projectKind(project) === "skill" && project.skillInfo) {
+    return project.skillInfo.collection?.title || (project.skillInfo.displayName ? wordsIn(project.skillInfo.displayName) : "") || project.skillInfo.name;
+  }
   if (project.title) return project.title === UNTITLED_PROJECT ? t("projects.untitled") : project.title;
   return project.name;
 };

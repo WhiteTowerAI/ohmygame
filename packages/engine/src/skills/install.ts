@@ -9,7 +9,8 @@ import { cp } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
-import { netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
+import { readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
+import { fetchGitHubPublic, type GitHubTokenRef } from "../github/rate-limit.ts";
 import { readStored, refuseUnreadable, replaceWith, type Stored, writeStored } from "../core/stored.ts";
 import { unzip, unzipFile } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
@@ -165,22 +166,22 @@ const stagingDir = (home: string) => {
 };
 
 /** Unpacks a GitHub repository at a release (the latest when no tag), else at its default branch or `ref`. */
-async function fromGitHub(owner: string, repo: string, ref: string | undefined, sub: string | undefined, dir: string, release: boolean): Promise<{ root: string; source: string }> {
+async function fromGitHub(owner: string, repo: string, ref: string | undefined, sub: string | undefined, dir: string, release: boolean, auth: GitHubTokenRef = {}): Promise<{ root: string; source: string }> {
   const api = process.env.OMG_GITHUB_API || "https://api.github.com";
   let tarball: string | undefined;
   let at = ref;
   if (release) {
-    const answer = await netFetch(`${api}/repos/${owner}/${repo}/releases/${ref ? `tags/${encodeURIComponent(ref)}` : "latest"}`, { headers: { accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(30_000) });
+    const answer = await fetchGitHubPublic(`${api}/repos/${owner}/${repo}/releases/${ref ? `tags/${encodeURIComponent(ref)}` : "latest"}`, { apiBase: api, auth, headers: { accept: "application/vnd.github+json" }, timeoutMs: 30_000, target: `${owner}/${repo}` });
     if (answer.ok) {
       const body = (await answer.json()) as { tarball_url?: string; tag_name?: string };
       tarball = body.tarball_url;
       at = body.tag_name ?? ref;
-    } else if (answer.status !== 404) throw new EngineError("unavailable", `GitHub answered ${answer.status} for ${owner}/${repo}`, { retryable: true });
+    } else if (answer.status !== 404) throw new EngineError("unavailable", `GitHub answered ${answer.status} for ${owner}/${repo}`, { retryable: answer.status >= 500 });
   }
   tarball ??= `${api}/repos/${owner}/${repo}/tarball${at ? `/${encodeURIComponent(at)}` : ""}`;
-  const response = await netFetch(tarball, { signal: AbortSignal.timeout(120_000) });
+  const response = await fetchGitHubPublic(tarball, { apiBase: api, auth, timeoutMs: 120_000, target: `${owner}/${repo}` });
   if (response.status === 404) throw new EngineError("not_found", `GitHub has no ${owner}/${repo}${at ? ` at ${at}` : ""}`);
-  if (!response.ok) throw new EngineError("unavailable", `Downloading ${owner}/${repo} failed: ${response.status}`, { retryable: true });
+  if (!response.ok) throw new EngineError("unavailable", `Downloading ${owner}/${repo} failed: ${response.status}`, { retryable: response.status >= 500 });
   let bytes: Uint8Array;
   try {
     bytes = await readResponseBytes(response, MAX_SKILL_BYTES, `${owner}/${repo}`);
@@ -220,7 +221,7 @@ async function unpackMarketSkill(dir: string, skill: MarketSkill): Promise<Found
  * Unpacks `source` into a folder of its own and finds its Skills. `market` is the market's index when it could be
  * read: an `owner/name` it lists comes from there.
  */
-export async function stageSource(home: string, source: string, cwd: string | undefined, market: (() => Promise<MarketIndex | undefined>) | undefined): Promise<Staged> {
+export async function stageSource(home: string, source: string, cwd: string | undefined, market: (() => Promise<MarketIndex | undefined>) | undefined, auth?: GitHubTokenRef): Promise<Staged> {
   const dir = stagingDir(home);
   const done = () => rmSync(dir, { recursive: true, force: true });
   try {
@@ -250,7 +251,7 @@ export async function stageSource(home: string, source: string, cwd: string | un
     const repo = github ?? /^([\w.-]+)\/([\w.-]+)$/.exec(source);
     if (repo) {
       const blob = /\/blob\//.test(source) && repo[4]?.endsWith("SKILL.md") ? path.dirname(repo[4]) : repo[4];
-      const fetched = await fromGitHub(repo[1]!, repo[2]!, repo[3], blob === "." ? undefined : blob, dir, !/\/tree\/|\/blob\//.test(source));
+      const fetched = await fromGitHub(repo[1]!, repo[2]!, repo[3], blob === "." ? undefined : blob, dir, !/\/tree\/|\/blob\//.test(source), auth);
       return { skills: skillsIn(fetched.root), source: fetched.source, done };
     }
     throw new EngineError("not_found", `No folder, zip, market Skill or GitHub repository ${source}`, { next: "omg skill market" });

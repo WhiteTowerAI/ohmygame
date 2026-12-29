@@ -3,7 +3,7 @@
 // the MCP server toggle (`mcp.server`), collapsible manual parameters, and recent MCP client connections (`omg mcp-clients`).
 import { useCallback, useEffect, useState } from "react";
 import { inShell, macWindow, shellInvoke } from "../appearance.ts";
-import { ago, engine, isLocal } from "../engine.ts";
+import { ago, engine, useCanManageHost } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Alert, Badge, Button, CodeBlock, Collapsible, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
@@ -71,7 +71,7 @@ export function McpServer() {
   }, [load]);
 
   const enabled = config.value("mcp.server") !== "off";
-  const local = isLocal();
+  const local = useCanManageHost();
   const env = Object.entries(data?.connect.env ?? {}).map(([name, value]) => `${name}=${value}`);
   const cli = data?.cli;
   const needsMacInstall = Boolean(cli?.macApp && !cli.onPath && !cli.transient && (!cli.shadowed || cli.stale));

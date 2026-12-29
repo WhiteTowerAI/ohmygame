@@ -25,7 +25,7 @@ import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, reset
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
+import type { CanvasBoardData, CanvasNode, ChatItem, ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
@@ -1721,6 +1721,7 @@ void initLanguage().then(() => {
     const cloud = await fakeCloud();
     await cloud.close();
     const pro = cloud.plans[1]!;
+    pro.cloud_3d_daily_credits = 10; // Paid-tier 3D credits must not leak onto Free or Plus cards.
     cloud.plans[0]!.price = 80; // Higher than Pro on the public list, but the subscriber pays $20.
     cloud.plans.push(
       { ...pro, key: "annual", name: "Annual", interval: "year" },
@@ -1728,16 +1729,19 @@ void initLanguage().then(() => {
       { ...pro, key: "eur", name: "Euro", currency: "EUR" },
     );
     writeFileSync(entry, `
-import { createElement } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
+import { createElement, StrictMode } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
 import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
 import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { DropdownMenu } from ${JSON.stringify(path.join(web, "src/ui/overlay.tsx"))};
 import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
 import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
 import * as store from ${JSON.stringify(path.join(web, "src/relay-store.ts"))};
 
 const billing = ${JSON.stringify(cloud.billing)};
 const plans = ${JSON.stringify(cloud.plans)};
+const freeTier = ${JSON.stringify(cloud.freeTier)};
 const calls = [];
+const menuChanges = [];
 const held = new Map();
 function hold(entry) {
   let resume;
@@ -1748,7 +1752,7 @@ function hold(entry) {
 let now = Date.now();
 Date.now = () => now;
 window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
-Object.assign(window, { store, calls, hold, billing, userId: "A", decline: true });
+Object.assign(window, { store, calls, menuChanges, hold, billing, userId: "A", decline: true });
 engine.run = async (entry, input) => {
   calls.push([entry, input]);
   if (held.has(entry)) {
@@ -1757,7 +1761,7 @@ engine.run = async (entry, input) => {
     await wait;
   }
   if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
-  if (entry === "account_plans") return { data: { plans } };
+  if (entry === "account_plans") return { data: { plans, freeTier } };
   if (entry === "account_plan_change_preview") return { data: {
     kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
     immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
@@ -1769,7 +1773,16 @@ engine.run = async (entry, input) => {
 };
 function App() {
   window.snapshot = store.useRelayStore();
-  return createElement(PlansDialogHost);
+  return createElement(
+    StrictMode,
+    null,
+    createElement(DropdownMenu, {
+      items: [{ label: "Item", onSelect: () => {} }],
+      onOpenChange: (open) => menuChanges.push(open),
+      trigger: (props) => createElement("button", { ...props, type: "button", "data-testid": "menu-probe" }, "Menu"),
+    }),
+    createElement(PlansDialogHost),
+  );
 }
 await initLanguage();
 createRoot(document.getElementById("root")).render(createElement(App));
@@ -1791,11 +1804,27 @@ store.openPlansDialog();
       const confirm = button("Pay $60 and upgrade");
       await upgrade.waitFor();
       expect(await page.locator(".settings-plan-card.is-current .settings-plan-amount").textContent()).toBe("$20");
+      expect(await page.locator(".settings-plan-card.is-free").textContent()).not.toContain("Daily free 3D model generation");
+      expect(await page.locator(".settings-plan-card.is-current").textContent()).toContain("$30 monthly usage");
+      expect(await page.locator(".settings-plan-card.is-current").textContent()).not.toContain("Daily free 3D model generation");
+      const proCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Pro$/ }) });
+      expect(await proCard.textContent()).toContain("$100 monthly usage");
+      expect(await proCard.textContent()).toContain("Daily free 3D model generation");
+      expect(await page.evaluate('store.includedQuotaMeter({ totalUsd: 100, usedUsd: 80, reservedUsd: 10, remainingUsd: 10 })')).toEqual({
+        usedPct: 90,
+        settledPct: 80,
+        reservedPct: 10,
+        exhausted: false,
+        tone: " is-warning",
+      });
       expect(await page.getByRole("button", { name: /^(Upgrade|Downgrade) to /, disabled: false }).count()).toBe(1);
       await page.evaluate('window.resume = hold("account_plan_change_preview"); void 0');
       await upgrade.click();
       await page.keyboard.press("Escape");
       await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.getByTestId("menu-probe").click();
+      await page.getByTestId("menu-probe").click();
+      expect(await page.evaluate("menuChanges")).toEqual([true, false]);
       await page.evaluate("resume(); store.openPlansDialog()");
       await upgrade.click();
       await confirm.click();
@@ -2212,6 +2241,74 @@ void initLanguage().then(() => {
     } finally {
       await browser.close();
     }
+  });
+
+  test("AddPlugin and AddSkill handle GitHub rate limits inline with auto-retry", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "gh-rl-entry.ts");
+    const bundleDir = path.join(home, "app/assets");
+    mkdirSync(bundleDir, { recursive: true });
+    writeFileSync(entry, [
+      `import { createElement as h, useState } from ${JSON.stringify(path.join(webRoot, "node_modules/react/index.js"))};`,
+      `import { createRoot } from ${JSON.stringify(path.join(webRoot, "node_modules/react-dom/client.js"))};`,
+      `import { AddPlugin } from ${JSON.stringify(path.join(webRoot, "src/pages/plugins.tsx"))};`,
+      `import { AddSkill } from ${JSON.stringify(path.join(webRoot, "src/pages/skill-discover.tsx"))};`,
+      `import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/ohmygame.css"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/app.css"))};`,
+      `function Harness() { const [tab, setTab] = useState("plugin"); return tab === "plugin" ? h(AddPlugin, { from: "github", onClose: () => setTab("skill"), onAdded: async () => {} }) : h(AddSkill, { from: "github", projects: [{ root: "/tmp/g1", name: "Game 1", kind: "game" }], onClose: () => {}, onInstalled: () => {} }); }`,
+      `initLanguage("en"); createRoot(document.getElementById("root")).render(h(Harness));`,
+    ].join("\n"));
+    execFileSync(process.env.OMG_BUN || "bun", ["build", entry, "--outdir", bundleDir, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui"], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(path.join(home, "app/index.html"), `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/gh-rl-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/gh-rl-entry.js"></script></body></html>`);
+
+    let pluginCalls = 0;
+    let skillMode: "authed-rl" | "plain-403" = "authed-rl";
+    let status: { login?: string; signIn?: { code: string; url: string } } = {};
+    const browser = await launchBrowser();
+    try {
+      const page = await (await browser.newContext({ locale: "en-US" })).newPage();
+      await page.addInitScript("window.open = () => null;");
+      await page.route("**/v1/call/**", async (route) => {
+        const call = decodeURIComponent(new URL(route.request().url()).pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        const fail = (error: Record<string, unknown>) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error }) });
+        if (call === "github_status") return ok(status);
+        if (call === "github_login") { status = { signIn: { code: "RATE-2052", url: "https://github.com/login/device" } }; return ok(status); }
+        if (call === "plugin_add") {
+          pluginCalls += 1;
+          if (!status.login) return fail({ code: "unavailable", message: "GitHub API rate limit exceeded", reason: "github_rate_limit", next: "omg github login", retryable: true });
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ confirm: { text: "Install", data: { name: "demo", version: "1.0.0", description: "Demo", entries: 1, skills: 0, hosts: [], keys: [], code: false } } }) });
+        }
+        if (call === "skill_add") {
+          return skillMode === "authed-rl"
+            ? fail({ code: "unavailable", message: "GitHub API rate limit exceeded on your signed-in GitHub account; resets at 2026-12-24 12:15:00 UTC.", reason: "github_rate_limit", retryable: true })
+            : fail({ code: "unavailable", message: "GitHub answered 403 for acme/private", retryable: false });
+        }
+        return ok({});
+      });
+      await page.goto(`${engine.url}/`);
+      // 1. AddPlugin: unauthenticated rate limit -> inline Connect GitHub -> auto-retry once into preview.
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("maker/demo");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("button", { name: enLocale.settings.account.githubSignIn }).click();
+      await page.getByText("RATE-2052").waitFor({ timeout: 5_000 });
+      status = { login: "Octo" };
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await page.getByText("demo").first().waitFor({ timeout: 5_000 });
+      expect(pluginCalls).toBe(2);
+      // 2. AddSkill: authenticated rate limit omits Connect GitHub; plain 403 does not trigger rate-limit UI.
+      await page.getByRole("button", { name: "Close" }).click();
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("acme/skills");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText(enLocale.githubRateLimit.authenticatedTitle).waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.settings.account.githubSignIn }).count()).toBe(0);
+      skillMode = "plain-403";
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("acme/private");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText("GitHub answered 403 for acme/private").waitFor({ timeout: 5_000 });
+      expect(await page.locator(".github-rate-limit").count()).toBe(0);
+    } finally { await browser.close(); }
   });
 
   test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
@@ -3058,7 +3155,7 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   expect(fitMediaSize(9 / 16)).toEqual({ width: 180, height: 320 });
   expect(fitMediaSize(4)).toEqual({ width: 360, height: 150 });
   expect(fitMediaSize(0.25)).toEqual({ width: 180, height: 340 });
-  expect(mediaNodeSize("audio")).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("audio")).toEqual({ width: 300, height: 112 });
   expect(mediaNodeSize("image", { width: 1920, height: 1080 })).toEqual({ width: 320, height: 180 });
   expect(mediaNodeSize("image", undefined, "9:16")).toEqual({ width: 180, height: 320 });
   expect(mediaNodeSize("video", undefined, "adaptive")).toEqual({ width: 320, height: 180 });
@@ -4842,9 +4939,14 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const { scrollAffects } = await loadTsx<{
       scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
     }>("../apps/web/src/ui/overlay.tsx");
-    const { hasTurnErrorNote } = await loadTsx<{
+    const { hasTurnErrorNote, visiblePickerAgents } = await loadTsx<{
       hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
+      visiblePickerAgents: <T extends { name: string; installed: boolean; hidden?: boolean }>(agents: readonly T[], chatAgent?: string) => T[];
     }>("../apps/web/src/pages/chat.tsx");
+    const { removeStoredModels, retainStoredModels } = await loadTsx<{
+      removeStoredModels: (scope: string, agents: readonly string[]) => void;
+      retainStoredModels: (scope: string, allowed: ReadonlySet<string>) => void;
+    }>("../apps/web/src/pages/model-picker.tsx");
 
     // TurnError parser extracts structured gateway JSON errors cleanly and suppresses duplicate timeline `failed` banners.
     const parsed422 = parseTurnError({
@@ -4889,6 +4991,50 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         "old error",
       ),
     ).toBe(false);
+
+    // Model picker excludes hidden and uninstalled agents even when the active chat was started on one (#2134),
+    // while keeping an enabled active chat agent ordered first.
+    const sampleAgents = [
+      { name: "pi", installed: true, hidden: false },
+      { name: "opencode", installed: true, hidden: true },
+      { name: "codex", installed: true, hidden: false },
+      { name: "claude", installed: false, hidden: false },
+    ];
+    expect(visiblePickerAgents(sampleAgents, "opencode").map((a) => a.name)).toEqual(["pi", "codex"]);
+    expect(visiblePickerAgents(sampleAgents, "codex").map((a) => a.name)).toEqual(["codex", "pi"]);
+    expect(visiblePickerAgents(sampleAgents, "claude").map((a) => a.name)).toEqual(["pi", "codex"]);
+    expect(visiblePickerAgents(sampleAgents).map((a) => a.name)).toEqual(["pi", "codex"]);
+
+    // Evicting disabled/removed plugin agents removes their cached models without touching surviving agents.
+    const prevStorage = globalThis.localStorage;
+    const modelStore = new Map<string, string>([
+      [
+        "ohmygame:agent-models:anon",
+        JSON.stringify({
+          opencode: [{ id: "opencode/gpt-5", title: "GPT-5" }],
+          pi: [{ id: "openai/gpt-5", title: "GPT-5" }],
+        }),
+      ],
+    ]);
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => modelStore.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          modelStore.set(key, value);
+        },
+      },
+    });
+    try {
+      removeStoredModels("anon", ["opencode"]);
+      expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({
+        pi: [{ id: "openai/gpt-5", title: "GPT-5" }],
+      });
+      retainStoredModels("anon", new Set(["codex"]));
+      expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({});
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+    }
 
     const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
       id,
@@ -4979,6 +5125,134 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       syncEpoch,
     );
     expect((snapStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Reading code", steps: 4 });
+
+    // ChatPane view gating & shared chat SWR cache: cached/fetched transcripts render even before `chats` resolves,
+    // A → B → A switching reuses per-chat snapshots cleanly, SSE archive/delete evicts snapshots, and stale prefetches are dropped.
+    const { resolveChatPaneView } = await loadTsx<{
+      resolveChatPaneView: (input: {
+        chatsLoaded: boolean;
+        chatsCount: number;
+        agentsLoaded: boolean;
+        readyAgentsCount: number;
+        hasTranscript: boolean;
+        hasError: boolean;
+      }) => "error" | "loading" | "no-agent" | "pane";
+    }>("../apps/web/src/pages/chat.tsx");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: false, readyAgentsCount: 0, hasTranscript: true, hasError: false })).toBe("pane");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: false, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("loading");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 1, hasTranscript: false, hasError: false })).toBe("pane");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("loading");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 1, hasTranscript: false, hasError: true })).toBe("error");
+    expect(resolveChatPaneView({ chatsLoaded: true, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("no-agent");
+    expect(resolveChatPaneView({ chatsLoaded: true, chatsCount: 2, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("pane");
+
+    const chatCacheMod = await loadTsx<{
+      rememberChatList: (root: string, panel: string | undefined, chats: ChatSummary[], meta?: { agents?: { name: string; title: string; installed: boolean; default?: boolean }[]; defaultPermission?: "auto" }) => void;
+      cachedChatList: (root: string, panel?: string, maxAgeMs?: number) => { chats: ChatSummary[]; agents?: { name: string }[] } | undefined;
+      cachedLastAgents: () => { agents: { name: string; title: string; installed: boolean; default?: boolean }[] } | undefined;
+      loadProjectChatList: (root: string, panel?: string, options?: { client?: { run: (entry: string, input: unknown) => Promise<{ data: unknown }> }; ttlMs?: number; force?: boolean }) => Promise<{ chats: ChatSummary[]; agents?: { name: string }[] }>;
+      rememberLastChatId: (root: string, chatId: string, panel?: string) => void;
+      lastChatId: (root: string, panel?: string) => string | undefined;
+      rememberChatSnapshot: (root: string, chatId: string, snapshot: { chat?: ChatSummary; items: ChatItem[]; status: ChatSummary["status"]; queued: unknown[]; later: unknown[] }, panel?: string) => void;
+      cachedChatSnapshot: (root: string, chatId: string, panel?: string) => { chat?: ChatSummary; items: ChatItem[]; status: ChatSummary["status"]; queued: unknown[]; later: unknown[] } | undefined;
+      applyChatCacheEvent: (event: { type: string; data: unknown }) => void;
+      prefetchChatSnapshot: (root: string, chatId: string, panel?: string, fetchShow?: (chatId: string) => Promise<{ chat: ChatSummary; items: ChatItem[]; later?: unknown[] }>) => void;
+      resetChatCachesOnResync: () => void;
+      resetAllChatCachesForTest: () => void;
+    }>("../apps/web/src/chat-cache.ts");
+    chatCacheMod.resetAllChatCachesForTest();
+    const sumA: ChatSummary = { id: "c1", project: "/proj-a", agent: "codex", title: "Chat A", status: "idle", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:01Z" };
+    const sumB: ChatSummary = { id: "c2", project: "/proj-a", agent: "codex", title: "Chat B", status: "idle", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:02Z" };
+    const itemA: ChatItem = { id: "1", at: "2026-12-29T00:00:01Z", kind: "user", text: "Hello A" };
+    const itemB: ChatItem = { id: "1", at: "2026-12-29T00:00:02Z", kind: "user", text: "Hello B" };
+    chatCacheMod.rememberChatList("/proj-a", undefined, [sumB, sumA], {
+      agents: [{ name: "codex", title: "Codex", installed: true, default: true }],
+      defaultPermission: "auto",
+    });
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2", "c1"]);
+    expect(chatCacheMod.cachedLastAgents()?.agents[0]?.name).toBe("codex");
+    // plugin.changed clears both global lastAgents and per-scope cached agents while keeping chat summaries.
+    chatCacheMod.applyChatCacheEvent({ type: "plugin.changed", data: {} });
+    expect(chatCacheMod.cachedLastAgents()).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.agents).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2", "c1"]);
+    chatCacheMod.rememberLastChatId("/proj-a", "c1");
+    chatCacheMod.rememberChatSnapshot("/proj-a", "c1", { chat: sumA, items: [itemA], status: "idle", queued: [], later: [] });
+    chatCacheMod.rememberChatSnapshot("/proj-a", "c2", { chat: sumB, items: [itemB], status: "idle", queued: [], later: [] });
+    // Switching A -> B -> A keeps both snapshots hot simultaneously.
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.items[0]).toMatchObject({ text: "Hello A" });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.items[0]).toMatchObject({ text: "Hello B" });
+    // SSE status/queue/later updates keep cached list & snapshot coherent; background chat.item evicts stale snapshot; archiving evicts snapshot and lastChatId.
+    chatCacheMod.applyChatCacheEvent({ type: "chat.status", data: { project: "/proj-a", chat: "c1", status: "working" } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.status).toBe("working");
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")?.status).toBe("working");
+    chatCacheMod.applyChatCacheEvent({ type: "chat.queue", data: { project: "/proj-a", chat: "c2", queued: [{ id: "q1", text: "next", at: "2026-12-29T00:00:03Z" }] } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.queued).toHaveLength(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.later", data: { project: "/proj-a", chat: "c2", later: [{ id: "l1", text: "later", at: "2026-12-29T01:00:00Z" }] } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.later).toHaveLength(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c2", item: { id: "2", at: "2026-12-29T00:04:00Z", kind: "agent", text: "updated" } } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")).toBeUndefined();
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-a", chat: "c1", summary: { ...sumA, archivedAt: "2026-12-29T00:05:00Z" } } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")).toBeUndefined();
+    expect(chatCacheMod.lastChatId("/proj-a")).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2"]);
+    // Late loadProjectChatList replays in-flight SSE archive/item mutations so archived chats are never resurrected.
+    let resolveList!: (result: { data: { chats: ChatSummary[]; agents: { name: string; title: string; installed: boolean }[] } }) => void;
+    let listCalls = 0;
+    const listClient = {
+      run: () => {
+        listCalls += 1;
+        return new Promise<{ data: { chats: ChatSummary[]; agents: { name: string; title: string; installed: boolean }[] } }>((resolve) => {
+          resolveList = resolve;
+        });
+      },
+    };
+    const p1 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
+    const p2 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
+    expect(listCalls).toBe(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-race", chat: "r1", summary: { ...sumA, id: "r1", project: "/proj-race", archivedAt: "2026-12-29T00:06:00Z" } } });
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-race", chat: "r2", item: { id: "1", at: "2026-12-29T00:07:00Z", kind: "user", text: "Fresh title" } } });
+    resolveList({
+      data: {
+        chats: [
+          { ...sumA, id: "r1", project: "/proj-race" },
+          { ...sumB, id: "r2", project: "/proj-race", title: "" },
+        ],
+        agents: [{ name: "codex", title: "Codex", installed: true }],
+      },
+    });
+    const [loaded1, loaded2] = await Promise.all([p1, p2]);
+    expect(loaded1).toBe(loaded2);
+    expect(loaded1.chats.map((c) => c.id)).toEqual(["r2"]);
+    expect(loaded1.chats[0]?.title).toBe("Fresh title");
+    expect(chatCacheMod.cachedChatList("/proj-race")?.chats.map((c) => c.id)).toEqual(["r2"]);
+    // Prefetch deduplicates in-flight calls and discards results invalidated by an SSE event mid-flight.
+    let resolvePrefetch!: (data: { chat: ChatSummary; items: ChatItem[]; later: [] }) => void;
+    let prefetchCalls = 0;
+    const fetchMock = () => {
+      prefetchCalls += 1;
+      return new Promise<{ chat: ChatSummary; items: ChatItem[]; later: [] }>((resolve) => {
+        resolvePrefetch = resolve;
+      });
+    };
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c3", undefined, fetchMock);
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c3", undefined, fetchMock);
+    expect(prefetchCalls).toBe(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c3", item: { id: "2", at: "2026-12-29T00:06:00Z", kind: "agent", text: "newer" } } });
+    resolvePrefetch({ chat: { ...sumB, id: "c3" }, items: [{ id: "1", at: "2026-12-29T00:05:00Z", kind: "user", text: "stale" }], later: [] });
+    await Promise.resolve();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c3")).toBeUndefined();
+    // Clean prefetch populates the cache and resync clears volatile snapshots while keeping `lastChatId`.
+    chatCacheMod.rememberLastChatId("/proj-a", "c2");
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c4", undefined, async () => ({ chat: { ...sumB, id: "c4" }, items: [itemB], later: [] }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c4")?.items[0]).toMatchObject({ text: "Hello B" });
+    chatCacheMod.resetChatCachesOnResync();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c4")).toBeUndefined();
+    expect(chatCacheMod.cachedLastAgents()).toBeUndefined();
+    expect(chatCacheMod.lastChatId("/proj-a")).toBe("c2");
+    chatCacheMod.resetAllChatCachesForTest();
     // Actual rendered HelperRow & HelperGroup: reserve checkmarks strictly for confirmed completed tracked helpers.
     const { HelperGroup, HelperRow } = await loadTsx<{
       HelperGroup: (props: { helpers: (ChatItem & { kind: "tool" })[]; live?: boolean; root: string }) => unknown;
@@ -5220,6 +5494,169 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
+  }
+});
+
+test("audio waveform sampling, bounded decoding, cancellation, and single-active playback", async () => {
+  const audioWaveMod = (await import(path.join(import.meta.dirname, "../apps/web/src/audio-waveform.ts"))) as {
+    CARD_WAVEFORM_BARS: number;
+    VIEWER_WAVEFORM_BARS: number;
+    sampleWaveformPeaks: (channels: readonly ArrayLike<number>[], barCount: number) => number[];
+    downsampleWaveformPeaks: (peaks: readonly number[], barCount: number) => number[];
+    formatAudioTime: (seconds: number | undefined, referenceDuration?: number) => string;
+    audioFormatLabel: (fileName?: string) => string | undefined;
+    cachedAudioWaveform: (url: string, barCount: number) => { peaks: number[]; duration: number } | null | undefined;
+    loadAudioWaveform: (url: string, barCount: number, options?: { fileBytes?: number; signal?: AbortSignal }) => Promise<{ peaks: number[]; duration: number } | null>;
+    claimAudioPlayback: (target: { pause(): void }) => void;
+    confirmAudioPlayback: (target: { pause(): void }) => boolean;
+    releaseAudioPlayback: (target: { pause(): void }) => void;
+    resetAudioWaveformStateForTest: () => void;
+  };
+  audioWaveMod.resetAudioWaveformStateForTest();
+
+  // 1. Alias-free sampling: silence stays flat, single-sample impulses and periodic tones never alias away.
+  expect(audioWaveMod.sampleWaveformPeaks([new Float32Array(100)], 8)).toEqual([0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12]);
+  const impulse = new Float32Array(44_100);
+  impulse[1] = 1;
+  expect(Math.max(...audioWaveMod.sampleWaveformPeaks([impulse], audioWaveMod.CARD_WAVEFORM_BARS))).toBe(1);
+  const tone1050Hz = new Float32Array(44_100);
+  for (let i = 0; i < tone1050Hz.length; i++) tone1050Hz[i] = Math.sin((2 * Math.PI * 1050 * i) / 44_100);
+  expect(Math.min(...audioWaveMod.sampleWaveformPeaks([tone1050Hz], audioWaveMod.CARD_WAVEFORM_BARS))).toBeGreaterThan(0.9);
+  const transient = new Float32Array(80);
+  transient[5] = 0.95;
+  transient[45] = -0.25;
+  const stereoRight = new Float32Array(80);
+  stereoRight[65] = 0.5;
+  const peaks = audioWaveMod.sampleWaveformPeaks([transient, stereoRight], 8);
+  expect(peaks).toHaveLength(8);
+  expect(peaks[0]).toBe(1);
+  expect(peaks[6]!).toBeGreaterThan(peaks[4]!);
+  expect(peaks[2]).toBe(0.12);
+  // Downsampling canonical 144 peaks serves both 48-bar card and 72-bar viewer without re-decoding.
+  const canonical = audioWaveMod.sampleWaveformPeaks([transient, stereoRight], 144);
+  expect(audioWaveMod.downsampleWaveformPeaks(canonical, audioWaveMod.CARD_WAVEFORM_BARS)).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+  expect(audioWaveMod.downsampleWaveformPeaks(canonical, audioWaveMod.VIEWER_WAVEFORM_BARS)).toHaveLength(audioWaveMod.VIEWER_WAVEFORM_BARS);
+
+  // 2. Formatting: sub-10s SFX use tenth-of-a-second precision; >=10s use m:ss.
+  expect(audioWaveMod.formatAudioTime(0, 1.4)).toBe("0.0s");
+  expect(audioWaveMod.formatAudioTime(0.42, 1.4)).toBe("0.4s");
+  expect(audioWaveMod.formatAudioTime(1.4, 1.4)).toBe("1.4s");
+  expect(audioWaveMod.formatAudioTime(4, 16)).toBe("0:04");
+  expect(audioWaveMod.formatAudioTime(125, 180)).toBe("2:05");
+  expect(audioWaveMod.formatAudioTime(undefined, 16)).toBe("0:00");
+  expect(audioWaveMod.audioFormatLabel("sfx/wind.wav?v=123")).toBe("WAV");
+  expect(audioWaveMod.audioFormatLabel("music/theme.ogg")).toBe("OGG");
+  expect(audioWaveMod.audioFormatLabel("no-extension")).toBeUndefined();
+
+  // 3. Playback coordination: new claim pauses previous owner, and delayed onPlay from a preempted player cannot steal ownership.
+  let pausedA = 0;
+  let pausedB = 0;
+  const playerA = { pause: () => { pausedA += 1; } };
+  const playerB = { pause: () => { pausedB += 1; } };
+  audioWaveMod.claimAudioPlayback(playerA);
+  audioWaveMod.claimAudioPlayback(playerA);
+  expect(pausedA).toBe(0);
+  audioWaveMod.claimAudioPlayback(playerB);
+  expect(pausedA).toBe(1);
+  expect(pausedB).toBe(0);
+  // Stale play event from A after B claimed playback pauses A again and keeps B playing.
+  expect(audioWaveMod.confirmAudioPlayback(playerA)).toBe(false);
+  expect(pausedA).toBe(2);
+  expect(pausedB).toBe(0);
+  expect(audioWaveMod.confirmAudioPlayback(playerB)).toBe(true);
+  audioWaveMod.releaseAudioPlayback(playerB);
+  expect(audioWaveMod.confirmAudioPlayback(playerA)).toBe(true);
+  expect(pausedB).toBe(0);
+
+  // 4. Shared ref-counted cancellation, single decode across card/viewer, streaming 20 MB cap, and transient error recovery.
+  const origFetch = globalThis.fetch;
+  const origOffline = (globalThis as Record<string, unknown>).OfflineAudioContext;
+  let fetchCalls = 0;
+  let decodeCalls = 0;
+  let cancelledOversize = 0;
+  let transientAttempts = 0;
+  let releaseShared!: () => void;
+  const sharedGate = new Promise<void>((resolve) => { releaseShared = resolve; });
+  try {
+    (globalThis as Record<string, unknown>).OfflineAudioContext = class FakeOfflineAudioContext {
+      async decodeAudioData() {
+        decodeCalls += 1;
+        const channel = new Float32Array(256);
+        channel[10] = 0.8;
+        return { numberOfChannels: 1, duration: 1.5, getChannelData: () => channel };
+      }
+    };
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      fetchCalls += 1;
+      if (url.endsWith("/shared.wav")) {
+        await sharedGate;
+        if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/strict.wav")) {
+        if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/transient.wav")) {
+        transientAttempts += 1;
+        if (transientAttempts === 1) return new Response("unavailable", { status: 503 });
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/huge-stream.wav")) {
+        let emitted = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            emitted += 1;
+            controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+            if (emitted >= 10) controller.close();
+          },
+          cancel() {
+            cancelledOversize += 1;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    // Shared in-flight request: aborting caller 1 keeps caller 2 alive and serves both 48-bar and 72-bar from one decode.
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = audioWaveMod.loadAudioWaveform("http://local/shared.wav", audioWaveMod.CARD_WAVEFORM_BARS, { signal: c1.signal });
+    const p2 = audioWaveMod.loadAudioWaveform("http://local/shared.wav", audioWaveMod.VIEWER_WAVEFORM_BARS, { signal: c2.signal });
+    c1.abort();
+    expect(await p1).toBeNull();
+    releaseShared();
+    const viewerData = await p2;
+    expect(viewerData?.peaks).toHaveLength(audioWaveMod.VIEWER_WAVEFORM_BARS);
+    expect(viewerData?.duration).toBe(1.5);
+    expect(audioWaveMod.cachedAudioWaveform("http://local/shared.wav", audioWaveMod.CARD_WAVEFORM_BARS)?.peaks).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+    expect(decodeCalls).toBe(1);
+
+    // StrictMode immediate abort + remount starts a fresh request instead of inheriting the aborted promise.
+    const strict1 = new AbortController();
+    const sp1 = audioWaveMod.loadAudioWaveform("http://local/strict.wav", audioWaveMod.CARD_WAVEFORM_BARS, { signal: strict1.signal });
+    strict1.abort();
+    const sp2 = audioWaveMod.loadAudioWaveform("http://local/strict.wav", audioWaveMod.CARD_WAVEFORM_BARS);
+    expect(await sp1).toBeNull();
+    expect((await sp2)?.peaks).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+
+    // Transient 503 is not permanently cached as null, so the next view recovers cleanly.
+    expect(await audioWaveMod.loadAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(audioWaveMod.cachedAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeUndefined();
+    expect((await audioWaveMod.loadAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS))?.duration).toBe(1.5);
+
+    // Streaming >20 MB without Content-Length cancels the body reader immediately instead of buffering everything.
+    expect(await audioWaveMod.loadAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(cancelledOversize).toBe(1);
+    expect(audioWaveMod.cachedAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(fetchCalls).toBeGreaterThanOrEqual(5);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origOffline === undefined) delete (globalThis as Record<string, unknown>).OfflineAudioContext;
+    else (globalThis as Record<string, unknown>).OfflineAudioContext = origOffline;
+    audioWaveMod.resetAudioWaveformStateForTest();
   }
 });
 
@@ -5589,16 +6026,72 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   ).toEqual({ kind: "waiting", chatId: "a", title: "Main", count: 1, background: true });
 });
 
-test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
+test("projectClient caches per root, canManageHost follows x-omg-access, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
   vi.stubGlobal("document", { readyState: "complete" });
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("removeEventListener", () => {});
+  vi.stubGlobal("location", { hostname: "omg.example.com" });
+  let mockAccess = "local";
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ protocolVersion: 1, engineVersion: "0.0.0-test", entries: [] }), { status: 200, headers: { "content-type": "application/json", "x-omg-access": mockAccess } }));
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
-    const { projectClient } = await loadWeb<{ projectClient: (root: string) => unknown }>("../apps/web/src/engine.ts");
+    const { canManageHost, engine: webEngine, hostAccessScope, isLocal, projectClient } = await loadWeb<{
+      canManageHost: () => boolean;
+      engine: { catalog: () => Promise<unknown> };
+      hostAccessScope: () => "local" | "lan" | undefined;
+      isLocal: () => boolean;
+      projectClient: (root: string) => unknown;
+    }>("../apps/web/src/engine.ts");
+    const { followChoices, keepChoice, keepChoicesHere } = await loadWeb<{
+      followChoices: (onEvents: (listener: (event: unknown) => void) => () => void, onSettled?: (state: string) => void) => () => void;
+      keepChoice: (key: string, value: string | null) => void;
+      keepChoicesHere: () => void;
+    }>("../apps/web/src/choices.ts");
     const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
     const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
+
+    // Remote domain (`isLocal() === false`) starts with unknown scope (`undefined`), gains host-management access
+    // once the engine confirms `x-omg-access: local`, and loses it on `x-omg-access: lan` (paired phone) (#2134).
+    expect(isLocal()).toBe(false);
+    expect(hostAccessScope()).toBeUndefined();
+    expect(canManageHost()).toBe(false);
+    await webEngine.catalog();
+    expect(isLocal()).toBe(false);
+    expect(hostAccessScope()).toBe("local");
+    expect(canManageHost()).toBe(true);
+    mockAccess = "lan";
+    await webEngine.catalog();
+    expect(hostAccessScope()).toBe("lan");
+    expect(canManageHost()).toBe(false);
+
+    // Entering followChoices() after keepChoicesHere() must re-enable outgoing PUT /v1/ui writes.
+    const uiPuts: Record<string, string | null>[] = [];
+    const uiStore = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      get length() { return uiStore.size; },
+      key: (i: number) => [...uiStore.keys()][i] ?? null,
+      getItem: (k: string) => uiStore.get(k) ?? null,
+      setItem: (k: string, v: string) => { uiStore.set(k, v); },
+      removeItem: (k: string) => { uiStore.delete(k); },
+    });
+    vi.stubGlobal("dispatchEvent", () => true);
+    vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
+      if (String(url) === "/v1/ui" && init?.method === "PUT") {
+        uiPuts.push((JSON.parse(String(init.body)) as { values: Record<string, string | null> }).values);
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ values: { "omg.choicesMoved": "1" }, event: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    keepChoicesHere();
+    let settled = "";
+    const stopFollow = followChoices(() => () => {}, (state) => { settled = state; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe("synced");
+    keepChoice("omg.onboarding", "done");
+    await new Promise((r) => setTimeout(r, 250));
+    stopFollow();
+    expect(uiPuts).toContainEqual({ "omg.onboarding": "done" });
 
     const a1 = projectClient("/tmp/proj-a");
     const a2 = projectClient("/tmp/proj-a");
@@ -6049,6 +6542,505 @@ createRoot(document.getElementById("root")!).render(h(Harness));
   } finally {
     await browser.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("ImageFileView, ImageDialog context menu, LAN copy fallback, and Dialog nav/overlay isolation", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-image-viewer-"));
+  mkdirSync(path.join(home, "app"), { recursive: true });
+  const webRoot = path.join(import.meta.dirname, "../apps/web");
+  const entry = path.join(home, "image-viewer-entry.ts");
+  const reactPath = path.join(webRoot, "node_modules/react/index.js");
+  const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+  const viewerPath = path.join(webRoot, "src/image-viewer.tsx");
+  const uiPath = path.join(webRoot, "src/ui/index.ts");
+  const i18nPath = path.join(webRoot, "src/i18n.ts");
+  const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+  const appCssPath = path.join(webRoot, "src/app.css");
+  writeFileSync(
+    entry,
+    `
+import { createElement as h, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { ImageDialog, ImageFileView } from ${JSON.stringify(viewerPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function Harness() {
+  const [mode, setMode] = useState("dialog");
+  const [index, setIndex] = useState(0);
+  const [version, setVersion] = useState("v1");
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [parentMenus, setParentMenus] = useState(0);
+  const [dialogOpen, setDialogOpen] = useState(true);
+  const files = ["sprites/hero.png", "sprites/boss.png"];
+  window.__ctrl = { setMode, setVersion, bumpRefresh: () => setRefreshTick((n) => n + 1), setDialogOpen };
+
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      {
+        id: "canvas-node-sim",
+        "data-parent-menus": String(parentMenus),
+        "data-index": String(index),
+        "data-open": String(dialogOpen),
+        onContextMenu: () => setParentMenus((n) => n + 1),
+      },
+      mode === "dialog" && dialogOpen
+        ? h(ImageDialog, {
+            root: "/tmp/demo",
+            path: files[index],
+            version,
+            editable: true,
+            nav: {
+              index,
+              total: files.length,
+              onPrev: index > 0 ? () => setIndex((n) => n - 1) : undefined,
+              onNext: index < files.length - 1 ? () => setIndex((n) => n + 1) : undefined,
+            },
+            onClose: () => setDialogOpen(false),
+            onSaved: () => {},
+          })
+        : null,
+      mode === "inline"
+        ? h(
+            "div",
+            { id: "inline-host", className: "workspace-media-preview", style: { width: "480px", height: "320px", display: "grid", overflow: "auto" } },
+            h(ImageFileView, {
+              root: "/tmp/demo",
+              path: "sprites/strip.png",
+              url: "/img/strip.png",
+              refreshTick,
+            }),
+          )
+        : null,
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+  );
+  execFileSync(
+    "bun",
+    ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app")],
+    { cwd: webRoot, stdio: "pipe" },
+  );
+  writeFileSync(
+    path.join(home, "app/index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script><link rel="stylesheet" href="/image-viewer-entry.css"></head><body style="margin:0"><div id="root"></div><script type="module" src="/image-viewer-entry.js"></script></body></html>`,
+  );
+  // Minimal valid 16x4 RGBA PNG (non-square pixel art) for verifying aspect-ratio sizing and load recovery.
+  const png16x4 = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAECAYAAACHtL/sAAAAE0lEQVR4nGP4z8DwnxLMMPQNAADDxH+BwX0thgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  let failStrip = true;
+  const server = createHttpServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (pathname === "/v1/files" || pathname === "/img/strip.png") {
+      if (pathname === "/img/strip.png" && failStrip) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+      res.end(png16x4);
+      return;
+    }
+    const file = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const target = path.join(home, "app", file);
+    if (!existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const type = file.endsWith(".js")
+      ? "text/javascript; charset=utf-8"
+      : file.endsWith(".css")
+        ? "text/css; charset=utf-8"
+        : "text/html; charset=utf-8";
+    res.writeHead(200, { "content-type": type });
+    res.end(readFileSync(target));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const browser = await launchBrowser();
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 900, height: 640 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".image-viewer-dialog img", { timeout: 10_000 });
+    expect(errors).toEqual([]);
+
+    // 1. Right-click inside ImageDialog opens Copy image / Save image without bubbling to the Canvas-like ancestor.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    expect(await page.locator(".ui-popover-menu [role='menuitem']").allTextContents()).toEqual(["Copy image", "Save image"]);
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-parent-menus")).toBe("0");
+
+    // 2. ArrowRight is blocked while the context menu is open; Escape closes only the menu, restores focus into the dialog, and resumes ArrowRight nav.
+    await page.keyboard.press("ArrowRight");
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-index")).toBe("0");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.ui-popover-menu')");
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-open")).toBe("true");
+    expect(await page.evaluate("Boolean(document.querySelector('.image-viewer-dialog')?.contains(document.activeElement))")).toBe(true);
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction("document.getElementById('canvas-node-sim')?.dataset.index === '1'");
+
+    // 3. Updating the image version dismisses an open context menu so it never acts on a stale target.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    await page.evaluate("window.__ctrl.setVersion('v2')");
+    await page.waitForFunction("!document.querySelector('.ui-popover-menu')");
+
+    // 4. Entering Crop mode disables the menu and right-clicking still stays isolated from parent context menus.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    await page.keyboard.press("Escape");
+    await page.locator(".image-viewer-dialog button[aria-label='Image tools']").click();
+    await page.locator(".ui-popover-menu [role='menuitem']", { hasText: "Crop" }).click();
+    await page.waitForSelector(".image-crop");
+    await page.locator(".image-crop").click({ button: "right" });
+    expect(await page.locator(".ui-popover-menu").count()).toBe(0);
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-parent-menus")).toBe("0");
+
+    // 5. ImageFileView shows a broken-image message with Retry, disables Copy, keeps Download enabled, and recovers on refreshTick / Retry with exact pixel-art aspect ratio.
+    await page.evaluate("window.__ctrl.setMode('inline')");
+    await page.waitForSelector(".image-viewer-broken");
+    expect(await page.locator(".image-file-viewer button[aria-label='Copy image']").isDisabled()).toBe(true);
+    expect(await page.locator(".image-file-viewer button[aria-label='Download']").isDisabled()).toBe(false);
+    failStrip = false;
+    await page.evaluate("window.__ctrl.bumpRefresh()");
+    await page.waitForSelector(".image-file-viewer img.is-pixelated");
+    expect(await page.locator(".image-file-viewer .image-viewer-size").textContent()).toBe("16 × 4");
+    const box = await page.locator(".image-file-viewer img.is-pixelated").boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width / box!.height).toBeCloseTo(4, 1);
+
+    // 5b. Short dock (116px content height) keeps the image stage usable rather than shrinking the image to slivers.
+    await page.evaluate("document.getElementById('inline-host').style.height = '116px'");
+    const shortStage = await page.locator(".image-file-viewer .image-viewer-stage").boundingBox();
+    const shortImg = await page.locator(".image-file-viewer img.is-pixelated").boundingBox();
+    expect(shortStage).not.toBeNull();
+    expect(shortImg).not.toBeNull();
+    expect(shortStage!.height).toBeGreaterThanOrEqual(80);
+    expect(shortImg!.height).toBeGreaterThanOrEqual(48);
+
+    // 6. Non-secure LAN context (no ClipboardItem) preserves the Copy link fallback in the right-click menu.
+    const lanPage = await context.newPage();
+    await lanPage.addInitScript("delete window.ClipboardItem;");
+    await lanPage.goto(`http://127.0.0.1:${port}/`);
+    await lanPage.waitForSelector(".image-viewer-dialog img");
+    await lanPage.locator(".image-viewer-dialog img").click({ button: "right" });
+    await lanPage.waitForSelector(".ui-popover-menu [role='menuitem']");
+    expect(await lanPage.locator(".ui-popover-menu [role='menuitem']").allTextContents()).toEqual(["Copy link", "Save image"]);
+  } finally {
+    await browser.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("sent-message editor keeps IME/caret intact, clears composer fade, isolates chats, and guards sibling IME keys", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-chat-edit-ime-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    mkdirSync(path.join(home, "app"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "chat-edit-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const threadPath = path.join(webRoot, "src/pages/chat-thread.tsx");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    const clientPath = path.join(import.meta.dirname, "../packages/client/src/index.ts");
+    const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+    const ohmygameCssPath = path.join(webRoot, "src/ohmygame.css");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { EngineCallError } from ${JSON.stringify(clientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(ohmygameCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { Thread } from ${JSON.stringify(threadPath)};
+import { CommandMenu, Input, ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const makeItems = (prefix) => [
+  { id: "1", kind: "user", text: prefix + " first message", at: "2026-12-29T00:00:00Z" },
+  { id: "2", kind: "agent", text: Array.from({ length: 14 }, (_, i) => "Line " + (i + 1) + " of reply").join("\\n\\n"), at: "2026-12-29T00:00:01Z" },
+  { id: "3", kind: "user", text: prefix + " bottom message\\nline two", at: "2026-12-29T00:00:02Z" },
+  { id: "4", kind: "agent", text: "Short trailing reply", at: "2026-12-29T00:00:03Z" },
+];
+
+function Harness() {
+  const [chatId, setChatId] = useState("chat-1");
+  const [itemsByChat] = useState(() => ({ "chat-1": makeItems("Alpha"), "chat-2": makeItems("Beta") }));
+  const [paneEscapes, setPaneEscapes] = useState(0);
+  const [formSubmits, setFormSubmits] = useState(0);
+  const [inputVal, setInputVal] = useState("");
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const pendingResolvers = useRef([]);
+  const editMode = useRef("resolve");
+
+  window.__editCalls = window.__editCalls || [];
+  window.__ctrl = {
+    setChat: setChatId,
+    setEditMode: (mode) => { editMode.current = mode; },
+    resolveNext: () => {
+      const fn = pendingResolvers.current.shift();
+      if (fn) fn();
+    },
+    setCmdOpen,
+  };
+
+  const state = {
+    root: "/tmp/demo-project",
+    current: chatId,
+    status: "idle",
+    later: [],
+    agents: [],
+    canCompact: false,
+    agent: "pi",
+    mentions: [],
+    loadMentions: () => {},
+    edit: (id, text, conflicts) => {
+      window.__editCalls.push({ chatId, id, text, conflicts });
+      if (editMode.current === "hold") {
+        return new Promise((resolve) => { pendingResolvers.current.push(resolve); });
+      }
+      if (editMode.current === "conflict") {
+        return Promise.reject(new EngineCallError({ code: "conflict", message: "files changed after the turn (--conflicts)" }));
+      }
+      return Promise.resolve();
+    },
+    fail: () => {},
+    undo: () => Promise.resolve({ changed: [], kept: [] }),
+    diff: () => Promise.resolve({ path: "", hunks: [] }),
+    branch: () => {},
+    setPlanning: () => {},
+    send: () => Promise.resolve(chatId),
+    schedule: () => Promise.resolve(chatId),
+    openDelegate: () => {},
+    stopDelegate: () => {},
+  };
+
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      {
+        id: "pane",
+        className: "agent-pane",
+        "data-pane-escapes": String(paneEscapes),
+        style: { position: "relative", height: "360px", width: "480px", display: "flex", flexDirection: "column", "--chat-input-height": "96px" },
+        onKeyDown: (e) => { if (e.key === "Escape") setPaneEscapes((n) => n + 1); },
+      },
+      h(
+        "div",
+        { className: "agent-body", id: "body" },
+        h("div", { className: "timeline" }, h(Thread, { state, items: itemsByChat[chatId] })),
+      ),
+      h("div", { className: "chat-input", style: { height: "96px" } }),
+    ),
+    h(
+      "form",
+      {
+        id: "ime-form",
+        "data-submits": String(formSubmits),
+        onSubmit: (e) => { e.preventDefault(); setFormSubmits((n) => n + 1); },
+      },
+      h(Input, { id: "ime-input", value: inputVal, onChange: (e) => setInputVal(e.target.value) }),
+    ),
+    h(CommandMenu, {
+      open: cmdOpen,
+      onClose: () => setCmdOpen(false),
+      commands: [
+        { id: "first", label: "First command", group: "General", run: () => {} },
+        { id: "second", label: "Second command", group: "General", run: () => {} },
+      ],
+    }),
+  );
+}
+
+void initLanguage("en").then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app")],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/chat-edit-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/chat-edit-entry.js"></script></body></html>`,
+    );
+    server = createHttpServer((req, res) => {
+      const file = (req.url ?? "/") === "/" ? "index.html" : (req.url ?? "/").replace(/^\/+/, "");
+      const target = path.join(home, "app", file);
+      if (!existsSync(target)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript; charset=utf-8" : file.endsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8" });
+      res.end(readFileSync(target));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 900, height: 700 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".user-message");
+    expect(errors).toEqual([]);
+
+    // 1. Editing near the bottom keeps the entire editor (including Cancel/Send actions) clear of the bottom composer fade.
+    await page.evaluate("document.getElementById('body').scrollTop = document.getElementById('body').scrollHeight;");
+    const editButtons = page.locator("button[data-edit-message]");
+    await editButtons.nth(1).click({ force: true });
+    const editor = page.locator(".user-message-editor");
+    const textarea = editor.locator("textarea");
+    await textarea.waitFor();
+    const geometry = (await page.evaluate(`(() => {
+      const body = document.getElementById("body").getBoundingClientRect();
+      const ed = document.querySelector(".user-message-editor").getBoundingClientRect();
+      const ta = document.querySelector(".user-message-editor textarea");
+      return { bodyBottom: body.bottom, edBottom: ed.bottom, selStart: ta.selectionStart, selEnd: ta.selectionEnd, len: ta.value.length };
+    })()`)) as { bodyBottom: number; edBottom: number; selStart: number; selEnd: number; len: number };
+    expect(geometry.selStart).toBe(geometry.len);
+    expect(geometry.selEnd).toBe(geometry.len);
+    // 96px composer + 16px ::before gradient fade = 112px from bottom of .agent-body.
+    expect(geometry.edBottom).toBeLessThanOrEqual(geometry.bodyBottom - 112);
+
+    // 2. Typing in the middle keeps the caret in place (no ref-callback caret snap to end).
+    await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      ta.focus();
+      ta.setSelectionRange(5, 5);
+    })()`);
+    await page.keyboard.type("XYZ");
+    const midState = (await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      return { value: ta.value, selStart: ta.selectionStart, selEnd: ta.selectionEnd };
+    })()`)) as { value: string; selStart: number; selEnd: number };
+    expect(midState.value.startsWith("AlphaXYZ bottom")).toBe(true);
+    expect(midState.selStart).toBe(8);
+    expect(midState.selEnd).toBe(8);
+
+    // 3. Real CDP IME composition commits Chinese cleanly with zero duplicated pinyin letters.
+    const cdp = await context.newCDPSession(page);
+    await page.evaluate(`(() => {
+      const ta = document.querySelector(".user-message-editor textarea");
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    })()`);
+    for (const partial of ["g", "ga", "gan", "ganj", "ganju", "ganjue"]) {
+      await cdp.send("Input.imeSetComposition", { text: partial, selectionStart: partial.length, selectionEnd: partial.length });
+    }
+    await cdp.send("Input.insertText", { text: "感觉" });
+    const afterIme = await textarea.inputValue();
+    expect(afterIme.endsWith("line two感觉")).toBe(true);
+    expect(afterIme).not.toContain("gan");
+
+    // 4. Escape (and keyboard Enter on Cancel) closes the editor, never bubbles to .agent-pane, and restores focus to Edit.
+    await editor.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.locator("#pane").getAttribute("data-pane-escapes")).toBe("0");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-edit-message')")).toBe("3");
+
+    await editButtons.nth(1).click({ force: true });
+    await textarea.waitFor();
+    await editor.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-edit-message')")).toBe("3");
+
+    // 5. Switching chats closes the editor and never leaks a draft into another chat's same message id.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await textarea.fill("Chat 1 secret draft");
+    await page.evaluate("window.__ctrl.setChat('chat-2')");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    expect(await page.locator(".user-message").first().textContent()).toContain("Beta first message");
+
+    // 6. Double-submit lock blocks Enter/click re-entry while pending, and a late resolution after chat switch does not close the new chat's editor.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__editCalls.length = 0; window.__ctrl.setEditMode('hold');");
+    const sendBtn = editor.getByRole("button", { name: "Send" });
+    await sendBtn.click();
+    expect(await sendBtn.isDisabled()).toBe(true);
+    await textarea.focus();
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate("window.__editCalls.length")).toBe(1);
+    await page.evaluate("window.__ctrl.setChat('chat-1')");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__ctrl.resolveNext()");
+    await page.evaluate("() => new Promise((r) => setTimeout(r, 20))");
+    expect(await editor.isVisible()).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.user-message-editor')");
+
+    // Conflict clears as soon as the user edits the draft.
+    await editButtons.nth(0).click({ force: true });
+    await textarea.waitFor();
+    await page.evaluate("window.__ctrl.setEditMode('conflict');");
+    await sendBtn.click();
+    await page.waitForSelector(".chat-edit-conflict");
+    await textarea.type(" more");
+    await page.waitForFunction("!document.querySelector('.chat-edit-conflict')");
+
+    // 7. Input centralizes WebKit IME Enter (keyCode 229) guard so forms never submit prematurely.
+    await page.locator("#ime-input").focus();
+    const imeEnterPrevented = (await page.evaluate(`(() => {
+      const input = document.getElementById("ime-input");
+      const ev = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
+      input.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()`)) as boolean;
+    expect(imeEnterPrevented).toBe(true);
+    expect(await page.locator("#ime-form").getAttribute("data-submits")).toBe("0");
+    await page.keyboard.press("Enter");
+    expect(await page.locator("#ime-form").getAttribute("data-submits")).toBe("1");
+
+    // 8. CommandMenu ignores ArrowDown during IME composition and navigates normally otherwise.
+    await page.evaluate("window.__ctrl.setCmdOpen(true)");
+    await page.waitForSelector(".ui-command input");
+    await page.evaluate(`(() => {
+      const input = document.querySelector(".ui-command input");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 229, bubbles: true, cancelable: true }));
+    })()`);
+    expect(await page.locator(".ui-command [role='option']").nth(0).getAttribute("aria-selected")).toBe("true");
+    await page.locator(".ui-command input").press("ArrowDown");
+    expect(await page.locator(".ui-command [role='option']").nth(1).getAttribute("aria-selected")).toBe("true");
+  } finally {
+    if (browser) await browser.close();
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
     rmSync(home, { recursive: true, force: true });
   }
 }, 60_000);

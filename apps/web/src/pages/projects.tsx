@@ -8,6 +8,7 @@ import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { ago, engine, isGameProject, onNewEvents, prepareProjectExport, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { language, t, wordsIn } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Archive, Check, Download, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { cachedProjectCount, follow, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
@@ -291,7 +292,7 @@ function useProjectsSelection(visible: Project[]) {
   useEffect(() => {
     if (!selecting || work) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || confirmRemove) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event) || confirmRemove) return;
       event.preventDefault();
       exit();
     };

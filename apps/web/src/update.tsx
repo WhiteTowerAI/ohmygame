@@ -2,7 +2,7 @@ import type { UpdateActivityStatus, UpdateCheckStatus, UpdateFailureStatus } fro
 import { useEffect, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
-import { engine, isLocal, onEvents, onResync, setEngineUpdateHold } from "./engine.ts";
+import { canManageHost, engine, onEvents, onResync, setEngineUpdateHold, useCanManageHost } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { ArrowDownToLine, DangerCircle, RefreshCw, Spinner } from "./icons.ts";
 import { resolveUpdateState, type Update } from "./update-state.ts";
@@ -76,7 +76,7 @@ async function read(force = false): Promise<string | undefined> {
 }
 
 function watch(): void {
-  if (watching || !isLocal()) return;
+  if (watching || !canManageHost()) return;
   watching = true;
   void read();
   // An update run from here, the command line, or background auto-update reports structured phases via `update.changed`.
@@ -160,7 +160,10 @@ export const installUpdate = () => void run(false);
 export const retryUpdate = () => void run(update.state === "error" && update.download, update.state === "error" ? update.version : undefined);
 
 export function useUpdate(): Update {
-  useEffect(watch, []);
+  const host = useCanManageHost();
+  useEffect(() => {
+    if (host) watch();
+  }, [host]);
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
@@ -171,7 +174,10 @@ export function useUpdate(): Update {
 }
 
 export function useUpdateCheck(): UpdateCheckStatus | undefined {
-  useEffect(watch, []);
+  const host = useCanManageHost();
+  useEffect(() => {
+    if (host) watch();
+  }, [host]);
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);

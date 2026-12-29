@@ -2,10 +2,11 @@
 // on or off in ohmygame.json (`omg skill enable <name> --enabled/--no-enabled`).
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
-import { isLocal, onNewEvents, type Project, projectClient } from "../engine.ts";
+import { onNewEvents, type Project, projectClient, useCanManageHost } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
-import { Skill as SkillMark, Sparkles, Spinner } from "../icons.ts";
+import { Sparkles, Spinner } from "../icons.ts";
 import { projectPath, refreshProjects } from "../shell.tsx";
+import { SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Empty, Loading, Switch } from "../ui/index.ts";
 
 interface ProjectSkill {
@@ -13,6 +14,7 @@ interface ProjectSkill {
   description: string;
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
+  categories?: string[];
   scope: "builtin" | "plugin" | "global" | "project";
   plugin?: string;
   on: boolean;
@@ -79,6 +81,7 @@ const skillSummary = (skill: Pick<ProjectSkill, "description" | "summary">) => (
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
 export function useProjectSkillsPanel(project: Project, onClose: () => void, active = true) {
+  const local = useCanManageHost();
   const [skills, setSkills] = useState<ProjectSkill[]>();
   const [pending, setPending] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -176,9 +179,13 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
     return (
       <div key={`${skill.scope}:${skill.plugin ?? ""}:${skill.name}`} className="project-skill-row">
         <button type="button" className="project-skill-open" onClick={() => openSkill(skill)}>
-          <span className="plugin-tile skill-icon" aria-hidden="true">
-            <SkillMark size="sm" />
-          </span>
+          <SkillTile
+            size="sm"
+            slug={skill.name}
+            name={title}
+            categories={skill.categories}
+            plugin={skill.scope === "plugin" && skill.plugin ? { slug: skill.plugin, name: skill.plugin } : undefined}
+          />
           <span className="project-skill-text">
             <strong>{title}</strong>
             <small>{meta}</small>
@@ -225,15 +232,13 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
             {own.map((skill) => (
               <div key={skill.name} className="project-skill-row">
                 <button type="button" className="project-skill-open" onClick={() => openSkill(skill)}>
-                  <span className="plugin-tile skill-icon" aria-hidden="true">
-                    <SkillMark size="sm" />
-                  </span>
+                  <SkillTile size="sm" slug={skill.name} name={skillDisplayName(skill.name, skill.displayName)} categories={skill.categories} />
                   <span className="project-skill-text">
                     <strong>{skillDisplayName(skill.name, skill.displayName)}</strong>
                     <small>{skillSummary(skill) || t("skills.noDescription")}</small>
                   </span>
                 </button>
-                {isLocal() ? (
+                {local ? (
                   <Button
                     size="sm"
                     variant="ghost"

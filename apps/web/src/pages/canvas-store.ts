@@ -26,7 +26,7 @@ export interface MediaModel {
 /** The models returned for a media kind, including whether default generation is turned off. */
 export type MediaModelList = { models: MediaModel[]; off?: boolean } | "loading" | "failed";
 
-/** A media tool entry as `useMediaTools` lists it (kept structural so this helper has no React/DOM imports). */
+/** A media tool entry as `useMediaTools` lists it (kept structural so root Node typecheck pulls no DOM files). */
 export interface CanvasTool {
   name: string;
   media: Tool["media"];
@@ -146,9 +146,9 @@ export class CanvasUiStore {
     }
   }
 
-  /** Reloads every catalog kind asked for so far (a provider, plugin, catalog or relay list changed). */
+  /** Reloads every catalog kind asked for so far (including previously failed kinds) on provider/catalog changes. */
   invalidateModels(client: ModelsClient): void {
-    const shown = [...this.asked];
+    const shown = new Set([...this.asked, ...Object.keys(this.state.mediaModels)]);
     this.asked.clear();
     for (const media of shown) void this.loadModels(client, media);
   }
