@@ -4424,6 +4424,63 @@ rl.on("line", (line) => {
         },
       },
     });
+    // Trailing sparse completed update after unwrapping must not clobber index 0.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-2",
+          status: "completed",
+        },
+      },
+    });
+    // 2b. Outer script throws after an inner read completed: inner read stays done, outer failure reported separately.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-outer-fail",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "failed",
+          rawOutput: {
+            error: "ReferenceError: boom",
+            metadata: {
+              toolCalls: [{ tool: "read", status: "completed", input: { filePath: "README.md" } }],
+            },
+          },
+        },
+      },
+    });
+    // 2c. Unfinished inner call (status: "running") when outer execute fails must be marked failed, not done.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-unfinished",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "failed",
+          rawOutput: {
+            error: "Timed out",
+            metadata: {
+              toolCalls: [{ tool: "shell", status: "running", input: { command: "sleep 999" } }],
+            },
+          },
+        },
+      },
+    });
     // 3. Pure JS execute with empty toolCalls settles cleanly without crashing.
     send({
       jsonrpc: "2.0",
@@ -4518,8 +4575,8 @@ rl.on("line", (line) => {
           },
         ]);
 
-        // Multi-call execute previews concisely while running, then unwraps into 4 typed steps.
-        const cm2 = events.filter((e) => e.id.includes("-tool-cm-2"));
+        // Multi-call execute previews concisely while running, then unwraps into 4 typed steps with non-colliding IDs.
+        const cm2 = events.filter((e) => e.id.includes("-cm-2"));
         expect(cm2).toHaveLength(5);
         expect(cm2[0]).toMatchObject({
           status: "running",
@@ -4533,23 +4590,36 @@ rl.on("line", (line) => {
           step: { action: "read", target: "src/main.ts" },
         });
         expect(cm2[2]).toMatchObject({
-          id: `${cm2[0]!.id}-1`,
+          id: expect.stringMatching(/-cm-cm-2-1$/),
           status: "done",
           detail: undefined,
           step: { action: "edit", target: "src/main.ts" },
         });
         expect(cm2[3]).toMatchObject({
-          id: `${cm2[0]!.id}-2`,
+          id: expect.stringMatching(/-cm-cm-2-2$/),
           status: "done",
           detail: undefined,
           step: { action: "command", target: "bun test" },
         });
         expect(cm2[4]).toMatchObject({
-          id: `${cm2[0]!.id}-3`,
+          id: expect.stringMatching(/-cm-cm-2-3$/),
           status: "failed",
           detail: "HTTP 502 from upstream",
           step: { action: "web_fetch", target: "https://example.test" },
         });
+
+        // Outer script error after inner calls succeeded keeps inner read `done` and emits a separate failed outer step.
+        const cmOuter = events.filter((e) => e.id.includes("cm-outer-fail"));
+        expect(cmOuter).toMatchObject([
+          { status: "done", detail: undefined, step: { action: "read", target: "README.md" } },
+          { id: expect.stringMatching(/-cm-cm-outer-fail-outer$/), title: "execute", status: "failed", detail: "ReferenceError: boom", step: { action: "other", name: "execute" } },
+        ]);
+
+        // Unfinished inner call when outer execute failed is marked `failed`, never `done`.
+        const cmUnfinished = events.filter((e) => e.id.includes("cm-unfinished"));
+        expect(cmUnfinished).toMatchObject([
+          { status: "failed", detail: "Timed out", step: { action: "command", target: "sleep 999" } },
+        ]);
 
         // Pure JS execute without tool calls falls back cleanly.
         const cm3 = events.filter((e) => e.id.endsWith("-tool-cm-3"));
