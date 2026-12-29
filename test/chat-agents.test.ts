@@ -2016,6 +2016,7 @@ describe("ACP agent", () => {
     await engine.close();
     delete process.env.FAKE_ACP_SIGNED_OUT;
     delete process.env.FAKE_ACP_REQUIRE_MODEL_SET;
+    delete process.env.FAKE_ACP_STALE_RESUME;
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   });
   afterAll(() => {
@@ -2082,6 +2083,83 @@ describe("ACP agent", () => {
     expect(modelRequests.at(-1)?.params).toEqual({ sessionId, configId: "model", value: "fake-fast" });
     expect(texts((await send("which model again", { chat: third.id })).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/set_config_option").length).toBe(3);
+  });
+
+  test("Antigravity recovers a resumed session whose unchanged valid model is rejected with a plain-text warning (#2132)", async () => {
+    const AGY = { ...SPEC, id: "antigravity", title: "Antigravity" };
+    const drivers = () => ({ antigravity: acpDriver(AGY, { program: process.execPath }) });
+    await engine.close();
+    await start(drivers());
+    const chat = (await client.run("chat_start", { agent: "antigravity", model: "fake-fast" })).data as ChatSummary;
+    expect(texts((await send("before", { chat: chat.id })).items).at(-1)).toBe("agent:You said: before");
+    const session = sessionOf(chat.id)!;
+    expect(session).toBeTruthy();
+
+    // The resumed session reports the valid current model but answers the first prompt with agy's retired-model
+    // warning and end_turn; confirming the model once retries and recovers without showing the warning.
+    process.env.FAKE_ACP_STALE_RESUME = "once";
+    await engine.close();
+    await start(drivers());
+    const configsBefore = requests("session/set_config_option").length;
+    const promptsBefore = requests("session/prompt").length;
+    const recovered = await send("after", { chat: chat.id });
+    expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
+    expect(requests("session/set_config_option").slice(configsBefore)).toEqual([
+      { method: "session/set_config_option", params: { sessionId: session, configId: "model", value: "fake-fast" } },
+    ]);
+    expect(requests("session/prompt").slice(promptsBefore).map((each) => each.params.sessionId)).toEqual([session, session]);
+    expect(texts(recovered.items)).toEqual(["user:after", "agent:You said: after"]);
+    expect(sessionOf(chat.id)).toBe(session);
+
+    // A persistently stale resumed session falls back to a fresh one with the chat's handoff and updated session id.
+    process.env.FAKE_ACP_STALE_RESUME = "always";
+    await engine.close();
+    await start(drivers());
+    // A normal reply quoting the diagnostic must stream through without replay.
+    const beforeQuote = requests("session/prompt").length;
+    const quoted = await send("quote warning", { chat: chat.id });
+    expect(texts(quoted.items).at(-1)).toContain("MODEL_PLACEHOLDER_M532: model not found is the warning you asked about.");
+    expect(requests("session/prompt")).toHaveLength(beforeQuote + 1);
+    // Once the executor has replied, even a verbatim diagnostic is ordinary content.
+    const verbatim = await send("repeat exactly", { chat: chat.id });
+    expect(texts(verbatim.items).at(-1)).toMatch(/MODEL_PLACEHOLDER_M532: model not found$/);
+    expect(requests("session/prompt")).toHaveLength(beforeQuote + 2);
+    expect(sessionOf(chat.id)).toBe(session);
+
+    await engine.close();
+    await start(drivers());
+    const beforeTool = requests("session/prompt").length;
+    const worked = await send("tool then warning", { chat: chat.id });
+    expect(texts(worked.items).at(-1)).toMatch(/MODEL_PLACEHOLDER_M532: model not found$/);
+    expect(requests("session/prompt")).toHaveLength(beforeTool + 1);
+    expect(sessionOf(chat.id)).toBe(session);
+
+    await engine.close();
+    await start(drivers());
+    const beforeFallback = requests("session/prompt").length;
+    const freshBefore = requests("session/new").length;
+    const fallback = await send("again", { chat: chat.id });
+    expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
+    expect(requests("session/new").length).toBe(freshBefore + 1);
+    const freshPrompt = requests("session/prompt").at(-1)!;
+    expect(requests("session/prompt").slice(beforeFallback).map((each) => each.params.sessionId)).toEqual([session, session, freshPrompt.params.sessionId]);
+    expect(freshPrompt.params.prompt[0].text).toContain("The previous agent session could not be resumed");
+    expect(freshPrompt.params.prompt[0].text).toContain("Person: before");
+    expect(freshPrompt.params.sessionId).not.toBe(session);
+    expect(sessionOf(chat.id)).toBe(freshPrompt.params.sessionId);
+    expect(texts(fallback.items)).toEqual(["user:again", `agent:You said: ${freshPrompt.params.prompt[0].text}`]);
+
+    // A prior "model not specified" error already forced the binding in this process.
+    process.env.FAKE_ACP_REQUIRE_MODEL_SET = "1";
+    await engine.close();
+    await start(drivers());
+    const previous = freshPrompt.params.sessionId;
+    const beforeBinding = requests("session/set_config_option").length;
+    const beforeRetry = requests("session/prompt").length;
+    await send("both errors", { chat: chat.id });
+    expect(requests("session/set_config_option").slice(beforeBinding).filter((each) => each.params.sessionId === previous)).toHaveLength(1);
+    expect(requests("session/prompt").slice(beforeRetry).filter((each) => each.params.sessionId === previous)).toHaveLength(2);
+    expect(sessionOf(chat.id)).not.toBe(previous);
   });
 
   test("replies and tool calls stream in; the first message tells it OhMyGame's ways and servers; a new process resumes its session", async () => {

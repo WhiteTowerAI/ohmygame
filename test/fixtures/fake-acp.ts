@@ -17,6 +17,9 @@
 // Anything else: "You said: <message>". FAKE_ACP_SIGNED_OUT makes session/new fail as a signed-out agent's does.
 // FAKE_ACP_HOLD_START=<file> makes session/new wait until that file is there.
 // FAKE_ACP_REQUIRE_MODEL_SET makes session/prompt fail until session/set_config_option has set the model at least once.
+// FAKE_ACP_STALE_RESUME=once|always makes a resumed session report its valid current model but answer prompts with
+// agy's plain-text retired-model warning and end_turn instead of replying: once until the model is set in this process,
+// always even after (so only a fresh session/new succeeds).
 // FAKE_ACP_LOG names a file each request's method and params go to, one JSON line each.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -45,6 +48,9 @@ interface Session {
 const sessions = new Map<string, Session>();
 // The executor's model needs to be confirmed in each process, including after a session is resumed.
 const confirmedModels = new Set<string>();
+const staleResume = process.env.FAKE_ACP_STALE_RESUME;
+const resumedSessions = new Set<string>();
+const STALE_MODEL_WARNING = "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found";
 const save = (session: Session) => writeFileSync(path.join(state, `${session.id}.json`), JSON.stringify(session));
 function load(id: string): Session | undefined {
   const file = path.join(state, `${id}.json`);
@@ -77,6 +83,15 @@ let cancelled: (() => void) | undefined;
 
 async function prompt(session: Session, blocks: Message[]): Promise<Message> {
   if (process.env.FAKE_ACP_REQUIRE_MODEL_SET && !confirmedModels.has(session.id)) throw new Error("plan model not specified; you must specify a valid model");
+  if (staleResume && resumedSessions.has(session.id) && (staleResume === "always" || !confirmedModels.has(session.id))) {
+    if (blocks[0]?.text === "tool then warning") update(session.id, { sessionUpdate: "tool_call", toolCallId: "written", title: "Write notes.txt", kind: "edit", status: "completed" });
+    if (staleResume === "always") {
+      say(session.id, STALE_MODEL_WARNING.slice(0, 12));
+      say(session.id, STALE_MODEL_WARNING.slice(12));
+    } else say(session.id, STALE_MODEL_WARNING);
+    if (blocks[0]?.text === "quote warning") say(session.id, " is the warning you asked about.");
+    return { stopReason: "end_turn" };
+  }
   const texts = blocks.filter((block) => block.type === "text").map((block) => String(block.text));
   const raw = texts.join("");
   const told = texts.some((text) => text.trimStart().startsWith("<instructions from OhMyGame>"));
@@ -301,6 +316,7 @@ async function handle(record: Message): Promise<Message> {
       const session = sessions.get(params.sessionId) ?? load(params.sessionId);
       if (!session) throw Object.assign(new Error("No such session"), { code: -32602 });
       sessions.set(session.id, session);
+      if (staleResume) resumedSessions.add(session.id);
       commands(session.id);
       return { configOptions: configOptions(session) };
     }
