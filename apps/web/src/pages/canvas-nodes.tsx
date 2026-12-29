@@ -1,7 +1,7 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
 import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
-import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type CompositionEvent, createContext, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, memo, type PointerEvent as ReactPointerEvent, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
@@ -11,7 +11,7 @@ import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
-import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pause, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, Volume2, VolumeX, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, type DialogNav, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
@@ -20,6 +20,7 @@ import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { AudioPlayer } from "../audio-player.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, formatAudioTime, releaseAudioPlayback } from "../audio-waveform.ts";
 import { type CanvasUiSnapshot, type CanvasUiStore, type MediaModelList, NO_TOOLS } from "./canvas-store.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
@@ -685,49 +686,279 @@ function CanvasVideoStage({
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const scrubbingRef = useRef(false);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
-  const [playingFile, setPlayingFile] = useState<string>();
-  const playing = playingFile === file && near && !suspended;
-  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing && !suspended });
-  useVideoLifecycle(videoRef, playing ? file : undefined);
-  useForegroundVideo(playing);
+  const [activeFile, setActiveFile] = useState<string>();
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [metaDuration, setMetaDuration] = useState<number>();
+  const [currentTime, setCurrentTime] = useState(0);
+  const [scrubRatio, setScrubRatio] = useState<number>();
+  const active = activeFile === file && near && !suspended;
+  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !active && !suspended });
+  useVideoLifecycle(videoRef, active ? file : undefined);
+  useForegroundVideo(active && isPlaying);
+
+  const duration = metaDuration ?? (thumb.duration !== undefined && thumb.duration > 0 ? thumb.duration : undefined);
+  const seekable = duration !== undefined && Number.isFinite(duration) && duration > 0;
 
   useEffect(() => {
-    if ((!near || suspended) && playingFile) setPlayingFile(undefined);
-  }, [near, suspended, playingFile]);
+    setMetaDuration(undefined);
+    setCurrentTime(0);
+    setScrubRatio(undefined);
+    setIsPlaying(false);
+    scrubbingRef.current = false;
+  }, [file]);
+
+  // Clear any in-progress scrub whenever the active inline player unmounts (e.g., dragging to 100% triggers `ended` before pointerup).
+  useEffect(() => {
+    if (active) return;
+    scrubbingRef.current = false;
+    setScrubRatio(undefined);
+    setIsPlaying(false);
+  }, [active]);
+
+  useEffect(() => {
+    if ((!near || suspended) && activeFile) setActiveFile(undefined);
+  }, [near, suspended, activeFile]);
+
+  // Coordinate inline video playback with the workspace-wide single-active audio/media coordinator.
+  useEffect(() => {
+    if (!active) return;
+    const el = videoRef.current;
+    if (!el) return;
+    claimAudioPlayback(el);
+    return () => releaseAudioPlayback(el);
+  }, [active, file]);
+
+  // Smooth 60 fps progress updates while playing.
+  useEffect(() => {
+    if (!active || !isPlaying) return;
+    let frame = 0;
+    const tick = () => {
+      const el = videoRef.current;
+      if (el && !scrubbingRef.current) setCurrentTime(el.currentTime);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [active, isPlaying]);
+
+  const togglePlay = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused) {
+      if (duration && el.currentTime >= duration - 0.02) el.currentTime = 0;
+      claimAudioPlayback(el);
+      void el.play().catch(() => {
+        releaseAudioPlayback(el);
+        setIsPlaying(false);
+      });
+    } else {
+      el.pause();
+    }
+  }, [duration]);
+
+  const seekToRatio = useCallback(
+    (ratio: number) => {
+      const clamped = Math.min(1, Math.max(0, ratio));
+      const el = videoRef.current;
+      if (!el) return;
+      const total = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
+      if (!total || total <= 0) return;
+      const nextTime = clamped * total;
+      if (Number.isFinite(el.duration) && el.duration > 0) el.currentTime = nextTime;
+      setCurrentTime(nextTime);
+    },
+    [duration],
+  );
+
+  const ratioFromClientX = (clientX: number): number => {
+    const rect = progressRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  };
+
+  const onProgressPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !seekable) return;
+    event.stopPropagation();
+    scrubbingRef.current = true;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Best-effort capture; pointerup still fires on the element.
+    }
+    const ratio = ratioFromClientX(event.clientX);
+    setScrubRatio(ratio);
+    seekToRatio(ratio);
+  };
+
+  const onProgressPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!scrubbingRef.current) return;
+    event.stopPropagation();
+    const ratio = ratioFromClientX(event.clientX);
+    setScrubRatio(ratio);
+    seekToRatio(ratio);
+  };
+
+  const finishScrub = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!scrubbingRef.current) return;
+    event.stopPropagation();
+    scrubbingRef.current = false;
+    const ratio = ratioFromClientX(event.clientX);
+    setScrubRatio(undefined);
+    seekToRatio(ratio);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // Already released.
+    }
+  };
+
+  const onProgressKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      togglePlay();
+      return;
+    }
+    const isSeekKey = event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowLeft" || event.key === "ArrowDown" || event.key === "Home" || event.key === "End";
+    if (!isSeekKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!seekable) return;
+    const total = duration;
+    const step = Math.min(total < 10 ? 0.5 : 5, Math.max(0.05, total / 10));
+    let next = currentTime;
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") next = Math.min(total, currentTime + step);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowDown") next = Math.max(0, currentTime - step);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = total;
+    seekToRatio(next / total);
+  };
+
+  const progress = scrubRatio ?? (duration && duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0);
+  const shownTime = scrubRatio !== undefined && duration ? scrubRatio * duration : currentTime;
 
   return (
     <div
       ref={stageRef}
-      className="canvas-video-stage"
+      className={`canvas-video-stage${active ? " is-active" : ""}${active && !isPlaying ? " is-paused" : ""}`}
       onDoubleClick={
-        !playing && onOpen
+        onOpen
           ? (event) => {
+              if ((event.target as HTMLElement).closest(".canvas-video-controls, .canvas-video-play")) return;
               event.stopPropagation();
               onOpen();
             }
           : undefined
       }
     >
-      {playing ? (
-        <video
-          key={file}
-          ref={videoRef}
-          className="nodrag"
-          src={file}
-          controls
-          autoPlay
-          playsInline
-          preload="metadata"
-          onLoadedMetadata={(event) => onDimensions?.(event.currentTarget.videoWidth, event.currentTarget.videoHeight)}
-          onEnded={() => setPlayingFile(undefined)}
-        />
+      {active ? (
+        <>
+          <video
+            key={file}
+            ref={videoRef}
+            className="nodrag"
+            src={file}
+            autoPlay
+            playsInline
+            muted={muted}
+            preload="metadata"
+            onClick={(event) => {
+              event.stopPropagation();
+              togglePlay();
+            }}
+            onLoadedMetadata={(event) => {
+              const el = event.currentTarget;
+              onDimensions?.(el.videoWidth, el.videoHeight);
+              if (Number.isFinite(el.duration) && el.duration > 0) setMetaDuration(el.duration);
+            }}
+            onDurationChange={(event) => {
+              const d = event.currentTarget.duration;
+              if (Number.isFinite(d) && d > 0) setMetaDuration(d);
+            }}
+            onPlay={(event) => setIsPlaying(confirmAudioPlayback(event.currentTarget))}
+            onPause={(event) => {
+              if (!event.currentTarget.paused) return;
+              releaseAudioPlayback(event.currentTarget);
+              setIsPlaying(false);
+            }}
+            onEnded={(event) => {
+              releaseAudioPlayback(event.currentTarget);
+              setIsPlaying(false);
+              setCurrentTime(0);
+              setActiveFile(undefined);
+            }}
+            onTimeUpdate={(event) => {
+              if (!scrubbingRef.current) setCurrentTime(event.currentTarget.currentTime);
+            }}
+          />
+          <div className="canvas-video-controls nodrag nopan" onPointerDown={(event) => event.stopPropagation()}>
+            <div
+              ref={progressRef}
+              className={`canvas-video-progress${seekable ? "" : " is-disabled"}`}
+              role="slider"
+              tabIndex={seekable ? 0 : undefined}
+              aria-disabled={seekable ? undefined : true}
+              aria-label={t("audio.videoSeek")}
+              aria-valuemin={0}
+              aria-valuemax={seekable ? Math.round(duration * 10) / 10 : 0}
+              aria-valuenow={seekable ? Math.round(shownTime * 10) / 10 : 0}
+              aria-valuetext={`${formatAudioTime(shownTime, duration)} / ${seekable ? formatAudioTime(duration, duration) : "--:--"}`}
+              onPointerDown={onProgressPointerDown}
+              onPointerMove={onProgressPointerMove}
+              onPointerUp={finishScrub}
+              onPointerCancel={finishScrub}
+              onKeyDown={onProgressKeyDown}
+            >
+              <div className="canvas-video-progress-rail">
+                <div className="canvas-video-progress-fill" style={{ width: `${progress * 100}%` }} />
+              </div>
+            </div>
+            <div className="canvas-video-controls-row">
+              <button
+                type="button"
+                className="canvas-video-ctrl"
+                aria-label={t(isPlaying ? "assets.pause" : "assets.play")}
+                title={t(isPlaying ? "assets.pause" : "assets.play")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  togglePlay();
+                }}
+              >
+                {isPlaying ? <Pause size={12} /> : <Play size={12} />}
+              </button>
+              <span className="canvas-video-time">
+                {formatAudioTime(shownTime, duration)}
+                <span className="canvas-video-time-total"> / {duration !== undefined ? formatAudioTime(duration, duration) : "--:--"}</span>
+              </span>
+              <button
+                type="button"
+                className="canvas-video-ctrl is-mute"
+                aria-label={t(muted ? "audio.unmute" : "audio.mute")}
+                title={t(muted ? "audio.unmute" : "audio.mute")}
+                aria-pressed={muted}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMuted((value) => !value);
+                }}
+              >
+                {muted ? <VolumeX size="xs" /> : <Volume2 size="xs" />}
+              </button>
+            </div>
+          </div>
+        </>
       ) : (
         <>
           {thumb.src ? (
             <img src={thumb.src} alt={label} draggable={false} decoding="async" />
           ) : (
             <Film size={34} className="canvas-video-mark" aria-hidden="true" />
+          )}
+          {thumb.duration !== undefined && thumb.duration > 0 && (
+            <span className="canvas-video-duration">{formatAudioTime(thumb.duration, thumb.duration)}</span>
           )}
           <button
             type="button"
@@ -736,7 +967,7 @@ function CanvasVideoStage({
             title={t("assets.play")}
             onClick={(event) => {
               event.stopPropagation();
-              setPlayingFile(file);
+              setActiveFile(file);
             }}
             onDoubleClick={(event) => event.stopPropagation()}
           >
@@ -918,6 +1149,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             fileName={filePath ?? label}
             fileBytes={fileBytes}
             suspended={viewing}
+            spaceShortcut={selected && !multiSelected && !viewing && !renaming && !picking ? "tap" : undefined}
             onOpen={filePath && !picking ? () => setViewing(true) : undefined}
           />
         )}

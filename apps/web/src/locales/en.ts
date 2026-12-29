@@ -2140,6 +2140,7 @@ export default {
     mute: "Mute",
     unmute: "Unmute",
     seek: "Audio timeline",
+    videoSeek: "Video timeline",
   },
   gameRecording: {
     start: "Record the game",

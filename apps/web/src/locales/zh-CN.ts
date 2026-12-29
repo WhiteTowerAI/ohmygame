@@ -2141,6 +2141,7 @@ const zhCN: typeof en = {
     mute: "静音",
     unmute: "取消静音",
     seek: "音频进度",
+    videoSeek: "视频进度",
   },
   gameRecording: {
     start: "录制游戏",

@@ -7,6 +7,7 @@ import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent,
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
+import { isInteractiveSpaceTarget } from "../audio-waveform.ts";
 import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClipboard } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
 import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.ts";
@@ -91,13 +92,12 @@ function reads(node: CanvasNode): string[] {
   return [...new Set(references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId] : [])))];
 }
 
-/** Space held over the canvas pans it, as in OhMyGame and most canvases; not while typing. */
+/** Space held over the canvas pans it, as in OhMyGame and most canvases; not while typing or on focused buttons/sliders. */
 function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
   const [held, setHeld] = useState(false);
   useEffect(() => {
-    const typing = (element: EventTarget | null) => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
     const down = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.code !== "Space" || event.repeat || typing(event.target) || !target.current?.matches(":hover")) return;
+      if (event.defaultPrevented || event.code !== "Space" || event.repeat || isInteractiveSpaceTarget(event.target) || !target.current?.matches(":hover")) return;
       event.preventDefault();
       setHeld(true);
     };
