@@ -3,13 +3,17 @@
 // into a game project, grow into a collection, or publish to GitHub Discover.
 import type { ProjectChangedEvent } from "@omg/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "../engine.ts";
-import { t } from "../i18n.ts";
-import { CircleCheck, CirclePlus, FileText, FolderOpen, MoreHorizontal, Play, Plus, RefreshCw, Skill as SkillMark, Sparkles, Spinner, Upload, X } from "../icons.ts";
+import { engine, fileUrl, isGameProject, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useCanManageHost } from "../engine.ts";
+import { t, wordsIn } from "../i18n.ts";
+import { CircleCheck, CirclePlus, FileText, FolderOpen, MoreHorizontal, Play, Plus, RefreshCw, Sparkles, Spinner, Upload, X } from "../icons.ts";
+import { keep, kept } from "../kept.ts";
 import { Markdown } from "../markdown.tsx";
+import { pathName } from "../paths.ts";
 import { refreshProjects, useProjects } from "../shell.tsx";
+import { SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Tabs, Textarea, useToast, type MenuEntry } from "../ui/index.ts";
 import { TryProject } from "./plugins.tsx";
+import type { Market } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import type { OpenFile } from "./project.tsx";
 import { shouldReloadSkillContent, shouldReloadSkillStudio } from "./project-refresh.ts";
@@ -30,6 +34,11 @@ export interface StudioSkill {
   folder: string;
   relative: string;
   description: string;
+  displayName?: Record<string, string>;
+  summary?: Record<string, string>;
+  categories?: string[];
+  cover?: string;
+  coverVersion?: string;
   descriptionChars: number;
   estimatedTokens: number;
   bodyTokens: number;
@@ -91,7 +100,12 @@ export function useProjectSkill(client: Client, root: string, active: boolean): 
       setStudio(found);
       setFailed(undefined);
       if (found) {
-        const signature = found.skills.map((s) => `${s.name}\0${s.description}\0${s.linked ? "1" : "0"}`).join("\n");
+        const signature = found.skills
+          .map(
+            (s) =>
+              `${s.name}\0${s.description}\0${JSON.stringify(s.displayName ?? "")}\0${JSON.stringify(s.summary ?? "")}\0${s.cover ?? ""}\0${s.coverVersion ?? ""}\0${(s.categories ?? []).join(",")}\0${s.linked ? "1" : "0"}`,
+          )
+          .join("\n");
         if (lastSignature.current !== undefined && lastSignature.current !== signature) {
           void refreshProjects();
         }
@@ -184,6 +198,7 @@ export function SkillBuilder({
   const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
   const [actionFailed, setActionFailed] = useState<string>();
   const [publishing, setPublishing] = useState(false);
+  const [marketCategories, setMarketCategories] = useState(() => kept<Market>("skills:market")?.categories);
   const [trying, setTrying] = useState(false);
   const [vendoring, setVendoring] = useState(false);
   const [addingSkill, setAddingSkill] = useState(false);
@@ -280,6 +295,22 @@ export function SkillBuilder({
     };
   }, [fileKey, loadContent, root, skillFilePath]);
 
+  const local = useCanManageHost();
+  useEffect(() => {
+    if (!publishing || marketCategories?.length) return;
+    let live = true;
+    void engine
+      .run("skill_market", {})
+      .then((result) => {
+        const data = result.data as Market;
+        keep("skills:market", data);
+        if (live && data.categories?.length) setMarketCategories(data.categories);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [marketCategories?.length, publishing]);
   const failed = actionFailed ?? loadFailed;
   const working = Boolean(busy) || linking;
 
@@ -316,7 +347,6 @@ export function SkillBuilder({
       : selected.descriptionChars > DESCRIPTION_RECOMMENDED || visibleWarnings.length > 0
         ? "is-warn"
         : "is-good";
-  const local = isLocal();
 
   const check = async () => {
     setBusy("check");
@@ -392,7 +422,7 @@ export function SkillBuilder({
 
   const askAiToFix = (details: string) => {
     if (!onPrompt) return;
-    onPrompt(`Please fix the following \`omg skill check\` issues in \`${selected.relative}/\`:\n\n\`\`\`\n${details}\n\`\`\`\n\nThen run \`omg skill check ${studio.relative}\` to verify everything passes cleanly.`);
+    onPrompt(t("skillBuilder.fixPrompt", { path: selected.relative, folder: studio.relative, details }));
   };
 
   const activeScope: "draft" | "on-demand" | "always" = !selected.linked ? "draft" : selected.mode === "always" ? "always" : "on-demand";
@@ -404,6 +434,10 @@ export function SkillBuilder({
     ...(local ? [{ label: t("skillBuilder.addSkill"), icon: <CirclePlus size="sm" />, onSelect: () => setAddingSkill(true) }] : []),
   ];
   const totalTokens = selected.estimatedTokens + selected.bodyTokens;
+  const selectedTitle = (selected.displayName ? wordsIn(selected.displayName) : "") || selected.name;
+  const selectedSummary = (selected.summary ? wordsIn(selected.summary) : "") || selected.description || t("skills.studioDefaultAbout");
+  const selectedCover = selected.cover ? fileUrl(root, selected.cover, selected.coverVersion) : undefined;
+  const selectedSlug = selected.name === "my-skill" ? pathName(root) : selected.name;
 
   return (
     <div className="plugin-builder skill-builder">
@@ -433,14 +467,13 @@ export function SkillBuilder({
         ) : null}
 
         <header className="plugin-head">
-          <span className="plugin-tile plugin-tile-large skill-icon" aria-hidden="true">
-            <SkillMark size="lg" />
-          </span>
+          <SkillTile size="lg" slug={selectedSlug} name={selectedTitle} cover={selectedCover} preferMonogram />
           <div>
             <h1>
-              <span>{selected.name}</span>
+              <span>{selectedTitle}</span>
+              {selectedTitle !== selected.name ? <span className="skill-slug">{selected.name}</span> : null}
             </h1>
-            <p>{selected.description || t("skills.studioDefaultAbout")}</p>
+            <p>{selectedSummary}</p>
           </div>
           <div className="plugin-head-actions">
             <Button icon={busy === "check" ? <Spinner size="sm" /> : <CircleCheck size="sm" />} disabled={working} onClick={() => void check()}>
@@ -534,6 +567,18 @@ export function SkillBuilder({
 
             {subTab === "preview" ? (
               <div className="skill-markdown">
+                {isStarterDraft && studio.skills.length === 1 && onPrompt ? (
+                  <div className="skill-builder-starters-bar">
+                    <span className="plugins-note">{t("skillBuilder.startersTitle")}</span>
+                    <div className="plugin-builder-starters is-inline">
+                      {STARTERS.map((kind) => (
+                        <Button key={kind} size="sm" variant="secondary" onClick={() => onPrompt(t(`skillBuilder.starters.${kind}.prompt`))}>
+                          {t(`skillBuilder.starters.${kind}.label`)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
                 {contentLoading && rawContent === undefined ? (
                   <Loading />
                 ) : contentError ? (
@@ -663,6 +708,8 @@ export function SkillBuilder({
           folder={studio.folder}
           initialCollection={studio.collection}
           choices={studio.skills.map((skill) => skill.name)}
+          categories={marketCategories}
+          initialCategories={selected.categories}
           client={client}
           onClose={() => {
             setPublishing(false);

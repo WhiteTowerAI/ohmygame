@@ -3,7 +3,7 @@
 import { ConfirmRequired } from "@omg/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, onNewEvents, onResync, pluginTitle, type Project, projectClient } from "../engine.ts";
+import { engine, onNewEvents, onResync, pluginTitle, type Project, projectClient, useCanManageHost } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { Search, Star, StarBold } from "../icons.ts";
 import { within } from "../paths.ts";
@@ -110,6 +110,7 @@ export function useProjectPlugins(root: string, active = true) {
 }
 
 export function useProjectPluginsPanel(project: Project, onClose: () => void, active = true) {
+  const local = useCanManageHost();
   const [plugins, setPlugins] = useState<ListedPlugin[]>();
   const [available, setAvailable] = useState<AvailablePlugin[]>([]);
   const [market, setMarket] = useState<MarketPlugin[]>([]);
@@ -369,7 +370,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
         <section className="project-skills-section" aria-label={t("projectPlugins.needed")}>
           <div className="project-plugins-head">
             <h3>{t("projectPlugins.needed")}</h3>
-            {!isLocal() ? <span className="project-plugins-note">{t("plugins.onComputer")}</span> : null}
+            {!local ? <span className="project-plugins-note">{t("plugins.onComputer")}</span> : null}
           </div>
           <div className="project-skills-list">
             {needed.map((item) => (
@@ -391,12 +392,12 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
                 </div>
                 <div className="project-plugin-actions">
                   {item.kind === "disabled" ? (
-                    isLocal() ? (
+                    local ? (
                       <Button size="sm" disabled={pending !== undefined} onClick={() => void enablePlugin(item.name)}>
                         {t("projectPlugins.enable")}
                       </Button>
                     ) : null
-                  ) : isLocal() && item.source ? (
+                  ) : local && item.source ? (
                     <Button size="sm" variant="primary" disabled={pending !== undefined || marketLoading} onClick={() => void installPlugin(item.name, item.source!, item.title)}>
                       {t("projectPlugins.install")}
                     </Button>

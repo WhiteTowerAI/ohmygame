@@ -93,6 +93,10 @@ export function BoardMenu({ client, boards, current, readOnly = false, onPick, o
     }
   };
   const at = options ? boards.findIndex((board) => board.id === options.id) : -1;
+  const inlineInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (editingCurrent && !readOnly) inlineInputRef.current?.select();
+  }, [editingCurrent, readOnly]);
 
   return (
     <>
@@ -101,6 +105,7 @@ export function BoardMenu({ client, boards, current, readOnly = false, onPick, o
           <div className="canvas-board-button is-editing">
             <Layers3 size="sm" aria-hidden="true" />
             <input
+              ref={inlineInputRef}
               className="canvas-board-rename"
               aria-label={t("canvas.renameBoard")}
               placeholder={t("canvas.boardName")}
@@ -109,7 +114,6 @@ export function BoardMenu({ client, boards, current, readOnly = false, onPick, o
               spellCheck={false}
               value={inlineName}
               onChange={(event) => setInlineName(event.target.value)}
-              onFocus={(event) => event.currentTarget.select()}
               onBlur={(event) => {
                 if (inlineCommitted.current) return;
                 inlineCommitted.current = true;
@@ -294,6 +298,10 @@ export function NameDialog({
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
+  const fieldRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    fieldRef.current?.select();
+  }, []);
   const typed = name.trim();
   const save = async () => {
     setBusy(true);
@@ -331,6 +339,7 @@ export function NameDialog({
         <div className="ui-field">
           <div className="ui-field-control">
             <Input
+              ref={fieldRef}
               aria-label={t("canvas.boardName")}
               placeholder={t("canvas.boardName")}
               aria-describedby={failed ? errorId : undefined}
@@ -338,11 +347,6 @@ export function NameDialog({
               maxLength={maxLength}
               value={name}
               onChange={(event) => setName(event.target.value)}
-              onFocus={(event) => event.target.select()}
-              onKeyDown={(event) => {
-                // Enter that ends an input method's word picks it.
-                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
-              }}
               spellCheck={false}
             />
             {failed ? (

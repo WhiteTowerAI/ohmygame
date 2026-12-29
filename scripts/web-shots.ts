@@ -95,21 +95,8 @@ try {
       mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
       await writePicture(path.join(game, file), sprite(color));
     }
-    // A sound, so the assets have more than one kind to filter by: a tenth of a second of silence.
-    const wav = Buffer.alloc(44 + 1600);
-    wav.write("RIFF", 0);
-    wav.writeUInt32LE(36 + 1600, 4);
-    wav.write("WAVEfmt ", 8);
-    wav.writeUInt32LE(16, 16);
-    wav.writeUInt16LE(1, 20);
-    wav.writeUInt16LE(1, 22);
-    wav.writeUInt32LE(8000, 24);
-    wav.writeUInt32LE(16000, 28);
-    wav.writeUInt16LE(2, 32);
-    wav.writeUInt16LE(16, 34);
-    wav.write("data", 36);
-    wav.writeUInt32LE(1600, 40);
-    writeFileSync(path.join(game, "assets/jump.wav"), wav);
+    // A sound, so the assets have more than one kind to filter by: a short synthesized chime.
+    writeFileSync(path.join(game, "assets/jump.wav"), synthWav(0.8));
     // A chosen cover, so the card and the assets show one.
     omg(["project", "cover", "assets/ship.png"], game);
     // And an icon of its own, which the sidebar shows instead of the cover.
@@ -189,6 +176,7 @@ function seedCanvas(game: string) {
   mkdirSync(media, { recursive: true });
   for (const name of ["a-player.png", "a-enemy.png", "a-bg.png"]) copyFileSync(path.join(art, name), path.join(media, name));
   copyFileSync(path.join(root, "plugins/blender/templates/three/models/hero.glb"), path.join(media, "hero.glb"));
+  writeFileSync(path.join(media, "laser.wav"), synthWav(1.6));
   const image = (id: string, title: string, x: number, prompt: string, assetId?: string) => ({
     id, type: "image", title, position: { x, y: 40 },
     data: { prompt, images: [], model: { provider: "codex-cli", id: "codex-image" }, params: { resolution: "1K", aspectRatio: "1:1" }, ...(assetId ? { assetId } : {}) },
@@ -203,11 +191,12 @@ function seedCanvas(game: string) {
         image("background", "Background", 600, "deep space, vertical scrolling, stars and a faint nebula"),
         { id: "hero", type: "model-3d", title: "Hero", position: { x: 900, y: 40 }, data: { prompt: "a small friendly robot", images: [], assetId: "asset-hero" } },
         { ...image("logo", "Logo", 300, "the game's logo, chunky letters", "asset-logo"), position: { x: 300, y: 400 } },
+        { id: "laser", type: "audio", title: "Laser fire", position: { x: 600, y: 400 }, data: { prompt: "crisp retro laser pulse with a short tail", assetId: "asset-laser" } },
         { id: "waves", type: "text", position: { x: -10, y: 400 }, width: 250, height: 96, data: { text: "Enemies come down from the top in waves of five; the third wave fires back." } },
       ],
       edges: [{ id: "waves-enemy", source: "waves", target: "enemy" }],
     },
-    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" }, "asset-hero": { name: "hero.glb", path: ".ohmygame/media/generated/hero.glb", origin: "generated" }, "asset-logo": { name: "a-logo.png", path: ".ohmygame/media/generated/a-logo.png", origin: "generated" } } },
+    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" }, "asset-hero": { name: "hero.glb", path: ".ohmygame/media/generated/hero.glb", origin: "generated" }, "asset-logo": { name: "a-logo.png", path: ".ohmygame/media/generated/a-logo.png", origin: "generated" }, "asset-laser": { name: "laser.wav", path: ".ohmygame/media/generated/laser.wav", origin: "generated" } } },
     ".ohmygame/jobs/j-enemy.json": { id: "j-enemy", status: "running", createdAt: new Date(Date.now() - 12_000).toISOString(), context: { boardId: board, nodeId: "enemy" } },
     ".ohmygame/jobs/j-background.json": { id: "j-background", status: "failed", error: "The model refused the prompt", createdAt: new Date().toISOString(), context: { boardId: board, nodeId: "background" } },
   };
@@ -295,4 +284,33 @@ function sprite([red, green, blue]: readonly [number, number, number]) {
   for (let y = 0; y < size; y++)
     for (let x = 0; x < size; x++) if (Math.abs(x - 23.5) + Math.abs(y - 23.5) < 22) data.set([red, green, blue, 255], (y * size + x) * 4);
   return { width: size, height: size, data };
+}
+
+/** A short mono 16-bit PCM WAV with shaped transients so waveforms show real dynamics. */
+function synthWav(seconds: number): Buffer {
+  const sampleRate = 8000;
+  const count = Math.round(sampleRate * seconds);
+  const dataBytes = count * 2;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + dataBytes, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(dataBytes, 40);
+  for (let index = 0; index < count; index++) {
+    const t = index / sampleRate;
+    const progress = index / count;
+    const burst = Math.exp(-progress * 3.2) * 0.72 + Math.exp(-((progress - 0.42) ** 2) / 0.012) * 0.85 + Math.exp(-((progress - 0.72) ** 2) / 0.008) * 0.48;
+    const env = Math.min(1, progress * 35) * Math.min(1, (1 - progress) * 20) * Math.min(1, burst);
+    const wave = Math.sin(2 * Math.PI * (340 - 120 * progress) * t) * 0.7 + Math.sin(2 * Math.PI * 820 * t) * 0.3;
+    wav.writeInt16LE(Math.round(Math.max(-1, Math.min(1, wave * env)) * 28000), 44 + index * 2);
+  }
+  return wav;
 }

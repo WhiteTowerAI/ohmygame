@@ -13,15 +13,17 @@ import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.
 import { formatBytes } from "../format.ts";
 import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, DangerCircle, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, IconButton, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm, useToast } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
+import { isEditableTarget } from "./chat-thread.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
 import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
-import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
+import { AUDIO_STAGE_SIZE, canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
@@ -972,8 +974,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [files, data?.mainDocument],
   );
   const placeNode = async (type: AddType, extra: Record<string, unknown>, at?: { x: number; y: number }, from?: PortMenu) => {
-    const width = SIZED[type]?.width ?? WIDTH;
-    const height = SIZED[type]?.height ?? (type === "video" || type === "audio" ? 180 : WIDTH);
+    const width = SIZED[type]?.width ?? (type === "audio" ? AUDIO_STAGE_SIZE.width : WIDTH);
+    const height = SIZED[type]?.height ?? (type === "audio" ? AUDIO_STAGE_SIZE.height : type === "video" ? 180 : WIDTH);
     const anchor = from && flow.getNode(from.node);
     const dropAt = at ?? from?.at;
     let position: { x: number; y: number };
@@ -1234,8 +1236,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   useEffect(() => {
     if (!pickingOnCanvas) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
       if (document.querySelector('[role="dialog"]')) return;
+      if (isEditableTarget(event.target) || (event.target instanceof HTMLElement && event.target.closest(".user-message-editor"))) return;
       event.preventDefault();
       event.stopPropagation();
       const targetId = pickingOnCanvas;

@@ -29,6 +29,8 @@ import {
 import { fileProtection, type FileTarget, useFileActions } from "./code-actions.tsx";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
+import { AudioPlayer } from "../audio-player.tsx";
+import { ImageFileView } from "../image-viewer.tsx";
 import { ModelFileView, viewable } from "./model-view.tsx";
 import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
@@ -877,9 +879,11 @@ function FileView({
     return (
       <div className="workspace-media-preview">
         {media === "image" ? (
-          <img src={url} alt={nameOf(file.path)} />
+          <ImageFileView key={url} root={root} path={file.path} url={url} refreshTick={refreshTick} />
         ) : media === "audio" ? (
-          <audio src={url} controls />
+          <div className="workspace-audio-preview">
+            <AudioPlayer variant="viewer" src={url} fileName={file.path} fileBytes={file.size} />
+          </div>
         ) : (
           <VideoFileView key={url} root={root} path={file.path} url={url} visible={visible} onSaved={onOpen} />
         )}

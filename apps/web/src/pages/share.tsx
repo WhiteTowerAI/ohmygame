@@ -348,9 +348,6 @@ export function PublishDialog({
               disabled={!!busy || switching}
               required
               onChange={(event) => setTitleDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
-              }}
             />
           )}
         </Field>
@@ -719,10 +716,6 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
             setFailed(undefined);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && isComposing(event)) {
-              event.preventDefault();
-              return;
-            }
             if (event.key !== "Escape" || isComposing(event)) return;
             event.preventDefault();
             event.stopPropagation();

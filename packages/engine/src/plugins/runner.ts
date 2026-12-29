@@ -8,6 +8,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import os from "node:os";
 import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
+import { clampProgressMessage, type ProgressDetail } from "../core/jobs.ts";
 import type { EntrySpec } from "./manifest.ts";
 import { McpServers, type McpRequest } from "./mcp.ts";
 import type { ManagedProcessInfo, ProcessStartRequest } from "./processes.ts";
@@ -90,7 +91,17 @@ process.on("message", async (message) => {
     signal: controller.signal,
     project: message.project,
     data: process.argv[2],
-    progress: (text, fraction) => process.send({ type: "progress", run, message: String(text), ...(typeof fraction === "number" ? { fraction } : {}) }),
+    progress: (text, detail) => {
+      const fraction = typeof detail === "number" ? detail : detail && typeof detail === "object" ? detail.fraction : undefined;
+      const prompt = Boolean(detail && typeof detail === "object" && detail.prompt === true);
+      process.send({
+        type: "progress",
+        run,
+        message: String(text),
+        ...(typeof fraction === "number" && Number.isFinite(fraction) ? { fraction } : {}),
+        ...(prompt ? { prompt: true } : {}),
+      });
+    },
     fetch: async (url, init = {}) => {
       const timeoutMs = typeof init.timeoutMs === "number" && Number.isFinite(init.timeoutMs) ? init.timeoutMs : undefined;
       const retries = typeof init.retries === "number" && Number.isFinite(init.retries) ? init.retries : undefined;
@@ -197,7 +208,7 @@ export interface SaveCredit {
 export interface RunHooks {
   signal: AbortSignal;
   project?: string;
-  progress(message: string, fraction?: number): void;
+  progress(message: string, detail?: ProgressDetail): void;
   fetch(request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer>;
   save(file: string, body: Uint8Array, credit?: SaveCredit): Promise<string>;
   read(file: string): Promise<Uint8Array>;
@@ -222,7 +233,7 @@ type Message =
   | { type: "broken"; message: string }
   | { type: "result"; run: number; result: unknown }
   | { type: "failed"; run: number; message: string }
-  | { type: "progress"; run: number; message: string; fraction?: number }
+  | { type: "progress"; run: number; message: string; fraction?: number; prompt?: boolean }
   | ({ type: "fetch"; run: number; id: number } & FetchRequest)
   | { type: "save"; run: number; id: number; file: string; body?: Uint8Array; credit?: SaveCredit }
   | { type: "read"; run: number; id: number; file: string }
@@ -522,7 +533,11 @@ export class PluginProcess {
       this.#onLog?.("error", message.message);
       return running.reject(running.cause ?? new EngineError("failed", message.message));
     }
-    if (message.type === "progress") return running.hooks.progress(String(message.message).slice(0, 300), message.fraction);
+    if (message.type === "progress") {
+      const fraction = typeof message.fraction === "number" && Number.isFinite(message.fraction) ? message.fraction : undefined;
+      const detail: ProgressDetail | undefined = message.prompt === true ? { ...(fraction !== undefined ? { fraction } : {}), prompt: true } : fraction;
+      return running.hooks.progress(clampProgressMessage(String(message.message)), detail);
+    }
     const answer = (work: Promise<unknown>, keepCause = true) =>
       work.then(
         (value) => this.#send(child, { type: "answer", id: message.id, value }),
