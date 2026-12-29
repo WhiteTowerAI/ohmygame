@@ -1132,6 +1132,8 @@ export const WEB_HEADER = "x-omg-web";
 export const EVENTS_BOOT_HEADER = "x-omg-boot";
 export const EVENTS_OLDEST_HEADER = "x-omg-oldest";
 export const EVENTS_LATEST_HEADER = "x-omg-latest";
+/** On engine HTTP responses: `"local"` on the main host listener (may run `localOnly` entries), `"lan"` on the paired-device listener. */
+export const ACCESS_SCOPE_HEADER = "x-omg-access";
 
 /** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame`). */
 export const ENDPOINT_FILE = "run/endpoint.json";

@@ -6,16 +6,16 @@ import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatDelegateRef, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { fileUrl, projectClient, useCanManageHost, useNow } from "../engine.ts";
 import { type ClassifiedRelayError, classifyRelayError, money, openPlansDialog } from "../relay-store.ts";
 import { openSignIn } from "./account.tsx";
 import { projectPath, refreshProjects } from "../shell.tsx";
-import { copyImageUrl, useCopied } from "../clipboard.ts";
-import { download } from "../download.ts";
+import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
+import { useImageContextMenu } from "../image-viewer.tsx";
 import { foldDelegateWaits, foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
@@ -23,7 +23,7 @@ import { Markdown, PlainTextWithLinks } from "../markdown.tsx";
 import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { Button, CategoryMark, Disclosure, FLOATING_OVERLAY_SELECTOR, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, Disclosure, FLOATING_OVERLAY_SELECTOR, IconButton, Input, Kbd, PIXEL_ART } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { type OpenFile } from "./project.tsx";
@@ -1017,6 +1017,7 @@ export function Event({ icon: Icon, text, muted = false, error = false, wrap = f
 
 /** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, Studio polishes it independently, and it can go to every project. */
 function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: string }) {
+  const local = useCanManageHost();
   const [moved, setMoved] = useState(false);
   const [working, setWorking] = useState<"share" | "studio">();
   const [error, setError] = useState<string>();
@@ -1059,7 +1060,7 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         </div>
       </div>
       <div className="chat-skill-actions">
-        {isLocal() ? (
+        {local ? (
           <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void openStudio()}>
             {t("chat.skillPolish")}
           </Button>
@@ -1067,7 +1068,7 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         <Button size="sm" variant="ghost" onClick={view}>
           {t("chat.skillView")}
         </Button>
-        {!moved && isLocal() ? (
+        {!moved && local ? (
           <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void share()}>
             {t("chat.skillShare")}
           </Button>
@@ -1825,7 +1826,7 @@ function ToolDetailImage({ root, file, version, onOpen }: { root: string; file: 
   const [pixelatedSrc, setPixelatedSrc] = useState<string>();
   const url = fileUrl(root, file, version);
   const name = file.split("/").at(-1) ?? file;
-  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  const { onContextMenu, menu } = useImageContextMenu(url, name, { contained: true });
   if (failedUrl === url) return null;
   const image = (
     <img
@@ -1945,35 +1946,8 @@ function collectStepFiles(steps: Tool[]): { files: string[]; times: Map<string, 
   return { files, times };
 }
 
-/** Right-click Copy image / Save image context menu for chat image thumbnails. */
-function useChatImageMenu(url: string, name: string, enabled = true) {
-  const toast = useToast();
-  const items = useMemo<MenuEntry[]>(
-    () => [
-      {
-        label: t("chat.copyImage"),
-        icon: <Copy size="sm" />,
-        onSelect: () => {
-          void copyImageUrl(url).then((copied) => {
-            if (copied === "image") toast({ title: t("imageViewer.copied"), tone: "success" });
-            else if (copied === "url") toast({ title: t("common.copied") });
-            else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
-          });
-        },
-      },
-      {
-        label: t("chat.saveImage"),
-        icon: <Download size="sm" />,
-        onSelect: () => download(url, name),
-      },
-    ],
-    [name, toast, url],
-  );
-  return useContextMenu(items, { disabled: !enabled, contained: true });
-}
-
 function ChatUserImage({ url, name, label, onOpen }: { url: string; name: string; label: string; onOpen?: () => void }) {
-  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  const { onContextMenu, menu } = useImageContextMenu(url, name, { contained: true });
   return (
     <>
       {onOpen ? (
@@ -2016,7 +1990,7 @@ function StepFileTile({
     rootMargin: "160px",
     trackExit: true,
   });
-  const imageMenu = useChatImageMenu(url, name, isPicture);
+  const imageMenu = useImageContextMenu(url, name, { disabled: !isPicture, contained: true });
 
   if (isPicture && (failedUrl === url || thumb.failed)) return null;
   if (isVideo && thumb.missing) return null;

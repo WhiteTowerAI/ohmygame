@@ -588,6 +588,23 @@ describe("with the engine", () => {
       expect(asJson.code).toBe(0);
       expect(asJson.stderr).toBe("");
       expect(JSON.parse(asJson.stdout)).toMatchObject({ ok: true, result: { text: "Done after 100 ms" } });
+
+      // 6. Plugin `host.progress(..., { prompt: true })` streams long OAuth URLs (>300 chars) intact to CLI stderr over SSE.
+      const oauthPlugin = path.join(other, "oauth-demo-plugin");
+      mkdirSync(oauthPlugin, { recursive: true });
+      const longAuthUrl = `https://oauth.example.test/oauth2/auth?response_type=code&client_id=${"a".repeat(64)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:49152/callback")}&state=${"b".repeat(64)}&code_challenge=${"c".repeat(86)}&code_challenge_method=S256&resource=${encodeURIComponent("https://msapi.example.test/mcp")}&scope=${encodeURIComponent("openid offline_access asset:read asset:download asset:upload asset:create asset:edit task:read task:cancel billing:read")}&end=ok`;
+      writeFileSync(path.join(oauthPlugin, "omg-plugin.json"), JSON.stringify({ name: "oauth-demo", version: "0.1.0", description: "Long OAuth URL prompt test", entries: "./entries.mjs" }));
+      writeFileSync(
+        path.join(oauthPlugin, "entries.mjs"),
+        `export default [{ name: "login", summary: "Emit a long OAuth URL prompt", risk: "read", input: { type: "object", properties: {} }, async run(_input, host) { host.progress("Open in your browser: " + ${JSON.stringify(longAuthUrl)}, { prompt: true }); await new Promise((r) => setTimeout(r, 80)); return "Signed in."; } }];\n`,
+      );
+      expect(run({ home: other, env }, ["plugin", "add", oauthPlugin, "--yes"]).code).toBe(0);
+      const pluginLogin = await runAsync({ home: other, env }, ["oauth-demo", "login", "--wait", "5"]);
+      expect(pluginLogin).toEqual({
+        code: 0,
+        stdout: "Signed in.",
+        stderr: `Open in your browser: ${longAuthUrl}`,
+      });
     } finally {
       run({ home: other, env }, ["stop", "--no-start"]);
       await cloud.close();

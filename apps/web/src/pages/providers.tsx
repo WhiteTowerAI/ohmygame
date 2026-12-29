@@ -7,7 +7,7 @@ import { usdQuotas } from "@omg/protocol";
 import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt, RelayModel, RelayStateSnapshot } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { ago, engine, isLocal, onEvents, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
+import { ago, engine, onEvents, onNewEvents, pluginSecretTitle, pluginTitle, useCanManageHost } from "../engine.ts";
 import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Ban, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
@@ -87,7 +87,7 @@ export function Providers({ detail }: { detail?: string }) {
 }
 
 function ProviderList() {
-  const local = isLocal();
+  const local = useCanManageHost();
   const config = useConfig();
   const [models, setModels] = useState<Record<string, Listed[]>>();
   const [providers, setProviders] = useState<ModelProvider[]>();
@@ -516,7 +516,7 @@ function ohmygameCapabilitySummary(model: RelayModel): string | undefined {
 
 /** OhMyGame's own provider page (`/settings/providers/ohmygame`): subscription status, enable toggle, and synced models. */
 function OhMyGameProviderDetail() {
-  const local = isLocal();
+  const local = useCanManageHost();
   const toast = useToast();
   const user = useUser();
   const userId = user?.id;
@@ -949,7 +949,7 @@ const FEW_MODELS = 8;
 
 /** Compact provider card shown in a model-service plugin's Settings tab, linking straight to Settings › Providers. */
 export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const [provider, setProvider] = useState<ModelProvider | null>();
   const [failed, setFailed] = useState<string>();
   const load = useCallback(async () => {
@@ -1003,7 +1003,7 @@ function ProviderFields({
   onKeySaved?: () => void;
   load: () => Promise<unknown>;
 }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const name = nameOf(provider);
   const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
   const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
@@ -1123,7 +1123,7 @@ export function ProviderSetup({ provider, load, onClose, switchingToKey = false 
 
 /** One provider's page: its key, Base URL, models by kind, and linked plugin. */
 function ProviderDetail({ id }: { id: string }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
   const [provider, setProvider] = useState<ModelProvider | null>();
