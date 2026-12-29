@@ -39,6 +39,7 @@ else if (args[0] === "apps") {
   const id = args.includes("--create") ? "app-2" : after("--app-id");
   print({ step: "app", data: { app_id: id } });
   appendFileSync(path.join(state, "init"), args.includes("--create") ? "create\n" : `${id}\n`);
+  appendFileSync(path.join(state, "init-args"), `${args.join(" ")}\n`);
   if (has("fail-init") || existsSync(path.join(target, ".gitignore"))) {
     process.stderr.write("checkout failed: SECRET-TOKEN\n");
     process.exit(1);
@@ -72,6 +73,21 @@ else if (args[0] === "apps") {
       print({ status: "error", message: "sync failed" });
       process.exit(1);
     }
+    if (has("sync-merged")) {
+      rmSync(path.join(state, "sync-merged"), { force: true });
+      print({ outcome: "merged", pulled: 2 });
+      process.exit(0);
+    }
+    if (has("sync-ahead")) {
+      rmSync(path.join(state, "sync-ahead"), { force: true });
+      print({ outcome: "ahead" });
+      process.exit(0);
+    }
+    if (has("sync-unavailable")) {
+      rmSync(path.join(state, "sync-unavailable"), { force: true });
+      print({ outcome: "unavailable" });
+      process.exit(0);
+    }
     const had = has("needs-pull");
     rmSync(path.join(state, "needs-pull"), { force: true });
     print({ outcome: had ? "updated" : "up_to_date", ...(had ? { pulled: 1 } : {}) });
@@ -85,6 +101,7 @@ else if (args[0] === "apps") {
     { name: "generate_image", description: "Generate an image into the game's assets", inputSchema: { type: "object", properties: { prompt: { type: "string" }, target_dir: { type: "string" } }, required: ["prompt"] } },
     { name: "maker_status_lite", description: "The Maker project's status", inputSchema: { type: "object", properties: {} } },
     { name: "maker_build_current_directory", description: "Commit, push and build on Maker", inputSchema: { type: "object", properties: { target_dir: { type: "string" } } } },
+    { name: "secret_unknown_tool", description: "New unaudited upstream tool", inputSchema: { type: "object", properties: {} } },
   ];
   const RESOURCES = [
     { uri: "maker://ads-integration-guide", name: "Ads Integration Guide", description: "How to integrate TapTap Maker ads", mimeType: "text/markdown" },
@@ -92,7 +109,7 @@ else if (args[0] === "apps") {
   createInterface({ input: process.stdin }).on("line", (line) => {
     const message = JSON.parse(line);
     const answer = (result) => print({ jsonrpc: "2.0", id: message.id, result });
-    if (message.method === "initialize") answer({ protocolVersion: "2025-06-18", capabilities: { tools: {}, resources: {} }, serverInfo: { name: "fake-maker", version: "0.0.39" } });
+    if (message.method === "initialize") answer({ protocolVersion: "2025-06-18", capabilities: { tools: {}, resources: {} }, serverInfo: { name: "fake-maker", version: "1.0.1" } });
     else if (message.method === "tools/list") answer({ tools: TOOLS });
     else if (message.method === "resources/list") answer({ resources: RESOURCES });
     else if (message.method === "resources/read") {

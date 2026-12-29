@@ -1,0 +1,318 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
+    <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+    <style>
+      :root {
+        --brand: #15c5ce;
+        --brand-ink: #5eead4;
+        --omg-accent: var(--brand);
+      }
+      :root[data-appearance="light"] {
+        --brand: #0e9aa7;
+        --brand-ink: #0f766e;
+      }
+      body {
+        margin: 0;
+        padding: var(--space-4);
+        background: var(--color-surface);
+        color: var(--color-text);
+      }
+      .shell {
+        max-width: 720px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: var(--space-3);
+      }
+      .card {
+        background: var(--color-surface-raised);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-lg);
+        padding: var(--space-4);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+        min-width: 0;
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+      }
+      .card-title {
+        margin: 0;
+        font-size: var(--text-md);
+        font-weight: 600;
+      }
+      .meta {
+        margin: 0;
+        color: var(--color-text-secondary);
+        font-size: var(--text-sm);
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+      }
+      .auth-box {
+        background: color-mix(in srgb, var(--brand) 10%, var(--color-stage));
+        border: 1px solid color-mix(in srgb, var(--brand) 28%, var(--color-border));
+        border-radius: var(--radius-md);
+        padding: var(--space-3);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+      }
+      .auth-url {
+        margin: 0;
+        font-family: var(--font-mono);
+        font-size: var(--text-xs);
+        color: var(--brand-ink);
+        overflow-wrap: anywhere;
+      }
+      .foot-note {
+        margin: 0;
+        font-size: var(--text-xs);
+        color: var(--color-text-tertiary);
+        line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="root" class="shell"></main>
+    <script type="module">
+      const TEXT = {
+        en: {
+          loading: "Checking TapTap Developer CLI…",
+          loadFailed: "Could not check TapTap status",
+          retry: "Retry",
+          cliTitle: "TapTap CLI",
+          cliReady: "Ready",
+          cliMissing: "Not installed",
+          cliUpgradeNeeded: "Update required",
+          cliDetail: (cli) => `v${cli.version} · contract ${cli.contract} · ${cli.managed ? "Managed in plugin data" : "System install"}`,
+          cliEmpty: "Install the official @taptap/cli binary into plugin data (mirror-accelerated with official npm SHA-512 verification), or install globally with npm i -g @taptap/cli.",
+          prepare: "Install CLI",
+          upgrade: "Check & update",
+          accountTitle: "Developer Account",
+          signedIn: "Signed in",
+          signedOut: "Signed out",
+          expired: "Expired",
+          pending: "Waiting for browser approval",
+          accountEmpty: "Sign in with TapTap's browser device-code flow. Credentials stay in TapTap's own ~/.taptap-cli store.",
+          accountDetail: (auth) => [auth.userName, auth.serverUrl].filter(Boolean).join(" · ") || "Authenticated in ~/.taptap-cli",
+          signIn: "Sign in",
+          signOut: "Sign out",
+          openAuth: "Open authorization page",
+          copyLink: "Copy link",
+          copied: "Copied",
+          completeSignIn: "Complete sign-in",
+          authStepHint: "Approve in your browser, then click Complete sign-in (or wait while verification finishes).",
+          footPrefix: "Advanced: point to a local native binary with ",
+          footCmd: "omg plugin program taptap taptap-cli <path>",
+          footSuffix: ".",
+        },
+        "zh-CN": {
+          loading: "正在检查 TapTap 开发者 CLI…",
+          loadFailed: "无法检查 TapTap 状态",
+          retry: "重试",
+          cliTitle: "TapTap 官方 CLI",
+          cliReady: "已就绪",
+          cliMissing: "未安装",
+          cliUpgradeNeeded: "需升级",
+          cliDetail: (cli) => `v${cli.version} · 契约 ${cli.contract} · ${cli.managed ? "插件本地托管" : "系统全局复用"}`,
+          cliEmpty: "一键下载官方 @taptap/cli 到本机插件数据目录（国内走镜像加速并做 npm 官方 SHA-512 校验），或自行全局安装 npm i -g @taptap/cli。",
+          prepare: "安装 CLI",
+          upgrade: "检查更新",
+          accountTitle: "TapTap 开发者账号",
+          signedIn: "已登录",
+          signedOut: "未登录",
+          expired: "登录已过期",
+          pending: "等待浏览器授权",
+          accountEmpty: "通过 TapTap 官方设备码流程在浏览器授权，登录凭据仅保存在 ~/.taptap-cli。",
+          accountDetail: (auth) => [auth.userName, auth.serverUrl].filter(Boolean).join(" · ") || "凭据已保存于 ~/.taptap-cli",
+          signIn: "浏览器授权登录",
+          signOut: "退出登录",
+          openAuth: "打开授权页面",
+          copyLink: "复制链接",
+          copied: "已复制",
+          completeSignIn: "完成登录确认",
+          authStepHint: "在浏览器里完成授权后，点击「完成登录确认」即可同步状态。",
+          footPrefix: "进阶：可通过 ",
+          footCmd: "omg plugin program taptap taptap-cli <原生二进制路径>",
+          footSuffix: " 显式指定本机 CLI。",
+        },
+      };
+
+      const t = TEXT[document.documentElement.lang] ?? TEXT.en;
+      const root = document.getElementById("root");
+      const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+      const state = {
+        status: null,
+        pendingAuth: null,
+        busy: "",
+        progress: "",
+        error: "",
+        copied: false,
+      };
+
+      async function refresh() {
+        try {
+          const res = await omg.call("taptap_status");
+          state.status = res.data;
+          state.pendingAuth = res.data?.authPending ?? state.pendingAuth;
+          if (res.data?.auth?.signedIn) state.pendingAuth = null;
+          state.error = "";
+        } catch (err) {
+          state.error = err.message;
+        }
+        draw();
+      }
+
+      async function runAction(key, entry, input = {}) {
+        state.busy = key;
+        state.progress = "";
+        state.error = "";
+        draw();
+        try {
+          const res = await omg.call(entry, input, (p) => {
+            if (p?.message) {
+              state.progress = p.message.split("\n")[0];
+              draw();
+            }
+          });
+          if (entry === "taptap_login" && res.data?.verificationUrl) {
+            state.pendingAuth = res.data;
+          }
+          if (entry === "taptap_login_finish" || entry === "taptap_logout") {
+            state.pendingAuth = null;
+          }
+          await refresh();
+        } catch (err) {
+          state.error = err.message;
+        } finally {
+          state.busy = "";
+          state.progress = "";
+          draw();
+        }
+      }
+
+      const btn = (key, label, variant = "secondary", disabled = false) =>
+        `<omg-button data-key="${key}" size="sm" variant="${variant}"${state.busy === key ? " busy" : ""}${disabled || (state.busy && state.busy !== key) ? " disabled" : ""}>${esc(label)}</omg-button>`;
+
+      function draw() {
+        if (!state.status) {
+          root.innerHTML = state.error
+            ? `<omg-banner tone="bad" heading="${esc(t.loadFailed)}">${esc(state.error)}</omg-banner>${btn("retry", t.retry)}`
+            : `<p class="meta">${esc(t.loading)}</p>`;
+          return;
+        }
+
+        const cli = state.status.cli;
+        const incompatible = state.status.incompatible ?? [];
+        const auth = state.status.auth;
+        const pending = !auth?.signedIn ? state.pendingAuth : null;
+
+        const cliTone = cli ? "good" : incompatible.length ? "warning" : "neutral";
+        const cliBadge = cli ? t.cliReady : incompatible.length ? t.cliUpgradeNeeded : t.cliMissing;
+        const cliDesc = cli
+          ? t.cliDetail(cli)
+          : incompatible.length
+            ? incompatible[0].reason
+            : t.cliEmpty;
+
+        const authTone = auth?.signedIn ? "good" : pending ? "info" : auth?.expired ? "warning" : "neutral";
+        const authBadge = auth?.signedIn ? t.signedIn : pending ? t.pending : auth?.expired ? t.expired : t.signedOut;
+        const authDesc = auth?.signedIn ? t.accountDetail(auth) : t.accountEmpty;
+
+        const cliActions = cli
+          ? btn("upgrade", t.upgrade)
+          : btn("prepare", t.prepare, "primary");
+
+        const authActions = !cli
+          ? ""
+          : auth?.signedIn
+            ? btn("logout", t.signOut)
+            : pending
+              ? `<div class="auth-box">
+                   <p class="meta">${esc(t.authStepHint)}</p>
+                   <p class="auth-url">${esc(pending.verificationUrl)}</p>
+                   <omg-stack direction="row" gap="2" wrap>
+                     ${btn("open-auth", t.openAuth, "primary")}
+                     ${btn("finish-login", t.completeSignIn)}
+                     ${btn("copy-auth", state.copied ? t.copied : t.copyLink, "ghost")}
+                   </omg-stack>
+                 </div>`
+              : btn("login", t.signIn, "primary");
+
+        root.innerHTML = `
+          ${state.error ? `<omg-banner tone="bad" role="alert">${esc(state.error)}</omg-banner>` : ""}
+          ${state.progress ? `<omg-banner tone="info">${esc(state.progress)}</omg-banner>` : ""}
+          <div class="grid">
+            <section class="card">
+              <div class="card-head">
+                <h2 class="card-title">${esc(t.cliTitle)}</h2>
+                <omg-badge tone="${cliTone}">${esc(cliBadge)}</omg-badge>
+              </div>
+              <p class="meta">${esc(cliDesc)}</p>
+              <omg-stack direction="row" gap="2" wrap>${cliActions}</omg-stack>
+            </section>
+            <section class="card">
+              <div class="card-head">
+                <h2 class="card-title">${esc(t.accountTitle)}</h2>
+                <omg-badge tone="${authTone}">${esc(authBadge)}</omg-badge>
+              </div>
+              <p class="meta">${esc(authDesc)}</p>
+              ${authActions}
+            </section>
+          </div>
+          <p class="foot-note">${esc(t.footPrefix)}<code>${esc(t.footCmd)}</code>${esc(t.footSuffix)}</p>
+        `;
+      }
+
+      root.addEventListener("click", async (event) => {
+        const key = event.target.closest?.("omg-button")?.dataset.key;
+        if (!key || state.busy) return;
+        if (key === "retry") return void refresh();
+        if (key === "prepare") return void runAction(key, "taptap_prepare", { upgrade: false });
+        if (key === "upgrade") return void runAction(key, "taptap_prepare", { upgrade: true });
+        if (key === "login") return void runAction(key, "taptap_login");
+        if (key === "finish-login") return void runAction(key, "taptap_login_finish", state.pendingAuth?.attemptId ? { attempt: state.pendingAuth.attemptId } : {});
+        if (key === "logout") return void runAction(key, "taptap_logout");
+        if (key === "open-auth" && state.pendingAuth?.verificationUrl) {
+          try {
+            await omg.openUrl(state.pendingAuth.verificationUrl);
+          } catch (err) {
+            state.error = err.message;
+            draw();
+          }
+          return;
+        }
+        if (key === "copy-auth" && state.pendingAuth?.verificationUrl) {
+          try {
+            await omg.copy(state.pendingAuth.verificationUrl);
+            state.copied = true;
+            draw();
+            setTimeout(() => {
+              state.copied = false;
+              draw();
+            }, 1800);
+          } catch (err) {
+            state.error = err.message;
+            draw();
+          }
+        }
+      });
+
+      draw();
+      refresh();
+    </script>
+  </body>
+</html>

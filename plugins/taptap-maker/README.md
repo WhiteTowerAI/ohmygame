@@ -1,8 +1,10 @@
 # TapTap Maker
 
-Make TapTap Maker games (UrhoX and Lua) in OhMyGame with Maker's own CLI (`@taptap/maker`, pinned): connect a
-Maker project, run it in Maker Runtime's window, use Maker's tools and submit builds. Needs a Maker account and
-Python 3.8 or later. See [the plugin guide](https://github.com/WhiteTowerAI/ohmygame/blob/dev/docs/plugins.md).
+Make TapTap Maker games (UrhoX and Lua) in OhMyGame with Maker's official CLI and MCP server
+(`@taptap/maker-mcp`, contract `1.x >= 1.0.1`): connect a Maker project, run it in Maker Runtime's window,
+use audited Maker tools and guides, submit Spark builds, and sync post-build commits. Needs a Maker account
+and Python 3.8 or later. For TapTap Store listing, readiness, Spark version binding, and review submission,
+pair with the `taptap` (TapTap Developer) plugin. See [the plugin guide](https://github.com/WhiteTowerAI/ohmygame/blob/dev/docs/plugins.md).
 
 ## Connecting a project
 

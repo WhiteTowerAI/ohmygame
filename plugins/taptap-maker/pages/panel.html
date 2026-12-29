@@ -5,21 +5,23 @@
     <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
     <script type="module" src="/_ohmygame/ui/1/index.js"></script>
     <style>
-      .hint { margin: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
+      .hint { margin: 0; color: var(--color-text-secondary); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere; }
+      .mono { font-family: var(--font-mono); font-size: var(--text-xs); }
     </style>
   </head>
   <body>
     <omg-page id="maker"></omg-page>
     <script type="module">
       // The TapTap Maker panel. Until the project is set up, the steps: prepare Maker's tools, sign in, then create
-      // or connect the Maker project. After that, the preview (the game runs in its own window) and the connection.
+      // or connect the Maker project. After that, the preview (the game runs in its own window), Spark build & sync
+      // actions, and a clear handoff to the TapTap Developer (taptap) plugin for TapTap Store review.
       const TEXT = {
         en: {
           checking: "Checking TapTap Maker…",
           failed: "Couldn't check TapTap Maker",
           retry: "Try again",
           prepare: "Prepare Maker",
-          prepareHint: "Maker's tools are downloaded once for every project. Needs Python 3.8 or later.",
+          prepareHint: "Maker's CLI (@taptap/maker-mcp) is downloaded once for every project. Needs Python 3.8 or later.",
           prepareButton: "Prepare",
           signIn: "Sign in",
           signInHint: "Sign in to your Maker account. The sign-in opens in your browser.",
@@ -50,17 +52,29 @@
           stop: "Stop",
           logs: "Logs",
           noLogs: "No log lines yet.",
+          build: "Spark Build & Git Sync",
+          buildHint: "Commits and pushes main to TapTap Maker to produce a Spark build. Does not submit to the TapTap Store.",
+          submitBuild: "Submit Maker build",
+          syncButton: "Sync remote commits",
+          storeHandoff: "TapTap Store Review",
+          storeHandoffPrefix: "To check store readiness, bind your Spark version, and submit for TapTap Store review, open the TapTap Store panel (install the ",
+          storeHandoffPlugin: "taptap",
+          storeHandoffMid: " plugin via Plugins › Discover or ",
+          storeHandoffCmd: "omg plugin add taptap",
+          storeHandoffSuffix: ").",
           connection: "Connection",
           account: "Account",
           signedIn: "Signed in",
           makerProject: "Maker project",
+          cliVersion: "Maker CLI",
+          upgradeCli: "Check CLI update",
         },
         "zh-CN": {
           checking: "正在检查 TapTap Maker…",
           failed: "无法检查 TapTap Maker",
           retry: "重试",
           prepare: "准备 Maker",
-          prepareHint: "Maker 的工具只下载一次，所有项目共用。需要 Python 3.8 或更高版本。",
+          prepareHint: "Maker 工具（@taptap/maker-mcp）只下载一次，所有项目共用。需要 Python 3.8 或更高版本。",
           prepareButton: "准备",
           signIn: "登录",
           signInHint: "登录你的 Maker 账号，会在浏览器里打开登录页。",
@@ -91,10 +105,22 @@
           stop: "停止",
           logs: "日志",
           noLogs: "还没有日志。",
+          build: "Spark 构建与远端同步",
+          buildHint: "提交并推送 main 分支以在 Maker 远端生成 Spark 构建包（不会直接向 TapTap 商店提审）。",
+          submitBuild: "提交 Maker 构建",
+          syncButton: "同步远端提交",
+          storeHandoff: "TapTap 商店提审",
+          storeHandoffPrefix: "检查商店就绪度、绑定 Spark 版本并提交 TapTap 商店审核，请打开 TapTap 商店发布面板（在插件发现页安装 ",
+          storeHandoffPlugin: "taptap",
+          storeHandoffMid: " 插件，或运行 ",
+          storeHandoffCmd: "omg plugin add taptap",
+          storeHandoffSuffix: "）。",
           connection: "连接",
           account: "账号",
           signedIn: "已登录",
           makerProject: "Maker 项目",
+          cliVersion: "Maker CLI",
+          upgradeCli: "检查 CLI 更新",
         },
       };
       const text = TEXT[document.documentElement.lang] ?? TEXT.en;
@@ -102,7 +128,18 @@
       const POLL_MS = 5000;
 
       const escape = (value) => String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, refreshError: "", actionError: "", busy: "", choosing: false };
+      const state = {
+        status: undefined,
+        preview: undefined,
+        logs: undefined,
+        projects: undefined,
+        buildNotice: "",
+        syncPending: false,
+        refreshError: "",
+        actionError: "",
+        busy: "",
+        choosing: false,
+      };
 
       async function refresh(status) {
         try {
@@ -130,11 +167,22 @@
           if (result.data?.connection) status = result.data;
           if (entry === "taptap_maker_preview") state.preview = result.data;
           if (input?.action === "logs") state.logs = result.data.logs ?? "";
+          if (entry === "taptap_maker_publish") {
+            state.buildNotice = result.text ?? "";
+            state.syncPending = Boolean(result.data?.syncPending);
+          }
+          if (entry === "taptap_maker_sync") {
+            state.buildNotice = result.text ?? "";
+            if (result.data?.outcome && !["conflict", "blocked", "unavailable"].includes(result.data.outcome)) state.syncPending = false;
+          }
+          if (entry === "taptap_maker_prepare" && input?.upgrade) {
+            state.buildNotice = result.text ?? "";
+          }
         } catch (cause) {
           state.actionError = cause.message;
         }
         state.busy = "";
-        if (entry !== "taptap_maker_preview") await refresh(status);
+        if (!["taptap_maker_preview", "taptap_maker_publish", "taptap_maker_sync"].includes(entry)) await refresh(status);
         else draw();
       }
 
@@ -190,11 +238,23 @@
             <omg-stack direction="row" wrap>${actions}${button("logs", text.logs)}</omg-stack>
             ${logs}
           </omg-section>
+          <omg-section heading="${escape(text.build)}" description="${escape(text.buildHint)}">
+            ${state.buildNotice ? `<omg-banner tone="${state.syncPending ? "warning" : "good"}">${escape(state.buildNotice)}</omg-banner>` : ""}
+            <omg-stack direction="row" wrap>
+              ${button("submit-build", text.submitBuild)}
+              ${button("sync", text.syncButton, state.syncPending ? "primary" : "secondary")}
+            </omg-stack>
+          </omg-section>
+          <omg-section heading="${escape(text.storeHandoff)}">
+            <p class="hint">${escape(text.storeHandoffPrefix)}<code>${escape(text.storeHandoffPlugin)}</code>${escape(text.storeHandoffMid)}<code>${escape(text.storeHandoffCmd)}</code>${escape(text.storeHandoffSuffix)}</p>
+          </omg-section>
           <omg-section heading="${escape(text.connection)}">
             <dl class="omg-kv">
               <dt>${escape(text.account)}</dt><dd>${escape(text.signedIn)}</dd>
               <dt>${escape(text.makerProject)}</dt><dd>${escape(status.project.name ?? status.project.id)}</dd>
+              ${status.cliVersion ? `<dt>${escape(text.cliVersion)}</dt><dd class="mono">${escape(status.cliVersion)}</dd>` : ""}
             </dl>
+            <omg-stack direction="row" wrap>${button("upgrade-cli", text.upgradeCli, "ghost")}</omg-stack>
           </omg-section>`;
       }
 
@@ -211,7 +271,8 @@
         const key = event.target.closest?.("omg-button")?.dataset.key;
         if (!key || state.busy) return;
         if (key === "retry") return void refresh();
-        if (key === "prepare") return void act(key, "taptap_maker_prepare");
+        if (key === "prepare") return void act(key, "taptap_maker_prepare", { upgrade: false });
+        if (key === "upgrade-cli") return void act(key, "taptap_maker_prepare", { upgrade: true });
         if (key === "sign-in") return void act(key, "taptap_maker_sign_in");
         if (key === "create") return void act(key, "taptap_maker_create", { name: (root.querySelector("#name")?.value ?? "").trim() || state.status.folder });
         if (key === "resume") return void act(key, "taptap_maker_connect", { project: state.status.resumeId });
@@ -225,6 +286,8 @@
         }
         if (key === "connect") return void act(key, "taptap_maker_connect", { project: root.querySelector("#existing")?.value });
         if (["install", "start", "refresh", "stop", "logs"].includes(key)) return void act(key, "taptap_maker_preview", { action: key });
+        if (key === "submit-build") return void act(key, "taptap_maker_publish", { name: "maker_build_current_directory" });
+        if (key === "sync") return void act(key, "taptap_maker_sync");
       });
 
       // A running preview's window may be closed: check now and then while it runs.

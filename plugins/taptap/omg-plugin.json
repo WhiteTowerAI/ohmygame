@@ -1,0 +1,73 @@
+{
+  "name": "taptap",
+  "displayName": { "en": "TapTap Developer", "zh-CN": "TapTap 开发者" },
+  "version": "0.1.0",
+  "minAppVersion": "0.0.0-beta.6.5",
+  "description": {
+    "en": "Check TapTap store readiness, run prechecks, bind Spark builds, and submit games for review with the official TapTap CLI",
+    "zh-CN": "用官方 TapTap CLI 检查商店上架就绪度、运行提审预检、绑定 Spark 版本并安全提交审核"
+  },
+  "about": {
+    "en": "Connects any OhMyGame project (Web/H5, Godot, Unity, Cocos, or TapTap Maker) to the TapTap Developer Center through the official @taptap/cli binary. Reuses a compatible local installation or downloads the host-platform binary on demand with mirror acceleration and official npm SHA-512 verification. Supports browser device-code login (keeping credentials in TapTap's own ~/.taptap-cli store), developer/app linking, store readiness and qualification checks, immutable snapshot-verified review submission under OhMyGame's public confirmation gate, Spark project/version binding, and version review tracking.",
+    "zh-CN": "通过官方 @taptap/cli 将任意 OhMyGame 项目（Web/H5、Godot、Unity、Cocos 或 TapTap Maker）接入 TapTap 开发者中心。优先复用本机兼容版本的 taptap-cli，也可一键走镜像源下载并经 npm 官方 SHA-512 校验后托管到插件本地数据目录。支持浏览器设备码登录（凭据留在 TapTap 官方 ~/.taptap-cli 目录）、厂商与游戏关联、上架就绪度与资质检查、基于不可变快照计划的 public 门禁提审、Spark 项目/版本绑定及审核状态对账。"
+  },
+  "homepage": "https://developer.taptap.cn/v3/cli",
+  "try": [
+    {
+      "en": "Check my TapTap account and this project's TapTap store readiness, and tell me what blockers remain before review.",
+      "zh-CN": "检查我的 TapTap 登录态和当前项目的商店上架就绪度，告诉我提审前还有哪些阻塞项。"
+    },
+    {
+      "en": "Run a TapTap review precheck for this game and summarize the blockers, warnings, and pre-audit status without submitting yet.",
+      "zh-CN": "为这个游戏跑一次 TapTap 提审预检，汇总阻塞项、风险提示和机审结论（先不要提交审核）。"
+    }
+  ],
+  "icon": "assets/icon.svg",
+  "categories": ["publishing"],
+  "programs": {
+    "node": {
+      "about": {
+        "en": "The Node that runs OhMyGame, used when invoking a globally installed npm @taptap/cli wrapper",
+        "zh-CN": "运行 OhMyGame 的 Node，用于在复用全局 npm 安装的 @taptap/cli 时执行入口脚本"
+      },
+      "find": ["@node"]
+    },
+    "taptap-cli": {
+      "about": {
+        "en": "Official TapTap Developer CLI (@taptap/cli): run omg taptap prepare to install it automatically, or install globally with npm i -g @taptap/cli (override with omg plugin program taptap taptap-cli <path>)",
+        "zh-CN": "TapTap 官方开发者 CLI（@taptap/cli）：运行 omg taptap prepare 自动安装，或用 npm i -g @taptap/cli 全局安装（也可用 omg plugin program taptap taptap-cli <路径> 显式指定）"
+      },
+      "find": [
+        "@data/cli/current/taptap-cli",
+        "@data/cli/current/taptap-cli.exe",
+        "/opt/homebrew/lib/node_modules/@taptap/cli/scripts/run.js",
+        "/usr/local/lib/node_modules/@taptap/cli/scripts/run.js",
+        "~/.npm-global/lib/node_modules/@taptap/cli/scripts/run.js",
+        "~/.nvm/versions/node/*/lib/node_modules/@taptap/cli/scripts/run.js",
+        "~/.local/share/fnm/node-versions/*/installation/lib/node_modules/@taptap/cli/scripts/run.js",
+        "~/.bun/install/global/node_modules/@taptap/cli/scripts/run.js",
+        "%APPDATA%/npm/node_modules/@taptap/cli/bin/taptap-cli-windows-amd64.exe",
+        "%APPDATA%/npm/node_modules/@taptap/cli/bin/taptap-cli-windows-arm64.exe",
+        "%APPDATA%/npm/node_modules/@taptap/cli/scripts/run.js",
+        "taptap-cli"
+      ]
+    }
+  },
+  "pages": [
+    {
+      "id": "settings",
+      "place": "settings",
+      "file": "pages/settings.html",
+      "title": { "en": "TapTap Account", "zh-CN": "TapTap 账号与环境" }
+    },
+    {
+      "id": "panel",
+      "place": "project",
+      "area": "right",
+      "file": "pages/panel.html",
+      "title": { "en": "TapTap Store", "zh-CN": "TapTap 商店发布" }
+    }
+  ],
+  "skills": "skills",
+  "entries": "./entries.mjs"
+}
