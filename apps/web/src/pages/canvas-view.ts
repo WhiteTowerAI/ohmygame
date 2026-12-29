@@ -200,6 +200,7 @@ export interface CanvasViewport {
 }
 
 export const WIDTH = 240;
+export const AUDIO_STAGE_SIZE = { width: 300, height: 112 } as const;
 const MEDIA_MIN_WIDTH = 180;
 const MEDIA_MAX_WIDTH = 360;
 const MEDIA_MIN_HEIGHT = 150;
@@ -247,7 +248,7 @@ export function fitMediaSize(aspectRatio = 1): { width: number; height: number }
 
 /** Stage dimensions for a media node from recorded pixel dimensions, configured aspect ratio, or media kind default. */
 export function mediaNodeSize(kind: CanvasMediaKind, dimensions?: { width: number; height: number }, aspectRatioParam?: unknown): { width: number; height: number } {
-  if (kind === "audio") return fitMediaSize(16 / 9);
+  if (kind === "audio") return { ...AUDIO_STAGE_SIZE };
   if (kind === "model") return fitMediaSize(1);
   if (dimensions && dimensions.width > 0 && dimensions.height > 0) return fitMediaSize(dimensions.width / dimensions.height);
   const configured = parseAspectRatio(aspectRatioParam);

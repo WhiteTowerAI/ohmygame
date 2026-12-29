@@ -1,6 +1,7 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
 import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, releaseAudioElement, releaseAudioPlayback } from "../audio-waveform.ts";
 import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
@@ -635,6 +636,8 @@ type AssetsProps = {
   root: string;
   cover: string | undefined;
   icon: string | undefined;
+  /** False in Plugin and Skill Studios, which own their visual mark outside ohmygame.json. */
+  canSetProjectMedia?: boolean;
   assets: Asset[] | undefined;
   jobs: { id: string; subject: string; startedAt: string }[];
   /** The project's file actions: rename and delete. */
@@ -923,17 +926,7 @@ export function useAssetImport(root: string, onImported: () => void) {
   };
 }
 
-/** Pauses an audio element and drops its src/decoder so Chromium/WebKit/Windows release open file handles immediately. */
-function releaseAudio(audio: HTMLAudioElement | null): void {
-  if (!audio) return;
-  audio.pause();
-  if (audio.hasAttribute("src") || audio.currentSrc) {
-    audio.removeAttribute("src");
-    audio.load();
-  }
-}
-
-export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
+export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const assetVersions = useMemo(() => {
     const map = new Map<string, string>();
     for (const asset of assets ?? []) {
@@ -969,7 +962,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const player = useRef<HTMLAudioElement | null>(null);
   const setPlayer = useCallback((node: HTMLAudioElement | null) => {
     if (player.current && player.current !== node) {
-      releaseAudio(player.current);
+      releaseAudioElement(player.current);
     }
     player.current = node;
   }, []);
@@ -991,7 +984,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     }
   };
   const stop = useCallback(() => {
-    releaseAudio(player.current);
+    releaseAudioElement(player.current);
     setPlaying(undefined);
   }, []);
   useEffect(() => {
@@ -1006,13 +999,14 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     const audio = player.current;
     if (!audio) return;
     if (playing === path) return stop();
-    releaseAudio(audio);
+    releaseAudioElement(audio);
     const nextUrl = fileUrl(root, path, assetVersions.get(path));
     audio.src = nextUrl;
+    claimAudioPlayback(audio);
     setPlaying(path);
     // A sound picked before this one started is stopped by this one, not the other way round.
     audio.play().catch(() => {
-      if (audio.getAttribute("src") === nextUrl) releaseAudio(audio);
+      if (audio.getAttribute("src") === nextUrl) releaseAudioElement(audio);
       setPlaying((current) => (current === path ? undefined : current));
     });
   };
@@ -1075,9 +1069,9 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
         </h3>
         <div className="asset-grid">
           {shownItems.map((asset) => {
-            const isCover = !!cover && within(root, cover) === asset.path;
-            const isIcon = !!icon && within(root, icon) === asset.path;
-            const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            const isCover = canSetProjectMedia && !!cover && within(root, cover) === asset.path;
+            const isIcon = canSetProjectMedia && !!icon && within(root, icon) === asset.path;
+            const canCover = canSetProjectMedia && asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
             const version = fileVersion(asset);
             const url = fileUrl(root, asset.path, version);
             const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
@@ -1219,7 +1213,19 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           )}
         </div>
       )}
-      <audio ref={setPlayer} hidden onEnded={stop} />
+      <audio
+        ref={setPlayer}
+        hidden
+        onPlay={(event) => {
+          if (!confirmAudioPlayback(event.currentTarget)) setPlaying(undefined);
+        }}
+        onPause={(event) => {
+          if (!event.currentTarget.paused) return;
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(undefined);
+        }}
+        onEnded={stop}
+      />
       {dialog}
     </div>
   );

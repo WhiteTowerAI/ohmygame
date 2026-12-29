@@ -4,10 +4,10 @@
 // crop|grid`), as new PNGs beside the picture; the caller gets their paths, a tool's files too. Only PNG and JPEG can be
 // cut, as the engine reads those.
 import { type PointerEvent, type ReactNode, type SyntheticEvent, useCallback, useMemo, useState } from "react";
+import { AudioPlayer } from "./audio-player.tsx";
 import { canCopyImage, copyImageUrl } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, isLocal, projectClient } from "./engine.ts";
-import { formatDuration } from "./format.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Copy, Download, FolderOpen, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
@@ -472,15 +472,10 @@ export function ImageDialog({ root, path, version, editable = true, tools = [], 
   );
 }
 
-/** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
+/** A project sound in the same lg viewer frame as pictures, videos and models: centered waveform stage + footer actions. */
 export function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
   const url = fileUrl(root, path, version);
   const name = pathName(path);
-  const dot = name.lastIndexOf(".");
-  const ext = dot > 0 ? name.slice(dot + 1).toUpperCase() : "";
-  const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
-  const duration = loaded?.url === url ? loaded.seconds : undefined;
-  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatDuration(duration) : undefined].filter(Boolean).join(" · ");
   return (
     <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
@@ -488,20 +483,9 @@ export function AudioDialog({ root, path, version, details, nav, onClose }: { ro
           <span className="audio-viewer-mark" aria-hidden="true">
             <CategoryMark category="audio" size={28} />
           </span>
-          <audio
-            key={url}
-            className="audio-dialog-player"
-            src={url}
-            controls
-            autoPlay
-            onLoadedMetadata={(event) => {
-              const value = event.currentTarget.duration;
-              if (Number.isFinite(value) && value >= 0) setLoaded({ url, seconds: value });
-            }}
-          />
+          <AudioPlayer key={url} variant="viewer" src={url} fileName={name} autoPlay />
         </div>
         <div className="image-viewer-footer">
-          <span className="image-viewer-size">{meta}</span>
           <RevealFileButton root={root} path={path} />
           <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
             <Download size="md" />

@@ -3154,7 +3154,7 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   expect(fitMediaSize(9 / 16)).toEqual({ width: 180, height: 320 });
   expect(fitMediaSize(4)).toEqual({ width: 360, height: 150 });
   expect(fitMediaSize(0.25)).toEqual({ width: 180, height: 340 });
-  expect(mediaNodeSize("audio")).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("audio")).toEqual({ width: 300, height: 112 });
   expect(mediaNodeSize("image", { width: 1920, height: 1080 })).toEqual({ width: 320, height: 180 });
   expect(mediaNodeSize("image", undefined, "9:16")).toEqual({ width: 180, height: 320 });
   expect(mediaNodeSize("video", undefined, "adaptive")).toEqual({ width: 320, height: 180 });
@@ -5286,6 +5286,169 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
+  }
+});
+
+test("audio waveform sampling, bounded decoding, cancellation, and single-active playback", async () => {
+  const audioWaveMod = (await import(path.join(import.meta.dirname, "../apps/web/src/audio-waveform.ts"))) as {
+    CARD_WAVEFORM_BARS: number;
+    VIEWER_WAVEFORM_BARS: number;
+    sampleWaveformPeaks: (channels: readonly ArrayLike<number>[], barCount: number) => number[];
+    downsampleWaveformPeaks: (peaks: readonly number[], barCount: number) => number[];
+    formatAudioTime: (seconds: number | undefined, referenceDuration?: number) => string;
+    audioFormatLabel: (fileName?: string) => string | undefined;
+    cachedAudioWaveform: (url: string, barCount: number) => { peaks: number[]; duration: number } | null | undefined;
+    loadAudioWaveform: (url: string, barCount: number, options?: { fileBytes?: number; signal?: AbortSignal }) => Promise<{ peaks: number[]; duration: number } | null>;
+    claimAudioPlayback: (target: { pause(): void }) => void;
+    confirmAudioPlayback: (target: { pause(): void }) => boolean;
+    releaseAudioPlayback: (target: { pause(): void }) => void;
+    resetAudioWaveformStateForTest: () => void;
+  };
+  audioWaveMod.resetAudioWaveformStateForTest();
+
+  // 1. Alias-free sampling: silence stays flat, single-sample impulses and periodic tones never alias away.
+  expect(audioWaveMod.sampleWaveformPeaks([new Float32Array(100)], 8)).toEqual([0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12]);
+  const impulse = new Float32Array(44_100);
+  impulse[1] = 1;
+  expect(Math.max(...audioWaveMod.sampleWaveformPeaks([impulse], audioWaveMod.CARD_WAVEFORM_BARS))).toBe(1);
+  const tone1050Hz = new Float32Array(44_100);
+  for (let i = 0; i < tone1050Hz.length; i++) tone1050Hz[i] = Math.sin((2 * Math.PI * 1050 * i) / 44_100);
+  expect(Math.min(...audioWaveMod.sampleWaveformPeaks([tone1050Hz], audioWaveMod.CARD_WAVEFORM_BARS))).toBeGreaterThan(0.9);
+  const transient = new Float32Array(80);
+  transient[5] = 0.95;
+  transient[45] = -0.25;
+  const stereoRight = new Float32Array(80);
+  stereoRight[65] = 0.5;
+  const peaks = audioWaveMod.sampleWaveformPeaks([transient, stereoRight], 8);
+  expect(peaks).toHaveLength(8);
+  expect(peaks[0]).toBe(1);
+  expect(peaks[6]!).toBeGreaterThan(peaks[4]!);
+  expect(peaks[2]).toBe(0.12);
+  // Downsampling canonical 144 peaks serves both 48-bar card and 72-bar viewer without re-decoding.
+  const canonical = audioWaveMod.sampleWaveformPeaks([transient, stereoRight], 144);
+  expect(audioWaveMod.downsampleWaveformPeaks(canonical, audioWaveMod.CARD_WAVEFORM_BARS)).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+  expect(audioWaveMod.downsampleWaveformPeaks(canonical, audioWaveMod.VIEWER_WAVEFORM_BARS)).toHaveLength(audioWaveMod.VIEWER_WAVEFORM_BARS);
+
+  // 2. Formatting: sub-10s SFX use tenth-of-a-second precision; >=10s use m:ss.
+  expect(audioWaveMod.formatAudioTime(0, 1.4)).toBe("0.0s");
+  expect(audioWaveMod.formatAudioTime(0.42, 1.4)).toBe("0.4s");
+  expect(audioWaveMod.formatAudioTime(1.4, 1.4)).toBe("1.4s");
+  expect(audioWaveMod.formatAudioTime(4, 16)).toBe("0:04");
+  expect(audioWaveMod.formatAudioTime(125, 180)).toBe("2:05");
+  expect(audioWaveMod.formatAudioTime(undefined, 16)).toBe("0:00");
+  expect(audioWaveMod.audioFormatLabel("sfx/wind.wav?v=123")).toBe("WAV");
+  expect(audioWaveMod.audioFormatLabel("music/theme.ogg")).toBe("OGG");
+  expect(audioWaveMod.audioFormatLabel("no-extension")).toBeUndefined();
+
+  // 3. Playback coordination: new claim pauses previous owner, and delayed onPlay from a preempted player cannot steal ownership.
+  let pausedA = 0;
+  let pausedB = 0;
+  const playerA = { pause: () => { pausedA += 1; } };
+  const playerB = { pause: () => { pausedB += 1; } };
+  audioWaveMod.claimAudioPlayback(playerA);
+  audioWaveMod.claimAudioPlayback(playerA);
+  expect(pausedA).toBe(0);
+  audioWaveMod.claimAudioPlayback(playerB);
+  expect(pausedA).toBe(1);
+  expect(pausedB).toBe(0);
+  // Stale play event from A after B claimed playback pauses A again and keeps B playing.
+  expect(audioWaveMod.confirmAudioPlayback(playerA)).toBe(false);
+  expect(pausedA).toBe(2);
+  expect(pausedB).toBe(0);
+  expect(audioWaveMod.confirmAudioPlayback(playerB)).toBe(true);
+  audioWaveMod.releaseAudioPlayback(playerB);
+  expect(audioWaveMod.confirmAudioPlayback(playerA)).toBe(true);
+  expect(pausedB).toBe(0);
+
+  // 4. Shared ref-counted cancellation, single decode across card/viewer, streaming 20 MB cap, and transient error recovery.
+  const origFetch = globalThis.fetch;
+  const origOffline = (globalThis as Record<string, unknown>).OfflineAudioContext;
+  let fetchCalls = 0;
+  let decodeCalls = 0;
+  let cancelledOversize = 0;
+  let transientAttempts = 0;
+  let releaseShared!: () => void;
+  const sharedGate = new Promise<void>((resolve) => { releaseShared = resolve; });
+  try {
+    (globalThis as Record<string, unknown>).OfflineAudioContext = class FakeOfflineAudioContext {
+      async decodeAudioData() {
+        decodeCalls += 1;
+        const channel = new Float32Array(256);
+        channel[10] = 0.8;
+        return { numberOfChannels: 1, duration: 1.5, getChannelData: () => channel };
+      }
+    };
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      fetchCalls += 1;
+      if (url.endsWith("/shared.wav")) {
+        await sharedGate;
+        if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/strict.wav")) {
+        if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/transient.wav")) {
+        transientAttempts += 1;
+        if (transientAttempts === 1) return new Response("unavailable", { status: 503 });
+        return new Response(new Uint8Array(64), { status: 200 });
+      }
+      if (url.endsWith("/huge-stream.wav")) {
+        let emitted = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            emitted += 1;
+            controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+            if (emitted >= 10) controller.close();
+          },
+          cancel() {
+            cancelledOversize += 1;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    // Shared in-flight request: aborting caller 1 keeps caller 2 alive and serves both 48-bar and 72-bar from one decode.
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = audioWaveMod.loadAudioWaveform("http://local/shared.wav", audioWaveMod.CARD_WAVEFORM_BARS, { signal: c1.signal });
+    const p2 = audioWaveMod.loadAudioWaveform("http://local/shared.wav", audioWaveMod.VIEWER_WAVEFORM_BARS, { signal: c2.signal });
+    c1.abort();
+    expect(await p1).toBeNull();
+    releaseShared();
+    const viewerData = await p2;
+    expect(viewerData?.peaks).toHaveLength(audioWaveMod.VIEWER_WAVEFORM_BARS);
+    expect(viewerData?.duration).toBe(1.5);
+    expect(audioWaveMod.cachedAudioWaveform("http://local/shared.wav", audioWaveMod.CARD_WAVEFORM_BARS)?.peaks).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+    expect(decodeCalls).toBe(1);
+
+    // StrictMode immediate abort + remount starts a fresh request instead of inheriting the aborted promise.
+    const strict1 = new AbortController();
+    const sp1 = audioWaveMod.loadAudioWaveform("http://local/strict.wav", audioWaveMod.CARD_WAVEFORM_BARS, { signal: strict1.signal });
+    strict1.abort();
+    const sp2 = audioWaveMod.loadAudioWaveform("http://local/strict.wav", audioWaveMod.CARD_WAVEFORM_BARS);
+    expect(await sp1).toBeNull();
+    expect((await sp2)?.peaks).toHaveLength(audioWaveMod.CARD_WAVEFORM_BARS);
+
+    // Transient 503 is not permanently cached as null, so the next view recovers cleanly.
+    expect(await audioWaveMod.loadAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(audioWaveMod.cachedAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeUndefined();
+    expect((await audioWaveMod.loadAudioWaveform("http://local/transient.wav", audioWaveMod.CARD_WAVEFORM_BARS))?.duration).toBe(1.5);
+
+    // Streaming >20 MB without Content-Length cancels the body reader immediately instead of buffering everything.
+    expect(await audioWaveMod.loadAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(cancelledOversize).toBe(1);
+    expect(audioWaveMod.cachedAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
+    expect(fetchCalls).toBeGreaterThanOrEqual(5);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origOffline === undefined) delete (globalThis as Record<string, unknown>).OfflineAudioContext;
+    else (globalThis as Record<string, unknown>).OfflineAudioContext = origOffline;
+    audioWaveMod.resetAudioWaveformStateForTest();
   }
 });
 
