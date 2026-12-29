@@ -28,7 +28,7 @@ import { Markdown } from "../markdown.tsx";
 import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
-import { ModalPanel } from "./plugins.tsx";
+import { ModalPanel } from "./plugin-shared.tsx";
 
 export interface MarketSkill {
   id: string;
