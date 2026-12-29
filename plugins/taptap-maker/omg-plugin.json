@@ -1,12 +1,12 @@
 {
   "name": "taptap-maker",
   "displayName": "TapTap Maker",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "minAppVersion": "0.0.0-beta.6.1",
-  "description": {"en": "Build, run, and submit TapTap Maker games (UrhoX and Lua) with Maker's official CLI", "zh-CN": "用官方 Maker CLI 开发、运行并提交 TapTap Maker（UrhoX / Lua）游戏"},
+  "description": {"en": "Build, preview, and package TapTap Maker games (UrhoX and Lua) with @taptap/maker-mcp", "zh-CN": "用官方 @taptap/maker-mcp 开发、预览并构建 TapTap Maker（UrhoX / Lua）游戏"},
   "about": {
-    "en": "Connects your project to TapTap Maker using the official Maker CLI: link a Maker project, launch and playtest inside Maker Runtime, run Maker's Lua and asset tools, and submit builds directly from OhMyGame. Includes a dedicated TapTap Maker project panel and Skill for coding agents. Requires a TapTap Maker account and Python 3.8 or later.",
-    "zh-CN": "通过官方 Maker CLI 把项目接入 TapTap Maker：连接 Maker 项目、在 Maker Runtime 窗口里启动试玩、调用 Maker 的 Lua 检查与工程工具，并直接提交构建。内置 TapTap Maker 项目面板和面向智能体的 Skill，需要 TapTap Maker 账号及 Python 3.8 或更新版本。"
+    "en": "Connects your project to TapTap Maker using the official @taptap/maker-mcp CLI and MCP server: link a Maker project, launch and playtest inside Maker Runtime, run audited Maker Lua/asset tools and guides, submit Spark builds, and pull post-build Git commits. For TapTap Store listing and review submission, pair with the TapTap Developer (taptap) plugin. Requires a TapTap Maker account and Python 3.8 or later.",
+    "zh-CN": "通过官方 @taptap/maker-mcp CLI 与 MCP 服务把项目接入 TapTap Maker：连接 Maker 项目、在 Maker Runtime 窗口中试玩、调用经审计的 Maker Lua 与工程工具、提交 Spark 构建并同步远端提交。TapTap 商店资料与提审请配合 TapTap 开发者（taptap）插件使用。需要 TapTap Maker 账号及 Python 3.8 或更高版本。"
   },
   "homepage": "https://maker.taptap.cn",
   "try": [{"en": "Help me connect this folder to my TapTap Maker project and run it in Maker Runtime.", "zh-CN": "帮我把这个文件夹关联到我的 TapTap Maker 项目，并在 Maker Runtime 里运行试玩。"}],

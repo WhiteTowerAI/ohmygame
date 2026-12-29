@@ -2,7 +2,7 @@
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -3501,6 +3501,481 @@ describe("the Bilibili Toy plugin", () => {
     // Expired session surfaces actionable toy login instructions.
     process.env.FAKE_TOY_FAIL = "login";
     await expect(client(project).run("bilibili_toy_list", {})).rejects.toMatchObject(message(/^Sign in once in a terminal: `toy login`\./));
+  });
+});
+
+describe("the TapTap Developer plugin", () => {
+  let log: string;
+  let stateDir: string;
+  let project: string;
+  let pluginDir: string;
+  let fakeCli: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
+  const message = (text: string | RegExp) => ({ body: { message: typeof text === "string" ? text : expect.stringMatching(text) } });
+
+  const makeCliTgz = (
+    workDir: string,
+    {
+      platform = process.platform,
+      arch = process.arch,
+      binaryContent = "#!/bin/sh\necho ok\n",
+      includeOtherPlatform = true,
+      omitTargetBinary = false,
+      extraEntry,
+    }: {
+      platform?: NodeJS.Platform;
+      arch?: string;
+      binaryContent?: string;
+      includeOtherPlatform?: boolean;
+      omitTargetBinary?: boolean;
+      extraEntry?: { relPath: string; content: string };
+    } = {},
+  ) => {
+    const pkg = path.join(workDir, "package");
+    mkdirSync(path.join(pkg, "bin"), { recursive: true });
+    mkdirSync(path.join(pkg, "skills/taptap-cli"), { recursive: true });
+    writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "@taptap/cli", version: "2026.12.26" }));
+    writeFileSync(path.join(pkg, "skills/taptap-cli/SKILL.md"), "---\nname: taptap-cli\n---\n");
+    const osMap: Record<string, string> = { darwin: "darwin", linux: "linux", win32: "windows" };
+    const archMap: Record<string, string> = { x64: "amd64", arm64: "arm64", riscv64: "riscv64" };
+    const targetName = `taptap-cli-${osMap[platform]}-${archMap[arch]}${platform === "win32" ? ".exe" : ""}`;
+    if (!omitTargetBinary) writeFileSync(path.join(pkg, "bin", targetName), binaryContent, { mode: 0o755 });
+    if (includeOtherPlatform) {
+      const otherName = targetName === "taptap-cli-linux-amd64" ? "taptap-cli-darwin-arm64" : "taptap-cli-linux-amd64";
+      writeFileSync(path.join(pkg, "bin", otherName), "OTHER-PLATFORM-BINARY");
+    }
+    if (extraEntry) {
+      const dest = path.join(pkg, extraEntry.relPath);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      writeFileSync(dest, extraEntry.content);
+    }
+    const tgzPath = path.join(workDir, "cli.tgz");
+    execFileSync(TAR, ["-czf", tgzPath, "-C", workDir, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const bytes = readFileSync(tgzPath);
+    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+    return { bytes, integrity };
+  };
+
+  beforeEach(() => {
+    fakeCli = path.join(home, "bin/fake-taptap.js");
+    mkdirSync(path.dirname(fakeCli), { recursive: true });
+    writeFileSync(path.join(path.dirname(fakeCli), "package.json"), JSON.stringify({ type: "module" }));
+    cpSync(path.resolve("test/fixtures/fake-taptap.mjs"), fakeCli);
+    chmodSync(fakeCli, 0o755);
+
+    pluginDir = path.join(home, "taptap-plugin");
+    cpSync(path.resolve("plugins/taptap"), pluginDir, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(pluginDir, "omg-plugin.json"), "utf8"));
+    manifest.programs["taptap-cli"].find = [fakeCli];
+    writeFileSync(path.join(pluginDir, "omg-plugin.json"), JSON.stringify(manifest));
+
+    stateDir = path.join(home, "taptap-state");
+    mkdirSync(stateDir, { recursive: true });
+    log = path.join(home, "taptap.log");
+    project = path.join(home, "LanternOdyssey");
+    mkdirSync(path.join(project, ".git/info"), { recursive: true });
+    mkdirSync(path.join(project, ".maker-mcp"), { recursive: true });
+    writeFileSync(path.join(project, ".maker-mcp/config.json"), JSON.stringify({ project_id: "mk-500" }));
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+
+    process.env.FAKE_TAPTAP_STATE = stateDir;
+    process.env.FAKE_TAPTAP_LOG = log;
+    delete process.env.FAKE_TAPTAP_VERSION;
+    delete process.env.FAKE_TAPTAP_CONTRACT;
+    delete process.env.FAKE_TAPTAP_MODE;
+    delete process.env.FAKE_TAPTAP_USER;
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_TAPTAP_STATE;
+    delete process.env.FAKE_TAPTAP_LOG;
+    delete process.env.FAKE_TAPTAP_VERSION;
+    delete process.env.FAKE_TAPTAP_CONTRACT;
+    delete process.env.FAKE_TAPTAP_MODE;
+    delete process.env.FAKE_TAPTAP_USER;
+  });
+
+  test("extractCli verifies SHA-512, unpacks only the host platform binary and skills, and validates auth URLs and schedules", async () => {
+    const mod = (await import(path.resolve("plugins/taptap/entries.mjs"))) as {
+      extractCli(tgz: Buffer, integrity: string, folder: string, opts?: { platform?: NodeJS.Platform; arch?: string }): Promise<string>;
+      isTrustedAuthUrl(raw: string): boolean;
+      normalizeReleaseSchedule(kind: string | undefined, releaseTime?: number, nowSec?: number): { kind: string; release_time?: number };
+      compareVersions(a: string, b: string): number;
+      default: { name: string; run(input: unknown, host: unknown): Promise<{ text: string; data?: Record<string, unknown> }> }[];
+    };
+
+    expect(mod.isTrustedAuthUrl("https://developer.taptap.cn/oauth/device?code=1")).toBe(true);
+    expect(mod.isTrustedAuthUrl("https://accounts.xd.com/authorize")).toBe(true);
+    expect(mod.isTrustedAuthUrl("http://developer.taptap.cn/oauth")).toBe(false);
+    expect(mod.isTrustedAuthUrl("https://evil.example.com/oauth")).toBe(false);
+    expect(mod.isTrustedAuthUrl("https://user:pass@developer.taptap.cn/oauth")).toBe(false);
+    expect(mod.isTrustedAuthUrl("https://developer.taptap.cn/oauth\nfoo")).toBe(false);
+
+    const now = 1_800_000_000;
+    expect(mod.normalizeReleaseSchedule("immediate", undefined, now)).toEqual({ kind: "immediate" });
+    expect(mod.normalizeReleaseSchedule("manual", undefined, now)).toEqual({ kind: "manual" });
+    expect(mod.normalizeReleaseSchedule("scheduled_exact", now + 7 * 3600, now)).toEqual({ kind: "scheduled_exact", release_time: now + 7 * 3600 });
+    expect(() => mod.normalizeReleaseSchedule("scheduled_exact", now + 3600, now)).toThrow(/at least 6 hours/);
+    expect(() => mod.normalizeReleaseSchedule("immediate", now + 7 * 3600, now)).toThrow(/only valid when/);
+    expect(mod.compareVersions("2026.12.27", "2026.12.26")).toBeGreaterThan(0);
+
+    // Valid single-platform extraction skips unrelated binaries and preserves skills/.
+    const work = mkdtempSync(path.join(os.tmpdir(), "omg-taptap-extract-"));
+    try {
+      const { bytes, integrity } = makeCliTgz(path.join(work, "src"), { binaryContent: "NATIVE-BIN-BYTES" });
+      const outDir = path.join(work, "out");
+      const binPath = await mod.extractCli(bytes, integrity, outDir);
+      expect(readFileSync(binPath, "utf8")).toBe("NATIVE-BIN-BYTES");
+      expect(existsSync(path.join(outDir, "skills/taptap-cli/SKILL.md"))).toBe(true);
+      expect(existsSync(path.join(outDir, "bin"))).toBe(false);
+
+      // SHA-512 mismatch aborts before writing anything.
+      const badDir = path.join(work, "bad-hash");
+      await expect(mod.extractCli(bytes, "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", badDir)).rejects.toThrow(/SHA-512 verification/);
+      expect(existsSync(badDir)).toBe(false);
+
+      // Missing target platform binary fails and cleans up destination.
+      const missing = makeCliTgz(path.join(work, "missing"), { omitTargetBinary: true });
+      const missingDir = path.join(work, "missing-out");
+      await expect(mod.extractCli(missing.bytes, missing.integrity, missingDir)).rejects.toThrow(/did not include bin\//);
+      expect(existsSync(missingDir)).toBe(false);
+
+      // Tarball with a symlink is refused.
+      if (process.platform !== "win32") {
+        const symWork = path.join(work, "sym");
+        mkdirSync(path.join(symWork, "package"), { recursive: true });
+        symlinkSync("/etc/passwd", path.join(symWork, "package/evil-link"));
+        execFileSync(TAR, ["-czf", path.join(symWork, "sym.tgz"), "-C", symWork, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+        const symBytes = readFileSync(path.join(symWork, "sym.tgz"));
+        const symIntegrity = `sha512-${createHash("sha512").update(symBytes).digest("base64")}`;
+        await expect(mod.extractCli(symBytes, symIntegrity, path.join(work, "sym-out"))).rejects.toThrow(/unexpected link/);
+      }
+
+      // `prepare` fetches authoritative metadata from npmjs, falls back when mirror returns corrupt bytes,
+      // and rolls back atomically if the newly extracted binary fails contract verification.
+      const prepareEntry = mod.default.find((entry) => entry.name === "prepare")!;
+      const dataDir = path.join(work, "plugin-data");
+      const prevDir = path.join(dataDir, "cli/current");
+      const binName = process.platform === "win32" ? "taptap-cli.exe" : "taptap-cli";
+      mkdirSync(prevDir, { recursive: true });
+      writeFileSync(path.join(prevDir, binName), "PREVIOUS-V1");
+
+      const fetchedUrls: string[] = [];
+      let simulateBadContract = true;
+      const fakeHost = {
+        data: dataDir,
+        progress() {},
+        which: async () => (existsSync(path.join(prevDir, binName)) ? [path.join(prevDir, binName)] : []),
+        run: async (_prog: string, args: string[], opts?: { at?: string }) => {
+          if (args[0] === "version") {
+            const content = opts?.at && existsSync(opts.at) ? readFileSync(opts.at, "utf8") : "";
+            if (content === "PREVIOUS-V1") {
+              return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { version: "2026.12.26", contract: 3 } }), stderr: "" };
+            }
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ ok: true, data: { version: "2026.12.27", contract: simulateBadContract ? 4 : 3 } }),
+              stderr: "",
+            };
+          }
+          return { exitCode: 1, stdout: "", stderr: "" };
+        },
+        fetch: async (url: string) => {
+          fetchedUrls.push(url);
+          if (url.endsWith("/latest")) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                name: "@taptap/cli",
+                version: "2026.12.27",
+                dist: { integrity, tarball: "https://registry.npmjs.org/@taptap/cli/-/cli-2026.12.27.tgz" },
+              }),
+            };
+          }
+          if (url.includes("npmmirror")) {
+            return { ok: true, status: 200, arrayBuffer: async () => Buffer.from("CORRUPT-MIRROR-BYTES") };
+          }
+          return { ok: true, status: 200, arrayBuffer: async () => bytes };
+        },
+      };
+
+      // First upgrade attempt fails contract=4 verification and must restore PREVIOUS-V1 atomically.
+      await expect(prepareEntry.run({ upgrade: true }, fakeHost)).rejects.toThrow(/Incompatible TapTap CLI contract "4"/);
+      expect(readFileSync(path.join(prevDir, binName), "utf8")).toBe("PREVIOUS-V1");
+      expect(fetchedUrls.some((u) => u.startsWith("https://registry.npmjs.org/@taptap/cli/latest"))).toBe(true);
+      expect(fetchedUrls.some((u) => u.startsWith("https://registry.npmjs.org/@taptap/cli/-/cli-2026.12.27.tgz"))).toBe(true);
+
+      // Second upgrade attempt succeeds with contract=3 and replaces the active binary.
+      simulateBadContract = false;
+      const upgraded = await prepareEntry.run({ upgrade: true }, fakeHost);
+      expect(upgraded.data).toMatchObject({ version: "2026.12.27", contract: "3", alreadyReady: false });
+      expect(readFileSync(path.join(prevDir, binName), "utf8")).toBe("NATIVE-BIN-BYTES");
+
+      // Crash recovery: if a prior upgrade died after moving `current` -> `previous`, next `prepare` restores `previous` first.
+      const crashedBackup = path.join(dataDir, "cli/previous");
+      rmSync(crashedBackup, { recursive: true, force: true });
+      mkdirSync(crashedBackup, { recursive: true });
+      writeFileSync(path.join(crashedBackup, binName), "PREVIOUS-V1");
+      rmSync(prevDir, { recursive: true, force: true });
+      const recovered = await prepareEntry.run({ upgrade: false }, fakeHost);
+      expect(recovered.data).toMatchObject({ version: "2026.12.26", alreadyReady: true });
+      expect(readFileSync(path.join(prevDir, binName), "utf8")).toBe("PREVIOUS-V1");
+    } finally {
+      rmSync(work, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("handles device-code auth without leaking secrets, enforces precheck/drift/public gates, reconciles uncertain submits, and binds Spark", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    expect((await client().run("plugin_check", { folder: path.resolve("plugins/taptap") })).text).toContain("taptap");
+    expect((await client().run("plugin_check", { folder: path.resolve("plugins/taptap-maker") })).text).toContain("taptap-maker");
+    await client().run("plugin_add", { source: pluginDir }, { yes: true });
+
+    // Older CLI version and incompatible contract are rejected with actionable upgrade guidance.
+    process.env.FAKE_TAPTAP_VERSION = "2026.11.12";
+    expect((await client(project).run("taptap_status", {})).text).toContain("TapTap CLI needs upgrade");
+    await expect(client().run("taptap_apps", {})).rejects.toMatchObject(message(/older than required 2026\.12\.26/));
+    process.env.FAKE_TAPTAP_VERSION = "2026.12.26";
+    process.env.FAKE_TAPTAP_CONTRACT = "2";
+    await expect(client().run("taptap_apps", {})).rejects.toMatchObject(message(/Incompatible TapTap CLI contract "2"/));
+    delete process.env.FAKE_TAPTAP_CONTRACT;
+
+    // Untrusted auth URL is refused; error messages never leak device_code or Bearer tokens.
+    process.env.FAKE_TAPTAP_MODE = "bad-auth-url";
+    await expect(client().run("taptap_login", {})).rejects.toMatchObject(message(/untrusted authorization URL/));
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    const started = await client().run("taptap_login", {});
+    const oldAttempt = (started.data as { attemptId: string }).attemptId;
+    expect(started.text).toContain("https://developer.taptap.cn/oauth/device?user_code=ABCD-1234");
+    expect(started.text).not.toContain("SECRET-DEVICE-CODE-9999");
+    expect(JSON.stringify(started.data)).not.toContain("SECRET-DEVICE-CODE-9999");
+
+    // Replacing login supersedes the older attempt ID cleanly.
+    const started2 = await client().run("taptap_login", {});
+    expect((started2.data as { attemptId: string }).attemptId).not.toBe(oldAttempt);
+    await expect(client().run("taptap_login_finish", { attempt: oldAttempt })).rejects.toMatchObject(message(/does not match the active attempt/));
+
+    const dataDir = path.join(home, "plugin-data/taptap");
+    const attemptFile = path.join(dataDir, "auth-attempt.json");
+    expect(existsSync(attemptFile)).toBe(true);
+    if (process.platform !== "win32") expect(statSync(attemptFile).mode & 0o777).toBe(0o600);
+    expect(existsSync(path.join(dataDir, "store.json"))).toBe(false);
+
+    process.env.FAKE_TAPTAP_MODE = "auth-fail-leak";
+    let leakMessage = "";
+    try {
+      await client().run("taptap_login_finish", {});
+    } catch (cause) {
+      leakMessage = (cause as { body?: { message?: string } })?.body?.message ?? "";
+    }
+    expect(leakMessage).toBeTruthy();
+    expect(leakMessage).not.toContain("SECRET-DEVICE-CODE-9999");
+    expect(leakMessage).not.toContain("secret-token-xyz");
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    const finished = await client().run("taptap_login_finish", {});
+    expect(finished.text).toContain("Signed in to TapTap Developer Center as DemoDev");
+    expect(existsSync(attemptFile)).toBe(false);
+
+    // List developers & apps, connect project, and verify /.taptap/ is added to Maker's .git/info/exclude.
+    expect((await client().run("taptap_apps", {})).text).toContain("42  Starlight Studio");
+    expect((await client().run("taptap_apps", { devId: "42", query: "Lantern" })).text).toContain("10086  Lantern Odyssey");
+    const connected = await client(project).run("taptap_connect", { devId: "42", appId: "10086", packageType: "spark" });
+    expect(connected.text).toContain('Linked this project to TapTap app "Lantern Odyssey" (10086)');
+    expect(readFileSync(path.join(project, ".git/info/exclude"), "utf8")).toContain("/.taptap/");
+
+    // Readiness surfaces Spark binding + Spark versions when .maker-mcp/config.json exists.
+    const ready = await client(project).run("taptap_readiness", {});
+    expect(ready.text).toContain("Spark project binding: not linked yet (local Maker project: mk-500)");
+    expect((ready.data as { sparkVersions?: { list?: { version_code: string }[] } }).sparkVersions?.list?.[0]?.version_code).toBe("102");
+
+    // Spark project & version bindings are `public` (ConfirmRequired), respect irreversibility, and pass dry-run digest.
+    await expect(client(project).run("taptap_bind_spark_project", { projectId: "mk-500" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("taptap_bind_spark_project", { projectId: "mk-500" }, { yes: true })).text).toContain("Bound Maker/Spark project mk-500");
+    await expect(client(project).run("taptap_bind_spark_project", { projectId: "mk-999" }, { yes: true })).rejects.toMatchObject(
+      message(/already permanently bound to Spark project mk-500/),
+    );
+    await expect(client(project).run("taptap_bind_spark_version", { versionCode: "102" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("taptap_bind_spark_version", { versionCode: "102" }, { yes: true })).text).toContain("Bound Spark version 102");
+    expect(calls().some((line) => line.includes("+bind-spark-version") && line.includes("--payload-digest sha256:ver-102-0"))).toBe(true);
+
+    // Preaudit 3-state handling: `unavailable` is clearly NOT a rejection and gates submit until `--allow-warnings`.
+    process.env.FAKE_TAPTAP_MODE = "preaudit-unavailable";
+    const unavailPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as {
+      planId: string;
+      devId: string;
+      appId: string;
+      appName: string;
+      versionId: string;
+      revision: string;
+      preauditStatus: string;
+    };
+    expect(unavailPlan.preauditStatus).toBe("unavailable");
+    expect(existsSync(path.join(dataDir, "plans", `${unavailPlan.planId}.json`))).toBe(true);
+    expect(existsSync(path.join(project, ".taptap", `${unavailPlan.planId}.json`))).toBe(false);
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: unavailPlan.planId,
+        devId: unavailPlan.devId,
+        appId: unavailPlan.appId,
+        appName: unavailPlan.appName,
+        versionId: unavailPlan.versionId,
+        revision: unavailPlan.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/pre-audit was unavailable \(no verdict returned — not a rejection\)/));
+
+    // Precheck blockers gate submission unless `--force-blockers` is explicitly passed.
+    process.env.FAKE_TAPTAP_MODE = "precheck-blockers";
+    const blockedPlan = (await client(project).run("taptap_precheck", { schedule: "manual" })).data as typeof unavailPlan;
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: blockedPlan.planId,
+        devId: blockedPlan.devId,
+        appId: blockedPlan.appId,
+        appName: blockedPlan.appName,
+        versionId: blockedPlan.versionId,
+        revision: blockedPlan.revision,
+        schedule: "manual",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/Precheck reported 1 blocker\(s\)/));
+
+    // Clean precheck + live revision drift rejects BEFORE invoking `submit-review`.
+    process.env.FAKE_TAPTAP_MODE = "drift-after-precheck";
+    rmSync(path.join(stateDir, "snap-count"), { force: true });
+    const driftPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    const submitInput = {
+      plan: driftPlan.planId,
+      devId: driftPlan.devId,
+      appId: driftPlan.appId,
+      appName: driftPlan.appName,
+      versionId: driftPlan.versionId,
+      revision: driftPlan.revision,
+      schedule: "immediate",
+    };
+    // Without `yes`, `submit_review` raises ConfirmRequired with human-readable targets in its preview.
+    const confirmErr = await client(project).run("taptap_submit_review", submitInput).catch((e: unknown) => e);
+    expect(confirmErr).toBeInstanceOf(ConfirmRequired);
+    expect(JSON.stringify((confirmErr as ConfirmRequired).confirm)).toContain("Lantern Odyssey");
+    expect(JSON.stringify((confirmErr as ConfirmRequired).confirm)).toContain(driftPlan.revision);
+
+    // Mismatched fields are rejected.
+    await expect(client(project).run("taptap_submit_review", { ...submitInput, appName: "Wrong Game" }, { yes: true })).rejects.toMatchObject(
+      message(/do not match the saved precheck plan/),
+    );
+    // Live drift rejects before calling `submit-review`.
+    const beforeDriftCalls = calls().filter((c) => c.includes("submit-review")).length;
+    await expect(client(project).run("taptap_submit_review", submitInput, { yes: true })).rejects.toMatchObject(
+      message(/Draft changed since precheck/),
+    );
+    expect(calls().filter((c) => c.includes("submit-review")).length).toBe(beforeDriftCalls);
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Missing precheck version_id is rejected rather than silently skipping draft match check.
+    process.env.FAKE_TAPTAP_MODE = "missing-precheck-version";
+    await expect(client(project).run("taptap_precheck", { schedule: "immediate" })).rejects.toMatchObject(message(/did not match snapshot version/));
+
+    // Passed pre-audit with ordinary warnings still requires `--allow-warnings`.
+    process.env.FAKE_TAPTAP_MODE = "preaudit-passed-with-warnings";
+    const warnPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan & {
+      canSubmitDirectly: boolean;
+      needsWarningApproval: boolean;
+    };
+    expect(warnPlan.canSubmitDirectly).toBe(false);
+    expect(warnPlan.needsWarningApproval).toBe(true);
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: warnPlan.planId,
+        devId: warnPlan.devId,
+        appId: warnPlan.appId,
+        appName: warnPlan.appName,
+        versionId: warnPlan.versionId,
+        revision: warnPlan.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/Precheck reported 1 warning\(s\)/));
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Two ready plans followed by an ambiguous first submit MUST block the sibling ready plan until reconciled.
+    const ambigPlanA = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    const ambigPlanB = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    process.env.FAKE_TAPTAP_MODE = "submit-ambiguous";
+    writeFileSync(path.join(stateDir, "ambiguous-remote-accepted"), "1");
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: ambigPlanA.planId,
+        devId: ambigPlanA.devId,
+        appId: ambigPlanA.appId,
+        appName: ambigPlanA.appName,
+        versionId: ambigPlanA.versionId,
+        revision: ambigPlanA.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/uncertain outcome[\s\S]*omg taptap review-status/));
+    delete process.env.FAKE_TAPTAP_MODE;
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: ambigPlanB.planId,
+        devId: ambigPlanB.devId,
+        appId: ambigPlanB.appId,
+        appName: ambigPlanB.appName,
+        versionId: ambigPlanB.versionId,
+        revision: ambigPlanB.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/Earlier submission plan[\s\S]*unresolved outcome/));
+    await expect(client(project).run("taptap_precheck", {})).rejects.toMatchObject(message(/ended with an unknown outcome/));
+    const reconciled = await client(project).run("taptap_review_status", {});
+    expect(reconciled.text).toContain(`Reconciled plan ${ambigPlanA.planId}: remote version 1.0.0 is reviewing (submitted)`);
+
+    // Terminal rejected / schedule_cancelled states also reconcile an uncertain plan and unblock future prechecks.
+    rmSync(path.join(stateDir, "submitted"), { force: true });
+    rmSync(path.join(stateDir, "ambiguous-remote-accepted"), { force: true });
+    const cancelPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    process.env.FAKE_TAPTAP_MODE = "submit-ambiguous";
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: cancelPlan.planId,
+        devId: cancelPlan.devId,
+        appId: cancelPlan.appId,
+        appName: cancelPlan.appName,
+        versionId: cancelPlan.versionId,
+        revision: cancelPlan.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/uncertain outcome/));
+    process.env.FAKE_TAPTAP_MODE = "schedule-cancelled";
+    const reconciledCancel = await client(project).run("taptap_review_status", {});
+    expect(reconciledCancel.text).toContain(`Reconciled plan ${cancelPlan.planId}: remote version 1.0.0 is schedule_cancelled (schedule_cancelled)`);
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Reset remote submitted marker and run a full happy-path precheck -> submit_review (plus idempotent repeat).
+    rmSync(path.join(stateDir, "submitted"), { force: true });
+    const cleanPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    const cleanInput = {
+      plan: cleanPlan.planId,
+      devId: cleanPlan.devId,
+      appId: cleanPlan.appId,
+      appName: cleanPlan.appName,
+      versionId: cleanPlan.versionId,
+      revision: cleanPlan.revision,
+      schedule: "immediate",
+    };
+    const submitted = await client(project).run("taptap_submit_review", cleanInput, { yes: true });
+    expect(submitted.text).toContain('Submitted "Lantern Odyssey" (app 10086, version 1.0.0) for TapTap store review (audit audit-777)');
+    expect((await client(project).run("taptap_submit_review", cleanInput, { yes: true })).text).toContain("was already submitted");
+
+    // `schedule_cancelled` is reported distinctly from a review rejection.
+    process.env.FAKE_TAPTAP_MODE = "schedule-cancelled";
+    const cancelled = await client(project).run("taptap_review_status", {});
+    expect(cancelled.text).toContain("schedule cancelled (editable draft)");
+    expect((cancelled.data as { versions: { status: string }[] }).versions[0]?.status).toBe("schedule_cancelled");
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Logout clears credentials cleanly.
+    expect((await client().run("taptap_logout", {})).text).toBe("Signed out of TapTap Developer Center.");
   });
 });
 

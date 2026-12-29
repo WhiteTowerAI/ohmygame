@@ -1,49 +1,125 @@
-// TapTap Maker for OhMyGame Next: games in UrhoX and Lua on TapTap Maker, made with Maker's own CLI and MCP server
-// (@taptap/maker, pinned below). The CLI is downloaded once into the plugin's folder and checked against the
-// registry's hash, with a private Python environment for its Lua checks; it runs on the Node that runs OhMyGame. Its
-// sign-in stays where Maker keeps it (~/.taptap-maker). A project is connected to a Maker project by Maker's `init`,
-// which makes the folder that project's Git repository and writes `.maker-mcp/config.json`. The game runs in Maker
-// Runtime's own window. Maker's tools (images, sounds, builds…) come from its MCP server, through `host.mcp`.
-// Maker's output can hold tokens (a Git address with one, the account's): none of it is shown, only what it reports
-// as JSON on success, and our own words on failure. Rewritten from OhMyGame's plugin (ohmygame-plugins,
-// plugins/taptap-maker), which runs the same CLI the same way.
+// TapTap Maker for OhMyGame: games in UrhoX and Lua on TapTap Maker, powered by Maker's official CLI and MCP server
+// (@taptap/maker-mcp, contract 1.x >= 1.0.1). The CLI is downloaded once into `host.data` (checking official version
+// and SHA-512 integrity on registry.npmjs.org with mirror acceleration in China and automatic fallback), alongside a
+// private Python environment for Lua checks, and runs on OhMyGame's bundled Node. Sign-in stays where Maker keeps it
+// (~/.taptap-maker). A project connects via Maker's `init`, which makes the folder that project's Git repository and
+// writes `.maker-mcp/config.json`. Maker's output can hold tokens (a tokenized Git URL, account tokens): raw stderr
+// and error stdout are never passed through.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { appendFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
-export const MAKER_VERSION = "0.0.39";
-const MAKER_TARBALL = `https://registry.npmjs.org/@taptap/maker/-/maker-${MAKER_VERSION}.tgz`;
-/** The registry's `dist.integrity` for that version. */
-export const MAKER_INTEGRITY = "sha512-T91tiu63hKFeQBCk75Weaef1KHrtQLqVeWDvZF4C3q74+9fOV1t9wcrCE+5HuQNnlEUDeYTrYRxNzYa1Co+uNw==";
+export const MAKER_PACKAGE = "@taptap/maker-mcp";
+export const MAKER_MAJOR = 1;
+export const MAKER_MIN_VERSION = "1.0.1";
+const OFFICIAL_REGISTRY = "https://registry.npmjs.org";
+const MIRROR_REGISTRY = "https://registry.npmmirror.com";
+const CHINA_TIMEZONES = new Set([
+  "Asia/Shanghai",
+  "Asia/Chongqing",
+  "Asia/Harbin",
+  "Asia/Urumqi",
+  "Asia/Hong_Kong",
+  "Asia/Macau",
+  "Asia/Taipei",
+  "PRC",
+]);
 const LUA_CHECKS = ["maker-lua-lsp==0.22.2", "watchdog==4.0.2"];
 // A market plugin runs independently of the engine. Only this exact new-project file is ours to move.
 const LOCAL_RULES = [".tmp/", "node_modules/", "dist/", ".DS_Store", ".env", ".env.*", "!.env.example"];
 const DEFAULT_IGNORE = [".ohmygame/*", "!.ohmygame/canvas/", "!.ohmygame/media/", "!.ohmygame/assets.json", ...LOCAL_RULES, ""].join("\n");
-const APP_FILES = ["/ohmygame.json", "/.ohmygame/"];
+const APP_FILES = ["/ohmygame.json", "/.ohmygame/", "/.taptap/"];
 const HEADER = "# OhMyGame's own files, kept out of Maker builds";
 /** Maker's tools that put the game or a test of it in front of people: `publish`, which asks first. */
 export const PUBLIC_TOOLS = ["maker_build_current_directory", "generate_test_qrcode", "add_test_whitelist"];
+/** Audited Maker MCP tools permitted on the ordinary `tool` entry; unknown newly-added upstream tools fail closed. */
+export const SAFE_TOOLS = [
+  "maker_status_lite",
+  "maker_local_preview",
+  "maker_open_workbench",
+  "maker_workflow_preferences",
+  "lua_lsp",
+  "get_ad_config",
+  "get_debug_feedbacks",
+  "generate_resource_meta",
+  "generate_image",
+  "batch_generate_images",
+  "batch_sound_effects",
+  "create_3d_asset",
+  "create_video_task",
+];
 const PREVIEW_ACTIONS = ["status", "install", "start", "refresh", "stop", "logs"];
 const AUTHORIZATION_MISSING = /(?:PAT|JWT) (?:missing|not found)|not logged|login.*required|unauthorized|HTTP 40[13]|token.*expired/i;
 /** Maker retires a preview whose window was closed: nothing failed, and it can start again. */
 const RETIRED = /no longer running|stale session/i;
 const MINUTE = 60_000;
 
-const cliOf = (data) => path.join(data, "tools", "node_modules", "@taptap", "maker", "bin", "taptap-maker");
+const parseSemver = (raw) => {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(raw ?? "").trim());
+  return match ? { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), pre: match[4] ?? "" } : null;
+};
+
+const compareSemver = (a, b) => {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  for (const key of ["major", "minor", "patch"]) if (pa[key] !== pb[key]) return pa[key] - pb[key];
+  if (!pa.pre && !pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre.localeCompare(pb.pre, "en", { numeric: true });
+};
+
+const preferChinaMirror = () => {
+  try {
+    return CHINA_TIMEZONES.has(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  } catch {
+    return false;
+  }
+};
+
+const cliRootsOf = (data) => [
+  path.join(data, "tools", "node_modules", "@taptap", "maker-mcp"),
+  path.join(data, "tools", "node_modules", "@taptap", "maker"),
+];
+
+function installedCliInfo(data) {
+  for (const dir of cliRootsOf(data)) {
+    const bin = path.join(dir, "bin", "taptap-maker");
+    const pkgFile = path.join(dir, "package.json");
+    if (!existsSync(bin) || !existsSync(pkgFile)) continue;
+    return { dir, bin, pkgFile };
+  }
+  return null;
+}
+
+const cliOf = (data) => installedCliInfo(data)?.bin ?? path.join(data, "tools", "node_modules", "@taptap", "maker-mcp", "bin", "taptap-maker");
 const pythonOf = (data) => path.join(data, "python", ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));
 const WINDOWS_STORE_PYTHON = /[\\/]Microsoft[\\/]WindowsApps[\\/]python(?:3(?:\.\d+)?)?\.exe$/i;
 const environment = (data) => ({ TAPTAP_MAKER_DISTRIBUTION: "ohmygame_plugin", TAPTAP_MAKER_PYTHON_BIN: pythonOf(data) });
 const exists = (file) => stat(file).then(() => true, () => false);
 
-async function cliReady(data) {
+async function readInstalledVersion(data) {
+  const info = installedCliInfo(data);
+  if (!info) return null;
   try {
-    const metadata = JSON.parse(await readFile(path.join(data, "tools", "node_modules", "@taptap", "maker", "package.json"), "utf8"));
-    return metadata.version === MAKER_VERSION && existsSync(cliOf(data));
+    const metadata = JSON.parse(await readFile(info.pkgFile, "utf8"));
+    const name = typeof metadata.name === "string" ? metadata.name : "";
+    const version = typeof metadata.version === "string" ? metadata.version : "";
+    if (!version) return null;
+    const isModern = name === MAKER_PACKAGE && parseSemver(version)?.major === MAKER_MAJOR && compareSemver(version, MAKER_MIN_VERSION) >= 0;
+    const isLegacy = name === "@taptap/maker" && Boolean(parseSemver(version));
+    if (!isModern && !isLegacy) return null;
+    return { name, version, bin: info.bin, modern: isModern };
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function cliReady(data) {
+  return Boolean(await readInstalledVersion(data));
 }
 
 /** Whether the CLI and the Python for its Lua checks are in place; reads files only. */
@@ -133,25 +209,97 @@ export function untar(archive) {
   return files;
 }
 
+function verifySha512(bytes, integrity) {
+  if (typeof integrity !== "string" || !integrity.startsWith("sha512-")) return false;
+  return createHash("sha512").update(bytes).digest("base64") === integrity.slice("sha512-".length);
+}
+
 /** Checks the npm package `tgz` against `integrity`, then puts its files (`package/…`) in `folder`. */
 export async function unpack(tgz, integrity, folder) {
-  const [algorithm, expected] = integrity.split(/-(.*)/s);
-  if (createHash(algorithm).update(tgz).digest("base64") !== expected) throw new Error("The downloaded Maker CLI isn't the one this plugin checks for (its hash differs). Try again later.");
+  if (typeof integrity !== "string" || !integrity.startsWith("sha512-")) {
+    throw new Error("Missing official SHA-512 integrity digest for Maker's CLI.");
+  }
+  if (!verifySha512(tgz, integrity)) throw new Error("The downloaded Maker CLI isn't the one this plugin checks for (its hash differs). Try again later.");
   await rm(folder, { recursive: true, force: true });
+  const normalizedFolder = path.resolve(folder);
   for (const file of untar(gunzipSync(tgz))) {
     const relative = file.name.replace(/^package\//, "");
-    const target = path.join(folder, relative);
-    if (!file.name.startsWith("package/") || path.isAbsolute(relative) || !target.startsWith(`${folder}${path.sep}`)) throw new Error(`The Maker CLI package has a file outside it: ${file.name}`);
+    const target = path.resolve(normalizedFolder, relative);
+    if (!file.name.startsWith("package/") || path.isAbsolute(relative) || relative.split("/").includes("..") || !target.startsWith(`${normalizedFolder}${path.sep}`))
+      throw new Error(`The Maker CLI package has a file outside it: ${file.name}`);
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, file.body);
   }
 }
 
+async function fetchLatestMaker(host) {
+  const response = await host.fetch(`${OFFICIAL_REGISTRY}/${MAKER_PACKAGE}/latest`, {
+    headers: { accept: "application/json" },
+    timeoutMs: 30_000,
+    retries: 2,
+  });
+  if (!response.ok) throw new Error(`Couldn't check latest ${MAKER_PACKAGE} metadata from registry.npmjs.org (HTTP ${response.status}).`);
+  const meta = await response.json();
+  const version = typeof meta?.version === "string" ? meta.version.trim() : "";
+  const integrity = typeof meta?.dist?.integrity === "string" ? meta.dist.integrity.trim() : "";
+  const officialTarball = typeof meta?.dist?.tarball === "string" ? meta.dist.tarball.trim() : "";
+  const parsed = parseSemver(version);
+  if (meta?.name !== MAKER_PACKAGE || !parsed || parsed.major !== MAKER_MAJOR || compareSemver(version, MAKER_MIN_VERSION) < 0 || !integrity.startsWith("sha512-") || !officialTarball.startsWith(`${OFFICIAL_REGISTRY}/`)) {
+    throw new Error(`Latest ${MAKER_PACKAGE} release (${version || "unknown"}) does not match compatible ${MAKER_MAJOR}.x (>= ${MAKER_MIN_VERSION}) contract.`);
+  }
+  const mirrorTarball = `${MIRROR_REGISTRY}/${MAKER_PACKAGE}/-/maker-mcp-${version}.tgz`;
+  return { version, integrity, officialTarball, mirrorTarball };
+}
+
+async function downloadMakerTarball(host, { version, integrity, officialTarball, mirrorTarball }) {
+  const urls = preferChinaMirror()
+    ? [
+        { source: "npmmirror", url: mirrorTarball },
+        { source: "npmjs", url: officialTarball },
+      ]
+    : [
+        { source: "npmjs", url: officialTarball },
+        { source: "npmmirror", url: mirrorTarball },
+      ];
+  let lastError;
+  for (const candidate of urls) {
+    host.progress(`Downloading ${MAKER_PACKAGE} ${version} (${candidate.source})`);
+    try {
+      const response = await host.fetch(candidate.url, { timeoutMs: 3 * MINUTE, retries: 1 });
+      if (!response.ok) {
+        lastError = new Error(`HTTP ${response.status} from ${candidate.source}`);
+        continue;
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (!verifySha512(bytes, integrity)) {
+        lastError = new Error(`SHA-512 mismatch from ${candidate.source}`);
+        continue;
+      }
+      return { bytes, source: candidate.source };
+    } catch (cause) {
+      lastError = cause;
+    }
+  }
+  throw new Error(`Couldn't download verified Maker CLI ${version} (${lastError?.message ?? "network error"}). Check the network and try again.`);
+}
+
 let preparing;
-/** Downloads the pinned CLI and makes the private Python environment, once for every project. */
-function prepare(host) {
-  preparing ??= prepareNow(host).finally(() => (preparing = undefined));
-  return preparing;
+/** Downloads the latest compatible 1.x Maker CLI and makes the private Python environment, once for every project. */
+async function prepare(host, options = {}) {
+  const wantUpgrade = Boolean(options.upgrade);
+  if (preparing) {
+    const running = preparing;
+    const result = await running.promise;
+    if (!wantUpgrade || running.upgraded) return result;
+  }
+  const entry = {
+    upgraded: wantUpgrade,
+    promise: prepareNow(host, { upgrade: wantUpgrade }).finally(() => {
+      if (preparing === entry) preparing = undefined;
+    }),
+  };
+  preparing = entry;
+  return entry.promise;
 }
 
 /**
@@ -168,16 +316,49 @@ async function findPython(host) {
   throw new Error("Maker's Lua checks need Python 3.8 or later (python3). Install it from python.org, then prepare again.");
 }
 
-async function prepareNow(host) {
+async function prepareNow(host, { upgrade = false } = {}) {
   const data = host.data;
-  if (!(await cliReady(data))) {
-    host.progress(`Downloading Maker's CLI ${MAKER_VERSION}`);
-    const response = await host.fetch(MAKER_TARBALL);
-    if (!response.ok) throw new Error(`Couldn't download Maker's CLI (HTTP ${response.status}). Check the network and try again.`);
-    const staging = path.join(data, "tools-download");
-    await unpack(Buffer.from(await response.arrayBuffer()), MAKER_INTEGRITY, path.join(staging, "node_modules", "@taptap", "maker"));
-    await rm(path.join(data, "tools"), { recursive: true, force: true });
-    await rename(staging, path.join(data, "tools"));
+  const active = path.join(data, "tools");
+  const previous = path.join(data, "tools-previous");
+  // Crash recovery: restore previous installation if an earlier upgrade died mid-swap.
+  if (!existsSync(active) && existsSync(previous)) {
+    await rename(previous, active);
+  }
+  const current = await readInstalledVersion(data);
+  let installedVersion = current?.version;
+  if (!current || upgrade || !current.modern) {
+    host.progress(`Checking latest ${MAKER_PACKAGE} release`);
+    const release = await fetchLatestMaker(host);
+    if (!current || !current.modern || compareSemver(release.version, current.version) > 0) {
+      const { bytes } = await downloadMakerTarball(host, release);
+      const staging = path.join(data, "tools-download");
+      try {
+        await unpack(bytes, release.integrity, path.join(staging, "node_modules", "@taptap", "maker-mcp"));
+        const hadActive = existsSync(active);
+        if (hadActive) {
+          await rm(previous, { recursive: true, force: true });
+          await rename(active, previous);
+        }
+        try {
+          await rename(staging, active);
+          if (!(await cliReady(data))) throw new Error("Unpacked Maker CLI failed version check.");
+          await rm(previous, { recursive: true, force: true });
+        } catch (cause) {
+          await rm(active, { recursive: true, force: true }).catch(() => {});
+          if (hadActive && existsSync(previous)) {
+            try {
+              await rename(previous, active);
+            } catch (restoreErr) {
+              throw new Error(`${cause.message} (additionally failed to restore previous Maker CLI backup: ${restoreErr.message})`);
+            }
+          }
+          throw cause;
+        }
+      } finally {
+        await rm(staging, { recursive: true, force: true }).catch(() => {});
+      }
+      installedVersion = release.version;
+    }
   }
   if (!existsSync(pythonOf(data))) {
     host.progress("Making a Python environment for Maker's Lua checks");
@@ -194,6 +375,7 @@ async function prepareNow(host) {
     throw new Error("Couldn't install Maker's Lua checks. Check the network and prepare again.");
   }
   await doctor(host);
+  return { version: installedVersion ?? (await readInstalledVersion(data))?.version ?? MAKER_MIN_VERSION };
 }
 
 // ── The project ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -354,9 +536,11 @@ async function checkout(host, kept, projectId, name, current) {
 
 async function runInit(host, journal, progress, name) {
   const selection = progress.projectId ? ["--app-id", progress.projectId] : ["--create", "--name", name.trim()];
+  const installed = await readInstalledVersion(host.data);
+  const extraFlags = installed?.modern ? ["--no-open"] : [];
   let lines = [];
   try {
-    lines = (await maker(host, ["init", ...selection, "--target-dir", host.project, "--skip-mcp-install", "--skip-confirm", "--json"], { timeoutMs: 30 * MINUTE })).lines ?? [];
+    lines = (await maker(host, ["init", ...selection, "--target-dir", host.project, "--skip-mcp-install", "--skip-confirm", ...extraFlags, "--json"], { timeoutMs: 30 * MINUTE })).lines ?? [];
     progress.checkedOut = true;
   } catch (cause) {
     lines = cause.lines ?? [];
@@ -407,8 +591,12 @@ async function status(host) {
   const { state: pending } = await initialization(host);
   let project = pending ? null : await binding(host.project);
   const folder = path.basename(host.project);
+  const installed = await readInstalledVersion(host.data);
   const result = (connection) => ({
-    connection, project, folder,
+    connection,
+    project,
+    folder,
+    ...(installed ? { cliVersion: installed.version, cliPackage: installed.name } : {}),
     ...(pending ? { unfinished: true, resumeId: pending.projectId } : {}),
   });
   if (!(await prepared(host.data))) return result("needs-setup");
@@ -492,7 +680,13 @@ const server = (host) => ({ program: "node", args: [cliOf(host.data)], env: envi
 
 async function tools(host) {
   const listed = await host.mcp(server(host), "tools/list");
-  return (listed?.tools ?? []).map((tool) => ({ name: tool.name, description: tool.description ?? "", inputSchema: tool.inputSchema ?? { type: "object" }, public: PUBLIC_TOOLS.includes(tool.name) }));
+  return (listed?.tools ?? []).map((tool) => ({
+    name: tool.name,
+    description: tool.description ?? "",
+    inputSchema: tool.inputSchema ?? { type: "object" },
+    public: PUBLIC_TOOLS.includes(tool.name),
+    allowed: SAFE_TOOLS.includes(tool.name) || PUBLIC_TOOLS.includes(tool.name),
+  }));
 }
 
 async function resources(host) {
@@ -553,7 +747,13 @@ async function gitSync(host) {
   if (resolved === "blocked") {
     return { text: "Sync is blocked and could not finish cleanly. Inspect local Git status before retrying.", data };
   }
-  if (resolved === "updated" || pulled > 0) {
+  if (resolved === "unavailable") {
+    return { text: "Could not reach TapTap Maker remote right now. Check your network and sign-in, then try `omg taptap-maker sync` again.", data };
+  }
+  if (resolved === "ahead") {
+    return { text: "Local main is ahead of TapTap Maker with no new remote commits to pull.", data };
+  }
+  if (resolved === "updated" || resolved === "merged" || resolved === "fast_forwarded" || pulled > 0) {
     return { text: pulled > 0 ? `Synced with TapTap Maker (pulled ${pulled} remote ${pulled === 1 ? "commit" : "commits"}).` : "Synced with TapTap Maker.", data };
   }
   if (resolved === "up_to_date" || resolved === "already_up_to_date" || resolved === "noop") {
@@ -603,14 +803,19 @@ export default [
   },
   {
     name: "prepare",
-    summary: "Download Maker's CLI and its Lua checks, once for every project (needs Python 3.8 or later)",
-    description: `Downloads @taptap/maker ${MAKER_VERSION} from npm (checked against its hash) into the plugin's folder and makes a Python environment there with maker-lua-lsp, which Maker's Lua checks use. Nothing is installed elsewhere. Run it again if Maker's checks stop working.`,
+    summary: "Download or upgrade Maker's CLI (@taptap/maker-mcp) and its Lua checks (needs Python 3.8 or later)",
+    description: `Downloads the latest compatible ${MAKER_PACKAGE} ${MAKER_MAJOR}.x (>= ${MAKER_MIN_VERSION}) release from npm (verified against official registry.npmjs.org SHA-512 with mirror acceleration in China) into the plugin's folder and makes a Python environment there with maker-lua-lsp. Pass --upgrade to update an existing installation.`,
     risk: "write",
     scope: "global",
-    input: { type: "object", properties: {} },
-    async run(_input, host) {
-      await prepare(host);
-      return { text: `Maker's CLI ${MAKER_VERSION} and its Lua checks are ready. Next: omg taptap-maker sign-in, if not signed in yet.`, data: { version: MAKER_VERSION } };
+    input: {
+      type: "object",
+      properties: {
+        upgrade: { type: "boolean", default: false, description: "Check npm for a newer compatible @taptap/maker-mcp 1.x release and upgrade" },
+      },
+    },
+    async run(input, host) {
+      const { version } = await prepare(host, { upgrade: Boolean(input.upgrade) });
+      return { text: `Maker's CLI ${version} and its Lua checks are ready. Next: omg taptap-maker sign-in, if not signed in yet.`, data: { version } };
     },
   },
   {
@@ -678,25 +883,29 @@ export default [
   {
     name: "tools",
     summary: "List Maker's own tools (images, sounds, music, 3D, video, builds…) with their inputs",
-    description: "omg taptap-maker tool <name> --arguments '{...}' runs one; the ones that put the game in front of people (builds, test links, the test whitelist) go through omg taptap-maker publish.",
+    description: "omg taptap-maker tool <name> --arguments '{...}' runs an audited tool; the ones that put the game in front of people (builds, test links, the test whitelist) go through omg taptap-maker publish.",
     risk: "read",
     scope: "project",
     input: { type: "object", properties: {} },
     async run(_input, host) {
       await needConnected(host);
       const listed = await tools(host);
-      return { text: listed.map((tool) => `${tool.name}${tool.public ? " (publish)" : ""}: ${tool.description.split("\n")[0]}`).join("\n") || "Maker listed no tools.", data: { tools: listed } };
+      return {
+        text: listed.map((tool) => `${tool.name}${tool.public ? " (publish)" : tool.allowed ? "" : " (unaudited)"}: ${tool.description.split("\n")[0]}`).join("\n") || "Maker listed no tools.",
+        data: { tools: listed },
+      };
     },
   },
   {
     name: "tool",
-    summary: "Run one of Maker's tools in this project",
+    summary: "Run an audited Maker MCP tool in this project",
     risk: "write",
     scope: "project",
     positional: ["name"],
     input: toolInput(),
     async run(input, host) {
       if (PUBLIC_TOOLS.includes(input.name)) throw new Error(`${input.name} puts the game in front of people: run it with omg taptap-maker publish ${input.name}.`);
+      if (!SAFE_TOOLS.includes(input.name)) throw new Error(`Maker tool "${input.name}" is not in the audited allowlist for automatic execution. Update the taptap-maker plugin after reviewing its risk level.`);
       await needConnected(host);
       return callTool(host, input.name, input.arguments);
     },
@@ -748,7 +957,7 @@ export default [
   {
     name: "publish",
     summary: "Submit a Maker build, make a test link, or add testers: Maker's tools that put the game in front of people",
-    description: "maker_build_current_directory commits and pushes the project's main branch, then builds it on Maker and answers the build's page (and checks whether Maker added a follow-up commit to pull with omg taptap-maker sync); generate_test_qrcode makes a test link; add_test_whitelist adds testers. Only when the person asks for it.",
+    description: "maker_build_current_directory commits and pushes the project's main branch, then builds a Spark package on Maker (this does not submit to the TapTap Store; use the `taptap` plugin for store review); generate_test_qrcode makes a test link; add_test_whitelist adds testers. Only when the person asks for it.",
     risk: "public",
     scope: "project",
     positional: ["name"],
