@@ -1543,6 +1543,7 @@ const zhCN: typeof en = {
     networkSettings: "网络设置",
     homepage: "主页",
     stars: "星标",
+    starOnGithub: "在 GitHub 点 Star",
     disabled: "已停用",
     disabledNotice: "这个插件已停用。它的文件、密钥和数据都保留着，随时可以重新启用。",
     reEnable: "重新启用",
