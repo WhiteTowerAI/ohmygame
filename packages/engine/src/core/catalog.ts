@@ -127,6 +127,7 @@ export class EntryCatalog {
   readonly #entries = new Map<string, Entry>();
   readonly #commands = new Map<string, string>();
   readonly #groups = new Map<string, string[]>();
+  #cachedSerialized: { json: string; bytes: number } | undefined;
   /** Called after a group's entries change while the engine runs. */
   onChange: (() => void) | undefined;
 
@@ -175,6 +176,7 @@ export class EntryCatalog {
       if (problem) throw new Error(problem);
       this.#entries.set(entry.descriptor.name, entry);
       this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+      this.#cachedSerialized = undefined;
     }
     return this;
   }
@@ -232,6 +234,7 @@ export class EntryCatalog {
     }
     if (names.length) this.#groups.set(prepared.group, names);
     else this.#groups.delete(prepared.group);
+    this.#cachedSerialized = undefined;
     if (prepared.changed) this.onChange?.();
     return prepared.changed;
   }
@@ -342,12 +345,26 @@ export class EntryCatalog {
       if (names.length) this.#groups.set(group, names);
       else this.#groups.delete(group);
     }
+    this.#cachedSerialized = undefined;
     if (anyChanged) this.onChange?.();
     return problemsByGroup;
   }
 
+  get size(): number {
+    return this.#entries.size;
+  }
+
   get(name: string): Entry | undefined {
     return this.#entries.get(name);
+  }
+
+  /** Pre-serialized JSON and UTF-8 byte length of `document()`, invalidated whenever entries change. */
+  serialized(): { json: string; bytes: number } {
+    if (!this.#cachedSerialized) {
+      const json = JSON.stringify(this.document());
+      this.#cachedSerialized = { json, bytes: Buffer.byteLength(json) };
+    }
+    return this.#cachedSerialized;
   }
 
   document(): Catalog {

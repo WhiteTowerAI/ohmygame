@@ -222,7 +222,10 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "GET catalog" && parts.length === 2) {
       const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_SETTLE_MS);
       if (settle > 0) await options.settled?.(settle);
-      return send(response, 200, options.catalog.document());
+      const { json, bytes } = options.catalog.serialized();
+      response.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-length": bytes });
+      response.end(json);
+      return;
     }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
     if (route === "GET jobs" && parts.length === 2) {

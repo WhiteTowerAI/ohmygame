@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { compareBytes, type FileDiff } from "../chat/checkpoints.ts";
+import { compareBytes, countTextLines, type FileDiff } from "../chat/checkpoints.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { unified } from "../core/line-diff.ts";
@@ -221,8 +221,9 @@ export async function gitChanges(root: string): Promise<GitChanges> {
           if (info?.isFile() && info.size <= MAX_BYTES) {
             const real = await realpath(full).catch(() => undefined);
             if (real && isInsidePath(rootReal, real)) {
-              const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
-              if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+              const content = await readFile(real).catch(() => undefined);
+              const added = content ? countTextLines(content) : undefined;
+              if (added !== undefined) Object.assign(change, { added, removed: 0 });
             }
           }
           changes.set(file, change);
@@ -242,8 +243,8 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
   const repo = await repository(root);
   if (!repo) throw new EngineError("not_found", "This project isn't a Git repository.");
   const relative = path.relative(root, full).split(path.sep).join("/");
-  // What the last commit has there: a file, a link (120000) or a submodule (160000).
-  const entry = repo.head ? /^(\d{6}) (\w+) (\w+)\t/.exec((await git(root, ["ls-tree", "-z", repo.head, "--", relative])).toString()) : null;
+  // What the last commit has there: a file, a link (120000) or a submodule (160000), with blob size in the same call.
+  const entry = repo.head ? /^(\d{6}) (\w+) (\w+) +(\d+|-)\t/.exec((await git(root, ["ls-tree", "-l", "-z", repo.head, "--", relative])).toString()) : null;
   const info = await lstat(full).catch(() => undefined);
   const change: "added" | "modified" | "removed" = entry && info ? "modified" : entry ? "removed" : "added";
   const head = repo.head ? { head: repo.head } : {};
@@ -255,7 +256,7 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
     real = await realpath(full).catch(() => undefined);
     if (!real || !isInsidePath(rootReal, real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   }
-  const beforeSize = entry ? Number((await git(root, ["cat-file", "-s", entry[3]!])).toString().trim()) : 0;
+  const beforeSize = entry ? Number(entry[4]) : 0;
   if (beforeSize > MAX_BYTES || (info?.size ?? 0) > MAX_BYTES) return { path: relative, change, added: 0, removed: 0, large: true, bytes: { ...(entry ? { before: beforeSize } : {}), ...(info ? { after: info.size } : {}) }, ...head };
   const before = entry ? await git(root, ["cat-file", "blob", entry[3]!]) : undefined;
   const after = real ? await readFile(real) : undefined;

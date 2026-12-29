@@ -296,48 +296,59 @@ export class ProjectRegistry {
     return this.#unreadable;
   }
 
-  /** Newest use first. */
-  async list(): Promise<ProjectListing[]> {
-    const records = [...(await this.#load()).values()].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
-    return Promise.all(
-      records.map(async (record) => {
-        const missing = !existsSync(path.join(record.root, PROJECT_FILE));
-        const settings = missing ? undefined : await readProjectSettings(record.root);
-        const title = missing ? undefined : await chosenTitle(record.root, settings);
-        const pluginFolder = missing ? undefined : await chosenPlugin(record.root, settings);
-        const plugin = missing ? Boolean(record.plugin) : Boolean(pluginFolder);
-        const skillFolder = missing || plugin ? undefined : await chosenSkill(record.root, settings);
-        const skill = !plugin && (missing ? Boolean(record.skill) : Boolean(skillFolder));
-        const kind: ProjectKind = plugin ? "plugin" : skill ? "skill" : "game";
-        const cover = missing || kind !== "game"
+  /** Raw registered project records, newest use first, without inspecting project directories. */
+  async records(): Promise<ProjectRecord[]> {
+    return [...(await this.#load()).values()]
+      .map((record) => ({ ...record }))
+      .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
+  }
+
+  /** Newest use first. Pass `{ visuals: false }` to skip covers, icons, symbols, and studio metadata when only identity/kind is needed. */
+  async list(options?: { visuals?: boolean }): Promise<ProjectListing[]> {
+    const visuals = options?.visuals ?? true;
+    const records = await this.records();
+    return mapConcurrent(records, 8, async (record): Promise<ProjectListing> => {
+      const missing = !(await stat(path.join(record.root, PROJECT_FILE)).then(
+        (info) => info.isFile(),
+        () => false,
+      ));
+      const settings = missing ? undefined : await readProjectSettings(record.root);
+      const title = missing ? undefined : await chosenTitle(record.root, settings);
+      const pluginFolder = missing ? undefined : await chosenPlugin(record.root, settings);
+      const plugin = missing ? Boolean(record.plugin) : Boolean(pluginFolder);
+      const skillFolder = missing || plugin ? undefined : await chosenSkill(record.root, settings);
+      const skill = !plugin && (missing ? Boolean(record.skill) : Boolean(skillFolder));
+      const kind: ProjectKind = plugin ? "plugin" : skill ? "skill" : "game";
+      const cover =
+        !visuals || missing || kind !== "game"
           ? undefined
           : ((await chosenCover(record.root, settings)) ?? (await latestShot(record.root)) ?? (await latestCanvasCover(record.root)));
-        const icon = missing || kind !== "game" ? undefined : await chosenIcon(record.root, settings);
-        const [coverVersion, iconVersion] =
-          icon && icon === cover
-            ? await pictureVersion(cover).then((version) => [version, version] as const)
-            : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
-        const symbol = missing || kind !== "game" ? undefined : await chosenSymbol(record.root, settings);
-        const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
-        const skillInfo = skillFolder ? await readSkillInfo(record.root, skillFolder, settings) : undefined;
-        return {
-          ...record,
-          name: path.basename(record.root),
-          kind,
-          ...(title ? { title } : {}),
-          missing,
-          ...(cover ? { cover } : {}),
-          ...(coverVersion ? { coverVersion } : {}),
-          ...(icon ? { icon } : {}),
-          ...(iconVersion ? { iconVersion } : {}),
-          ...(symbol ? { symbol } : {}),
-          ...(plugin ? { plugin: true as const } : {}),
-          ...(pluginInfo ? { pluginInfo } : {}),
-          ...(skill ? { skill: true as const } : {}),
-          ...(skillInfo ? { skillInfo } : {}),
-        };
-      }),
-    );
+      const icon = !visuals || missing || kind !== "game" ? undefined : await chosenIcon(record.root, settings);
+      const [coverVersion, iconVersion] = !visuals
+        ? [undefined, undefined]
+        : icon && icon === cover
+          ? await pictureVersion(cover).then((version) => [version, version] as const)
+          : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
+      const symbol = !visuals || missing || kind !== "game" ? undefined : await chosenSymbol(record.root, settings);
+      const pluginInfo = visuals && pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
+      const skillInfo = visuals && skillFolder ? await readSkillInfo(record.root, skillFolder, settings) : undefined;
+      return {
+        ...record,
+        name: path.basename(record.root),
+        kind,
+        ...(title ? { title } : {}),
+        missing,
+        ...(cover ? { cover } : {}),
+        ...(coverVersion ? { coverVersion } : {}),
+        ...(icon ? { icon } : {}),
+        ...(iconVersion ? { iconVersion } : {}),
+        ...(symbol ? { symbol } : {}),
+        ...(plugin ? { plugin: true as const } : {}),
+        ...(pluginInfo ? { pluginInfo } : {}),
+        ...(skill ? { skill: true as const } : {}),
+        ...(skillInfo ? { skillInfo } : {}),
+      };
+    });
   }
 
   /** Whether `root` is on the list. */
