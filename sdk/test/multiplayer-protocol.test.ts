@@ -175,6 +175,13 @@ describe("multiplayer protocol", () => {
     const seats = ["a", "b", "c", "d"].map((id, index) => seat(id, index));
     expect(stateChanges({ players: seats }, { players: seats.map((p) => ({ ...p, x: p.x + 0.6 })) })).toHaveLength(4);
     expect(applyStateChanges(before, [[[], { phase: "lobby" }]])).toEqual({ phase: "lobby" });
+
+    // Dense updates to a large nested object collapse into a single whole-object replacement when smaller.
+    const entitiesBefore = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`e${i}`, { x: i, y: i }]));
+    const entitiesAfter = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`e${i}`, { x: i + 1, y: i + 1 }]));
+    const dense = stateChanges({ game: { entities: entitiesBefore } }, { game: { entities: entitiesAfter } });
+    expect(dense).toEqual([[["game", "entities"], entitiesAfter]]);
+    expect(sameJson(applyStateChanges({ game: { entities: entitiesBefore } }, dense), { game: { entities: entitiesAfter } })).toBe(true);
   });
 
   it("applies a key named __proto__ as data, never to the prototype", () => {

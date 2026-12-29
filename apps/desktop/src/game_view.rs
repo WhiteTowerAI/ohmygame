@@ -18,7 +18,7 @@
 //! control or the View menu end it, and the page hears so (`omg-game-fullscreen`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tauri::ipc::Response;
@@ -27,13 +27,54 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Url, Webv
 
 pub const GAME: &str = "game-";
 
-/// What a view shows: its address, the page's reload count (a new count reloads it), whether the page shows it, and
-/// whether its page has loaded (it shows only then).
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// What a view shows: its generation (to drop stale callbacks from replaced views), address, reload count,
+/// requested visibility, load state, and whether a URL/reload change arrived while hidden and must flush on show.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Shown {
+    generation: u64,
     url: String,
     reload: u32,
     visible: bool,
     loaded: bool,
+    pending_reload: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacePlan {
+    HideOnly,
+    ShowOnly,
+    Load { force_navigate: bool },
+}
+
+/// Pure state transition for updating an existing game view's `Shown` record on `game_place`.
+fn plan_existing_place(shown: &mut Shown, url: &str, reload: u32, visible: bool, can_present: bool) -> PlacePlan {
+    let url_changed = shown.url != url;
+    let reload_changed = shown.reload != reload;
+    let needs_load = url_changed || reload_changed || shown.pending_reload;
+    let was_loaded = shown.loaded;
+    shown.url = url.to_owned();
+    shown.reload = reload;
+    shown.visible = visible;
+    if !can_present {
+        if needs_load {
+            shown.pending_reload = true;
+        }
+        if url_changed {
+            shown.loaded = false;
+        }
+        return PlacePlan::HideOnly;
+    }
+    shown.pending_reload = false;
+    if url_changed {
+        shown.loaded = false;
+    }
+    if needs_load {
+        PlacePlan::Load { force_navigate: url_changed || !was_loaded }
+    } else {
+        PlacePlan::ShowOnly
+    }
 }
 
 /// Each view's, by its label.
@@ -82,8 +123,37 @@ fn zoom() -> f64 {
     f64::from(crate::ZOOM.load(std::sync::atomic::Ordering::Relaxed)) / 100.0
 }
 
+pub fn current_generation(label: &str) -> Option<u64> {
+    showing(|map| map.get(label).map(|shown| shown.generation))
+}
+
+fn navigate_or_reload(view: &Webview, address: Url, force_navigate: bool) -> tauri::Result<()> {
+    if force_navigate {
+        return view.navigate(address);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac::reload_or_navigate(view, address.as_str())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = address;
+        view.reload()
+    }
+}
+
+fn load_view(view: &Webview, address: Url, force_navigate: bool) -> tauri::Result<()> {
+    crate::clear_crash_history(view.label());
+    // Ensure the native view is shown (transparent when unloaded) before navigating so macOS WebKit
+    // composites the incoming document immediately.
+    let _ = sync_view_visibility(view);
+    navigate_or_reload(view, address, force_navigate)?;
+    sync_view_visibility(view)
+}
+
 /// Places the window's game view at the page's `x`, `y`, `width`, `height` (CSS pixels), showing `url`; makes it the
-/// first time it is shown. A different `reload` reloads it.
+/// first time it is shown. A different `reload` reloads it. Hidden placements preserve the view's last valid size
+/// and defer URL/reload updates until the view and its window are visible at valid bounds.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<(), String> {
@@ -95,57 +165,86 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
     if !crate::playable_game(&address, engine_origin.as_ref(), page_origin.as_ref()) {
         return Err(format!("Not a playable game address: {url}"));
     }
+    let window_visible = webview.window().is_visible().unwrap_or(false);
+    let has_bounds = width.is_finite() && height.is_finite() && width >= 1.0 && height >= 1.0;
+    let can_present = visible && window_visible && has_bounds;
     let scale = zoom();
     let position = LogicalPosition::new(x * scale, y * scale);
     let size = LogicalSize::new(width.max(1.0) * scale, height.max(1.0) * scale);
     match webview.app_handle().get_webview(&label) {
         Some(view) => {
-            // Another address waits for its page again; a reload keeps showing the game.
-            let before = showing(|map| {
-                let loaded = map.get(&label).is_some_and(|shown| shown.url == url && shown.loaded);
-                map.insert(label.clone(), Shown { url: url.clone(), reload, visible, loaded }).map(|shown| (shown, loaded))
+            let plan = showing(|map| {
+                let entry = map.entry(label.clone()).or_insert_with(|| Shown {
+                    generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+                    url: url.clone(),
+                    reload,
+                    visible,
+                    loaded: false,
+                    pending_reload: false,
+                });
+                plan_existing_place(entry, &url, reload, visible, can_present)
             });
-            let loaded = before.as_ref().is_some_and(|(_, loaded)| *loaded);
-            match before {
-                Some((shown, _)) if shown.url != url => {
-                    crate::clear_crash_history(&label);
-                    view.navigate(address).map_err(|cause| cause.to_string())?;
+            match plan {
+                PlacePlan::HideOnly => sync_view_visibility(&view),
+                PlacePlan::ShowOnly => {
+                    view.set_position(position).map_err(|cause| cause.to_string())?;
+                    view.set_size(size).map_err(|cause| cause.to_string())?;
+                    sync_view_visibility(&view)
                 }
-                Some((shown, _)) if shown.reload != reload => {
-                    crate::clear_crash_history(&label);
-                    view.reload().map_err(|cause| cause.to_string())?;
+                PlacePlan::Load { force_navigate } => {
+                    view.set_position(position).map_err(|cause| cause.to_string())?;
+                    view.set_size(size).map_err(|cause| cause.to_string())?;
+                    load_view(&view, address, force_navigate)
                 }
-                _ => {}
             }
-            view.set_position(position).map_err(|cause| cause.to_string())?;
-            view.set_size(size).map_err(|cause| cause.to_string())?;
-            set_visible(&view, visible, loaded)
         }
-        None if !visible => Ok(()),
+        None if !can_present => Ok(()),
         None => {
+            let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
             crate::clear_crash_history(&label);
-            showing(|map| map.insert(label.clone(), Shown { url, reload, visible, loaded: false }));
-            let view = webview.window().add_child(builder(webview.app_handle(), &label, address), position, size).map_err(|cause| cause.to_string())?;
+            showing(|map| {
+                map.insert(
+                    label.clone(),
+                    Shown {
+                        generation,
+                        url,
+                        reload,
+                        visible: true,
+                        loaded: false,
+                        pending_reload: false,
+                    },
+                )
+            });
+            let view = webview
+                .window()
+                .add_child(builder(webview.app_handle(), &label, generation, address), position, size)
+                .map_err(|cause| cause.to_string())?;
             #[cfg(target_os = "macos")]
-            mac::remember(&view);
-            set_visible(&view, visible, false)
+            mac::remember(&view, generation);
+            // Read current `loaded` under `SHOWING` so a fast `PageLoadEvent::Finished` cannot be overwritten back to transparent.
+            sync_view_visibility(&view)
         }
     }
     .map_err(|cause| cause.to_string())
 }
 
 /// A view's page has loaded: it shows if the page wants it, and the page hears so.
-fn loaded(view: &Webview) {
+fn loaded(view: &Webview, generation: u64) {
     let label = view.label().to_owned();
-    let Some((url, visible)) = showing(|map| map.get_mut(&label).map(|shown| {
+    let Some(url) = showing(|map| {
+        let shown = map.get_mut(&label)?;
+        if shown.generation != generation {
+            return None;
+        }
         shown.loaded = true;
-        (shown.url.clone(), shown.visible)
-    })) else {
+        Some(shown.url.clone())
+    }) else {
         return;
     };
-    let _ = set_visible(view, visible, true);
+    let _ = sync_view_visibility(view);
     if let Some(page) = label.strip_prefix(GAME).and_then(|page| view.app_handle().get_webview(page)) {
-        let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-loaded', {{ detail: {} }}))", serde_json::json!({ "url": url })));
+        let detail = serde_json::json!({ "url": url, "generation": generation });
+        let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-loaded', {{ detail: {detail} }}))"));
     }
 }
 
@@ -160,14 +259,36 @@ fn set_visible(view: &Webview, wanted: bool, loaded: bool) -> tauri::Result<()> 
     if wanted && view.window().is_visible()? { view.show() } else { view.hide() }
 }
 
+fn sync_view_visibility(view: &Webview) -> tauri::Result<()> {
+    let (wanted, loaded) = if view.label().starts_with(GAME) {
+        showing(|map| map.get(view.label()).map_or((false, false), |each| (each.visible, each.loaded)))
+    } else {
+        (true, true)
+    };
+    set_visible(view, wanted, loaded)
+}
+
 pub fn sync_window_views(window: &tauri::Window) {
+    let window_visible = window.is_visible().unwrap_or(false);
     for view in window.webviews() {
-        let (wanted, loaded) = if view.label().starts_with(GAME) {
-            showing(|map| map.get(view.label()).map_or((false, false), |each| (each.visible, each.loaded)))
-        } else {
-            (true, true)
-        };
-        let _ = set_visible(&view, wanted, loaded);
+        if window_visible && view.label().starts_with(GAME) {
+            let pending = showing(|map| {
+                let shown = map.get_mut(view.label())?;
+                if !shown.visible || !shown.pending_reload {
+                    return None;
+                }
+                shown.pending_reload = false;
+                let force_navigate = !shown.loaded;
+                Some((shown.url.clone(), force_navigate))
+            });
+            if let Some((url, force_navigate)) = pending {
+                if let Ok(address) = url.parse::<Url>() {
+                    let _ = load_view(&view, address, force_navigate);
+                    continue;
+                }
+            }
+        }
+        let _ = sync_view_visibility(&view);
     }
 }
 
@@ -265,7 +386,7 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
     }
 }
 
-fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
+fn builder(app: &AppHandle, label: &str, generation: u64, url: Url) -> WebviewBuilder<tauri::Wry> {
     // The bridge is the project's game's; a community game has none, and its calls would be refused anyway.
     let host = crate::loopback(&url);
     let opener = app.clone();
@@ -276,9 +397,9 @@ fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry>
     let builder = builder
         // A game's drags are its own, as the window's (page_window).
         .disable_drag_drop_handler()
-        .on_page_load(|view, payload| {
+        .on_page_load(move |view, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
-                loaded(&view);
+                loaded(&view, generation);
             }
         })
         .on_navigation(move |url| navigates(url, home(&view).as_ref()))
@@ -317,45 +438,108 @@ pub fn remove(app: &tauri::AppHandle, label: &str) {
 }
 
 /// Handles a `game-*` child WebView whose content process terminated.
-/// When `reload` is true, marks it unloaded (so the page's loading screen stands in instead of a dead blank
-/// surface), emits `omg-game-crashed`, and reloads the view; if reloading fails or `reload` is false (crash-loop
-/// guard tripped), removes the crashed overlay view and notifies the parent page so the panel can recover cleanly.
+/// Ignores stale callbacks whose `expected_generation` no longer matches the current child view.
+/// When the view or its window is hidden, removes the dead child without burning the foreground crash budget
+/// and notifies the page (`deferred: true`) so returning to the panel creates a fresh view at real bounds.
+/// When actively visible, navigates cleanly (within the crash budget) or removes the view and notifies the page.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-pub fn handle_process_terminated(app: &AppHandle, label: &str, reload: bool, reason: &str) {
+pub fn handle_process_terminated(app: &AppHandle, label: &str, expected_generation: Option<u64>, browser_exited: bool, reason: &str) {
+    let snapshot = showing(|map| {
+        let shown = map.get(label)?;
+        if expected_generation.is_some_and(|expected| shown.generation != expected) {
+            return None;
+        }
+        Some((shown.generation, shown.url.clone(), shown.visible))
+    });
+    let Some((generation, url, visible)) = snapshot else {
+        return;
+    };
+
     #[cfg(target_os = "macos")]
     mac::clear_pointer_lock_for_label(label);
 
-    let notify = |url: Option<&str>, reloading: bool| {
+    let notify = |reloading: bool, deferred: bool| {
         if let Some(page) = label.strip_prefix(GAME).and_then(|page| app.get_webview(page)) {
-            let detail = serde_json::json!({ "url": url, "reloading": reloading, "reason": reason });
+            let detail = serde_json::json!({
+                "url": url,
+                "generation": generation,
+                "reloading": reloading,
+                "deferred": deferred,
+                "reason": reason,
+            });
             let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-crashed', {{ detail: {detail} }}))"));
         }
     };
 
-    if reload {
-        if let Some(view) = app.get_webview(label) {
-            let state = showing(|map| {
-                map.get_mut(label).map(|shown| {
+    let view = app.get_webview(label);
+    let window_visible = view.as_ref().and_then(|v| v.window().is_visible().ok()).unwrap_or(false);
+    if !visible || !window_visible {
+        remove(app, label);
+        notify(false, true);
+        return;
+    }
+
+    let action = crate::record_webview_crash(label);
+    let should_reload = matches!(action, crate::CrashAction::Reload) && !browser_exited;
+    if should_reload {
+        if let Some(view) = view {
+            showing(|map| {
+                if let Some(shown) = map.get_mut(label).filter(|each| each.generation == generation) {
                     shown.loaded = false;
-                    (shown.url.clone(), shown.visible)
-                })
-            });
-            if let Some((url, visible)) = state {
-                let _ = set_visible(&view, visible, false);
-                if view.reload().is_ok() {
-                    notify(Some(&url), true);
-                    return;
+                    shown.pending_reload = false;
                 }
-            } else if view.reload().is_ok() {
-                notify(None, true);
+            });
+            let _ = sync_view_visibility(&view);
+            let started = match url.parse::<Url>() {
+                Ok(address) => view.navigate(address).is_ok(),
+                Err(_) => view.reload().is_ok(),
+            };
+            if started {
+                notify(true, false);
                 return;
             }
         }
+    } else {
+        eprintln!("Game WebView '{label}' stopping automatic reload ({reason}); removing view.");
     }
 
-    let url = showing(|map| map.get(label).map(|shown| shown.url.clone()));
     remove(app, label);
-    notify(url.as_deref(), false);
+    notify(false, false);
+}
+
+/// Handles a macOS `WKNavigationDelegate` main-frame navigation failure for a `game-*` view:
+/// hides the view so any inline Retry UI underneath is clickable and notifies the owning page.
+#[cfg(target_os = "macos")]
+pub fn handle_mac_navigation_failed(ptr: usize, error: &str) {
+    let Some((label, generation)) = mac::lookup_ptr(ptr) else {
+        return;
+    };
+    let Some(app) = crate::app_handle() else {
+        return;
+    };
+    let Some(url) = showing(|map| {
+        let shown = map.get_mut(&label)?;
+        if shown.generation != generation {
+            return None;
+        }
+        shown.loaded = false;
+        shown.pending_reload = false;
+        shown.visible = false;
+        Some(shown.url.clone())
+    }) else {
+        return;
+    };
+    if let Some(view) = app.get_webview(&label) {
+        let _ = view.hide();
+    }
+    if let Some(page) = label.strip_prefix(GAME).and_then(|page| app.get_webview(page)) {
+        let detail = serde_json::json!({
+            "url": url,
+            "generation": generation,
+            "error": error,
+        });
+        let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-failed', {{ detail: {detail} }}))"));
+    }
 }
 
 /// The window whose page fills it with its game in full screen: whether it was full screen already (it stays so
@@ -547,18 +731,27 @@ mod mac {
         }
     }
 
-    /// The game views' WKWebViews keyed by label, for the pointer (`keep_pointer`) and Pointer Lock tracking.
-    static VIEWS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+    /// The game views' WKWebViews keyed by label `(ptr, generation)`, for pointer handling, Pointer Lock tracking,
+    /// and mapping `WKNavigationDelegate` failure callbacks back to the exact child generation.
+    static VIEWS: Mutex<Option<HashMap<String, (usize, u64)>>> = Mutex::new(None);
 
-    pub fn remember(view: &tauri::Webview) {
+    pub fn remember(view: &tauri::Webview, generation: u64) {
         let label = view.label().to_owned();
         let _ = view.with_webview(move |platform| {
             VIEWS
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get_or_insert_with(HashMap::new)
-                .insert(label, platform.inner() as usize);
+                .insert(label, (platform.inner() as usize, generation));
         });
+    }
+
+    pub fn lookup_ptr(ptr: usize) -> Option<(String, u64)> {
+        VIEWS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|views| views.iter().find_map(|(label, &(stored, generation))| (stored == ptr).then(|| (label.clone(), generation))))
     }
 
     pub fn forget_label(label: &str) {
@@ -567,7 +760,7 @@ mod mac {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_mut()
             .and_then(|views| views.remove(label));
-        if let Some(ptr) = removed {
+        if let Some((ptr, _)) = removed {
             crate::webkit::clear_pointer_lock(ptr);
         }
     }
@@ -577,7 +770,7 @@ mod mac {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .and_then(|views| views.get(label).copied());
+            .and_then(|views| views.get(label).map(|&(ptr, _)| ptr));
         if let Some(ptr) = ptr {
             crate::webkit::clear_pointer_lock(ptr);
         }
@@ -589,8 +782,28 @@ mod mac {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .and_then(|views| views.get(&label).copied());
+            .and_then(|views| views.get(&label).map(|&(ptr, _)| ptr));
         ptr.is_some_and(crate::webkit::is_pointer_locked)
+    }
+
+    /// Calls `[WKWebView reload]` on the main thread; if WebKit returns `nil` (no current navigation item, e.g.
+    /// after a failed provisional load or process termination), falls back to loading `fallback_url` directly.
+    pub fn reload_or_navigate(view: &tauri::Webview, fallback_url: &str) -> tauri::Result<()> {
+        let fallback = std::ffi::CString::new(fallback_url).unwrap_or_default();
+        view.with_webview(move |platform| unsafe {
+            let webview = platform.inner().cast::<AnyObject>();
+            let nav: *mut AnyObject = msg_send![webview, reload];
+            if nav.is_null() {
+                let ns_str: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: fallback.as_ptr()];
+                let ns_url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: ns_str];
+                if !ns_url.is_null() {
+                    let req: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: ns_url];
+                    if !req.is_null() {
+                        let _: *mut AnyObject = msg_send![webview, loadRequest: req];
+                    }
+                }
+            }
+        })
     }
 
     /// Makes the view see-through, or not, keeping it drawn (WebKit stops drawing a hidden view).
@@ -734,7 +947,7 @@ mod mac {
             let mut responder: *mut AnyObject = msg_send![window, firstResponder];
             let view_class = class!(NSView);
             while !responder.is_null() {
-                if views.values().any(|ptr| *ptr == responder as usize) {
+                if views.values().any(|&(ptr, _)| ptr == responder as usize) {
                     return true;
                 }
                 let is_view: bool = msg_send![responder, isKindOfClass: view_class];
@@ -786,5 +999,50 @@ mod tests {
 
         let mut guard = crate::ENGINE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner());
         *guard = previous;
+    }
+
+    #[test]
+    fn hidden_placement_defers_reloads_and_preserves_load_state_until_presentable() {
+        let mut shown = Shown {
+            generation: 1,
+            url: "http://localhost:5000/".to_owned(),
+            reload: 1,
+            visible: true,
+            loaded: true,
+            pending_reload: false,
+        };
+
+        // Switching tabs hides the view without triggering a reload or dropping `loaded`.
+        assert_eq!(plan_existing_place(&mut shown, "http://localhost:5000/", 1, false, false), PlacePlan::HideOnly);
+        assert!(!shown.visible);
+        assert!(shown.loaded);
+        assert!(!shown.pending_reload);
+
+        // Agent edits increment `reload` while hidden: recorded as pending instead of reloading off-screen at 1x1.
+        assert_eq!(plan_existing_place(&mut shown, "http://localhost:5000/", 2, false, false), PlacePlan::HideOnly);
+        assert!(shown.pending_reload);
+        assert!(shown.loaded);
+
+        // Returning to the panel at valid bounds flushes the single deferred reload.
+        assert_eq!(
+            plan_existing_place(&mut shown, "http://localhost:5000/", 2, true, true),
+            PlacePlan::Load { force_navigate: false }
+        );
+        assert!(shown.visible);
+        assert!(!shown.pending_reload);
+
+        // Subsequent steady placement only repositions/shows without reloading.
+        assert_eq!(plan_existing_place(&mut shown, "http://localhost:5000/", 2, true, true), PlacePlan::ShowOnly);
+
+        // A URL change while hidden marks both `pending_reload` and `loaded = false`, forcing `navigate` on return.
+        assert_eq!(plan_existing_place(&mut shown, "http://localhost:6000/", 2, false, false), PlacePlan::HideOnly);
+        assert!(shown.pending_reload);
+        assert!(!shown.loaded);
+        assert_eq!(
+            plan_existing_place(&mut shown, "http://localhost:6000/", 2, true, true),
+            PlacePlan::Load { force_navigate: true }
+        );
+        assert!(!shown.pending_reload);
+        assert!(!shown.loaded);
     }
 }

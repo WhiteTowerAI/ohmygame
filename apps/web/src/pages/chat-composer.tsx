@@ -15,6 +15,7 @@ import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
+import { SkillTile } from "../skill-tile.tsx";
 import { DropdownMenu, FLOATING_OVERLAY_SELECTOR, Kbd, scrollAffects } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
@@ -104,7 +105,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
   const carried = focus && focus !== dismissed ? focus : undefined;
-  const draftKey = chatDraftKey(state.root, state.current);
+  const draftKey = chatDraftKey(state.root, state.current, state.panel);
   const [text, setText] = useState(() => readChatDraft(draftKey).text);
   const textRef = useRef(text);
   textRef.current = text;
@@ -120,6 +121,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
   const sendingKeyRef = useRef<string | undefined>(undefined);
+  const promotedKeyRef = useRef<string | undefined>(undefined);
   const historyRef = useRef<{ index: number; draft: string } | null>(null);
   const [recallingHistory, setRecallingHistory] = useState(false);
   const updateText = useCallback((next: string | ((prev: string) => string)) => {
@@ -132,14 +134,16 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     () => items.filter((item): item is ChatItem & { kind: "user" } => item.kind === "user" && Boolean(item.text.trim())).map((item) => item.text),
     [items],
   );
-  const prevDraft = useRef({ root: state.root, chat: state.current, key: draftKey });
+  const prevDraftKey = useRef(draftKey);
   useEffect(() => {
-    const prev = prevDraft.current;
-    if (prev.key !== draftKey) {
-      prevDraft.current = { root: state.root, chat: state.current, key: draftKey };
-      if (sendingKeyRef.current === prev.key && prev.root === state.root && prev.chat === undefined && state.current !== undefined) {
+    const prevKey = prevDraftKey.current;
+    if (prevKey !== draftKey) {
+      prevDraftKey.current = draftKey;
+      // Only promote the in-flight draft when our own `chat_start` created this exact chat ID (never on manual chat switches).
+      if (sendingKeyRef.current === prevKey && promotedKeyRef.current === draftKey) {
+        promotedKeyRef.current = undefined;
         sendingKeyRef.current = draftKey;
-        writeChatDraft(prev.key, { text: "" });
+        writeChatDraft(prevKey, { text: "" });
         if (text) writeChatDraft(draftKey, { text });
         return;
       }
@@ -154,7 +158,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       return;
     }
     writeChatDraft(draftKey, { text });
-  }, [draftKey, state.root, state.current, text, updateText]);
+  }, [draftKey, text, updateText]);
   const field = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -318,7 +322,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   const submit = async (event?: FormEvent, options?: { now?: boolean }) => {
     event?.preventDefault();
     // Asking for a Skill needs no words of its own; what's written adds to it.
-    const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill && savingSkill !== "make" ? SAVE_SKILL_TEXT : "");
+    const message = text.trim() || (savingSkill === "style" ? t("chat.saveStylePrompt") : savingSkill && savingSkill !== "make" ? t("chat.saveSkillPrompt") : "");
     // While the agent works the message waits in the chat's queue, above the box (or goes now with ⌥/Alt+Enter).
     if (!message || sending || blocked) return;
     const isComposerFocus = (el: Element | null) =>
@@ -327,21 +331,35 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     const refocusIfKept = () => {
       if (hadFocus && !document.querySelector(FLOATING_OVERLAY_SELECTOR) && isComposerFocus(document.activeElement)) focusField();
     };
+    const submittedRoot = state.root;
+    const submittedPanel = state.panel;
+    const submittedChat = state.current ?? null;
     const submittedKey = draftKey;
     const submittedText = text;
+    const onStarted = (id: string) => {
+      promotedKeyRef.current = chatDraftKey(submittedRoot, id, submittedPanel);
+    };
+    const settleSubmittedDraft = (sentChatId: string): boolean => {
+      const resolvedKey = chatDraftKey(submittedRoot, sentChatId, submittedPanel);
+      clearChatDraftText(submittedKey, submittedText);
+      if (resolvedKey !== submittedKey) clearChatDraftText(resolvedKey, submittedText);
+      if (draftKeyRef.current === submittedKey && resolvedKey !== submittedKey && textRef.current !== submittedText) {
+        writeChatDraft(submittedKey, { text: "" });
+        writeChatDraft(resolvedKey, { text: textRef.current });
+      }
+      return draftKeyRef.current === submittedKey || draftKeyRef.current === resolvedKey;
+    };
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
       if (!later[1]) return setNotice(t("chat.laterInvalid"));
       if (pictures.length || attached.length || carried || picks?.list.length || savingSkill || asks?.document) return setNotice(t("chat.laterTextOnly"));
+      promotedKeyRef.current = undefined;
       sendingKeyRef.current = submittedKey;
       setSending(true);
       try {
-        await state.schedule(later[1], later[2]?.trim() || undefined);
-        const targetKey = sendingKeyRef.current;
-        clearChatDraftText(submittedKey, submittedText);
-        if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
-        if (draftKeyRef.current === targetKey) {
+        const sentChatId = await state.schedule(later[1], later[2]?.trim() || undefined, { chat: submittedChat, onStarted });
+        if (settleSubmittedDraft(sentChatId)) {
           if (textRef.current === submittedText) updateText("");
           setNotice(undefined);
           refocusIfKept();
@@ -351,6 +369,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
           setNotice(cause instanceof EngineCallError && cause.body.code === "invalid_input" ? t(later[1].toLowerCase() === "limit" ? "chat.laterNoLimit" : "chat.laterInvalid") : cause instanceof Error ? cause.message : String(cause));
         }
       } finally {
+        promotedKeyRef.current = undefined;
         sendingKeyRef.current = undefined;
         setSending(false);
       }
@@ -369,10 +388,11 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     if (savingSkill === "style" && !carried?.nodes.length) return setNotice(t("chat.stylePictures"));
     // `/save-skill [notes]`: works even if typed directly after dismissing the / menu.
     const saveSkillCommand = !savingSkill && !planCommand ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
-    const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
+    const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || t("chat.saveSkillPrompt") : message;
     const sendPlan = state.planning || Boolean(planCommand);
     const submittedPictures = new Set(pictures.map((picture) => picture.id));
     const submittedAttached = new Set(attached.map((each) => each.id));
+    promotedKeyRef.current = undefined;
     sendingKeyRef.current = submittedKey;
     setSending(true);
     try {
@@ -385,13 +405,11 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
             : { path: "localFile" in each ? each.localFile.path : each.folder, name: "" },
         ),
       );
-      await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.now ? { now: true } : {}) });
-      const targetKey = sendingKeyRef.current;
-      clearChatDraftText(submittedKey, submittedText);
-      if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
+      const sentChatId = await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.now ? { now: true } : {}), chat: submittedChat, onStarted });
+      const stillViewingTarget = settleSubmittedDraft(sentChatId);
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
-      if (draftKeyRef.current === targetKey) {
+      if (stillViewingTarget) {
         setSavingSkill(false);
         // Only clear the draft if the user hasn't started typing a follow-up while uploads/send ran (#119).
         if (textRef.current === submittedText) updateText("");
@@ -411,6 +429,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       // A message that went wrong is said in the timeline; an upload that did, here. The text and files stay to try again.
       if (!(cause instanceof EngineCallError) && draftKeyRef.current === sendingKeyRef.current) setNotice(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      promotedKeyRef.current = undefined;
       sendingKeyRef.current = undefined;
       setSending(false);
     }
@@ -881,14 +900,7 @@ function ModeSelector({ state }: { state: ChatState }) {
  * The `/` menu, as OhMyGame's: while the message is `/` and one word, the agent's commands that hold the word, those
  * starting with it first. Picking one writes `/<name> ` to go on writing; the agent runs it when the message goes.
  */
-/** What the person's message says when they carry out a plan from its card; it goes to the agent, so in English. */
-export const CARRY_OUT_PLAN = "Go ahead with the plan.";
-
-/** What the person's message says when they ask for a Skill and write nothing more; it goes to the agent, so in English. */
-const SAVE_SKILL_TEXT = "Save this as a Skill.";
 const SKILL_LABELS = { skill: "chat.saveSkill", style: "chat.saveStyleSkill", make: "chat.makeSkill" } as const;
-
-const SAVE_STYLE_TEXT = "Save this style as a Skill.";
 
 /** OhMyGame's own entries in the / menu: Save as Skill, Send later, plan mode. */
 type MenuCommand = ChatCommand & { builtin?: "skill" | "later" | "plan" };
@@ -1000,10 +1012,8 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
     icon:
       mention.kind === "plugin" ? (
         <PluginTile size="xs" slug={mention.name} name={mention.title ?? mention.name} icon={mention.icon} />
-      ) : mention.icon ? (
-        <img src={mention.icon} alt="" />
       ) : (
-        <SkillMark size="sm" />
+        <SkillTile size="xs" slug={mention.name} name={mention.title ?? mention.name} categories={mention.categories} plugin={mention.plugin} />
       ),
     label: mention.title ?? mention.name,
     ...(mention.description ? { description: mention.description } : {}),
@@ -1357,6 +1367,7 @@ function ModelSelector({ state }: { state: ChatState }) {
       models={picker.models}
       failed={picker.failed}
       value={picker.value}
+      valueAgentListed={picker.valueAgentListed}
       effort={state.effort}
       speed={state.speed}
       onOpen={state.loadModels}

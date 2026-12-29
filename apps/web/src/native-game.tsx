@@ -5,27 +5,38 @@
 // game standing in. In a browser the panel keeps its frame; the bridge's messages go either way (`gameLink`).
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { inShell, macWindow, shellInvoke as invoke } from "./appearance.ts";
-import { scrollAffects } from "./ui/index.ts";
+import { t } from "./i18n.ts";
+import { Button, Empty, scrollAffects } from "./ui/index.ts";
 
 /** In the desktop shell on macOS the game is a view of its own. */
 export const nativeGame = (): boolean => inShell() && macWindow();
 
 // Standalone game windows (community games and local project previews) currently popped out in the desktop shell.
-const poppedOut = new Set<string>();
+// Keyed by origin (matching `game_window_label` in `apps/desktop/src/main.rs`) -> currently displayed full URL.
+const poppedOut = new Map<string, string>();
+const windowKey = (url: string): string => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+};
 addEventListener("omg-game-window", (event) => {
   const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-  if (!detail.open) poppedOut.delete(detail.url);
+  if (!detail.open) poppedOut.delete(windowKey(detail.url));
 });
 
 /** Tracks whether `url` is playing in a standalone desktop window, and opens, focuses, reloads, or closes it. */
 export function useGameWindow(url: string | undefined) {
-  const [open, setOpen] = useState(() => !!url && poppedOut.has(url));
+  const isPopped = (target: string | undefined) => Boolean(target && poppedOut.get(windowKey(target)) === target);
+  const [open, setOpen] = useState(() => isPopped(url));
   useEffect(() => {
-    setOpen(!!url && poppedOut.has(url));
+    setOpen(isPopped(url));
     if (!url) return;
+    const key = windowKey(url);
     const heard = (event: Event) => {
       const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-      if (detail.url === url && !detail.open) setOpen(false);
+      if (windowKey(detail.url) === key && !detail.open) setOpen(false);
     };
     addEventListener("omg-game-window", heard);
     return () => removeEventListener("omg-game-window", heard);
@@ -34,9 +45,10 @@ export function useGameWindow(url: string | undefined) {
   const control = useCallback(
     async (options: { title: string; close?: boolean; reload?: boolean; size?: readonly [number, number] }) => {
       if (!url) return;
+      const key = windowKey(url);
       const set = (yes: boolean) => {
-        if (yes) poppedOut.add(url);
-        else poppedOut.delete(url);
+        if (yes) poppedOut.set(key, url);
+        else poppedOut.delete(key);
         setOpen(yes);
       };
       if (!inShell()) {
@@ -107,12 +119,23 @@ function placement(element: HTMLElement, wanted: boolean): Placement {
   return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top), visible };
 }
 
+export type NativeGameStatus = "loading" | "ready" | "crashed" | "failed";
+
+export interface NativeGameState {
+  still?: string;
+  status: NativeGameStatus;
+  error?: string;
+}
+
 /**
  * Keeps the shell's game view over `element`, showing `url` (a new `reload` reloads it): clipped, hidden beneath
- * menus and dialogs with a still standing in, and taken away when the panel goes. Gives the still to show.
+ * menus and dialogs with a still standing in, reconciled on foreground return, and taken away when the panel goes.
+ * Returns the still to show and the native view's lifecycle status.
  */
-export function useNativeGame(element: RefObject<HTMLElement | null>, url: string | undefined, reload: number): string | undefined {
+export function useNativeGame(element: RefObject<HTMLElement | null>, url: string | undefined, reload: number): NativeGameState {
   const [still, setStill] = useState<string>();
+  const [status, setStatus] = useState<NativeGameStatus>("loading");
+  const [error, setError] = useState<string>();
   const shownStill = useRef<string | undefined>(undefined);
   const showStill = (next: string | undefined) => {
     if (shownStill.current === next) return;
@@ -128,11 +151,14 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
   useLayoutEffect(() => {
     if (!url) return;
     lastReload.current = reloadNow.current;
+    setStatus("loading");
+    setError(undefined);
     let animation = 0;
     let hideTimer: ReturnType<typeof setTimeout> | undefined;
     let hideFrame1 = 0;
     let hideFrame2 = 0;
     let last = "";
+    let applied = "";
     let shown = false;
     let paused = false;
     let disposed = false;
@@ -172,16 +198,35 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       if (disposed || paused || !element.current) return;
       const place = placement(element.current, true);
       const serialized = JSON.stringify([place, reloadNow.current]);
-      if (serialized === last) return;
+      if (serialized === last && serialized === applied) return;
       cancelHide();
       last = serialized;
       const send = () => {
-        if (!disposed && !paused && last === serialized) void invoke("game_place", { url, reload: reloadNow.current, ...place }).catch(() => {});
+        if (disposed || paused || last !== serialized) return;
+        void invoke("game_place", { url, reload: reloadNow.current, ...place }).then(
+          () => {
+            if (!disposed && last === serialized) applied = serialized;
+          },
+          () => {
+            if (!disposed && last === serialized) {
+              last = "";
+              applied = "";
+            }
+          },
+        );
       };
-      const covered = shown && !place.visible;
+      // Only capture a stand-in still when an overlay covers a still-sized panel; switching tabs collapses the box
+      // to 0x0 and should hide the native view immediately without waiting for `game_capture`.
+      const covered = shown && !place.visible && place.width > 0 && place.height > 0;
       shown = place.visible;
-      if (place.visible) showStill(undefined);
-      if (!covered) return send();
+      if (place.visible || place.width <= 0 || place.height <= 0) showStill(undefined);
+      if (!covered) {
+        if (early) {
+          discard(early.still);
+          early = undefined;
+        }
+        return send();
+      }
       const fresh = early && performance.now() - early.at < STILL_REUSE_MS;
       if (early && !fresh) discard(early.still);
       const pending = fresh && early ? early.still : takeStill();
@@ -226,36 +271,94 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     const rezoom = () => {
       if (paused) return;
       last = "";
+      applied = "";
       schedule();
     };
-    const onCrashed = (event: Event) => {
-      const detail = (event as CustomEvent<{ url?: string | null; reloading?: boolean; reason?: string }>).detail;
-      if (detail?.url && detail.url !== url) return;
+    // Reconcile native placement when returning from hidden tabs, OS sleep, Space switches, or window refocus.
+    const reconcile = () => {
+      if (paused || document.visibilityState === "hidden") return;
+      last = "";
+      applied = "";
+      schedule();
+    };
+    const onLoaded = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string }>).detail;
+      if (detail?.url === url) {
+        setStatus("ready");
+        setError(undefined);
+      }
+    };
+    const clearPendingCapture = () => {
       cancelHide();
       if (early) {
         discard(early.still);
         early = undefined;
       }
       showStill(undefined);
-      if (detail?.reloading) {
-        // Desktop hid the native view while reloading; reset `loaded` listeners so the loading state shows.
-        window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: undefined } }));
-        return;
-      }
-      // Crash-loop guard tripped and desktop removed the overlay; pause placement until `url` or `reload` changes.
+    };
+    const stopView = (nextStatus: "crashed" | "failed", nextError: string | undefined) => {
+      clearPendingCapture();
       paused = true;
       cancelAnimationFrame(animation);
       animation = 0;
       shown = false;
       last = "";
+      applied = "";
+      setStatus(nextStatus);
+      setError(nextError);
+      window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: undefined } }));
+    };
+    const onCrashed = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string | null; reloading?: boolean; deferred?: boolean; reason?: string }>).detail;
+      if (detail?.url && detail.url !== url) return;
+      if (detail?.deferred) {
+        // The view terminated while hidden (inactive tab or Dock); desktop removed it cleanly so returning recreates it.
+        clearPendingCapture();
+        shown = false;
+        last = "";
+        applied = "";
+        setStatus("loading");
+        setError(undefined);
+        window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: undefined } }));
+        if (document.visibilityState !== "hidden") schedule();
+        return;
+      }
+      if (detail?.reloading) {
+        // Desktop hid the native view while reloading; reset `loaded` listeners so the loading state shows.
+        clearPendingCapture();
+        setStatus("loading");
+        setError(undefined);
+        window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: undefined } }));
+        return;
+      }
+      // Crash-loop guard tripped and desktop removed the overlay; pause placement until `url` or `reload` changes.
+      stopView("crashed", detail?.reason);
+    };
+    const onFailed = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string | null; error?: string }>).detail;
+      if (detail?.url && detail.url !== url) return;
+      stopView("failed", detail?.error);
     };
     replace.current = () => {
       paused = false;
       last = "";
+      applied = "";
+      setError(undefined);
+      setStatus((current) => (current === "crashed" || current === "failed" ? "loading" : current));
       schedule();
     };
     const resize = new ResizeObserver(schedule);
-    for (let parent: Element | null = element.current; parent; parent = parent.parentElement) resize.observe(parent);
+    let observedParents: Element[] = [];
+    const syncResizeObservers = (box: HTMLElement | null): boolean => {
+      const next: Element[] = [];
+      for (let parent: Element | null = box; parent; parent = parent.parentElement) next.push(parent);
+      if (next.length === observedParents.length && next.every((node, index) => node === observedParents[index])) return false;
+      resize.disconnect();
+      for (const node of next) resize.observe(node);
+      observedParents = next;
+      return true;
+    };
+    syncResizeObservers(element.current);
     const hasOverlay = (nodes: NodeList): boolean => {
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
@@ -265,10 +368,14 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       return false;
     };
     // Filter mutations before scheduling rAF layout reads so streaming chat tokens, shimmer animations, and canvas
-    // updates do not trigger forced synchronous layouts while still catching every overlay or ancestor toggle.
+    // updates do not trigger forced synchronous layouts while still catching every overlay, ancestor toggle, or panel move.
     const mutations = new MutationObserver((records) => {
       const box = element.current;
       if (disposed || paused || !box) return;
+      if (syncResizeObservers(box)) {
+        schedule();
+        return;
+      }
       if (!shown && box.offsetParent === null) return;
       for (let i = 0; i < records.length; i++) {
         const record = records[i]!;
@@ -292,7 +399,12 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("omg-zoom", rezoom);
+    window.addEventListener("omg-window-focus", reconcile);
+    window.addEventListener("pageshow", reconcile);
+    document.addEventListener("visibilitychange", reconcile);
+    window.addEventListener("omg-game-loaded", onLoaded);
     window.addEventListener("omg-game-crashed", onCrashed);
+    window.addEventListener("omg-game-failed", onFailed);
     document.addEventListener("pointerdown", prepare, true);
     document.addEventListener("keydown", prepare, true);
     update();
@@ -306,7 +418,12 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("omg-zoom", rezoom);
+      window.removeEventListener("omg-window-focus", reconcile);
+      window.removeEventListener("pageshow", reconcile);
+      document.removeEventListener("visibilitychange", reconcile);
+      window.removeEventListener("omg-game-loaded", onLoaded);
       window.removeEventListener("omg-game-crashed", onCrashed);
+      window.removeEventListener("omg-game-failed", onFailed);
       document.removeEventListener("pointerdown", prepare, true);
       document.removeEventListener("keydown", prepare, true);
       replace.current = () => {};
@@ -327,7 +444,21 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     },
     [],
   );
-  return still;
+  return { still, status, error };
+}
+
+/** Shared inline recovery surface when a native game view stops or fails to load. */
+export function NativeGameFallback({ status, error, onRetry }: { status: NativeGameStatus; error?: string; onRetry: () => void }) {
+  if (status !== "crashed" && status !== "failed") return null;
+  return (
+    <Empty
+      fill
+      tone="error"
+      title={t(status === "crashed" ? "game.viewStopped" : "game.loadFailed")}
+      description={status === "failed" ? error : undefined}
+      action={<Button onClick={onRetry}>{t("common.retry")}</Button>}
+    />
+  );
 }
 
 /** The game's bridge (packages/engine/src/preview/bridge.ts), in the panel's frame or the shell's view. */

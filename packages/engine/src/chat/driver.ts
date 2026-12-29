@@ -3,7 +3,7 @@
 // no model and no tool loop of its own (H9).
 import type { McpForAgent } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
@@ -354,8 +354,8 @@ export function agentUpdateCommand(agent: string, program: string | undefined, i
   return install.update;
 }
 
-/** Whether `findProgram` found the program rather than falling back to its bare name. */
-export const isFound = (program: string): boolean => path.isAbsolute(program) && existsSync(program);
+/** Whether `findProgram` found a runnable executable rather than falling back to a bare name or non-executable path. */
+export const isFound = (program: string): boolean => path.isAbsolute(program) && runnable(program);
 
 /** The person's home folder from `env` (`USERPROFILE` on Windows, `HOME` elsewhere), else `os.homedir()`. */
 export function homeDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
@@ -685,12 +685,19 @@ export class AgentProcess {
   }
 }
 
+/** Shared opening told to every in-chat agent driver: project-neutral so game, asset, and Studio workspaces agree. */
+export const CHAT_INTRO = "You are in a chat inside OhMyGame, working in the current project folder. Keep replies concise.";
+
+/** Shared plan-mode prefix for drivers without a native plan mode (Pi, ACP fallback). */
+export const PLAN_ONLY_NOTE = "[Plan mode: read-only inspection. Change nothing, run nothing mutating, and reply with a concise Markdown plan for approval.]\n\n";
+
 /** Shared preview and approval instructions told to every in-chat agent driver (`mcp` vs CLI `omg`). */
 export function chatApprovalInstructions(surface: "mcp" | "cli"): string {
-  const yes = surface === "mcp" ? "`yes: true`" : "`--yes`";
-  const preview = surface === "mcp" ? "without `yes: true` (or with `yes: false`)" : "without `--yes`";
-  const kind = surface === "mcp" ? "tools" : "commands";
-  return `OhMyGame ${kind} that preview (such as publishing, or installing, updating or removing plugins or Skills) only return a preview ${preview} without running or prompting. When the person asks you to run one—or for paid ${kind} that spend credits—call it directly (with ${yes} for previewed ${kind}) without asking in prose first: OhMyGame applies this chat's approval rules (including yes/no cards when required). When they say no, don't try again unless they ask.`;
+  const mcp = surface === "mcp";
+  const kind = mcp ? "tool" : "command";
+  const yes = mcp ? "`yes: true`" : "`--yes`";
+  const lead = mcp ? "Tools with a yes input" : "Commands that support preview";
+  return `${lead} (such as publishing, or adding/updating plugins or Skills) only preview without ${yes}. When the person asks you to run one—or a paid ${kind}—call it directly (passing ${yes} for previewed ${kind}s) without asking in prose first; OhMyGame applies the chat's approval rules. If they refuse, don't retry unless asked.`;
 }
 
 /** An agent's to-do list as OhMyGame keeps it: each entry's text under `key`, its status as Claude Code, Codex and ACP say it. */

@@ -169,6 +169,7 @@ export const EVENT_TYPES = [
   "project.changed",
   "project.renamed",
   "project.plugins",
+  "projects.changed",
   "skills.changed",
   "plugin.changed",
   "plugin.event",
@@ -185,6 +186,12 @@ export const EVENT_TYPES = [
   "config.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** `projects.changed`: projects were added to or removed from the engine's project list. */
+export interface ProjectsChangedEvent {
+  added?: string[];
+  removed?: string[];
+}
 
 /** `devices.changed`: a phone paired or was removed, or the local network listener started or stopped. */
 export interface DevicesChangedEvent {
@@ -662,6 +669,16 @@ export interface ChatSummary {
   archivedAt?: string;
   /** A plugin page's own chat (`<plugin>/<page>`), out of the project's list. */
   panel?: string;
+  /** Parent chat that delegated this worker chat (`chat_delegate`), when any. */
+  parent?: ChatParentRef;
+}
+
+/** Durable parent attribution on a delegated worker chat (`chat_delegate`). */
+export interface ChatParentRef {
+  project: string;
+  chat: string;
+  agent?: string;
+  projectName?: string;
 }
 
 /** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
@@ -765,6 +782,17 @@ export interface ChatTodo {
 /** The person's answers to a questions item, by question id: the options' labels picked, or what they wrote. */
 export type ChatQuestionAnswers = Record<string, string[]>;
 
+/** Durable delegated worker reference persisted on `ChatHelperMeta` when a helper tracks an OhMyGame worker chat. */
+export interface ChatDelegateRef {
+  project: string;
+  chat: string;
+  agent: string;
+  model?: string;
+  effort?: string;
+  jobId?: string;
+  projectName?: string;
+}
+
 /** Durable helper metadata persisted on `ChatStep` when `action === "helper"`. */
 export interface ChatHelperMeta {
   /** `"tracked"` reports real start and completion; `"launch"` only confirms asynchronous dispatch (e.g. ACP `invoke_subagent`). */
@@ -777,6 +805,8 @@ export interface ChatHelperMeta {
   steps?: number;
   /** ISO timestamp when this helper reached its terminal state. */
   finishedAt?: string;
+  /** Present when this helper tracks an OhMyGame delegated child chat (`chat_delegate`). */
+  delegate?: ChatDelegateRef;
 }
 
 /** One bounded recent inner action observed inside a running helper. */
@@ -1102,6 +1132,8 @@ export const WEB_HEADER = "x-omg-web";
 export const EVENTS_BOOT_HEADER = "x-omg-boot";
 export const EVENTS_OLDEST_HEADER = "x-omg-oldest";
 export const EVENTS_LATEST_HEADER = "x-omg-latest";
+/** On engine HTTP responses: `"local"` on the main host listener (may run `localOnly` entries), `"lan"` on the paired-device listener. */
+export const ACCESS_SCOPE_HEADER = "x-omg-access";
 
 /** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame`). */
 export const ENDPOINT_FILE = "run/endpoint.json";

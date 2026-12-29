@@ -1,13 +1,15 @@
 // Writing the canvas's files in .ohmygame/canvas: index.json, boards/<id>.json, and tables/<id>.json;
 // the asset registry .ohmygame/assets.json and a record per generation in .ohmygame/jobs/.
 // Each file is written beside and renamed into place; one change at a time per project, in this engine.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { lstat, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { mapConcurrent } from "../core/files.ts";
+import { isProcessAlive } from "../core/process.ts";
 import { keyedLock, writeStoredAsync } from "../core/stored.ts";
-import type { CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
+import type { CanvasTable, ChatErrorDiagnostics, JobState } from "@omg/protocol";
 import { assetKind } from "../project/contents.ts";
 import { defaults, mergePatch, nextPlace, sourceIds, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
@@ -30,11 +32,38 @@ export interface Asset {
   [key: string]: unknown;
 }
 
+/** Read-only lookup of an engine job's live status (`undefined` when unknown or pruned). */
+export type JobStatusLookup = (id: string) => JobState["status"] | undefined;
+
+/** Context used to reconcile orphaned `"running"` / `"queued"` canvas job files against live engine state. */
+export interface JobReconcileContext {
+  home?: string;
+  jobStatus?: JobStatusLookup;
+}
+
+/** Whether a persisted canvas job status represents an in-flight generation. */
+export const isActiveJobStatus = (status: unknown): boolean => status === "running" || status === "queued";
+
+/** Deterministic opaque tag identifying an engine home without leaking filesystem paths into project files. */
+export function engineHomeTag(home: string): string {
+  let canonical = path.resolve(home);
+  try {
+    canonical = realpathSync(canonical);
+  } catch {
+    // Home folder may not exist yet in unit tests.
+  }
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
+}
+
 /** A generation as the app records it: what the canvas shows as running, failed or a node's versions. */
 export interface JobRecord {
   id: string;
   /** The engine job id (`CallContext.jobId`) so frontends can cancel a running generation. */
   jobId?: string;
+  /** PID of the engine process that started this run, used to detect orphaned records after crashes or restarts. */
+  pid?: number;
+  /** Opaque hash of the owning engine home, distinguishing same-home restarts from live sibling homes even on PID reuse. */
+  engine?: string;
   toolId: string;
   createdAt: string;
   status: "running" | "succeeded" | "failed" | "cancelled";
@@ -254,6 +283,7 @@ export async function moveAssets(root: string, from: string, to: string): Promis
         const current = typeof node.data?.path === "string" ? node.data.path : undefined;
         if (!current || (current !== from && !current.startsWith(`${from}/`))) continue;
         node.data = { ...node.data, path: to + current.slice(from.length) };
+        if (node.type === "document" && current === from && node.title !== undefined) delete node.title;
         boardMoved = true;
       }
       if (boardMoved) {
@@ -318,11 +348,62 @@ export function clearJobCache(root: string): void {
   for (const file of group) evictJobCacheEntry(file);
 }
 
+/** Canvas job record IDs currently executing between `startRun` and `finishRun` in this process. */
+const activeCanvasRuns = new Set<string>();
+const INTERRUPTED_ERROR = "Generation was interrupted before it finished.";
+/** Upper bound before a foreign-home PID-bearing running record is treated as PID-reused orphan (12 hours). */
+const FOREIGN_PID_MAX_AGE_MS = 12 * 60 * 60_000;
+
+/** Validates that a raw parsed `.ohmygame/jobs/*.json` object matches this version's record shape before rewriting it. */
+function isKnownJobRecord(record: Record<string, unknown>): boolean {
+  if (typeof record.version === "number" && record.version > 1) return false;
+  if (typeof record.id !== "string" || !record.id) return false;
+  const ctx = record.context;
+  if (typeof ctx !== "object" || ctx === null || Array.isArray(ctx)) return false;
+  const { boardId, nodeId } = ctx as Record<string, unknown>;
+  return typeof boardId === "string" && boardId.length > 0 && typeof nodeId === "string" && nodeId.length > 0;
+}
+
 /**
- * Reads all valid JSON objects in `.ohmygame/jobs/*.json`, serving unchanged files from the mtime/size cache and
- * evicting removed files on each directory scan.
+ * Determines whether a persisted `"running"` / `"queued"` job record is orphaned and what terminal status it should
+ * transition to. Returns `undefined` when the run is genuinely active (or owned by another live engine process).
  */
-export async function readJobRecords(root: string): Promise<Record<string, unknown>[]> {
+function staleJobOutcome(
+  record: Record<string, unknown>,
+  ctx?: JobReconcileContext,
+): { status: "cancelled" | "failed"; error: string } | undefined {
+  if (!isActiveJobStatus(record.status)) return undefined;
+  const id = typeof record.id === "string" ? record.id : undefined;
+  if (id && activeCanvasRuns.has(id)) return undefined;
+  const jobId = typeof record.jobId === "string" && record.jobId ? record.jobId : undefined;
+  const liveStatus = jobId ? ctx?.jobStatus?.(jobId) : undefined;
+  if (liveStatus === "running") return undefined;
+  if (liveStatus === "cancelled") return { status: "cancelled", error: "Cancelled" };
+  if (liveStatus === "failed" || liveStatus === "succeeded") return { status: "failed", error: INTERRUPTED_ERROR };
+  const ourTag = ctx?.home ? engineHomeTag(ctx.home) : undefined;
+  const recordTag = typeof record.engine === "string" && record.engine ? record.engine : undefined;
+  // Same engine home: `engine.lock` allows at most one engine per home, so any unowned record is orphaned even on PID reuse.
+  if (recordTag && ourTag && recordTag === ourTag) return { status: "failed", error: INTERRUPTED_ERROR };
+  const pid = typeof record.pid === "number" && Number.isInteger(record.pid) && record.pid > 0 ? record.pid : undefined;
+  if (pid !== undefined) {
+    if (pid === process.pid || !isProcessAlive(pid)) return { status: "failed", error: INTERRUPTED_ERROR };
+    const createdAt = typeof record.createdAt === "string" ? Date.parse(record.createdAt) : NaN;
+    if (Number.isFinite(createdAt) && Date.now() - createdAt > FOREIGN_PID_MAX_AGE_MS) {
+      return { status: "failed", error: INTERRUPTED_ERROR };
+    }
+    return undefined;
+  }
+  // Older engine records with a `jobId` but no `pid`/`engine` are orphaned once the engine no longer reports them running.
+  if (jobId && ctx?.jobStatus) return { status: "failed", error: INTERRUPTED_ERROR };
+  return undefined;
+}
+
+interface JobFileEntry {
+  file: string;
+  value: Record<string, unknown>;
+}
+
+async function readJobFiles(root: string): Promise<JobFileEntry[]> {
   const folder = jobsFolder(root);
   const names = await readdir(folder).catch(() => undefined);
   if (!names) {
@@ -337,7 +418,7 @@ export async function readJobRecords(root: string): Promise<Record<string, unkno
       if (!present.has(file)) evictJobCacheEntry(file);
     }
   }
-  const records = await mapConcurrent(files, IO_CONCURRENCY, async (file) => {
+  const entries = await mapConcurrent(files, IO_CONCURRENCY, async (file): Promise<JobFileEntry | undefined> => {
     const info = await stat(file, { bigint: true }).catch(() => undefined);
     if (!info?.isFile()) {
       evictJobCacheEntry(file);
@@ -348,7 +429,7 @@ export async function readJobRecords(root: string): Promise<Record<string, unkno
       // Refresh LRU position.
       jobCache.delete(file);
       jobCache.set(file, cached);
-      return cached.value;
+      return { file, value: cached.value };
     }
     const text = await readFile(file, "utf8").catch(() => undefined);
     if (text === undefined) {
@@ -367,14 +448,78 @@ export async function readJobRecords(root: string): Promise<Record<string, unkno
       return undefined;
     }
     storeJobCacheEntry(file, { folder, size: info.size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, ino: info.ino, value });
-    return value;
+    return { file, value };
   });
-  return records.filter((record): record is Record<string, unknown> => record !== undefined);
+  return entries.filter((entry): entry is JobFileEntry => entry !== undefined);
 }
 
-export async function readJobs(root: string): Promise<JobRecord[]> {
-  const jobs = await readJobRecords(root);
-  return (jobs.filter((job) => typeof job.id === "string") as unknown as JobRecord[]).sort((one, other) => (other.createdAt ?? "").localeCompare(one.createdAt ?? ""));
+/** Reconciles orphaned `"running"` / `"queued"` files in place; caller must already hold `withCanvasLock(root)`. */
+async function reconcileStaleEntriesLocked(entries: JobFileEntry[], ctx?: JobReconcileContext): Promise<Record<string, unknown>[]> {
+  const reconciled = new Map<string, Record<string, unknown>>();
+  for (const entry of entries) {
+    if (!staleJobOutcome(entry.value, ctx)) continue;
+    // Re-read under the canvas lock so we never overwrite a record that just started or finished concurrently.
+    const raw = await readFile(entry.file, "utf8").catch(() => undefined);
+    if (raw === undefined) continue;
+    let fresh: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      fresh = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const outcome = staleJobOutcome(fresh, ctx);
+    if (!outcome) {
+      reconciled.set(entry.file, fresh);
+      continue;
+    }
+    const updated: Record<string, unknown> = {
+      ...fresh,
+      status: outcome.status,
+      ...(typeof fresh.error === "string" && fresh.error ? {} : { error: outcome.error }),
+    };
+    // Per docs/compatibility.md: never overwrite malformed or newer-version files on disk.
+    if (isKnownJobRecord(fresh)) {
+      try {
+        await writeJson(entry.file, updated);
+      } catch {
+        // Read-only filesystem or symlink: still return the reconciled view in memory without failing reads.
+      } finally {
+        evictJobCacheEntry(entry.file);
+      }
+    }
+    reconciled.set(entry.file, updated);
+  }
+  return entries.map((entry) => reconciled.get(entry.file) ?? entry.value);
+}
+
+function toSortedJobs(records: Record<string, unknown>[]): JobRecord[] {
+  return (records.filter((job) => typeof job.id === "string") as unknown as JobRecord[]).sort((one, other) => (other.createdAt ?? "").localeCompare(one.createdAt ?? ""));
+}
+
+async function readJobRecordsInternal(root: string, ctx: JobReconcileContext | undefined, locked: boolean): Promise<Record<string, unknown>[]> {
+  const entries = await readJobFiles(root);
+  if (!entries.some((entry) => staleJobOutcome(entry.value, ctx) !== undefined)) {
+    return entries.map((entry) => entry.value);
+  }
+  return locked ? reconcileStaleEntriesLocked(entries, ctx) : withCanvasLock(root, () => reconcileStaleEntriesLocked(entries, ctx));
+}
+
+/**
+ * Reads all valid JSON objects in `.ohmygame/jobs/*.json`, serving unchanged files from the mtime/size cache,
+ * evicting removed files on each directory scan, and reconciling orphaned `"running"` / `"queued"` records.
+ */
+export function readJobRecords(root: string, ctx?: JobReconcileContext): Promise<Record<string, unknown>[]> {
+  return readJobRecordsInternal(root, ctx, false);
+}
+
+async function readJobsLocked(root: string, ctx?: JobReconcileContext): Promise<JobRecord[]> {
+  return toSortedJobs(await readJobRecordsInternal(root, ctx, true));
+}
+
+export async function readJobs(root: string, ctx?: JobReconcileContext): Promise<JobRecord[]> {
+  return toSortedJobs(await readJobRecords(root, ctx));
 }
 
 export async function writeJob(root: string, job: JobRecord): Promise<void> {
@@ -512,7 +657,7 @@ async function resolveReferenceEntries(
  */
 export async function startRun(
   root: string,
-  target: { board?: string; node?: string; title?: string; jobId?: string; images?: string[]; videos?: string[]; audios?: string[]; cwd?: string; upstream?: Record<string, string> },
+  target: { board?: string; node?: string; title?: string; jobId?: string; reconcile?: JobReconcileContext; images?: string[]; videos?: string[]; audios?: string[]; cwd?: string; upstream?: Record<string, string> },
   type: string,
   data: Json,
   prompt: string,
@@ -525,7 +670,7 @@ export async function startRun(
     let node = target.node === undefined ? undefined : board.nodes.find((candidate) => candidate.id === target.node);
     if (target.node !== undefined && !node) throw new EngineError("not_found", `Board ${boardId} has no node ${target.node}.`, { next: "omg canvas read" });
     if (node && node.type !== type) throw new EngineError("invalid_input", `Node ${node.id} is a ${node.type} node; this makes ${type} nodes.`);
-    if (node && (await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node!.id))
+    if (node && (await readJobsLocked(root, target.reconcile)).some((job) => isActiveJobStatus(job.status) && job.context.boardId === boardId && job.context.nodeId === node!.id))
       throw new EngineError("conflict", `Node ${node.id} is already generating.`);
     const refs = await resolveReferenceEntries(
       root,
@@ -555,6 +700,8 @@ export async function startRun(
     const job: JobRecord = {
       id: randomUUID(),
       ...(target.jobId ? { jobId: target.jobId } : {}),
+      pid: process.pid,
+      ...(target.reconcile?.home ? { engine: engineHomeTag(target.reconcile.home) } : {}),
       toolId: TOOL_ID[type] ?? "generate-image",
       createdAt: new Date().toISOString(),
       status: "running",
@@ -564,7 +711,13 @@ export async function startRun(
       ...(target.upstream ? { upstream: target.upstream } : {}),
       ...(by ? { by } : {}),
     };
-    await writeJob(root, job);
+    activeCanvasRuns.add(job.id);
+    try {
+      await writeJob(root, job);
+    } catch (cause) {
+      activeCanvasRuns.delete(job.id);
+      throw cause;
+    }
     return { root, boardId, nodeId: node.id, job };
   });
 }
@@ -577,10 +730,10 @@ export async function recordNodeFailure(
   error: string,
   jobId?: string,
   by?: "agent",
-  extra?: { errorCode?: string; errorMeta?: ChatErrorDiagnostics["meta"] },
+  extra?: { errorCode?: string; errorMeta?: ChatErrorDiagnostics["meta"]; reconcile?: JobReconcileContext },
 ): Promise<void> {
   await withCanvasLock(root, async () => {
-    if ((await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node.id)) return;
+    if ((await readJobsLocked(root, extra?.reconcile)).some((job) => isActiveJobStatus(job.status) && job.context.boardId === boardId && job.context.nodeId === node.id)) return;
     const data = (node.data ?? {}) as Json;
     const model = data.model as JobRecord["model"] | undefined;
     const prompt = typeof data.prompt === "string" ? data.prompt : "";
@@ -608,24 +761,28 @@ export async function finishRun(
   outcome: { file: string; prompt: string } | { error: string; errorCode?: string; errorMeta?: ChatErrorDiagnostics["meta"]; cancelled?: boolean },
 ): Promise<void> {
   await withCanvasLock(run.root, async () => {
-    if ("error" in outcome) {
-      return writeJob(run.root, {
-        ...run.job,
-        status: outcome.cancelled ? "cancelled" : "failed",
-        error: outcome.error,
-        ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
-        ...(outcome.errorMeta ? { errorMeta: outcome.errorMeta } : {}),
-      });
+    try {
+      if ("error" in outcome) {
+        return await writeJob(run.root, {
+          ...run.job,
+          status: outcome.cancelled ? "cancelled" : "failed",
+          error: outcome.error,
+          ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+          ...(outcome.errorMeta ? { errorMeta: outcome.errorMeta } : {}),
+        });
+      }
+      const relative = path.relative(run.root, outcome.file).split(path.sep).join("/");
+      const assetId = await registerAsset(run.root, { name: path.basename(outcome.file), path: relative, origin: "generated", ...(outcome.prompt ? { prompt: outcome.prompt } : {}) });
+      const board = await readBoard(run.root, run.boardId).catch(() => undefined);
+      const node = board?.nodes.find((candidate) => candidate.id === run.nodeId);
+      // A node removed while it generated keeps nothing; the file stays in the project.
+      if (board && node) {
+        node.data = { ...node.data, assetId };
+        await writeBoard(run.root, run.boardId, board);
+      }
+      await writeJob(run.root, { ...run.job, status: "succeeded", run: { files: [{ assetId, path: relative }] } });
+    } finally {
+      activeCanvasRuns.delete(run.job.id);
     }
-    const relative = path.relative(run.root, outcome.file).split(path.sep).join("/");
-    const assetId = await registerAsset(run.root, { name: path.basename(outcome.file), path: relative, origin: "generated", ...(outcome.prompt ? { prompt: outcome.prompt } : {}) });
-    const board = await readBoard(run.root, run.boardId).catch(() => undefined);
-    const node = board?.nodes.find((candidate) => candidate.id === run.nodeId);
-    // A node removed while it generated keeps nothing; the file stays in the project.
-    if (board && node) {
-      node.data = { ...node.data, assetId };
-      await writeBoard(run.root, run.boardId, board);
-    }
-    await writeJob(run.root, { ...run.job, status: "succeeded", run: { files: [{ assetId, path: relative }] } });
   });
 }

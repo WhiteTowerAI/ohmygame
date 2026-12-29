@@ -16,7 +16,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { EngineError } from "../core/errors.ts";
 import { isClientDisconnect, markSourceStreamError, responseGone } from "../core/files.ts";
-import { BUILD_FOLDER_SET, editorCaches } from "./contents.ts";
+import { BUILD_FOLDER_SET, editorCaches, isChatInternalPath } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, PENDING_INSTALL_MARKER, writeZip } from "../share/pack.ts";
 import { unzipFile } from "../core/zip.ts";
@@ -112,7 +112,7 @@ export function sanitizeExportName(raw: string): string {
 /** The files of `folder` that move with the project, with forward slashes, sorted. */
 export async function projectArchiveFiles(
   folder: string,
-  options: { includeShare?: boolean } = {},
+  options: { includeShare?: boolean; includeChats?: boolean } = {},
 ): Promise<{ files: PackFile[]; bytes: number }> {
   const built = existsSync(path.join(folder, "package.json"));
   const caches = await editorCaches(folder);
@@ -121,7 +121,8 @@ export async function projectArchiveFiles(
     for (const name of (await readdir(path.join(folder, relative))).sort()) {
       const child = relative ? `${relative}/${name}` : name;
       const skipAtRoot = SKIP_AT_ROOT.has(child) && !(options.includeShare && child === SHARE_STATE_FILE);
-      if (SKIP_ANYWHERE.has(name) || isOsMetadata(name) || isEnvFile(name) || skipAtRoot || (!relative && (caches.has(name) || (built && BUILD_FOLDER_SET.has(name))))) continue;
+      const skipChats = options.includeChats === false && isChatInternalPath(child);
+      if (SKIP_ANYWHERE.has(name) || isOsMetadata(name) || isEnvFile(name) || skipAtRoot || skipChats || (!relative && (caches.has(name) || (built && BUILD_FOLDER_SET.has(name))))) continue;
       const info = await lstat(path.join(folder, child));
       // Links could point anywhere on this computer; they're left out.
       if (info.isDirectory()) await walk(child);
@@ -209,7 +210,7 @@ export async function startFrom(
   progress: (message: string) => void,
   home?: string,
   signal?: AbortSignal,
-  options: { includeShare?: boolean } = {},
+  options: { includeShare?: boolean; includeChats?: boolean } = {},
 ): Promise<string[]> {
   if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
   const info = await stat(source).catch(() => {
@@ -232,7 +233,7 @@ export async function startFrom(
       const target = path.resolve(root);
       if (isWithinPath(real, target)) throw new EngineError("invalid_input", "The new project can't be inside the folder it starts from.");
     } else throw new EngineError("invalid_input", `${source} is neither a .zip nor a folder.`);
-    const { files } = await projectArchiveFiles(from, { includeShare: options.includeShare });
+    const { files } = await projectArchiveFiles(from, options);
     if (!files.length) throw new EngineError("invalid_input", `${path.basename(source)} has no files to start from.`);
     progress(`Copying ${files.length} file${files.length === 1 ? "" : "s"}`);
     for (const file of files) {

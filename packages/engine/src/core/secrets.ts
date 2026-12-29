@@ -154,20 +154,36 @@ function systemStore(account: string): Store | undefined {
 }
 
 /**
+ * Process-wide mutation epoch per `(account, keychainMode)` so sibling `Secret` instances invalidate their own
+ * instance cache when another instance writes or deletes, while newly constructed instances still read live state
+ * (preserving locked-keyring semantics in `test/stored.test.ts`).
+ */
+const keychainEpoch = new Map<string, number>();
+const currentEpoch = (key: string) => keychainEpoch.get(key) ?? 0;
+const bumpEpoch = (key: string) => {
+  const next = currentEpoch(key) + 1;
+  keychainEpoch.set(key, next);
+  return next;
+};
+
+/**
  * A secret of an engine home: in the system's keychain if it works, else in `<home>/<file>`. Never in both: a
  * value that made it into the keychain is removed from the file.
  */
 export class Secret {
   readonly #system: Store | undefined;
   readonly #file: FileStore;
+  readonly #cacheKey: string;
   #where: string;
-  /** Cached result of system keychain reads so hot paths don't spawn `security` / `secret-tool` on every call. */
-  #cached: { value: string | undefined } | undefined;
+  /** Per-instance cached result of system keychain reads, invalidated automatically when any sibling mutates. */
+  #cached: { epoch: number; value: string | undefined } | undefined;
 
   /** `item` names a second secret of the same home (the plugins' keys), kept apart from the sign-in. */
   constructor(home: string, file: string, item?: string) {
-    this.#system = systemStore(`${path.resolve(home)}${item ? `#${item}` : ""}`);
+    const account = `${path.resolve(home)}${item ? `#${item}` : ""}`;
+    this.#system = systemStore(account);
     this.#file = new FileStore(path.join(home, file));
+    this.#cacheKey = `${account}\0${process.env.OMG_KEYCHAIN ?? ""}`;
     this.#where = this.#system?.label ?? this.#file.label;
   }
 
@@ -192,15 +208,16 @@ export class Secret {
       return undefined;
     }
     if (this.#system) {
-      if (!options.strict && this.#cached !== undefined) return this.#cached.value;
+      const epoch = currentEpoch(this.#cacheKey);
+      if (!options.strict && this.#cached !== undefined && this.#cached.epoch === epoch) return this.#cached.value;
       try {
         const value = this.#system.read();
         if (value !== undefined) {
           this.#where = this.#system.label;
-          this.#cached = { value };
+          this.#cached = { epoch, value };
           return value;
         }
-        this.#cached = { value: undefined };
+        this.#cached = { epoch, value: undefined };
         return undefined;
       } catch (cause) {
         // Keychain may be locked or unavailable: don't cache a transient failure.
@@ -216,12 +233,13 @@ export class Secret {
 
   write(value: string): void {
     this.#cached = undefined;
+    const epoch = bumpEpoch(this.#cacheKey);
     if (this.#system) {
       try {
         this.#system.write(value);
         this.#file.delete();
         this.#where = this.#system.label;
-        this.#cached = { value };
+        this.#cached = { epoch, value };
         return;
       } catch {
         // Fall back to the file; best-effort remove any stale system entry.
@@ -238,12 +256,13 @@ export class Secret {
 
   delete(): void {
     this.#cached = undefined;
+    const epoch = bumpEpoch(this.#cacheKey);
     try {
       this.#system?.delete();
     } catch {
       // Nothing there to remove.
     }
     this.#file.delete();
-    if (this.#system) this.#cached = { value: undefined };
+    if (this.#system) this.#cached = { epoch, value: undefined };
   }
 }

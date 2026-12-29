@@ -516,6 +516,54 @@ describe("cloud saves in the browser SDK", () => {
       spy.mockRestore();
     }
   });
+
+  it("rejects dot-segment keys, preserves saves on offline token refresh, prunes remote deletions, and shares guest identity across trailing slash", async () => {
+    const storage = browser();
+    const game = await open(storage, { token: () => sign("hardened", "Hardened") });
+    await expect(game.storage.set(".", 1)).rejects.toMatchObject({ code: "invalid_option" });
+    await expect(game.storage.set("..", 1)).rejects.toMatchObject({ code: "invalid_option" });
+    await expect(game.leaderboard.me(".")).rejects.toMatchObject({ code: "invalid_option" });
+    await expect(game.leaderboard.me("..")).rejects.toMatchObject({ code: "invalid_option" });
+
+    // Remotely deleted keys disappear from keys() instead of lingering as ghost keys.
+    await game.storage.set("ephemeral", { step: 1 });
+    expect(await game.storage.keys()).toContain("ephemeral");
+    const otherDevice = await open(browser(), { token: () => sign("hardened", "Hardened") });
+    await otherDevice.storage.remove("ephemeral");
+    expect(await game.storage.keys()).not.toContain("ephemeral");
+
+    // Trailing slash difference between cloud.serverUrl and multiplayer.serverUrl shares one guest.
+    const guestStore = browser();
+    const withSlash = await open(guestStore, { serverUrl: `${cloud.serverUrl}/` });
+    await withSlash.storage.set("shared", { ok: true });
+    const withoutSlash = await open(guestStore, { serverUrl: cloud.serverUrl });
+    expect(await withoutSlash.storage.get("shared")).toEqual({ ok: true });
+    expect(guestStore.getItem(`ohmygame:multiplayer:guest:${cloud.serverUrl}`)).not.toBeNull();
+    expect(guestStore.getItem(`ohmygame:multiplayer:guest:${cloud.serverUrl}/`)).toBeNull();
+
+    // Offline account token renewal throws offline (not request_failed) and preserves local dirty saves.
+    const accountStore = browser();
+    accountStore.setItem(
+      `ohmygame:account:${ISSUER}`,
+      JSON.stringify({
+        accessToken: await sign("offline-acct", "Offline"),
+        refreshToken: "refresh-1",
+        expiresAt: Date.now() - 1_000,
+        player: { id: "offline-acct", name: "Offline" },
+      }),
+    );
+    const offlineAccount = await init({
+      manifest: { cloud, account: { issuer: ISSUER } },
+      allowLocalhost: true,
+      storage: accountStore,
+      accountEnvironment: {
+        ...page(accountStore),
+        fetch: () => Promise.reject(new TypeError("network down")),
+      },
+    });
+    await offlineAccount.storage.set("progress", { level: 42 });
+    expect(await offlineAccount.storage.get("progress")).toEqual({ level: 42 });
+  });
 });
 
 describe("leaderboards in the browser SDK", () => {

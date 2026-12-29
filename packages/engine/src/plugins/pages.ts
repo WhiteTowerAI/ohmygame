@@ -7,7 +7,7 @@
 //   its entries read too.
 // - what they show: a page says what it shows now (`panel_state`), and `panels` lists that for agents, so "the frame I
 //   picked in the Pixel FX panel" means something to them without a screenshot. Kept while the engine runs.
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
@@ -61,18 +61,32 @@ export function pluginPages(options: {
   files: ModuleContext["files"];
   publish: ModuleContext["publish"];
 }): { base(plugin: string, file: string): string; clearPlugin(plugin: string): void; clearProject(project: string): void; stop(): void; entries: Entry[] } {
-  const secret = randomBytes(16).toString("hex");
+  /** Per-plugin random capability tokens, revoked immediately when a plugin unloads or reloads. */
+  const tokens = new Map<string, string>();
+  const tokenOf = (plugin: string): string => {
+    let token = tokens.get(plugin);
+    if (!token) {
+      token = randomBytes(16).toString("hex");
+      tokens.set(plugin, token);
+    }
+    return token;
+  };
+  const validToken = (plugin: string, given: string | undefined): boolean => {
+    const expected = tokens.get(plugin);
+    if (!expected || !given || expected.length !== given.length) return false;
+    return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(given, "utf8"));
+  };
   options.files(FILES_ROUTE, async (url, response, request) => {
     const [, , given, plugin, ...rest] = url.pathname.split("/");
     let pluginName: string | undefined;
-    if (given === secret && plugin) {
+    if (plugin) {
       try {
         pluginName = decodeURIComponent(plugin);
       } catch {
         pluginName = undefined;
       }
     }
-    const found = pluginName ? options.plugin(pluginName) : undefined;
+    const found = pluginName && validToken(pluginName, given) ? options.plugin(pluginName) : undefined;
     // Each name in the path, an encoded slash or backslash taken as one too.
     const parts = rest.flatMap((part) => {
       try {
@@ -141,11 +155,15 @@ export function pluginPages(options: {
   return {
     base: (plugin, file) => {
       const folder = path.posix.dirname(path.posix.normalize(file.split(path.sep).join("/")));
-      return `/${FILES_ROUTE}/${secret}/${encodeURIComponent(plugin)}/${folder === "." ? "" : `${folder.split("/").map(encodeURIComponent).join("/")}/`}`;
+      return `/${FILES_ROUTE}/${tokenOf(plugin)}/${encodeURIComponent(plugin)}/${folder === "." ? "" : `${folder.split("/").map(encodeURIComponent).join("/")}/`}`;
     },
-    clearPlugin: (plugin) => clearWhere((state) => state.plugin === plugin),
+    clearPlugin: (plugin) => {
+      tokens.delete(plugin);
+      clearWhere((state) => state.plugin === plugin);
+    },
     clearProject: (project) => clearWhere((state) => state.project === project),
     stop: () => {
+      tokens.clear();
       if (statesByHome.get(homeKey) === states) statesByHome.delete(homeKey);
       states.clear();
       said.clear();

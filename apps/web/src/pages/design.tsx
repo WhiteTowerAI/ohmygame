@@ -31,8 +31,6 @@ interface Heading {
 const SAVE_AFTER_MS = 600;
 /** Largest Markdown file read in full (matches `file_write`'s 1 MB limit); larger files open read-only, truncated. */
 const MAX_MARKDOWN_BYTES = 1024 * 1024;
-/** What the agent is asked when there is no design document yet. */
-const WRITE_ONE = "Write a game design document in docs/design.md for this project and set it as the main design document with `omg project design docs/design.md`.";
 
 export interface DesignReference {
   /** Project-relative path (e.g. docs/design.md). */
@@ -233,6 +231,18 @@ export function useMarkdownFile({
   );
 
   useEffect(() => () => void flush(), [filePath, flush]);
+  useEffect(() => {
+    const onPageHide = () => void flush();
+    const onVisibilityChange = () => {
+      if (document.hidden) void flush();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [flush]);
 
   useEffect(() => {
     if (!active || !filePath) {
@@ -611,7 +621,7 @@ export function useDesign({
         title={t("designDoc.empty")}
         action={
           <>
-            <Button variant="primary" onClick={() => onAskAgent(WRITE_ONE)}>
+            <Button variant="primary" onClick={() => onAskAgent(t("designDoc.writePrompt"))}>
               {t("designDoc.askAgent")}
             </Button>
             <Button onClick={() => void create()}>{t("designDoc.newDocument")}</Button>

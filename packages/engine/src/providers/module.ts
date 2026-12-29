@@ -4,14 +4,13 @@
 import path from "node:path";
 import { Type } from "typebox";
 import type { ProviderAuthEvent, ProviderAuthMethod, ProviderAuthMethodType } from "@omg/protocol";
-import { type CallContext, defineEntry } from "../core/entry.ts";
+import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
 import { fetchErrorReason } from "../core/network.ts";
-import { bundledPlugins } from "../plugins/bundled.ts";
-import { type Words, wordsIn } from "../plugins/manifest.ts";
+import { entryPrefix, iconOf, type Words, wordsIn } from "../plugins/manifest.ts";
 import { Secret } from "../core/secrets.ts";
-import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
+import { parseStored, refuseUnreadable, stringMapsOf, stringsOf } from "../core/stored.ts";
 import { refreshPiCatalog } from "../chat/pi.ts";
 import { hasOhMyGameChatModels, readRelaySnapshot, relayCatalogFor } from "../relay-catalog/catalog.ts";
 import { entitledChatModels } from "../relay-catalog/project.ts";
@@ -65,7 +64,6 @@ import { describeNotification, PiAuthManager, type AuthOperationSnapshot } from 
 import { getPiBuiltinProviders, type PiBuiltinProviderInfo, type PiRuntimeLike, type PiStoredCredential, readPiAuth } from "./pi-runtime.ts";
 
 import {
-  isOfficialSource,
   PROVIDER_KINDS,
   type ProviderKind,
   type ProviderSpec,
@@ -251,15 +249,6 @@ interface Listed {
 }
 
 /** An installed plugin as `plugin list` lists it, for the model services plugins add. */
-interface InstalledPlugin {
-  name: string;
-  source?: string;
-  displayName?: Words;
-  icon?: string;
-  provides?: ProviderKind[];
-  keys: Record<string, boolean>;
-}
-
 /** Model owner prefixes (provider ids plus mapped Pi or plugin names) for all currently disabled providers. */
 export function disabledProviderOwners(home: string, map: "pi" | "plugin"): Set<string> {
   const disabled = readDisabledProviders(home);
@@ -477,8 +466,9 @@ function summarizeAuthSnapshot(title: string, snapshot: AuthOperationSnapshot): 
 }
 
 export function providersModule(options: ProvidersModuleOptions = {}): EngineModule {
-  return ({ home, catalog, log, account, publish }) => {
+  return ({ home, catalog, log, account, publish, plugins }) => {
     const keys = providerKeys(home);
+    const pluginKeyStore = new Secret(home, "plugin-keys.json", "plugin keys");
     const syncShared = (disabled: ReadonlySet<string> = readDisabledProviders(home)) => {
       syncSharedKeyRefs(home, keys.read(), disabled);
     };
@@ -516,15 +506,28 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
       },
       createRuntime: options.createPiRuntime,
     });
-    const listed = async (context: CallContext): Promise<Listed[]> => {
-      const [bundledList, piBuiltins] = await Promise.all([bundledPlugins(), getPiBuiltinProviders().catch(() => [] as readonly PiBuiltinProviderInfo[])]);
-      const bundled = new Set(bundledList.map((plugin) => plugin.manifest.name));
+    const listed = async (): Promise<Listed[]> => {
+      const snapshot = plugins.snapshot();
+      const piBuiltins = await getPiBuiltinProviders().catch(() => [] as readonly PiBuiltinProviderInfo[]);
+      // Only compatible, non-shadowed dormant seeds contribute media capabilities here (materialized official copies go through `installedOfficial`).
+      const bundled = new Set(
+        [...snapshot.seeds.values()].filter((seed) => seed.compatible && !snapshot.installed.has(seed.name)).map((seed) => seed.name),
+      );
       const piById = new Map(piBuiltins.map((info) => [info.id, info]));
       const set = keys.read();
+      const pluginKeys = parseStored(pluginKeyStore.read(), {}, stringMapsOf).value;
       const piAuth = readPiAuth(home);
       const state = readProvidersState(home);
       const disabled = new Set(state.disabled);
-      const installed = ((await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: InstalledPlugin[] } | undefined)?.plugins ?? [];
+      const catalogEntries = catalog.document().entries;
+      const providesFromCatalog = (pluginName: string): ProviderKind[] => {
+        const prefix = `${entryPrefix(pluginName)}_`;
+        return [
+          ...new Set(
+            catalogEntries.flatMap((entry) => (entry.command[0] === pluginName && entry.name.startsWith(prefix) && entry.provides ? [entry.provides] : [])),
+          ),
+        ];
+      };
       // A provider's id is its address (`omg provider key <id>`, its page): a plugin named as another provider isn't one.
       const knownPiIds = new Set(PROVIDERS.flatMap((provider) => (provider.pi ? [provider.pi.provider] : [])));
       const dynamicPi = piBuiltins.filter((info) => !knownPiIds.has(info.id) && !PROVIDERS.some((provider) => provider.id === info.id) && !state.custom.some((provider) => provider.id === info.id));
@@ -534,25 +537,59 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
         ...dynamicPi.map((info) => info.id),
         ...state.custom.map((provider) => provider.id),
       ]);
-      // Installed plugins that make media, besides OhMyGame's own: each is a provider of its own, its key the plugin's.
-      const added = installed.flatMap((plugin): Listed[] => {
-        if (!plugin.provides?.length || taken.has(plugin.name)) return [];
-        const secrets = Object.keys(plugin.keys);
-        return [
-          {
-            id: plugin.name,
-            title: plugin.displayName ? wordsIn(plugin.displayName) : plugin.name,
-            ...(plugin.displayName ? { displayName: plugin.displayName } : {}),
-            ...(plugin.icon ? { icon: plugin.icon } : {}),
-            kinds: PROVIDER_KINDS.filter((kind) => plugin.provides!.includes(kind)),
-            set: secrets.every((key) => plugin.keys[key]),
-            enabled: !disabled.has(plugin.name),
-            plugin: plugin.name,
-            ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}),
-          },
-        ];
-      });
-      const installedOfficial = new Set(installed.filter((plugin) => isOfficialSource(plugin.name, plugin.source)).map((plugin) => plugin.name));
+      // Installed plugins (and future official media-only seeds outside PROVIDERS) that make media: each is a provider of its own, its key the plugin's.
+      const dynamicCandidates = [...snapshot.installed.values()].filter((record) => !taken.has(record.name));
+      const added = (
+        await Promise.all(
+          dynamicCandidates.map(async (record): Promise<Listed | undefined> => {
+            if (!record.manifest || !record.compatible) return undefined;
+            const discovered = record.enabled ? providesFromCatalog(record.name) : record.provides;
+            const kinds = PROVIDER_KINDS.filter((kind) => kind !== "language" && discovered.includes(kind));
+            if (!kinds.length) return undefined;
+            const secrets = Object.keys(record.manifest.secrets);
+            const own = pluginKeys[record.name] ?? {};
+            const icon = await iconOf(record.folder, record.manifest);
+            return {
+              id: record.name,
+              title: record.manifest.displayName ? wordsIn(record.manifest.displayName) : record.name,
+              ...(record.manifest.displayName ? { displayName: record.manifest.displayName } : {}),
+              ...(icon ? { icon } : {}),
+              kinds,
+              set: secrets.every((key) => Boolean(own[key])),
+              enabled: !disabled.has(record.name) && record.enabled,
+              plugin: record.name,
+              ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}),
+            };
+          }),
+        )
+      ).filter((item): item is Listed => item !== undefined);
+      // Future official media-only seeds not listed in PROVIDERS and not yet materialized project directly from seed metadata.
+      const extraSeeds = (
+        await Promise.all(
+          [...snapshot.seeds.values()]
+            .filter((seed) => !taken.has(seed.name) && !snapshot.installed.has(seed.name) && seed.compatible && seed.provides?.length)
+            .map(async (seed): Promise<Listed> => {
+              const secrets = Object.keys(seed.manifest.secrets);
+              const own = pluginKeys[seed.name] ?? {};
+              const icon = await iconOf(seed.folder, seed.manifest);
+              const isSet = secrets.length > 0 && secrets.every((key) => Boolean(own[key]));
+              return {
+                id: seed.name,
+                title: seed.manifest.displayName ? wordsIn(seed.manifest.displayName) : seed.name,
+                ...(seed.manifest.displayName ? { displayName: seed.manifest.displayName } : {}),
+                ...(icon ? { icon } : {}),
+                kinds: PROVIDER_KINDS.filter((kind) => kind !== "language" && seed.provides!.includes(kind)),
+                set: isSet,
+                enabled: !disabled.has(seed.name) && !isSet,
+                plugin: seed.name,
+                ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}),
+              };
+            }),
+        )
+      );
+      const installedOfficial = new Set(
+        [...snapshot.installed.values()].filter((record) => record.official && record.compatible).map((record) => record.name),
+      );
       // A media part whose plugin is neither bundled nor officially installed is left out.
       return PROVIDERS.flatMap((provider): Listed[] => {
         const plugin = provider.plugin && (bundled.has(provider.plugin.name) || installedOfficial.has(provider.plugin.name)) ? provider.plugin : undefined;
@@ -563,6 +600,8 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
         const piInfo = provider.pi ? piById.get(provider.pi.provider) : undefined;
         const storedAuth = provider.pi ? piAuth[provider.pi.provider] : undefined;
         const authFields = piAuthProjection(piInfo, storedAuth, Boolean(set[provider.id]));
+        const installedPlugin = plugin ? snapshot.installed.get(plugin.name) : undefined;
+        const mediaOnlyInactive = Boolean(!provider.pi && ((installedPlugin && !installedPlugin.enabled) || (!installedPlugin && authFields.set)));
         return [
           {
             id: provider.id,
@@ -574,7 +613,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             ...(provider.pi?.multiStepApiKey ? { multiStepApiKey: true } : {}),
             ...(provider.pi?.oauthOnly ? { oauthOnly: true } : {}),
             ...(provider.pi?.requiresBaseUrl ? { requiresBaseUrl: true } : {}),
-            enabled: !disabled.has(provider.id),
+            enabled: !disabled.has(provider.id) && !mediaOnlyInactive,
             ...(baseUrl ? { baseUrl } : {}),
             ...(provider.pi
               ? {
@@ -609,6 +648,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           };
         }),
         added,
+        extraSeeds,
         state.custom.map((provider) => ({
           id: provider.id,
           title: provider.name,
@@ -654,8 +694,8 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
         risk: "read",
         scope: "global",
         input: Type.Object({}),
-        run: async (_input, context) => {
-          const providers = await listed(context);
+        run: async () => {
+          const providers = await listed();
           const state = readProvidersState(home);
           const width = Math.max(...providers.map((provider) => provider.id.length));
           const text = providers
@@ -692,7 +732,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           value: Type.Optional(Type.String({ description: "The key; an empty one clears it" })),
         }),
         run: async (input, context) => {
-          const provider = (await listed(context)).find((each) => each.id === input.provider);
+          const provider = (await listed()).find((each) => each.id === input.provider);
           if (!provider) throw new EngineError("invalid_input", `No provider ${input.provider}`, { next: "omg provider list" });
           if (input.value === undefined) return { text: `${provider.title}'s key is ${provider.set ? "set" : "not set"}`, data: { set: provider.set } };
           if (provider.oauthOnly) {
@@ -710,13 +750,28 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             publish("providers.changed", { provider: provider.id });
             return { text: result.text, data: { set: Boolean(value) } };
           }
-          const plugins = (await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: { name: string }[] } | undefined;
+          const snapshot = plugins.snapshot();
           let installed: string | undefined;
+          let wroteSharedViaSeed = false;
           const configEntry = catalog.get("plugin_config");
-          const installSeed = Boolean(value && provider.plugin && provider.pluginKey && configEntry && !plugins?.plugins?.some((plugin) => plugin.name === provider.plugin));
-          if (installSeed) {
-            const outcome = await configEntry!.run({ plugin: provider.plugin, key: provider.pluginKey, value }, context);
-            installed = (outcome.data as { installed?: string } | undefined)?.installed;
+          const canInstallSeed = Boolean(
+            value &&
+              provider.plugin &&
+              provider.pluginKey &&
+              configEntry &&
+              !snapshot.installed.has(provider.plugin) &&
+              !snapshot.studioPlugins.has(provider.plugin),
+          );
+          if (canInstallSeed) {
+            const outcome = await configEntry!.run(
+              { plugin: provider.plugin, key: provider.pluginKey, value },
+              { ...context, officialSeedOnly: true },
+            );
+            const data = outcome.data as { installed?: string; skipped?: boolean; provider?: string } | undefined;
+            if (!data?.skipped && data?.provider === provider.id) {
+              wroteSharedViaSeed = true;
+              installed = data.installed;
+            }
           }
           const piId = provider.pi;
           const storedPiAuth = piId ? readPiAuth(home)[piId] : undefined;
@@ -730,13 +785,13 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
               if (state.urls[provider.id]) saveState(state);
             }
           }
-          if (!installSeed) keys.set(provider.id, value);
+          if (!wroteSharedViaSeed) keys.set(provider.id, value);
           if (knownSpec?.pi?.sharedEnv) syncShared();
           const lines = [`${value ? "Set" : "Cleared"} ${provider.title}'s key (kept in ${keys.keptIn})`];
           if (installed) {
             lines.push(`Installed the ${installed} plugin for ${provider.kinds.filter((kind) => kind !== "language").join(", ")}`);
           }
-          if (!installSeed || didLogout) publish("providers.changed", { provider: provider.id });
+          if (!wroteSharedViaSeed || didLogout) publish("providers.changed", { provider: provider.id });
           return { text: lines.join("\n"), data: { set: Boolean(value), keptIn: keys.keptIn, ...(installed ? { installed } : {}) } };
         },
       }),
@@ -1339,7 +1394,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             }
             return { text: `${input.enabled ? "Enabled" : "Disabled"} OhMyGame.`, data: { provider: OHMYGAME_PROVIDER, enabled: input.enabled } };
           }
-          const found = (await listed(context)).find((each) => each.id === input.provider);
+          const found = (await listed()).find((each) => each.id === input.provider);
           if (!found) throw new EngineError("not_found", `No provider ${input.provider}.`, { next: "omg provider list" });
           const state = readProvidersState(home);
           const disabled = new Set(state.disabled);
@@ -1348,6 +1403,31 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           const droppedPiUrls = !input.enabled && found.pi && state.urls[found.id] ? [found.pi] : [];
           const droppedPiExtras = !input.enabled && found.pi && state.extraModels[found.id]?.models.length ? [found.pi] : [];
           saveState({ ...state, disabled: [...disabled] }, [], droppedPiUrls, droppedPiExtras);
+          // Re-enabling a provider whose backing plugin was disabled or reset to a dormant seed restores its media models too.
+          if (input.enabled && found.plugin) {
+            const snapshot = plugins.snapshot();
+            const installedPlugin = snapshot.installed.get(found.plugin);
+            const isKnownOfficial = PROVIDERS.some((each) => each.id === found.id);
+            try {
+              if (installedPlugin && !installedPlugin.enabled) {
+                await catalog.get("plugin_enable")?.run({ name: found.plugin, enabled: true }, context);
+              } else if (!installedPlugin && !snapshot.studioPlugins.has(found.plugin) && snapshot.seeds.has(found.plugin)) {
+                const storedPluginKeys = parseStored(pluginKeyStore.read(), {}, stringMapsOf).value[found.plugin] ?? {};
+                const sharedKey = found.pluginKey ? keys.get(found.id) : undefined;
+                const primaryKey = found.pluginKey ? (sharedKey || storedPluginKeys[found.pluginKey]) : undefined;
+                const fallbackEntry = !primaryKey ? Object.entries(storedPluginKeys).find(([, value]) => Boolean(value)) : undefined;
+                const seedContext = isKnownOfficial ? { ...context, officialSeedOnly: true } : context;
+                if (primaryKey && found.pluginKey) {
+                  await catalog.get("plugin_config")?.run({ plugin: found.plugin, key: found.pluginKey, value: primaryKey }, seedContext);
+                } else if (fallbackEntry) {
+                  await catalog.get("plugin_config")?.run({ plugin: found.plugin, key: fallbackEntry[0], value: fallbackEntry[1] }, seedContext);
+                }
+              }
+            } catch (cause) {
+              saveState(state);
+              throw cause;
+            }
+          }
           notify(found.id);
           syncMedia();
           return { text: `${input.enabled ? "Enabled" : "Disabled"} ${found.title}.`, data: { provider: found.id, enabled: input.enabled } };
@@ -1393,7 +1473,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           background: Type.Optional(Type.Boolean({ default: false, description: "Return immediately after starting instead of waiting for completion" })),
         }),
         run: async (input, context) => {
-          const found = (await listed(context)).find((each) => each.id === input.provider);
+          const found = (await listed()).find((each) => each.id === input.provider);
           if (!found || !found.pi) {
             throw new EngineError("not_found", `No built-in language provider ${input.provider}.`, { next: "omg provider list" });
           }
@@ -1470,8 +1550,8 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
         input: Type.Object({
           provider: Type.String({ minLength: 1, description: "Provider id (see `omg provider list`)" }),
         }),
-        run: async (input, context) => {
-          const found = (await listed(context)).find((each) => each.id === input.provider);
+        run: async (input) => {
+          const found = (await listed()).find((each) => each.id === input.provider);
           if (!found || !found.pi) {
             throw new EngineError("not_found", `No built-in language provider ${input.provider}.`, { next: "omg provider list" });
           }

@@ -39,11 +39,11 @@ const ROOM_FILES: Record<string, string> = {
 
 const RULES_HELP: Record<Rules, string> = {
   gomoku: "five in a row, 2 players, turn-based; runs on the game service",
-  stones: "a stones board game, turn-based; runs on the game service",
+  stones: "turn-based take-away game (take 1–3 stones, last taker wins); runs on the game service",
   arena: "realtime arena; runs on the game service",
   roam: "a shared place to walk around, realtime, players drop in; runs on the game service",
-  custom: "the game's own rules in server/rules.ts (defineGame or defineRealtimeGame), run in the players' browsers",
-  owner: "no rules: each page runs its own player and the service passes states on (casual, co-op, physics)",
+  custom: "the game's own rules in server/rules.js/.mjs (or server/rules.ts with a build step), run in players' browsers",
+  owner: "no shared rules: each page simulates its own player and the service relays states (casual, co-op, physics)",
 };
 
 const relative = (root: string, file: string) => path.relative(root, file).split(path.sep).join("/");
@@ -59,7 +59,8 @@ export async function localDeployment(root: string, rules: Rules, options: { pla
     rulesFile = await firstFile(root, built ? RULES_FILES : RULES_FILES.filter((file) => !file.endsWith(".ts")));
     if (!rulesFile && !built && (await firstFile(root, ["server/rules.ts"])))
       throw new EngineError("invalid_input", "This game has no build step, so browsers load server/rules.ts as it is and can't run TypeScript. Write the rules as JavaScript in server/rules.js.");
-    if (!rulesFile) throw new EngineError("invalid_input", `Write ${wanted} first: export default defineGame({ … }) for turn-based rules or defineRealtimeGame({ … }) for realtime ones, from the SDK's define-game.js. ohmygame/AGENT_GUIDE.md (after \`omg sdk setup\`) shows how.`);
+    const guidePath = relative(root, path.join((await places(root)).sdk, "AGENT_GUIDE.md"));
+    if (!rulesFile) throw new EngineError("invalid_input", `Write ${wanted} first: export default defineGame({ … }) for turn-based rules or defineRealtimeGame({ … }) for realtime ones, from the SDK's define-game.js. ${guidePath} (after \`omg sdk setup\`) shows how.`);
     shape = await inspectRules(rulesFile);
   } else if (rules === "owner") {
     const tickMs = options.tickMs ?? OWNER_TICK_MS;
@@ -117,7 +118,7 @@ export const multiplayerSetup = defineEntry({
   scope: "project",
   positional: ["rules"],
   input: Type.Object({
-    rules: Type.Union([...BUILT_IN, "custom", "owner"].map((name) => Type.Literal(name)), { description: "Who runs the game: gomoku, stones, arena, roam, custom (server/rules.ts) or owner" }),
+    rules: Type.Union([...BUILT_IN, "custom", "owner"].map((name) => Type.Literal(name)), { description: "Who runs the game: gomoku, stones, arena, roam, custom (server/rules.js/.mjs or .ts with a build step) or owner" }),
     players: Type.Optional(Type.Integer({ minimum: MIN_CLIENTS, maximum: MAX_CLIENTS, description: "Seats in a room (default 4, or what the rules allow)" })),
     dropIn: Type.Optional(Type.Boolean({ description: "Players join a running round without an invitation (realtime only; roam's default)" })),
     tick: Type.Optional(Type.Integer({ minimum: 20, maximum: 1000, description: "owner rooms: milliseconds between state updates (default 50)" })),
@@ -150,9 +151,9 @@ export const multiplayerSetup = defineEntry({
       text: [
         `Set up ${config.mode} rooms for ${config.maxClients} players (${config.roomPolicy === "drop-in" ? "drop-in" : "invite or public"}): ${how}.`,
         `Added the game SDK (as \`omg sdk setup\` does) with its room client ${client}, and wrote "multiplayer" in ${relative(root, manifest)}.`,
-        `Use it: const game = await init({ allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) }) from ${sdkFolder}/client.js, then createMultiplayerClient(game, callbacks${own ? `, { rules }) with rules imported from ${relative(root, rulesFile!)}` : ")"} from ${client}. ${sdkFolder}/AGENT_GUIDE.md, "Multiplayer", has the client, rooms and limits.`,
-        own ? `Test the rules with \`omg multiplayer test\`: ${RULES_TEST_FILES[0]} imports { test, simulateRoom } from ${relative(path.join(root, "server"), path.join(folder, "testing.js"))}.` : "",
-        "Rooms run on this computer while the engine does. Each browser is one player; playtest players in separate browsers (a second tab is the same player).",
+        `Use it: import { init } from "./${sdkFolder}/client.js"; import { createMultiplayerClient } from "./${client}";${own ? ` import rules from "./${relative(root, rulesFile!)}";` : ""} const game = await init({ allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) }); const client = createMultiplayerClient(game, callbacks${own ? ", { rules }" : ""}); (adjust relative paths). ${sdkFolder}/AGENT_GUIDE.md, "Multiplayer", has the client, rooms and limits.`,
+        own ? `Test the rules with \`omg multiplayer test\`: ${RULES_TEST_FILES[0]} (or .js/.mjs) imports { test, simulateRoom } from "${relative(path.join(root, "server"), path.join(folder, "testing.js"))}".` : "",
+        "Rooms run locally while the engine is running. Playtest multiple players with `omg play --players 2` (a second tab in the same browser is the same player).",
       ]
         .filter(Boolean)
         .join("\n"),
@@ -164,9 +165,9 @@ export const multiplayerSetup = defineEntry({
 export const multiplayerTest = defineEntry({
   name: "multiplayer_test",
   command: ["multiplayer", "test"],
-  summary: "Run the tests of the game's own multiplayer rules (server/rules.test.ts)",
+  summary: "Run the tests of the game's own multiplayer rules (server/rules.test.ts/.js/.mjs)",
   description:
-    "Runs the tests in server/rules.test.ts (or the file given): tests registered with test(name, fn) from the game's ohmygame/testing.js, usually playing the rules with simulateRoom. They run in a worker on this computer, one after another, cut off after 30 seconds in all.",
+    "Runs the tests in server/rules.test.ts (or .js/.mjs, or the file given): tests registered with test(name, fn) from the game's ohmygame/testing.js, usually playing the rules with simulateRoom. They run in a worker on this computer, one after another, cut off after 30 seconds in all.",
   risk: "read",
   scope: "project",
   positional: ["file"],

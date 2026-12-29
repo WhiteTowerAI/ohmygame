@@ -474,6 +474,30 @@ describe("installing", () => {
     expect((await add({ source: "https://github.com/acme/skills/tree/main/skills/jump", project: true })).text).toBe("Installed jump in game");
   });
 
+  test("from GitHub surfaces rate limits and reuses the saved GitHubAccount token", async () => {
+    const repo = path.join(temp, "auth-repo/acme-skills-abc123");
+    skill(path.join(repo, "skills"), "dash", "name: dash\ndescription: Dashes");
+    execFileSync(TAR, ["-czf", path.join(temp, "auth-repo.tar.gz"), "-C", path.join(temp, "auth-repo"), "acme-skills-abc123"]);
+    const tarball = readFileSync(path.join(temp, "auth-repo.tar.gz"));
+    let origin = "";
+    server = createServer((req, res) => {
+      if (req.url === "/login/device/code") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ device_code: "dev", user_code: "SKIL-1", verification_uri: "https://github.com/login/device", expires_in: 60, interval: 0 }));
+      if (req.url === "/login/oauth/access_token") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ access_token: "gho_skill" }));
+      if (req.url === "/user") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ login: "Octo" }));
+      if (req.headers.authorization !== "Bearer gho_skill") return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
+      if (req.url === "/repos/acme/skills/releases/latest") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1", tarball_url: `${origin}/repos/acme/skills/tarball/v1` }));
+      res.writeHead(200).end(tarball);
+    });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    process.env.OMG_GITHUB_API = origin;
+    process.env.OMG_GITHUB_LOGIN = origin;
+    process.env.OMG_SKILLS_URL = "off";
+    await expect(add({ source: "acme/skills" })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login", retryable: true } });
+    await client().run("github_login", {});
+    expect((await add({ source: "acme/skills" })).text).toBe("Installed dash for every project");
+  });
+
   test("skill_enable toggles shared Skills in ohmygame.json, and skill_show returns size, scripts, and inline image preview", async () => {
     const global = path.join(home, "skills");
     skill(global, "fx", "name: fx\ndescription: Particle effects");
@@ -772,29 +796,72 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
   test("skill_new, skill_check (budget, links, symlinks, secrets), skill_dev hot-link & unlink, and skill_mode on-demand", async () => {
     writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
     const draftDir = path.join(temp, "drafts", "combat-feel");
-    const created = await client(temp).run("skill_new", { folder: draftDir, description: "Adds hitstop, screen shake, and crisp audio feedback." });
+    const created = await client(temp).run("skill_new", { folder: draftDir, description: "Combat feel: hitstop, screen shake, and crisp audio feedback." });
     expect(created.data).toMatchObject({ name: "combat-feel", files: ["SKILL.md"] });
     expect(existsSync(path.join(draftDir, "SKILL.md"))).toBe(true);
+    // Descriptions with `: ` are quoted safely so strict YAML parsers accept the generated frontmatter.
+    expect(readFileSync(path.join(draftDir, "SKILL.md"), "utf8")).toContain('description: "Combat feel: hitstop, screen shake, and crisp audio feedback."');
 
-    // Valid check reports token & char budgets cleanly.
-    const okCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as {
+    // Fresh scaffold passes check with a single advisory warning about starter body boilerplate; replacing the body clears it.
+    const scaffoldCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as {
       ok: boolean;
       skills: { name: string; descriptionChars: number; estimatedTokens: number; warnings: string[]; errors: string[] }[];
     };
-    expect(okCheck.ok).toBe(true);
-    expect(okCheck.skills[0]).toMatchObject({ name: "combat-feel", errors: [], warnings: [] });
-    expect(okCheck.skills[0]!.estimatedTokens).toBeGreaterThan(0);
+    expect(scaffoldCheck.ok).toBe(true);
+    expect(scaffoldCheck.skills[0]).toMatchObject({ name: "combat-feel", errors: [] });
+    expect(scaffoldCheck.skills[0]!.warnings).toEqual(["SKILL.md body still contains the starter template placeholder."]);
 
-    // Warnings (>300 chars, secret, absolute path) still pass check while surfacing warnings.
     writeFileSync(
       path.join(draftDir, "SKILL.md"),
-      `---\nname: combat-feel\ndescription: ${"a".repeat(340)}\n---\nUse /Users/alice/ref.png with sk-1234567890abcdefghijklmno\n`,
+      '---\nname: combat-feel\ndescription: "Combat feel: hitstop, screen shake, and crisp audio feedback."\nmetadata:\n  ohmygame-title-zh-CN: 打击感\n  ohmygame-categories: feel testing\n---\n\n# Combat Feel\n\nAdd 40ms hitstop and directional camera punch on heavy hits, then verify via playtest.\n',
+    );
+    const okCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as {
+      ok: boolean;
+      skills: { name: string; descriptionChars: number; estimatedTokens: number; categories?: string[]; warnings: string[]; errors: string[] }[];
+    };
+    expect(okCheck.ok).toBe(true);
+    expect(okCheck.skills[0]).toMatchObject({ name: "combat-feel", categories: ["feel", "testing"], errors: [], warnings: [] });
+    expect(okCheck.skills[0]!.estimatedTokens).toBeGreaterThan(0);
+
+    // Warnings (>300 chars, unquoted YAML colon, showcase link, script secret/path, metadata typos) surface cleanly.
+    mkdirSync(path.join(draftDir, "scripts"), { recursive: true });
+    writeFileSync(path.join(draftDir, "README.md"), "# Human README\n");
+    writeFileSync(path.join(draftDir, "scripts", "helper.sh"), "#!/bin/sh\necho /Users/alice/ref.png sk-1234567890abcdefghijklmno\n");
+    writeFileSync(
+      path.join(draftDir, "SKILL.md"),
+      `---\nname: combat-feel\ndescription: Unquoted colon: ${"a".repeat(310)}\nmetadata:\n  ohmygame-categories: BAD_CAT\n  ohmygame-icon: icon.svg\n---\nSee [readme](README.md) and apply concrete rules.\n`,
     );
     const warnCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as { ok: boolean; warnings: string[] };
     expect(warnCheck.ok).toBe(true);
     expect(warnCheck.warnings.some((w) => w.includes("300"))).toBe(true);
-    expect(warnCheck.warnings.some((w) => w.includes("API key"))).toBe(true);
-    expect(warnCheck.warnings.some((w) => w.includes("absolute path"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("strict YAML"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("stripped from agent sessions"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("scripts/helper.sh") && w.includes("API key"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("scripts/helper.sh") && w.includes("absolute path"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("ohmygame-categories"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("ohmygame-icon"))).toBe(true);
+    rmSync(path.join(draftDir, "scripts"), { recursive: true, force: true });
+    rmSync(path.join(draftDir, "README.md"), { force: true });
+
+    // Reserved name `ohmygame` fails skill_check.
+    const reservedDir = path.join(temp, "drafts", "ohmygame");
+    mkdirSync(reservedDir, { recursive: true });
+    writeFileSync(path.join(reservedDir, "SKILL.md"), "---\nname: ohmygame\ndescription: Reserved name test.\n---\nBody text long enough to check.\n");
+    await expect(client(temp).run("skill_check", { folder: reservedDir })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("reserved") },
+    });
+    rmSync(reservedDir, { recursive: true, force: true });
+
+    // Existing sibling Skill link with missing target file warns cleanly.
+    const siblingRoot = path.join(temp, "drafts", "col");
+    mkdirSync(path.join(siblingRoot, "alpha"), { recursive: true });
+    mkdirSync(path.join(siblingRoot, "beta"), { recursive: true });
+    writeFileSync(path.join(siblingRoot, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: Alpha skill.\n---\nSee [missing](../beta/nope.md) for details.\n");
+    writeFileSync(path.join(siblingRoot, "beta", "SKILL.md"), "---\nname: beta\ndescription: Beta skill.\n---\nBeta workflow rules and checks.\n");
+    const siblingCheck = (await client(temp).run("skill_check", { folder: siblingRoot })).data as { ok: boolean; warnings: string[] };
+    expect(siblingCheck.ok).toBe(true);
+    expect(siblingCheck.warnings.some((w) => w.includes("../beta/nope.md"))).toBe(true);
+    rmSync(siblingRoot, { recursive: true, force: true });
 
     // Hard errors (>1024 chars, missing sibling Skill link, name mismatch, symlink inside folder) fail skill_check.
     writeFileSync(
@@ -849,20 +916,56 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     expect(realpathSync(path.dirname(made.root))).toBe(realpathSync(path.join(home, "skill-projects")));
     expect(JSON.parse(readFileSync(path.join(made.root, "ohmygame.json"), "utf8"))).toEqual({ skill: "skills" });
     expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "authoring-guide.md"))).toBe(true);
+    expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "metadata-and-packaging.md"))).toBe(true);
+    expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "sandbox-lab.md"))).toBe(true);
     expect(existsSync(path.join(made.root, "sandbox", "ohmygame.json"))).toBe(true);
+
+    // Skill Studios reject `project_icon` and `project_cover` writes with clear ownership guidance.
+    await expect(client(made.root).run("project_icon", { symbol: "rocket" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("Skill Studios do not use project icon") },
+    });
+    await expect(client(made.root).run("project_cover", { auto: true })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("Skill Studios do not use project cover") },
+    });
+    expect((await client(made.root).run("project_icon", {})).data).toMatchObject({ kind: "skill" });
+
+    // Skill metadata (`displayName`, `categories`, local `cover.*`) flows through `project_list --skills` and `project_skill`.
+    writeFileSync(
+      path.join(made.root, "skills", "my-skill", "SKILL.md"),
+      '---\nname: my-skill\ndescription: "Test studio skill."\nmetadata:\n  ohmygame-title: Studio Demo\n  ohmygame-categories: genres feel\n---\n\nConcrete steps for testing.\n',
+    );
+    writeFileSync(path.join(made.root, "skills", "my-skill", "cover.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
 
     // Separate from game projects in `project_list` and excluded from `skill_list --everywhere` project scans.
     const gamesOnly = ((await client(temp).run("project_list", {})).data as { projects: { kind: string; root: string }[] }).projects;
     expect(gamesOnly.some((p) => p.root === made.root)).toBe(false);
-    const studiosOnly = ((await client(temp).run("project_list", { skills: true })).data as { projects: { kind: string; skill?: true; root: string; skillInfo?: { name: string } }[] }).projects;
+    const studiosOnly = ((await client(temp).run("project_list", { skills: true })).data as {
+      projects: { kind: string; skill?: true; root: string; skillInfo?: { name: string; slug?: string; displayName?: Record<string, string>; categories?: string[]; cover?: string } }[];
+    }).projects;
     expect(studiosOnly).toHaveLength(1);
-    expect(studiosOnly[0]).toMatchObject({ kind: "skill", skill: true, root: made.root, skillInfo: { name: "my-skill" } });
+    expect(studiosOnly[0]).toMatchObject({
+      kind: "skill",
+      skill: true,
+      root: made.root,
+      skillInfo: {
+        name: "my-skill",
+        slug: path.basename(made.root),
+        displayName: { en: "Studio Demo" },
+        categories: ["genres", "feel"],
+        cover: "skills/my-skill/cover.png",
+      },
+    });
     const everywhere = (await client(temp).run("skill_list", { everywhere: true })).data as { projects: { root: string }[] };
     expect(everywhere.projects.some((p) => p.root === made.root)).toBe(false);
 
-    // `project_skill` reports Draft status, token budget, and sandbox state; linking + renaming relocates the dev symlink.
-    const initialStudio = ((await client(made.root).run("project_skill", {})).data as { studio: { skills: { name: string; linked: boolean }[]; folder: string } }).studio;
-    expect(initialStudio.skills[0]).toMatchObject({ name: "my-skill", linked: false });
+    // `project_skill` reports Draft status, metadata, cover, token budget, and refreshes `ohmygame-skill` references.
+    rmSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "sandbox-lab.md"));
+    const initialStudio = ((await client(made.root).run("project_skill", {})).data as {
+      studio: { skills: { name: string; linked: boolean; categories?: string[]; cover?: string }[]; folder: string };
+    }).studio;
+    expect(initialStudio.skills[0]).toMatchObject({ name: "my-skill", linked: false, categories: ["genres", "feel"], cover: "skills/my-skill/cover.png" });
+    expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "sandbox-lab.md"))).toBe(true);
     await client(made.root).run("skill_dev", { folder: initialStudio.folder }, { yes: true });
     expect(((await client(made.root).run("project_skill", {})).data as { studio: { skills: { linked: boolean }[] } }).studio.skills[0]?.linked).toBe(true);
     // Authoring chat inside a Skill Studio auto-excludes its own dev-linked Skill from sessionSkills.
@@ -949,6 +1052,16 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     const preview = (await client(studioRoot).run("preview", {})).data as { url: string; page?: boolean };
     expect(preview.page).toBe(true);
     expect(await (await fetch(preview.url)).text()).toContain("<title>Sandbox Game</title>");
+
+    // 5. Chat owner resolution maps `<studio>/sandbox` (and nested subdirs) back to `<studio>` while keeping unrelated nested projects isolated.
+    const { chatOwnerProjectSync } = await import("../packages/engine/src/project/paths.ts");
+    mkdirSync(path.join(studioRoot, "sandbox", "src"), { recursive: true });
+    expect(chatOwnerProjectSync(path.join(studioRoot, "sandbox"))).toBe(studioRoot);
+    expect(chatOwnerProjectSync(path.join(studioRoot, "sandbox", "src"))).toBe(studioRoot);
+    const independentNested = path.join(studioRoot, "nested-game");
+    mkdirSync(independentNested, { recursive: true });
+    writeFileSync(path.join(independentNested, "ohmygame.json"), "{}\n");
+    expect(chatOwnerProjectSync(independentNested)).toBe(independentNested);
   });
 
   test("readSkill rejects interior symlinked SKILL.md while allowing symlinked Skill folders and sameSkillFile compares bytes", () => {

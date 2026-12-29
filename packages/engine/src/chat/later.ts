@@ -49,6 +49,8 @@ export function laterTime(when: string, now: number, limitAt: () => number | und
 }
 
 export interface LaterHooks {
+  /** Returns false to defer a due item until the target project/chat can accept work (e.g. during a delegation reservation). */
+  canSend?(item: Stored): boolean;
   /** A message came due: send it. */
   due(item: Stored): void;
   /** The chat's scheduled messages changed. */
@@ -144,10 +146,15 @@ export class Later {
     this.#hooks.changed(project, chat);
   }
 
+  /** Immediately checks for due messages (e.g. when a delegation reservation releases). */
+  check(): void {
+    this.#check();
+  }
+
   /** Sends what came due. */
   #check(): void {
     const now = Date.now();
-    const due = this.#items.filter((item) => !item.missed && Date.parse(item.at) <= now);
+    const due = this.#items.filter((item) => !item.missed && Date.parse(item.at) <= now && (!this.#hooks.canSend || this.#hooks.canSend(item)));
     if (due.length) {
       this.#items = this.#items.filter((item) => !due.includes(item));
       this.#save();

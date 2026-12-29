@@ -195,6 +195,27 @@ describe("jobs", () => {
     expect(body).toMatchObject({ ok: true, result: { data: { jobs: expect.arrayContaining([expect.objectContaining({ entry: "test_echo", status: "succeeded", subject: "x" })]) } } });
   });
 
+  test("a throwing progress listener never aborts a running job", async () => {
+    const isolated = new Jobs(new EventLog());
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const started = isolated.start("test_prompt", async (_signal, progress) => {
+      progress("step 1", { prompt: true });
+      await gate;
+      progress("step 2", { prompt: true });
+      return { text: "still succeeded" };
+    });
+    const waiting = isolated.wait(started.id, 5_000, {
+      onProgress: () => {
+        throw new Error("socket write after end");
+      },
+    });
+    release();
+    const final = await waiting;
+    expect(final.status).toBe("succeeded");
+    expect(final.result).toEqual({ text: "still succeeded" });
+  });
+
   test("GET /v1/jobs strips results, byte budget evicts oldest non-generation jobs, and get() enforces expiration", async () => {
     await call("test_echo", { message: "payload-should-not-leak" });
     const { jobs: listed } = (await request("/v1/jobs")).body as unknown as { jobs: { entry: string; result?: unknown }[] };
@@ -205,10 +226,19 @@ describe("jobs", () => {
     const bounded = new Jobs(new EventLog(), () => now, 8 * 1024);
     const oldRead = bounded.start("chat_show", async () => ({ text: "a".repeat(3_000) }));
     now += 100;
-    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { chat: "c1", linked: false });
+    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { generation: { linked: false }, owner: { chat: "c1", project: "/work/a" } });
     now += 100;
     const newerRead = bounded.start("canvas_board", async () => ({ text: "b".repeat(2_500) }));
     await Promise.all([bounded.wait(oldRead.id, 1_000), bounded.wait(gen.id, 1_000), bounded.wait(newerRead.id, 1_000)]);
+    // Same chat ID in another project (or missing project) cannot list, read, cancel, or link another project's job.
+    expect(bounded.forChat({ chat: "c1", project: "/work/a" }, gen.id)?.state.id).toBe(gen.id);
+    expect(bounded.forChat({ chat: "c1", project: "/work/b" }, gen.id)).toBeUndefined();
+    expect(bounded.forChat({ chat: "c1", project: "/work/a/nested" }, gen.id)).toBeUndefined();
+    expect(bounded.forChat({ chat: "c1" }, gen.id)).toBeUndefined();
+    expect(bounded.list({ chat: "c1", project: "/work/b" })).toEqual([]);
+    expect(bounded.list({ chat: "c1" })).toEqual([]);
+    expect(() => bounded.get(gen.id, { chat: "c1", project: "/work/b" })).toThrow(/another chat/);
+    expect(() => bounded.get(gen.id, { chat: "c1" })).toThrow(/another chat/);
     // Oldest non-generation result is evicted first when aggregate retained bytes exceed the cap.
     expect(() => bounded.get(oldRead.id)).toThrow(/No job/);
     expect(bounded.get(gen.id).status).toBe("succeeded");

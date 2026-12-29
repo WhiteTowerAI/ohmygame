@@ -7,6 +7,7 @@ import { readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { clampProgressMessage } from "../core/jobs.ts";
 import { pluginProgram } from "../chat/agents.ts";
 import type { Program } from "./manifest.ts";
 import type { ExecAnswer, ExecRequest } from "./runner.ts";
@@ -211,6 +212,42 @@ export function findProgram(
   return findPrograms(program, data, env, platform, options)[0];
 }
 
+/**
+ * Environment variables that plugins may not set on spawned host programs: dynamic-loader / runtime-injection hooks,
+ * shell startup hooks, Windows command-interpreter overrides, and proxy settings owned by OhMyGame's engine config.
+ */
+const BLOCKED_PLUGIN_ENV = new Set([
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "LD_PRELOAD",
+  "LD_AUDIT",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FALLBACK_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "DYLD_FALLBACK_FRAMEWORK_PATH",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "RUBYOPT",
+  "RUBYLIB",
+  "PERL5OPT",
+  "PERL5LIB",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "IFS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "COMSPEC",
+  "PATHEXT",
+]);
+
 /** This person's environment without the engine's own variables, plus the run's. */
 export function environment(
   extra: Record<string, string> = {},
@@ -218,7 +255,9 @@ export function environment(
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   for (const [name, value] of Object.entries(extra)) {
-    if (!name || /[=\0]/.test(name) || name.toUpperCase().startsWith("OMG_")) throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
+    const upper = name.toUpperCase();
+    if (!name || /[=\0]/.test(name) || upper.startsWith("OMG_") || BLOCKED_PLUGIN_ENV.has(upper))
+      throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
     if (typeof value !== "string" || value.includes("\0")) throw new EngineError("invalid_input", `host.run: ${name} has an invalid value`);
   }
   const merged: NodeJS.ProcessEnv = Object.create(null);
@@ -260,14 +299,20 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     const child = spawnProgram(executable, request.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     let output = "";
     const streams = { stdout: "", stderr: "" };
+    const pendingLine = { stdout: "", stderr: "" };
     let timedOut = false;
     let stopping: Promise<void> | undefined;
     const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       output = (output + text).slice(-OUTPUT_MAX);
       streams[stream] = (streams[stream] + text).slice(-OUTPUT_MAX);
-      const line = text.trim().split("\n").pop()?.trim();
-      if (line && request.options.progress !== false) progress(line.slice(0, 300));
+      if (request.options.progress === false) return;
+      const combined = pendingLine[stream] + text;
+      const lines = combined.split(/\r?\n|\r/);
+      const tail = lines.pop() ?? "";
+      pendingLine[stream] = clampProgressMessage(tail);
+      const latest = tail.trim() || [...lines].reverse().find((item) => item.trim())?.trim();
+      if (latest) progress(clampProgressMessage(latest));
     };
     child.stdout!.on("data", take("stdout"));
     child.stderr!.on("data", take("stderr"));

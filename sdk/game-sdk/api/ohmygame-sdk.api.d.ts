@@ -142,7 +142,7 @@ export declare class GuestIdentity implements IdentityProvider {
 
 // account.d.ts
 import { type OhMyGamePlayer } from "./account-protocol.js";
-import type { IdentityProvider } from "./identity.js";
+import { type IdentityProvider } from "./identity.js";
 /** The player's OhMyGame account in this game: game.auth from init. */
 export interface GameAuth extends IdentityProvider {
     /** Whether players can sign in: true in games published to OhMyGame, false in local builds. */
@@ -262,7 +262,7 @@ export interface CloudConfig {
     /** The game's ID on that service; for a game published to OhMyGame, its OhMyGame game ID. */
     gameId: string;
 }
-/** A save key or leaderboard name: letters, digits, dot, dash and underscore. */
+/** A save key or leaderboard name: letters, digits, dot, dash and underscore (excluding "." and ".."). */
 export declare const CLOUD_NAME_PATTERN: RegExp;
 /** The most save keys one player may keep in one game. */
 export declare const SAVE_MAX_KEYS = 32;
@@ -797,14 +797,6 @@ export declare class MultiplayerClient<Game = unknown> {
     /** Whether an early send is allowed now; refills EARLY_SENDS_PER_SECOND, up to EARLY_SENDS_BURST. */
     private earlySend;
     /**
-     * Sends something the player does once in a realtime game, such as { fire: true }, in
-     * the shape the rules' action function reads. The rules read it in exactly one tick, so
-     * send it once per press, not every frame. Returns false when no room is connected, in
-     * which case nothing is sent: an action is about this moment, so it is never queued.
-     * Throws invalid_option for an action that is not plain JSON of at most
-     * REALTIME_INPUT_MAX_LENGTH characters. The service reports a refused action through onError.
-     */
-    /**
      * Owner rooms: sets this player's state, a small plain object of JSON data that the page
      * keeps up to date as its player moves, such as { x, y, dir }. It shows in
      * snapshot.state.game.players at once and reaches everyone else within a tick; only the
@@ -838,6 +830,14 @@ export declare class MultiplayerClient<Game = unknown> {
     private updatePeers;
     /** Shows an owner round: the room's seats and phase, with every player's state and the shared data. */
     private showOwner;
+    /**
+     * Sends something the player does once in a realtime game, such as { fire: true }, in
+     * the shape the rules' action function reads. The rules read it in exactly one tick, so
+     * send it once per press, not every frame. Returns false when no room is connected, in
+     * which case nothing is sent: an action is about this moment, so it is never queued.
+     * Throws invalid_option for an action that is not plain JSON of at most
+     * REALTIME_INPUT_MAX_LENGTH characters. The service reports a refused action through onError.
+     */
     sendAction(action: ClientAction<Game>): boolean;
     private flushInput;
     /**
@@ -885,6 +885,8 @@ export declare class MultiplayerClient<Game = unknown> {
     private startPinging;
     publicRooms(): Promise<PublicMultiplayerRoom[]>;
     leave(): Promise<void>;
+    /** Stops hosting, input pacing, prediction, lockstep/owner state, and P2P peers for the current room session. */
+    private resetSession;
     /** Leaves without reporting a closed connection, for moving to another room. */
     private leaveRoom;
     dispose(): void;
@@ -1571,7 +1573,7 @@ export declare function tickMsOf(adapter: {
 }): number;
 /** Throws unless the tick is a whole number of milliseconds the service can run. */
 export declare function checkTickMs(tickMs: number): void;
-export declare function nextTurn(state: MultiplayerGameState, now?: any): void;
+export declare function nextTurn(state: MultiplayerGameState, now?: number): void;
 /** Ends the match with these winners: one, several for a team, or none for a draw. */
 export declare function finishMatch(state: MultiplayerGameState, winners: readonly string[]): void;
 /**

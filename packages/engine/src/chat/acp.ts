@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
+import { type AgentDriver, AgentProcess, CHAT_INTRO, PLAN_ONLY_NOTE, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programOutput, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -52,12 +52,10 @@ function isRecoverableSessionError(cause: unknown): boolean {
   return !/(?:didn't answer |quit \(|stopped\.|closed output|input is closed)/i.test(message);
 }
 
-/** Said before a message in plan mode to an agent that has no plan mode of its own. */
-const PLAN_ONLY = "[Plan mode: read what you need, change nothing and run nothing that changes anything; reply with a plan for the person to approve.]\n\n";
 /** Tool kinds a plan-mode turn refuses. */
 const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`, and \`web_search\` for public web research). For interactive websites, use your native browser capabilities or a configured browser MCP server when available. ${chatApprovalInstructions("mcp")}`;
+const INSTRUCTIONS = `${CHAT_INTRO} Use the ohmygame MCP tools for OhMyGame (media generation, playtesting with \`play\`, and public web research with \`search\`). ${chatApprovalInstructions("mcp")}`;
 
 /** The variable that says where an agent's program is, as OMG_CLAUDE does for Claude Code: OMG_OPENCODE for "opencode". */
 export const agentSetting = (id: string) => `OMG_${id.toUpperCase().replaceAll("-", "_")}`;
@@ -81,6 +79,25 @@ export function acpDriver(
     installed: () => isFound(program()),
     program,
     version: () => programVersion(program(), ["--version"]),
+    ...(spec.id === "antigravity"
+      ? {
+          async auth() {
+            const said = await programOutput(program(), ["login", "--status"]);
+            if (!said) return undefined;
+            if (said.ok) {
+              const match = /signed in(?:\s+as\s+([^\s(]+))?(?:\s*\(([^)]+)\))?/i.exec(said.text);
+              if (!match) return undefined;
+              const account = match[1]?.trim();
+              const detail = match[2]?.trim();
+              return { signedIn: true, ...(account ? { account } : {}), ...(detail ? { detail } : {}) };
+            }
+            if (/\b(?:not signed in|not logged in|signed out|logged out|unauthenticated)\b/i.test(said.text)) {
+              return { signedIn: false };
+            }
+            return undefined;
+          },
+        }
+      : {}),
     async models(start) {
       return (await listed(program(), args, spec, start, false)).models;
     },
@@ -160,6 +177,10 @@ interface ToolDetails {
   query?: string;
   url?: string;
   rawInput?: Message;
+  /** True once at least one tool update for this id has been emitted to `DriverSink.tool`. */
+  emitted?: boolean;
+  /** True once an OpenCode CodeMode `execute` call has been unwrapped into inner tool steps. */
+  unwrapped?: boolean;
 }
 
 class AcpSession {
@@ -647,7 +668,7 @@ class AcpSession {
   async #prompt(message: UserMessage, planOnly: boolean, control = false, pureControl = false): Promise<Message[]> {
     const blocks: Message[] = [];
     const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
-    const body = pureControl || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY);
+    const body = pureControl || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY_NOTE);
     blocks.push({ type: "text", text: body + attachedNote(message, this.#start.cwd) + handoff });
     // Put first-turn instructions after the user prompt block so ACP servers that parse leading `/<command>`
     // prefixes (e.g. `agy` `/goal`) recognize slash commands on turn 1; skip on pure control commands (`/usage`, `/compact`, `/context`).
@@ -736,13 +757,16 @@ class AcpSession {
     const sameSession = Boolean(this.#session) && params.sessionId === this.#session;
     const known = sameSession && typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
     const merged = mergeTool(known, call);
-    const { title, step } = describe(merged, this.#start.cwd, this.#start.ohmygameTools?.());
+    const isOpenCode = this.#spec.id === "opencode";
+    const { title, step } = describe(merged, this.#start.cwd, this.#start.ohmygameTools?.(), isOpenCode);
     const kind = String(merged.kind ?? call.kind ?? "");
+    const codeMode = isOpenCode && isCodeModeExecuteName(merged);
     // A plan changes nothing.
-    const mutates = CHANGES.has(kind) || step.action === "edit" || step.action === "write" || step.action === "command";
+    const mutates = CHANGES.has(kind) || step.action === "edit" || step.action === "write" || step.action === "command" || codeMode;
     if (this.#planning && mutates) return select(pick("reject_once", "reject_always"));
     // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask. Use allowOnce so automatic bypasses never stick.
-    if ((step.action === "mcp" && step.server === "ohmygame") || isOhMyGameMcpTool(nonEmpty(merged.title), nonEmpty(merged.name), merged.command, this.#start.ohmygameTools?.())) {
+    // Never auto-approve an OpenCode CodeMode `execute` script based on regex-parsed code previews.
+    if (!codeMode && ((step.action === "mcp" && step.server === "ohmygame") || isOhMyGameMcpTool(nonEmpty(merged.title), nonEmpty(merged.name), merged.command, this.#start.ohmygameTools?.()))) {
       return select(allowOnce);
     }
     // Full-access mode skips agent prompts without leaving sticky server-side allow_always rules if switched back to Ask later.
@@ -808,26 +832,87 @@ class AcpSession {
         if (isQuestionTool(details)) return;
         // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
         if (isTodoTool(details)) return;
-        const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
-        const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
+        const cancelled = update.status === "cancelled" || update.status === "canceled";
+        const status = update.status === "completed" ? "done" : update.status === "failed" || update.status === "error" || cancelled ? "failed" : "running";
         // Ignore a late running tick for an already-settled tool call.
         if (finishedKnown && status === "running") return;
+        const ohmygameTools = this.#start.ohmygameTools?.();
+        const isOpenCode = this.#spec.id === "opencode";
+        const codeMode = isOpenCode && isCodeModeExecuteName(details);
+        // OpenCode v2.1+ CodeMode wraps tool invocations inside an outer `execute` tool (`rawInput.code` while
+        // running, `rawOutput.metadata.toolCalls` on completion). Defer the empty `pending` frame so the timeline never
+        // flashes bare `Execute`, and unwrap completed calls into standard `ChatStep`s.
+        if (status === "running" && update.status === "pending" && codeMode && !codeModeScript(details)) {
+          this.#tools.set(id, details);
+          return;
+        }
+        const hadEmitted = Boolean(known?.emitted);
+        if (status !== "running" && codeMode) {
+          const innerCalls = codeModeToolCalls(update.rawOutput);
+          // Ignore trailing sparse terminal updates after this CodeMode call has already been unwrapped.
+          if (finishedKnown?.unwrapped && innerCalls.length === 0) return;
+          if (innerCalls.length > 0) {
+            const kept: { details: ToolDetails; desc: { title: string; step: ChatStep }; itemStatus: "done" | "failed" }[] = [];
+            for (const entry of innerCalls) {
+              const innerDetails = codeModeCallToDetails(entry);
+              if (isQuestionTool(innerDetails) || isTodoTool(innerDetails)) continue;
+              const innerDesc = describe(innerDetails, this.#start.cwd, ohmygameTools);
+              const itemStatus: "done" | "failed" =
+                entry.status === "error" || entry.status === "running" || (entry.status === undefined && status === "failed") ? "failed" : "done";
+              kept.push({ details: innerDetails, desc: innerDesc, itemStatus });
+            }
+            if (kept.length > 0 || !hadEmitted) {
+              this.#tools.delete(id);
+              this.#toolSnapshots.delete(id);
+              this.#finishedTools.set(id, { ...details, emitted: true, unwrapped: true });
+              if (!kept.length) return;
+              if (!hadEmitted) this.#segment++;
+              const detail = outputOf(update.content) ?? (status === "failed" ? codeModeError(update.rawOutput) : undefined);
+              const firstError = kept.findIndex((item) => item.itemStatus === "failed");
+              // Outer script failed after every inner tool call succeeded: keep inner steps `done` and report the outer failure separately.
+              const outerOnlyFailed = status === "failed" && firstError < 0;
+              const lastWriteIndex = outerOnlyFailed
+                ? -1
+                : kept.findLastIndex((item) => item.desc.step.action !== "read" && item.desc.step.action !== "list" && item.desc.step.action !== "search");
+              const detailIndex = outerOnlyFailed ? -1 : firstError >= 0 ? firstError : lastWriteIndex >= 0 ? lastWriteIndex : kept.length - 1;
+              if (kept.some((item) => item.desc.step.action === "helper")) this.#sink.helperProgress?.(id, null);
+              for (const [index, item] of kept.entries()) {
+                if (item.itemStatus === "done" && this.#planning && item.details.path && /\.md$/i.test(item.details.path) && (item.desc.step.action === "write" || item.desc.step.action === "edit")) {
+                  this.#planFile = item.details.path;
+                }
+                const step: ChatStep =
+                  item.desc.step.action === "helper" && item.desc.step.helper?.mode === "tracked"
+                    ? { ...item.desc.step, helper: { ...item.desc.step.helper, outcome: cancelled ? "interrupted" : item.itemStatus === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
+                    : item.desc.step;
+                const itemId = index === 0 ? id : `${this.#prefix}-${this.#sends}-cm-${update.toolCallId}-${index}`;
+                this.#sink.tool(itemId, item.desc.title, item.itemStatus, index === detailIndex ? detail : undefined, step);
+              }
+              if (outerOnlyFailed) {
+                this.#sink.tool(`${this.#prefix}-${this.#sends}-cm-${update.toolCallId}-outer`, "execute", "failed", detail, { action: "other", name: "execute" });
+              }
+              return;
+            }
+          }
+        }
+        const described = describe(details, this.#start.cwd, ohmygameTools, isOpenCode);
         if (status === "done" && this.#planning && details.path && /\.md$/i.test(details.path) && (described.step.action === "write" || described.step.action === "edit")) {
           this.#planFile = details.path;
         }
         if (status === "running") {
-          this.#tools.set(id, details);
           const snap = JSON.stringify([described.title, described.step]);
           if (this.#toolSnapshots.get(id) !== snap) {
             this.#toolSnapshots.set(id, snap);
             // Only start a new text segment when introducing a new tool call; updating or completing a known tool must not split streaming text.
-            if (!known) this.#segment++;
+            if (!hadEmitted) this.#segment++;
+            this.#tools.set(id, { ...details, emitted: true });
             this.#sink.tool(id, described.title, status, undefined, described.step);
+          } else {
+            this.#tools.set(id, details);
           }
           if (described.step.action === "helper" && described.step.helper?.mode === "tracked") {
             const liveText = oneLine(nonEmpty(update.title) ?? outputOf(update.content));
             this.#sink.helperProgress?.(id, {
-              state: "running",
+              state: update.status === "pending" ? "starting" : "running",
               ...(liveText ? { activityTitle: liveText } : {}),
               lastActivityAt: new Date().toISOString(),
             });
@@ -836,15 +921,16 @@ class AcpSession {
         }
         this.#tools.delete(id);
         this.#toolSnapshots.delete(id);
-        this.#finishedTools.set(id, details);
+        this.#finishedTools.set(id, { ...details, emitted: true });
         if (described.step.action === "helper") this.#sink.helperProgress?.(id, null);
         // Only start a new text segment when introducing a new tool call; updating or completing a known tool must not split streaming text.
-        if (!known) this.#segment++;
+        if (!hadEmitted) this.#segment++;
         const finalStep: ChatStep =
           described.step.action === "helper" && described.step.helper?.mode === "tracked"
-            ? { ...described.step, helper: { ...described.step.helper, outcome: status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
+            ? { ...described.step, helper: { ...described.step.helper, outcome: cancelled ? "interrupted" : status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
             : described.step;
-        this.#sink.tool(id, described.title, status, outputOf(update.content), finalStep);
+        const detail = outputOf(update.content) ?? (status === "failed" && codeMode ? codeModeError(update.rawOutput) : undefined);
+        this.#sink.tool(id, described.title, status, detail, finalStep);
         return;
       }
     }
@@ -902,7 +988,104 @@ function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
     query: oneLine(inputString(call.rawInput, ["pattern", "query", "Query", "searchTerm", "SearchTerm"])) ?? known?.query,
     url: nonEmpty(inputString(call.rawInput, ["url", "Url", "TargetUrl", "uri"])) ?? known?.url,
     rawInput,
+    ...(known?.emitted ? { emitted: true } : {}),
+    ...(known?.unwrapped ? { unwrapped: true } : {}),
   };
+}
+
+// compat: since 0.0.0-beta.6.5, remove from 0.2.0 and 2027-06-01. OpenCode v2.1+ CodeMode (`@opencode/CodeModeTool/Run`)
+// wraps tool invocations inside an outer `execute` tool instead of emitting individual ACP tool_call updates.
+interface CodeModeToolCall {
+  tool: string;
+  status?: "running" | "completed" | "error";
+  input?: Message;
+}
+
+const CODE_MODE_CALL_RE = /\btools((?:\.[A-Za-z_$][\w$-]*|\[\s*(?:"[^"\n]+"|'[^'\n]+')\s*\])+)\s*\(/g;
+const CODE_MODE_SEGMENT_RE = /\.([A-Za-z_$][\w$-]*)|\[\s*(?:"([^"\n]+)"|'([^'\n]+)')\s*\]/g;
+const CODE_MODE_PATCH_PATH_RE = /^\*{3}\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/m;
+
+function isCodeModeExecuteName(call: ToolDetails): boolean {
+  if (call.kind && call.kind !== "other") return false;
+  return normalizeToolName(nonEmpty(call.name) ?? nonEmpty(call.metaName) ?? nonEmpty(call.title)) === "execute";
+}
+
+function codeModeScript(call: ToolDetails): string | undefined {
+  return nonEmpty(call.rawInput?.code);
+}
+
+function codeModeToolCalls(rawOutput: unknown): CodeModeToolCall[] {
+  const metadata = rawOutput && typeof rawOutput === "object" && !Array.isArray(rawOutput) ? (rawOutput as Message).metadata : undefined;
+  const list = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? (metadata as Message).toolCalls : undefined;
+  if (!Array.isArray(list)) return [];
+  const out: CodeModeToolCall[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const tool = nonEmpty((entry as Message).tool);
+    if (!tool) continue;
+    const rawStatus = (entry as Message).status;
+    const status = rawStatus === "running" || rawStatus === "completed" || rawStatus === "error" ? rawStatus : undefined;
+    const rawInput = (entry as Message).input;
+    const input = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) ? (rawInput as Message) : undefined;
+    out.push({ tool, ...(status ? { status } : {}), ...(input ? { input } : {}) });
+  }
+  return out;
+}
+
+function codeModeError(rawOutput: unknown): string | undefined {
+  const error = rawOutput && typeof rawOutput === "object" && !Array.isArray(rawOutput) ? (rawOutput as Message).error : undefined;
+  return nonEmpty(error) ?? (error && typeof error === "object" && !Array.isArray(error) ? nonEmpty((error as Message).message) : undefined);
+}
+
+/** Extracts distinct `tools.<...>(...)` call paths from an OpenCode CodeMode JS snippet while it is still running. */
+function parseCodeModeCallsFromCode(code: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const match of code.matchAll(CODE_MODE_CALL_RE)) {
+    const segments: string[] = [];
+    for (const seg of match[1]!.matchAll(CODE_MODE_SEGMENT_RE)) {
+      const part = seg[1] ?? seg[2] ?? seg[3];
+      if (part) segments.push(part);
+    }
+    const name = segments.join(".");
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      found.push(name);
+      if (found.length >= 12) break;
+    }
+  }
+  return found;
+}
+
+/** Converts one unwrapped OpenCode CodeMode call into standard `ToolDetails` so `describe()` handles classification uniformly. */
+function codeModeCallToDetails(entry: CodeModeToolCall): ToolDetails {
+  const rawName = entry.tool.trim();
+  const dot = rawName.indexOf(".");
+  if (dot > 0 && dot < rawName.length - 1) {
+    const server = rawName.slice(0, dot);
+    const tool = rawName.slice(dot + 1).replaceAll(".", "_");
+    return mergeTool(undefined, { name: `${server}:${tool}`, kind: "other", ...(entry.input ? { rawInput: entry.input } : {}) });
+  }
+  const normalized = normalizeToolName(rawName) ?? rawName.toLowerCase();
+  const mappedKind =
+    normalized === "shell" || normalized === "bash"
+      ? "execute"
+      : normalized === "read"
+        ? "read"
+        : normalized === "edit" || normalized === "patch" || normalized === "apply_patch"
+          ? "edit"
+          : normalized === "grep" || normalized === "glob" || normalized === "websearch" || normalized === "web_search"
+            ? "search"
+            : normalized === "webfetch" || normalized === "web_fetch" || normalized === "fetch"
+              ? "fetch"
+              : "other";
+  const mappedName = normalized === "websearch" ? "web_search" : normalized === "webfetch" ? "web_fetch" : rawName;
+  const details = mergeTool(undefined, { name: mappedName, kind: mappedKind, ...(entry.input ? { rawInput: entry.input } : {}) });
+  if (!details.path && typeof entry.input?.patchText === "string") {
+    const patched = CODE_MODE_PATCH_PATH_RE.exec(entry.input.patchText)?.[1]?.trim();
+    if (patched) details.path = patched;
+  }
+  return details;
 }
 
 const normalizeToolName = (value: string | undefined) => value?.trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -942,7 +1125,23 @@ function resolveAction(rawAction: ChatStep["action"], normalizedTool: string | u
 }
 
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
-function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<string>): { title: string; step: ChatStep } {
+function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<string>, allowCodeMode = false): { title: string; step: ChatStep } {
+  // OpenCode v2.1+ CodeMode `execute` while running (or when failing without `metadata.toolCalls`).
+  if (allowCodeMode && isCodeModeExecuteName(call)) {
+    const script = codeModeScript(call);
+    if (script) {
+      const invoked = parseCodeModeCallsFromCode(script);
+      if (invoked.length === 1) return describe(codeModeCallToDetails({ tool: invoked[0]! }), cwd, ohmygameTools);
+      if (invoked.length > 1) {
+        const label = invoked
+          .slice(0, 3)
+          .map((name) => name.split(".").at(-1) ?? name)
+          .join(", ");
+        const title = invoked.length > 3 ? `${label} (+${invoked.length - 3})` : label;
+        return { title, step: { action: "other", name: title } };
+      }
+    }
+  }
   const suppliedTitle = nonEmpty(call.title);
   const trustedName = nonEmpty(call.name);
   const displayName = trustedName ?? nonEmpty(call.metaName);
@@ -989,13 +1188,18 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
   if (rawAction === "other" && (normalizedTool === "subagent" || normalizedTool === "run_subagent" || normalizedTool === "task" || normalizedTool === "agent")) {
     const role = oneLine(inputString(call.rawInput, ["subagent_type", "role", "Role", "agent", "type"]));
     const target = oneLine(inputString(call.rawInput, ["description", "prompt", "task"])) ?? role;
-    if (role || target) {
+    const isAsync =
+      call.rawInput?.run_in_background === true ||
+      call.rawInput?.background === true ||
+      call.rawInput?.async === true;
+    if (role || target || normalizedTool === "subagent" || normalizedTool === "run_subagent") {
       return {
-        title: target ? `Asked a helper: ${target}` : "Asked a helper",
+        title: target ? `${isAsync ? "Started a helper" : "Asked a helper"}: ${target}` : isAsync ? "Started a helper" : "Asked a helper",
         step: {
           action: "helper",
+          ...(isAsync ? { name: "start" } : {}),
           ...(target ? { target } : {}),
-          helper: { mode: "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
+          helper: { mode: isAsync ? "launch" : "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
         },
       };
     }
@@ -1025,6 +1229,8 @@ function acpPermissionKey(
 ): string | undefined {
   // Never offer "always" on foreign or unscoped session requests whose tool context belongs to a child/other session.
   if (!sameSession) return undefined;
+  // Never offer a sticky "always" rule for an OpenCode CodeMode `execute` tool (even before `rawInput.code` arrives).
+  if (agentId === "opencode" && isCodeModeExecuteName(details)) return undefined;
   const fullCommand = details.rawCommand ?? details.command;
   if (kind === "execute" || action === "command" || fullCommand) {
     return fullCommand ? commandPermissionKey(agentId, fullCommand, cwd) : undefined;

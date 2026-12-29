@@ -7,19 +7,20 @@ import { usdQuotas } from "@omg/protocol";
 import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt, RelayModel, RelayStateSnapshot } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { ago, engine, isLocal, onEvents, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
+import { ago, engine, onEvents, onNewEvents, pluginSecretTitle, pluginTitle, useCanManageHost } from "../engine.ts";
 import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Ban, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
+import { Ban, Box, ChevronLeft, ChevronRight, CirclePlus, Code2, Copy, ExternalLink, Eye, Film, Image, Music2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles } from "../icons.ts";
 import { Alert, Badge, Button, Checkbox, Dialog, Disclosure, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Spinner, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { mediaModelName, providerLabel } from "../providers/icons.ts";
-import { ProviderMark } from "./model-picker.tsx";
+import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, providerLabel } from "../providers/icons.ts";
+import { ProviderMark } from "../providers/mark.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import {
+  includedQuotaMeter,
   money,
   openPlansDialog,
   paymentIssueStatusLabel,
@@ -27,6 +28,7 @@ import {
   refreshOhMyGameModels,
   useAccountBilling,
   useGatewaySnapshot,
+  wholeMoney,
 } from "../relay-store.ts";
 import {
   ALL_CUSTOM_APIS,
@@ -87,7 +89,7 @@ export function Providers({ detail }: { detail?: string }) {
 }
 
 function ProviderList() {
-  const local = isLocal();
+  const local = useCanManageHost();
   const config = useConfig();
   const [models, setModels] = useState<Record<string, Listed[]>>();
   const [providers, setProviders] = useState<ModelProvider[]>();
@@ -104,6 +106,7 @@ function ProviderList() {
   const [codexImage, setCodexImage] = useState<boolean>();
   const [antigravityImage, setAntigravityImage] = useState<boolean>();
   const user = useUser();
+  const ownGateway = useGatewaySnapshot(own?.signedIn ? user?.id : undefined);
   useEffect(() => {
     const sync = () => {
       if (location.pathname !== "/settings/providers") return;
@@ -259,7 +262,17 @@ function ProviderList() {
     }
   };
   // What OhMyGame brings without a key: the account's models, and CLI image generators when installed.
-  const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) && found("OhMyGame");
+  const ownKinds: Kind[] = [
+    "language",
+    ...(ownGateway?.media.image.length ? (["image"] as const) : []),
+    ...(ownGateway?.media.video.length ? (["video"] as const) : []),
+    ...(ownGateway?.media.audio.length ? (["audio"] as const) : []),
+    ...(ownGateway?.media["3d"].length ? (["3d"] as const) : []),
+  ];
+  const ownRow =
+    own &&
+    (shown === "all" || (shown === "added" && own.signedIn) || (shown !== "added" && ownKinds.includes(shown))) &&
+    found("OhMyGame");
   const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage)) && found("Codex Image");
   const antigravityRow = antigravityImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && antigravityImage)) && found("Antigravity Image Nano Banana");
   const builtIn =
@@ -494,29 +507,186 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
   );
 }
 
-function ohmygameModelBadges(model: RelayModel, gateway: RelayStateSnapshot | undefined): string[] {
-  const badges: string[] = [];
-  if (gateway?.agents.pi.includes(model.id)) badges.push("Pi");
-  if (gateway?.agents.claude.includes(model.id)) badges.push("Claude");
-  if (gateway?.agents.codex.includes(model.id)) badges.push("Codex");
-  if (gateway?.media.image.includes(model.id)) badges.push(t("settings.providerKinds.image"));
-  if (gateway?.media.video.includes(model.id)) badges.push(t("settings.providerKinds.video"));
-  if (gateway?.media.audio.includes(model.id)) badges.push(t("settings.providerKinds.audio"));
-  if (gateway?.media["3d"].includes(model.id)) badges.push(t("settings.providerKinds.3d"));
-  return badges;
+function kindIcon(kind: Kind): ReactNode {
+  switch (kind) {
+    case "language":
+      return <Code2 size="xs" aria-hidden="true" />;
+    case "image":
+      return <Image size="xs" aria-hidden="true" />;
+    case "video":
+      return <Film size="xs" aria-hidden="true" />;
+    case "3d":
+      return <Box size="xs" aria-hidden="true" />;
+    case "audio":
+      return <Music2 size="xs" aria-hidden="true" />;
+  }
 }
 
-function ohmygameCapabilitySummary(model: RelayModel): string | undefined {
+function ohmygameModelKind(model: RelayModel, gateway: RelayStateSnapshot | undefined): Kind {
+  if (gateway?.media["3d"].includes(model.id) || model.billing_type === "free_daily_credits" || model.modalities.output.includes("3d")) return "3d";
+  if (gateway?.media.image.includes(model.id) || model.modalities.output.includes("image")) return "image";
+  if (gateway?.media.video.includes(model.id) || model.modalities.output.includes("video")) return "video";
+  if (gateway?.media.audio.includes(model.id) || model.modalities.output.includes("audio")) return "audio";
+  return "language";
+}
+
+function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSnapshot | undefined): string {
   const parts: string[] = [];
-  if (model.capabilities.context_length) parts.push(formatTokenCount(model.capabilities.context_length));
-  if (model.capabilities.vision) parts.push(t("settings.modelCapVision"));
-  if (model.capabilities.reasoning) parts.push(t("settings.modelCapReasoning"));
-  return parts.length ? parts.join(" · ") : undefined;
+  if (kind === "language") {
+    const agents: string[] = [];
+    if (gateway?.agents.pi.includes(model.id)) agents.push("Pi");
+    if (gateway?.agents.claude.includes(model.id)) agents.push("Claude");
+    if (gateway?.agents.codex.includes(model.id)) agents.push("Codex");
+    if (agents.length) parts.push(...agents);
+    else if (model.vendor) parts.push(model.vendor);
+    if (model.capabilities.context_length) parts.push(formatTokenCount(model.capabilities.context_length));
+    return parts.join(" · ");
+  }
+  if (model.vendor) parts.push(model.vendor);
+  const ratios = model.capabilities.aspect_ratios;
+  if (ratios?.length) parts.push(ratios.slice(0, 3).join(" / "));
+  if (model.billing_type === "free_daily_credits" && model.pricing?.credits_per_request) {
+    parts.push(t("settings.account.suiteCreditsEach", { credits: model.pricing.credits_per_request }));
+  }
+  return parts.join(" · ");
+}
+
+function ModelCapabilityIcons({ vision, reasoning, referenceImage }: { vision?: boolean; reasoning?: boolean; referenceImage?: boolean }) {
+  if (!vision && !reasoning && !referenceImage) return null;
+  return (
+    <span className="provider-cap-icons">
+      {vision ? (
+        <Tooltip content={t("settings.modelCapVision")}>
+          <span className="provider-cap-icon" aria-label={t("settings.modelCapVision")}>
+            <Eye size="xs" />
+          </span>
+        </Tooltip>
+      ) : null}
+      {reasoning ? (
+        <Tooltip content={t("settings.modelCapReasoning")}>
+          <span className="provider-cap-icon" aria-label={t("settings.modelCapReasoning")}>
+            <Sparkles size="xs" />
+          </span>
+        </Tooltip>
+      ) : null}
+      {referenceImage ? (
+        <Tooltip content={t("settings.modelCapReferenceImage")}>
+          <span className="provider-cap-icon" aria-label={t("settings.modelCapReferenceImage")}>
+            <Image size="xs" />
+          </span>
+        </Tooltip>
+      ) : null}
+    </span>
+  );
+}
+
+function OhMyGameModelGroup({
+  kind,
+  models,
+  gateway,
+  hiddenModels,
+  local,
+  onVisibility,
+}: {
+  kind: Kind;
+  models: RelayModel[];
+  gateway: RelayStateSnapshot | undefined;
+  hiddenModels: Set<string>;
+  local: boolean;
+  onVisibility: (hide: string[], show: string[]) => Promise<void>;
+}) {
+  const [query, setQuery] = useState("");
+  const words = query.trim().toLowerCase();
+  const title = t(`settings.providerKinds.${kind}`);
+  const hiddenCount = models.filter((model) => hiddenModels.has(`ohmygame/${model.id}`)).length;
+  const visibleCount = models.length - hiddenCount;
+  const shown = words
+    ? models.filter((model) => `${model.name} ${model.id} ${model.vendor}`.toLowerCase().includes(words))
+    : models;
+
+  return (
+    <div className="provider-models" aria-label={title}>
+      <div className="provider-models-head">
+        <h3 className="provider-models-heading">
+          {kindIcon(kind)}
+          <span>{title}</span>
+          <span className="settings-count">
+            {hiddenCount ? t("settings.providerModelsShownCount", { shown: visibleCount, total: models.length }) : models.length}
+          </span>
+        </h3>
+        {models.length > FEW_MODELS ? (
+          <div className="provider-models-tools">
+            <SearchInput size="sm" value={query} onChange={setQuery} placeholder={t("settings.providerSearchModels")} label={t("settings.providerSearchModels")} />
+          </div>
+        ) : null}
+      </div>
+      <div className="settings-card">
+        {!shown.length ? (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{t("settings.providerNoMatch")}</span>
+            </span>
+          </div>
+        ) : (
+          shown.map((model) => {
+            const fullId = `ohmygame/${model.id}`;
+            const visible = !hiddenModels.has(fullId);
+            const label = displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id });
+            const meta = ohmygameModelMeta(model, kind, gateway);
+            // Provider switch list omits routine multipliers; keep only free-daily badge and exception-only health.
+            const freeDaily = model.billing_type === "free_daily_credits";
+            const healthTone = model.health === "unavailable" || !model.routable ? "danger" : model.health === "degraded" ? "warning" : undefined;
+            const healthLabel =
+              healthTone === "danger"
+                ? t("settings.healthUnavailable")
+                : healthTone === "warning"
+                  ? t("settings.healthDegraded")
+                  : undefined;
+            return (
+              <div key={model.id} className={`settings-row settings-ohmygame-model-row${visible ? "" : " is-disabled"}`}>
+                <span className="settings-row-icon">
+                  <span className="settings-ohmygame-vmark" aria-hidden="true">
+                    <ProviderMark provider="ohmygame" model={model.id} name={model.vendor || label} size={16} />
+                  </span>
+                </span>
+                <div className="settings-row-text">
+                  <strong className="settings-ohmygame-model-title">
+                    <span title={model.id}>{label}</span>
+                    {freeDaily ? <Badge tone="neutral">{t("settings.ownFreeDaily")}</Badge> : null}
+                    {healthLabel && healthTone ? <Badge tone={healthTone}>{healthLabel}</Badge> : null}
+                  </strong>
+                  {meta || model.capabilities.vision || model.capabilities.reasoning || (kind !== "language" && Boolean(model.capabilities.max_reference_images)) ? (
+                    <span className="settings-meta settings-ohmygame-model-meta">
+                      {meta ? <span>{meta}</span> : null}
+                      <ModelCapabilityIcons
+                        vision={kind === "language" && Boolean(model.capabilities.vision)}
+                        reasoning={kind === "language" && Boolean(model.capabilities.reasoning)}
+                        referenceImage={kind !== "language" && Boolean(model.capabilities.max_reference_images && model.capabilities.max_reference_images > 0)}
+                      />
+                    </span>
+                  ) : null}
+                </div>
+                {local ? (
+                  <div className="settings-row-control">
+                    <Switch
+                      checked={visible}
+                      label={label}
+                      onChange={(on) => void onVisibility(on ? [] : [fullId], on ? [fullId] : [])}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** OhMyGame's own provider page (`/settings/providers/ohmygame`): subscription status, enable toggle, and synced models. */
 function OhMyGameProviderDetail() {
-  const local = isLocal();
+  const local = useCanManageHost();
   const toast = useToast();
   const user = useUser();
   const userId = user?.id;
@@ -602,22 +772,35 @@ function OhMyGameProviderDetail() {
   ];
   const kinds: Kind[] = ["language", ...mediaKinds];
 
-  const { remainingUsd: remaining } = usdQuotas(quotas);
+  const { included, remainingUsd: remaining, extraUsd } = usdQuotas(quotas);
+  const current = billing?.current ?? null;
+  const granted = current?.managed_by === "admin";
   const syncFailed = billing?.fulfillment?.state === "failed";
   const activating = billing?.state === "activating";
   const suspended = billing?.account_status === "suspended";
+  const paymentIssue = billing?.payment_issue ?? null;
+  const paused = billing?.paused ?? null;
+  const canChange = !suspended && !paused && (!paymentIssue || paymentIssue.status === "incomplete");
+
+  const { usedPct, settledPct, reservedPct, tone: gaugeTone } = includedQuotaMeter(included, Boolean(paymentIssue));
+
+  const modelGroups = KINDS.map((kind) => ({
+    kind,
+    models: entitledModels.filter((model) => ohmygameModelKind(model, gateway) === kind),
+  })).filter((group) => group.models.length > 0);
+
   const subTitle = suspended
     ? t("settings.account.suspended")
     : syncFailed
     ? t("settings.account.syncFailed")
-    : billing?.current
-    ? billing.current.plan_name
-    : billing?.payment_issue
-      ? paymentIssueStatusLabel(billing.payment_issue.status)
+    : current
+    ? current.plan_name
+    : paymentIssue
+      ? paymentIssueStatusLabel(paymentIssue.status)
       : activating
         ? t("settings.account.activatingGeneric")
-        : billing?.paused
-          ? t("settings.account.paused", { plan: billing.paused.plan_name })
+        : paused
+          ? t("settings.account.paused", { plan: paused.plan_name })
           : billingLoading && !billing
             ? t("common.loading")
             : billingError
@@ -629,27 +812,28 @@ function OhMyGameProviderDetail() {
     ? t("settings.account.suspendedHint")
     : syncFailed
     ? t("settings.account.syncFailedHint")
-    : billing?.current
+    : current
     ? [
         remaining !== undefined ? t("settings.ownBalance", { amount: money(remaining) }) : undefined,
-        billing.payment_issue ? paymentIssueStatusLabel(billing.payment_issue.status) : undefined,
+        paymentIssue ? paymentIssueStatusLabel(paymentIssue.status) : undefined,
       ]
         .filter(Boolean)
         .join(" · ")
-    : billing?.payment_issue
-      ? billing.payment_issue.status === "incomplete"
+    : paymentIssue
+      ? paymentIssue.status === "incomplete"
         ? t("settings.account.paymentIssueHintIncomplete")
         : t("settings.account.paymentIssueHint")
       : activating
         ? t("settings.account.activatingHint")
-        : billing?.paused
+        : paused
           ? t("settings.account.pausedHint")
           : billingLoading && !billing
             ? undefined
             : billingError
               ? billingError
               : t("settings.account.notSubscribedHint");
-  const hasSubscription = Boolean(billing?.current || activating || billing?.payment_issue || billing?.paused);
+  const hasSubscription = Boolean(current || activating || paymentIssue || paused);
+  const showPassSummary = Boolean(own.signedIn && current && !suspended && !syncFailed);
 
   return (
     <div className="settings-provider-detail">
@@ -697,6 +881,52 @@ function OhMyGameProviderDetail() {
               </Button>
             </div>
           </Row>
+        ) : showPassSummary && current ? (
+          <div className="settings-row settings-ohmygame-sub">
+            <div className="settings-ohmygame-sub-main">
+              <div className="settings-ohmygame-sub-head">
+                <strong>{current.plan_name}</strong>
+                {granted ? <Badge tone="neutral">{t("settings.account.grantedByOhMyGame")}</Badge> : null}
+                {paymentIssue ? <Badge tone="warning">{paymentIssueStatusLabel(paymentIssue.status)}</Badge> : null}
+              </div>
+              {included ? (
+                <>
+                  <div className="settings-ohmygame-sub-quota">
+                    <span className="settings-ohmygame-sub-balance">
+                      {t("settings.ownBalance", { amount: money(included.remainingUsd) })}
+                    </span>
+                    <span className="settings-ohmygame-sub-total">/ {wholeMoney(included.totalUsd)}</span>
+                    {included.reservedUsd > 0 ? (
+                      <span className="settings-meta">· {t("settings.account.includedUsageReserved", { amount: money(included.reservedUsd) })}</span>
+                    ) : null}
+                    {extraUsd > 0 ? (
+                      <span className="settings-meta">· {t("settings.account.extraBalance", { amount: money(extraUsd) })}</span>
+                    ) : null}
+                  </div>
+                  {included.totalUsd > 0 ? (
+                    <div className={`settings-ohmygame-sub-meter${gaugeTone}`} role="progressbar" aria-valuenow={usedPct} aria-valuemin={0} aria-valuemax={100}>
+                      <span className="settings-ohmygame-sub-fill is-settled" style={{ width: `${settledPct}%` }} />
+                      {reservedPct > 0 ? (
+                        <span className="settings-ohmygame-sub-fill is-reserved" style={{ width: `${reservedPct}%`, left: `${settledPct}%` }} />
+                      ) : null}
+                    </div>
+                  ) : null}
+                </>
+              ) : subDescription ? (
+                <span className="settings-meta">{subDescription}</span>
+              ) : null}
+            </div>
+            <div className="settings-row-control">
+              {canChange ? (
+                <Button size="sm" variant="ghost" onClick={() => openPlansDialog()}>
+                  {granted ? t("settings.account.viewPlans") : t("settings.account.changePlan")}
+                </Button>
+              ) : null}
+              <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
+                {t("settings.account.manage")}
+              </Button>
+            </div>
+          </div>
         ) : (
           <Row title={subTitle} description={subDescription}>
             {billingError && !billing ? (
@@ -713,6 +943,7 @@ function OhMyGameProviderDetail() {
       </Group>
       <Group
         title={entitledModels.length ? `${t("settings.providerModelsTitle")} · ${entitledModels.length}` : t("settings.providerModelsTitle")}
+        bare={Boolean(own.signedIn && enabled && modelGroups.length > 0)}
         actions={
           own.signedIn ? (
             <div className="settings-account-group-actions">
@@ -725,48 +956,18 @@ function OhMyGameProviderDetail() {
         }
       >
         {own.signedIn && enabled ? (
-          entitledModels.length ? (
-            entitledModels.map((model) => {
-              const fullId = `ohmygame/${model.id}`;
-              const visible = !hiddenModels.has(fullId);
-              const compatBadges = ohmygameModelBadges(model, gateway);
-              const capSummary = ohmygameCapabilitySummary(model);
-              const multLabel =
-                model.billing_type === "free_daily_credits"
-                  ? t("settings.ownFreeDaily")
-                  : model.active_multiplier !== null
-                    ? `${model.active_multiplier}×`
-                    : undefined;
-              // Exception-only health badge: ZERO green dots for operational models.
-              const healthTone = model.health === "unavailable" || !model.routable ? "danger" : model.health === "degraded" ? "warning" : undefined;
-              const healthLabel =
-                healthTone === "danger"
-                  ? t("settings.healthUnavailable")
-                  : healthTone === "warning"
-                    ? t("settings.healthDegraded")
-                    : undefined;
-              return (
-                <div key={model.id} className="settings-row settings-ohmygame-model-row">
-                  <div className="settings-row-text">
-                    <strong className="settings-ohmygame-model-title">
-                      <span>{model.name || model.id}</span>
-                      {multLabel ? <Badge tone="neutral">{multLabel}</Badge> : null}
-                      {healthLabel && healthTone ? <Badge tone={healthTone}>{healthLabel}</Badge> : null}
-                    </strong>
-                    <span>{[...compatBadges, ...(capSummary ? [capSummary] : [])].join(" · ")}</span>
-                  </div>
-                  {local ? (
-                    <div className="settings-row-control">
-                      <Switch
-                        checked={visible}
-                        label={model.name || model.id}
-                        onChange={(on) => void updateVisibility(on ? [] : [fullId], on ? [fullId] : [])}
-                      />
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })
+          modelGroups.length ? (
+            modelGroups.map((group) => (
+              <OhMyGameModelGroup
+                key={group.kind}
+                kind={group.kind}
+                models={group.models}
+                gateway={gateway}
+                hiddenModels={hiddenModels}
+                local={local}
+                onVisibility={updateVisibility}
+              />
+            ))
           ) : (
             <div className="settings-row">
               <span className="settings-row-text">
@@ -928,6 +1129,7 @@ interface PluginRow {
   update?: string;
   icon?: string;
   builtIn?: true;
+  disabled?: true;
   keys: Record<string, boolean>;
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
@@ -948,7 +1150,7 @@ const FEW_MODELS = 8;
 
 /** Compact provider card shown in a model-service plugin's Settings tab, linking straight to Settings › Providers. */
 export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const [provider, setProvider] = useState<ModelProvider | null>();
   const [failed, setFailed] = useState<string>();
   const load = useCallback(async () => {
@@ -1002,7 +1204,7 @@ function ProviderFields({
   onKeySaved?: () => void;
   load: () => Promise<unknown>;
 }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const name = nameOf(provider);
   const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
   const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
@@ -1122,7 +1324,7 @@ export function ProviderSetup({ provider, load, onClose, switchingToKey = false 
 
 /** One provider's page: its key, Base URL, models by kind, and linked plugin. */
 function ProviderDetail({ id }: { id: string }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
   const [provider, setProvider] = useState<ModelProvider | null>();
@@ -1482,6 +1684,8 @@ function ProviderDetail({ id }: { id: string }) {
                 <ModelList
                   key={kind}
                   kind={kind}
+                  providerId={provider.id}
+                  showVendorMark={Boolean(provider.gateway || AGGREGATOR_PROVIDERS.has(provider.id))}
                   models={
                     kind === "language"
                       ? provider.custom
@@ -1529,38 +1733,71 @@ function ProviderDetail({ id }: { id: string }) {
       </Group>
       {from ? (
         <Group title={t("settings.providerPlugin")}>
-          <Row
-            icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
-            title={pluginTitle(from)}
-            description={[`v${from.version}`, ...(isOfficialPluginRow(from) ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
-            onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
-          >
-            {local && from.update && !from.builtIn ? (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={updatingPlugin}
-                icon={updatingPlugin ? <Spinner size={12} /> : undefined}
-                onClick={async (event) => {
-                  event.stopPropagation();
-                  setUpdatingPlugin(true);
-                  setFailed(undefined);
-                  try {
-                    if ((await runPluginUpdate(from, confirm)) === "updated") await load();
-                  } catch (cause) {
-                    setFailed(failure(cause));
-                  } finally {
-                    setUpdatingPlugin(false);
-                  }
-                }}
+          {(() => {
+            const pluginHasKey = Object.values(from.keys).some(Boolean);
+            const pluginInactive = Boolean(from.disabled || (from.builtIn && pluginHasKey));
+            return (
+              <Row
+                icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
+                title={pluginTitle(from)}
+                description={[
+                  `v${from.version}`,
+                  ...(isOfficialPluginRow(from) ? [t("settings.providerBuiltIn")] : []),
+                  ...(pluginInactive ? [t("plugins.disabled")] : []),
+                ].join(" · ")}
+                onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
               >
-                {t("plugins.updateTo", { version: from.update })}
-              </Button>
-            ) : null}
-            <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
-              <ChevronRight size="md" />
-            </IconButton>
-          </Row>
+                {local && pluginInactive ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={updatingPlugin}
+                    icon={updatingPlugin ? <Spinner size={12} /> : undefined}
+                    onClick={async (event) => {
+                      event.stopPropagation();
+                      setUpdatingPlugin(true);
+                      setFailed(undefined);
+                      try {
+                        await engine.run("provider_enable", { provider: provider.id, enabled: true });
+                        await load();
+                      } catch (cause) {
+                        setFailed(failure(cause));
+                      } finally {
+                        setUpdatingPlugin(false);
+                      }
+                    }}
+                  >
+                    {t("plugins.reEnable")}
+                  </Button>
+                ) : null}
+                {local && from.update && !from.builtIn ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={updatingPlugin}
+                    icon={updatingPlugin ? <Spinner size={12} /> : undefined}
+                    onClick={async (event) => {
+                      event.stopPropagation();
+                      setUpdatingPlugin(true);
+                      setFailed(undefined);
+                      try {
+                        if ((await runPluginUpdate(from, confirm)) === "updated") await load();
+                      } catch (cause) {
+                        setFailed(failure(cause));
+                      } finally {
+                        setUpdatingPlugin(false);
+                      }
+                    }}
+                  >
+                    {t("plugins.updateTo", { version: from.update })}
+                  </Button>
+                ) : null}
+                <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
+                  <ChevronRight size="md" />
+                </IconButton>
+              </Row>
+            );
+          })()}
         </Group>
       ) : null}
       {provider.custom && local ? (
@@ -1580,6 +1817,8 @@ function ProviderDetail({ id }: { id: string }) {
 /** A kind's models on a provider's page: a few, then Show all and a search; Edit toggles which models appear in pickers. */
 function ModelList({
   kind,
+  providerId,
+  showVendorMark,
   models,
   ready,
   hiddenModels,
@@ -1590,6 +1829,8 @@ function ModelList({
   onConfigure,
 }: {
   kind: Kind;
+  providerId: string;
+  showVendorMark?: boolean;
   models?: PageModel[];
   ready: boolean;
   hiddenModels: Set<string>;
@@ -1623,8 +1864,9 @@ function ModelList({
   return (
     <div className="provider-models" aria-label={title}>
       <div className="provider-models-head">
-        <h3>
-          {title}{" "}
+        <h3 className="provider-models-heading">
+          {kindIcon(kind)}
+          <span>{title}</span>
           {ready && list.length ? (
             <span className="settings-count">{hiddenCount ? t("settings.providerModelsShownCount", { shown: visibleCount, total: list.length }) : list.length}</span>
           ) : null}
@@ -1678,8 +1920,6 @@ function ModelList({
               if (config?.api && customProviderApi && config.api !== customProviderApi) {
                 caps.push(ALL_CUSTOM_APIS.find((a) => a.value === config.api)?.label ?? config.api);
               }
-              if (config?.reasoning) caps.push(t("settings.providerModelCapReasoning"));
-              if (config?.vision) caps.push(t("settings.providerModelCapVision"));
               if (config?.contextWindow && config?.maxTokens) {
                 caps.push(`${formatTokenCount(config.contextWindow)} / ${formatTokenCount(config.maxTokens)}`);
               } else if (config?.contextWindow) {
@@ -1697,6 +1937,11 @@ function ModelList({
             const title = mediaModelName(model);
             const showId = title !== id;
             const description = showId ? <span className="plugins-mono">{id}</span> : undefined;
+            const vendorIcon = showVendorMark ? (
+              <span className="settings-ohmygame-vmark" aria-hidden="true">
+                <ProviderMark provider={providerId} model={id} name={providerId} size={16} />
+              </span>
+            ) : undefined;
             const control = editing ? (
               <Switch
                 checked={visible}
@@ -1710,7 +1955,10 @@ function ModelList({
               </IconButton>
             ) : null;
             return (
-              <Row key={model.name} compact className="provider-model" title={title} description={description}>
+              <Row key={model.name} compact icon={vendorIcon} className="provider-model" title={title} description={description}>
+                {kind === "language" && (config?.vision || config?.reasoning) ? (
+                  <ModelCapabilityIcons vision={Boolean(config?.vision)} reasoning={Boolean(config?.reasoning)} />
+                ) : null}
                 {caps.length ? (
                   <span className="provider-model-caps">
                     {caps.map((cap) => (

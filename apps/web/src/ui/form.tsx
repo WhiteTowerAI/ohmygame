@@ -76,12 +76,23 @@ export function Input({
   prefix,
   suffix,
   className = "",
+  onKeyDown,
   ...props
 }: InputProps) {
   return (
     <span className={`ui-input ui-input-${size} ${className}`}>
       {prefix ? <span className="ui-input-affix">{prefix}</span> : null}
-      <input {...props} />
+      <input
+        {...props}
+        onKeyDown={(event) => {
+          // Enter confirming an IME candidate must never submit a surrounding form (notably WebKit's keyCode 229).
+          if (event.key === "Enter" && isComposing(event)) {
+            event.preventDefault();
+            return;
+          }
+          onKeyDown?.(event);
+        }}
+      />
       {suffix ? <span className="ui-input-affix">{suffix}</span> : null}
     </span>
   );

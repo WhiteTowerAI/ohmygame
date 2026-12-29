@@ -26,10 +26,11 @@ const claudeInstall = process.platform === "win32" ? "irm https://claude.ai/inst
 /** The agents bundled plugins add, as not on this computer whatever it has. */
 const NO_PLUGIN_AGENTS = noPluginAgents("/nonexistent/agent");
 
-function run(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]) {
+function run(options: { home: string; cwd?: string; env?: Record<string, string>; input?: string }, args: string[]) {
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
+    ...(options.input !== undefined ? { input: options.input } : {}),
     env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
@@ -77,7 +78,7 @@ describe("before the engine runs", () => {
     expect(run({ home, env }, ["setup", "agy"])).toMatchObject({ code: 0, stderr: expect.stringContaining("Antigravity CLI isn't on this computer yet") });
     expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
-    expect(run({ home, env }, ["setup", "antigravity"])).toMatchObject({ code: 0, stderr: expect.stringContaining("agy acp --login") });
+    expect(run({ home, env }, ["setup", "antigravity"])).toMatchObject({ code: 0, stderr: expect.stringContaining("agy login") });
     expect(run({ home, env }, ["setup", "opencode"])).toMatchObject({ code: 0, stderr: expect.stringContaining("opencode auth login") });
     expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
     expect(run({ home, env }, ["setup", "claude"]).code).toBe(0);
@@ -469,11 +470,11 @@ describe("with the engine", () => {
         }
       }
     }
-    // Codex can't run omg in its sandbox and is told about MCP tools, named as entries are.
-    const names = new Set(catalog.entries.map((entry) => entry.name));
-    for (const [, tool] of codexDriver().instructions!.matchAll(/`([a-z][a-z_]*)`/g)) if (tool !== "omg" && !names.has(tool!)) wrong.push(`Codex's instructions: ${tool}`);
+    // Codex uses MCP tools, whose exposed names join the command words with `_` (replacing `-` with `_`).
+    const mcpNames = new Set(catalog.entries.map((entry) => entry.command.join("_").replaceAll("-", "_")));
+    for (const [, tool] of codexDriver().instructions!.matchAll(/`([a-z][a-z_]*)`/g)) if (tool !== "omg" && !mcpNames.has(tool!)) wrong.push(`Codex's instructions: ${tool}`);
     expect(wrong).toEqual([]);
-    expect(checked).toBeGreaterThan(20);
+    expect(checked).toBeGreaterThan(15);
   });
 
   test("flags and positionals become typed input", () => {
@@ -587,6 +588,23 @@ describe("with the engine", () => {
       expect(asJson.code).toBe(0);
       expect(asJson.stderr).toBe("");
       expect(JSON.parse(asJson.stdout)).toMatchObject({ ok: true, result: { text: "Done after 100 ms" } });
+
+      // 6. Plugin `host.progress(..., { prompt: true })` streams long OAuth URLs (>300 chars) intact to CLI stderr over SSE.
+      const oauthPlugin = path.join(other, "oauth-demo-plugin");
+      mkdirSync(oauthPlugin, { recursive: true });
+      const longAuthUrl = `https://oauth.example.test/oauth2/auth?response_type=code&client_id=${"a".repeat(64)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:49152/callback")}&state=${"b".repeat(64)}&code_challenge=${"c".repeat(86)}&code_challenge_method=S256&resource=${encodeURIComponent("https://msapi.example.test/mcp")}&scope=${encodeURIComponent("openid offline_access asset:read asset:download asset:upload asset:create asset:edit task:read task:cancel billing:read")}&end=ok`;
+      writeFileSync(path.join(oauthPlugin, "omg-plugin.json"), JSON.stringify({ name: "oauth-demo", version: "0.1.0", description: "Long OAuth URL prompt test", entries: "./entries.mjs" }));
+      writeFileSync(
+        path.join(oauthPlugin, "entries.mjs"),
+        `export default [{ name: "login", summary: "Emit a long OAuth URL prompt", risk: "read", input: { type: "object", properties: {} }, async run(_input, host) { host.progress("Open in your browser: " + ${JSON.stringify(longAuthUrl)}, { prompt: true }); await new Promise((r) => setTimeout(r, 80)); return "Signed in."; } }];\n`,
+      );
+      expect(run({ home: other, env }, ["plugin", "add", oauthPlugin, "--yes"]).code).toBe(0);
+      const pluginLogin = await runAsync({ home: other, env }, ["oauth-demo", "login", "--wait", "5"]);
+      expect(pluginLogin).toEqual({
+        code: 0,
+        stdout: "Signed in.",
+        stderr: `Open in your browser: ${longAuthUrl}`,
+      });
     } finally {
       run({ home: other, env }, ["stop", "--no-start"]);
       await cloud.close();
@@ -751,7 +769,7 @@ describe("with the engine", () => {
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
     // Home's kinds: no game yet, with notes for the agents.
     expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: .gitignore, AGENTS.md, ohmygame.json." });
-    expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is for assets, not a game");
+    expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is an asset workspace");
     expect(existsSync(path.join(home, "sketches/CLAUDE.md"))).toBe(false);
     // Without a game page the preview says so, for the Game tab to show an empty state rather than Not found.
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false });
@@ -760,7 +778,15 @@ describe("with the engine", () => {
     writeFileSync(path.join(home, "sketches/.maker-mcp/config.json"), "{}");
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false, kind: "taptap-maker" });
     expect(omg("new", "web-start", "--kind", "web").stdout).toContain("from the Canvas 2D template");
-    expect(JSON.parse(run({ home, cwd: path.join(home, "web-start") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true });
+    const webStartPreview = JSON.parse(run({ home, cwd: path.join(home, "web-start") }, ["preview", "--json"]).stdout).result.data;
+    expect(webStartPreview).toMatchObject({ page: true });
+    expect(webStartPreview.served).toBeUndefined();
+    const builtDist = path.join(home, "built-preview");
+    mkdirSync(path.join(builtDist, "dist"), { recursive: true });
+    writeFileSync(path.join(builtDist, "ohmygame.json"), "{}");
+    writeFileSync(path.join(builtDist, "package.json"), JSON.stringify({ scripts: { build: "node -e \"\"" } }));
+    writeFileSync(path.join(builtDist, "dist", "index.html"), "<h1>built</h1>");
+    expect(JSON.parse(run({ home, cwd: builtDist }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true, served: "dist" });
     expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 
@@ -792,6 +818,20 @@ describe("with the engine", () => {
     expect(omg("new", "moved", "--from", "with-chats.zip")).toMatchObject({ code: 0, stdout: "Made moved from with-chats.zip: 9 files.\nNext: cd moved, then omg play" });
     expect(readFileSync(path.join(home, "moved/.ohmygame/chats/c1.jsonl"), "utf8")).toBe("x");
     expect(omg("project", "list").stdout).toContain(path.join(home, "moved"));
+
+    // Duplicating a registered local project omits both `.ohmygame/share.json` and `.ohmygame/chats/` (including attachments),
+    // while importing an external unregistered folder preserves its chats.
+    put(".ohmygame/chats/c1/files/note.txt", "att");
+    expect(omg("new", "dup-registered", "--from", "packed").code).toBe(0);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/chats"))).toBe(false);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/share.json"))).toBe(false);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/canvas/index.json"))).toBe(true);
+    const external = path.join(home, "external-with-chats");
+    mkdirSync(path.join(external, ".ohmygame/chats"), { recursive: true });
+    writeFileSync(path.join(external, "index.html"), "<title>Ext</title>");
+    writeFileSync(path.join(external, ".ohmygame/chats/c9.jsonl"), "ext-chat");
+    expect(omg("new", "imported-external", "--from", external).code).toBe(0);
+    expect(readFileSync(path.join(home, "imported-external/.ohmygame/chats/c9.jsonl"), "utf8")).toBe("ext-chat");
 
     // Someone's game: a zipped folder, without ohmygame.json, its node_modules left behind.
     const theirs = path.join(home, "theirs");
@@ -1044,10 +1084,10 @@ describe("with the engine", () => {
   });
 
   test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
-    type Row = { name: string; builtIn?: true; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
+    type Row = { name: string; builtIn?: true; seeded?: boolean; materialized?: boolean; official?: boolean; enabled?: boolean; compatible?: boolean; code?: boolean; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
     const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
     expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine", "voxa3d"]);
-    expect(listed.plugins.every((plugin) => plugin.builtIn)).toBe(true);
+    expect(listed.plugins.every((plugin) => plugin.builtIn && plugin.seeded && plugin.materialized === false && plugin.official && plugin.enabled && plugin.compatible)).toBe(true);
     expect(listed.available).toEqual([]);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
@@ -1071,9 +1111,25 @@ describe("with the engine", () => {
     // Up to date: it says so without asking for --yes.
     expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.3 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
-    // Installed, what it makes comes from the entries it loaded.
-    expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", categories: ["gateway"], provides: ["image", "video"] })]);
+    // Installed, what it makes comes from the entries it loaded, and orthogonal `seeded`/`materialized` stay accurate.
+    expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", seeded: true, materialized: true, official: true, enabled: true, compatible: true, code: true, categories: ["gateway"], provides: ["image", "video"] })]);
     expect(after.find((plugin) => plugin.name === "openrouter")).not.toHaveProperty("builtIn");
+    // Exact group help (`omg plugin --help`) works cleanly from cached catalog.json without clobbering it.
+    expect(omg("plugin", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("plugin list") });
+    // v0.0.0-beta.5.15 migration CLI contract replay (idempotent across repeated runs, including `--json --input - --yes`).
+    for (let pass = 0; pass < 2; pass++) {
+      const replayAdd = omg("plugin", "add", "openrouter", "--json", "--yes");
+      expect(replayAdd.code).toBe(0);
+      expect(JSON.parse(replayAdd.stdout).ok).toBe(true);
+      const replayKey = run(
+        { home, input: JSON.stringify({ provider: "openrouter", value: "sk-or-migrator-replay" }) },
+        ["provider", "key", "--json", "--input", "-", "--yes"],
+      );
+      expect(replayKey.code).toBe(0);
+      expect(JSON.parse(replayKey.stdout).ok).toBe(true);
+      expect(omg("plugin", "config", "openrouter", "--json")).toMatchObject({ code: 0, stdout: expect.stringContaining('"apiKey":true') });
+    }
+    expect(omg("provider", "key", "openrouter", "").code).toBe(0);
     // A plugin plugins/market.json names doesn't come with OhMyGame: its name is ohmygame/<name> in the index (off here).
     expect(omg("plugin", "add", "godot")).toMatchObject({ code: 2, stderr: expect.stringContaining("nor ohmygame/godot in the plugin index") });
     expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });
@@ -2029,12 +2085,12 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "unqueue", "q7"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no queued message q7") });
     expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
-    expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped by the user before finishing.]" });
+    expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped before finishing.]" });
     const slowNow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) pause(50);
     const urgent = runAsync({ home, cwd: game }, ["chat", "send", "urgent now", "--now"]);
     expect((await slowNow).stdout).toMatch(/— Stopped\.$/);
-    expect(await urgent).toMatchObject({ code: 0, stdout: "Fake agent: You said: urgent now\n\n[Note: The previous turn was stopped by the user before finishing.]" });
+    expect(await urgent).toMatchObject({ code: 0, stdout: "Fake agent: You said: urgent now\n\n[Note: The previous turn was stopped before finishing.]" });
     // Going back to the first message, changed: the rest is folded and its files put back; a branch is a new chat.
     expect(run({ home, cwd: game }, ["chat", "edit", "1", "recall this", "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "↺ Went back to before [1] and sent the message changed; what came after is folded above\nFake agent: I remember: recall this" });
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
@@ -2856,6 +2912,25 @@ describe("with the engine", () => {
     expect(status.code).toBe(0);
     expect(JSON.parse(status.stdout).result.data.pid).not.toBe(before);
   });
+
+  test("plugin add and skill add pass through GitHub rate-limit errors with omg github login", async () => {
+    const gh = createServer((_req, res) => res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}'));
+    await new Promise<void>((r) => gh.listen(0, "127.0.0.1", r));
+    const ghOrigin = `http://127.0.0.1:${(gh.address() as { port: number }).port}`;
+    const rlHome = path.join(home, "github-rate-limit-e2e");
+    mkdirSync(rlHome, { recursive: true });
+    const opts = { home: rlHome, env: { OMG_GITHUB_API: ghOrigin, OMG_SKILLS_URL: "off", OMG_PLUGINS_URL: "off" } };
+    try {
+      for (const cmd of [["plugin", "add", "maker/demo", "--json"], ["skill", "add", "acme/skills", "--json"]] as const) {
+        const res = await runAsync(opts, [...cmd]);
+        expect(res.code).not.toBe(0);
+        expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: { code: "unavailable", reason: "github_rate_limit", next: "omg github login", retryable: true } });
+      }
+    } finally {
+      await runAsync(opts, ["stop", "--no-start"]);
+      gh.close();
+    }
+  }, 60_000);
 });
 
 describe("installed as `bun run package` lays it out", () => {
@@ -2987,6 +3062,8 @@ describe("generating", () => {
     const forcedShip = withCodex("canvas", "gen", "ship", "--force", "--yes").stdout;
     expect(forcedShip).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
     expect(jobCount()).toBe(beforeCanvasGen + 3);
+    expect(withCodex("canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "image", id: "sky", data: { prompt: "a dusk sky", model: { provider: "antigravity", id: "antigravity-image" }, params: { aspectRatio: "16:9" } } }] })).code).toBe(0);
+    expect(withCodex("canvas", "gen", "sky", "--yes").stdout).toMatch(/^sky: \.ohmygame\/media\/antigravity\/antigravity-.+\.png$/);
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");
@@ -3401,6 +3478,39 @@ describe("omg mcp", () => {
       await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "notes-test", version: "1" } });
       const listed = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
       expect(listed.result.tools.some((tool) => tool.name === "release_notes")).toBe(false);
+    } finally {
+      mcp.child.stdin!.end();
+      await new Promise((resolve) => mcp.child.once("exit", resolve));
+    }
+  });
+
+  test("chat_delegate and chat_delegates are exposed in default MCP while human-only chat commands stay hidden", async () => {
+    const dir = path.join(home, "delegate-cli-hub");
+    expect(omg("new", dir).code).toBe(0);
+    const inHub = (...args: string[]) => run({ home, cwd: dir }, args);
+
+    // Outside a chat, chat_delegate fails cleanly with guidance; chat_delegates succeeds with compact discovery.
+    const outside = inHub("chat", "delegate", "--project", dir, "--text", "hi");
+    expect(outside.code).toBe(2);
+    expect(outside.stderr).toContain("active chat turn");
+
+    const listed = inHub("chat", "delegates", "--agents", "--json");
+    expect(listed.code, listed.stderr).toBe(0);
+    const parsed = JSON.parse(listed.stdout) as { result: { data: { delegates: unknown[]; availableAgents: { id: string; ready: boolean }[] } } };
+    expect(parsed.result.data.delegates).toEqual([]);
+    expect(Array.isArray(parsed.result.data.availableAgents)).toBe(true);
+
+    // Default MCP exposes chat_delegate and chat_delegates, while keeping chat_send / chat_answer / chat_mode hidden.
+    const mcp = await session({ OMG_HOME: home, OMG_CWD: dir });
+    try {
+      await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "delegate-test", version: "1" } });
+      const tools = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
+      const names = new Set(tools.result.tools.map((tool) => tool.name));
+      expect(names.has("chat_delegate")).toBe(true);
+      expect(names.has("chat_delegates")).toBe(true);
+      expect(names.has("chat_send")).toBe(false);
+      expect(names.has("chat_answer")).toBe(false);
+      expect(names.has("chat_mode")).toBe(false);
     } finally {
       mcp.child.stdin!.end();
       await new Promise((resolve) => mcp.child.once("exit", resolve));

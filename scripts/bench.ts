@@ -40,7 +40,9 @@ for (let index = 0; index < 5; index++) time(["status"]); // warm up
 const rows = [
   measure("omg --version (no engine)", runs, ["--version"]),
   measure("omg --help (cached catalog)", runs, ["--help"]),
+  measure("omg plugin --help (cached group)", runs, ["plugin", "--help"]),
   measure("omg status (engine running)", runs, ["status"]),
+  measure("omg plugin list --all", runs, ["plugin", "list", "--all"]),
   measure("omg test echo hi --times 3", runs, ["test", "echo", "hi", "--times", "3"]),
   measure("omg jobs --json", runs, ["jobs", "--json"]),
   cold,

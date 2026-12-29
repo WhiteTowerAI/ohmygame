@@ -438,9 +438,11 @@ export class MultiplayerClient<Game = unknown> {
     if (this.options.manifest.roomPolicy !== "drop-in")
       throw new OhMyGameError("unsupported", "Quick play needs a drop-in deployment. Create or join a room instead.");
     this.displayName = options.displayName;
-    await this.connect(async () => {
+    await this.connect(async (generation) => {
       const join = this.joinOptions(options);
       for (const delay of [...(this.options.roomLimitRetryMs ?? [1000, 2000]), undefined]) {
+        if (this.disposed || generation !== this.generation)
+          throw new OhMyGameError("cancelled", "Room connection cancelled.");
         try {
           return await this.client.joinOrCreate(multiplayerRoomType(this.options.manifest), join);
         } catch (cause) {
@@ -448,7 +450,13 @@ export class MultiplayerClient<Game = unknown> {
           if (full && delay === undefined)
             throw new OhMyGameError("room_limit", cause instanceof Error ? cause.message : "The multiplayer service is full.", { cause });
           if (!full) throw cause;
-          await new Promise((resolve) => setTimeout(resolve, delay));
+          await new Promise<void>((resolve) => {
+            const retryTimer = setTimeout(resolve, delay);
+            retryTimers.set(this, () => {
+              clearTimeout(retryTimer);
+              resolve();
+            });
+          }).finally(() => retryTimers.delete(this));
         }
       }
       throw new OhMyGameError("room_limit", "Quick play could not find a room.");
@@ -510,9 +518,9 @@ export class MultiplayerClient<Game = unknown> {
       type,
       ...(payload ? { payload } : {}),
     };
+    this.room.send("command", value);
     this.saved.pending.push(value);
     this.persist();
-    this.room.send("command", value);
     return value.commandId;
   }
   /**
@@ -545,14 +553,6 @@ export class MultiplayerClient<Game = unknown> {
     this.earlySendsAt = now;
     return this.earlySends >= 1;
   }
-  /**
-   * Sends something the player does once in a realtime game, such as { fire: true }, in
-   * the shape the rules' action function reads. The rules read it in exactly one tick, so
-   * send it once per press, not every frame. Returns false when no room is connected, in
-   * which case nothing is sent: an action is about this moment, so it is never queued.
-   * Throws invalid_option for an action that is not plain JSON of at most
-   * REALTIME_INPUT_MAX_LENGTH characters. The service reports a refused action through onError.
-   */
   /**
    * Owner rooms: sets this player's state, a small plain object of JSON data that the page
    * keeps up to date as its player moves, such as { x, y, dir }. It shows in
@@ -627,6 +627,14 @@ export class MultiplayerClient<Game = unknown> {
     this.current = { ...base, state: { ...base.state, game: this.owner.game() } };
     this.callbacks.onSnapshot?.(this.current);
   }
+  /**
+   * Sends something the player does once in a realtime game, such as { fire: true }, in
+   * the shape the rules' action function reads. The rules read it in exactly one tick, so
+   * send it once per press, not every frame. Returns false when no room is connected, in
+   * which case nothing is sent: an action is about this moment, so it is never queued.
+   * Throws invalid_option for an action that is not plain JSON of at most
+   * REALTIME_INPUT_MAX_LENGTH characters. The service reports a refused action through onError.
+   */
   sendAction(action: ClientAction<Game>): boolean {
     if (!isRealtimeAction(action))
       throw new OhMyGameError("invalid_option", "An action must be a small plain object of JSON data.");
@@ -814,7 +822,7 @@ export class MultiplayerClient<Game = unknown> {
     this.aloneSince = undefined;
   }
   private alone(): boolean {
-    const connected = this.current?.state.players.filter((player) => player.connected) ?? [];
+    const connected = (this.fromService ?? this.current)?.state.players.filter((player) => player.connected) ?? [];
     return connected.length === 1 && connected[0]!.playerId === this.saved?.playerId;
   }
   private async checkMerge(): Promise<void> {
@@ -828,6 +836,7 @@ export class MultiplayerClient<Game = unknown> {
     this.aloneSince ??= Date.now();
     if (Date.now() - this.aloneSince < (this.options.mergeCheckMs ?? 5000)) return;
     const here = this.room.roomId;
+    const beforeLeaveGen = this.generation;
     let target: PublicMultiplayerRoom | undefined;
     try {
       target = (await this.publicRooms())
@@ -837,7 +846,7 @@ export class MultiplayerClient<Game = unknown> {
       this.mergeBackoff = Math.min(this.mergeBackoff + 1, 4);
       return; // An unreachable room list leaves the player where they are.
     }
-    if (!target || this.room?.roomId !== here || !this.alone()) {
+    if (!target || this.disposed || this.generation !== beforeLeaveGen || this.room?.roomId !== here || !this.alone()) {
       if (!target) this.mergeBackoff = Math.min(this.mergeBackoff + 1, 4);
       return;
     }
@@ -846,9 +855,14 @@ export class MultiplayerClient<Game = unknown> {
     try {
       const displayName = this.displayName;
       await this.leaveRoom();
+      // Abort if the caller explicitly left or disposed while leaveRoom() was pending.
+      if (this.disposed || this.generation !== beforeLeaveGen + 1) return;
+      const expectedAfterJoin = this.generation + 1;
       try {
         await this.joinRoom({ roomId: target.roomId, displayName });
       } catch {
+        // A failed joinRoom() bumps generation once; an external leave()/dispose() bumps it further.
+        if (this.disposed || this.generation !== expectedAfterJoin) return;
         // The room filled or closed meanwhile; quick play finds the next best one.
         await this.quickPlay({ displayName });
       }
@@ -899,35 +913,44 @@ export class MultiplayerClient<Game = unknown> {
     await this.leaveRoom();
     this.setStatus("closed");
   }
-  /** Leaves without reporting a closed connection, for moving to another room. */
-  private async leaveRoom(): Promise<void> {
+  /** Stops hosting, input pacing, prediction, lockstep/owner state, and P2P peers for the current room session. */
+  private resetSession(): void {
     this.stopHosting();
     this.stopInput();
+    this.current = undefined;
+    this.fromService = undefined;
+    this.awaitingSnapshot = false;
+    this.lockstep?.runner.reset();
+    this.owner?.reset();
+    this.prediction?.reset();
+    this.delivered.clear();
+    this.mesh?.close();
+  }
+  /** Leaves without reporting a closed connection, for moving to another room. */
+  private async leaveRoom(): Promise<void> {
+    cancelAuxTimers(this);
     this.stopMerge();
+    this.resetSession();
     this.generation++;
     const room = this.room;
     this.room = undefined;
     this.saved = undefined;
-    this.current = undefined;
-    this.fromService = undefined;
-    this.lockstep?.runner.reset();
-    this.owner?.reset();
-    this.mesh?.close();
     this.persist();
     room?.removeAllListeners();
     if (room) {
       room.reconnection.enabled = false;
-      await room.leave(true);
+      try {
+        await room.leave(true);
+      } catch {
+        /* The socket may already be closed when leaving. */
+      }
     }
   }
   dispose(): void {
+    cancelAuxTimers(this);
     this.withdrawPlaytest();
-    this.stopHosting();
-    this.stopInput();
     this.stopMerge();
-    this.lockstep?.runner.reset();
-    this.owner?.reset();
-    this.mesh?.close();
+    this.resetSession();
     this.disposed = true;
     this.generation++;
     const room = this.room;
@@ -935,11 +958,11 @@ export class MultiplayerClient<Game = unknown> {
     if (room) {
       room.removeAllListeners();
       room.reconnection.enabled = false;
-      void room.leave(false);
+      void room.leave(false).catch(() => {});
     }
   }
   private async connect(
-    open: () => Promise<Room>,
+    open: (generation: number) => Promise<Room>,
     restoring = false,
   ): Promise<void> {
     if (this.busy || this.room || this.disposed)
@@ -954,10 +977,10 @@ export class MultiplayerClient<Game = unknown> {
         if (generation !== this.generation)
           throw new OhMyGameError("cancelled", "Room connection cancelled.");
         this.client.auth.token = token;
-        const room = await open();
+        const room = await open(generation);
         if (generation !== this.generation) {
           room.reconnection.enabled = false;
-          await room.leave(true);
+          await room.leave(true).catch(() => {});
           throw new OhMyGameError("cancelled", "Room connection cancelled.");
         }
         return room;
@@ -1143,13 +1166,9 @@ export class MultiplayerClient<Game = unknown> {
         this.error(new OhMyGameError("request_failed", value.message));
     });
     room.onDrop(() => {
-      this.stopHosting();
-      this.stopInput();
+      cancelSnapshotRetry(this);
       this.aloneSince = undefined;
-      this.current = undefined;
-      this.fromService = undefined;
-      this.lockstep?.runner.reset();
-      this.owner?.reset();
+      this.resetSession();
       this.setStatus("reconnecting");
     });
     room.onReconnect(() => {
@@ -1174,15 +1193,10 @@ export class MultiplayerClient<Game = unknown> {
     );
     room.onLeave((code, reason) => {
       if (this.room !== room) return;
-      this.stopHosting();
-      this.stopInput();
+      cancelAuxTimers(this);
       this.stopMerge();
+      this.resetSession();
       this.room = undefined;
-      this.current = undefined;
-      this.fromService = undefined;
-      this.lockstep?.runner.reset();
-      this.owner?.reset();
-      this.mesh?.close();
       if (code === 1000 || code >= 4000) {
         this.saved = undefined;
         this.persist();
@@ -1193,7 +1207,7 @@ export class MultiplayerClient<Game = unknown> {
         this.error(new OhMyGameError("connection_closed", "The multiplayer service closed the connection. Join again to keep playing."));
     });
   }
-  private receiveSnapshot(value: unknown): void {
+  private receiveSnapshot(value: unknown, fromDelta = false): void {
     const config = this.options.manifest;
     if (
       !isMultiplayerSnapshot(value) ||
@@ -1202,6 +1216,14 @@ export class MultiplayerClient<Game = unknown> {
       value.deploymentId !== config.deploymentId ||
       value.mode !== config.mode
     ) {
+      if (fromDelta) {
+        if (!this.awaitingSnapshot && this.room) {
+          this.awaitingSnapshot = true;
+          this.room.send("snapshot.request");
+          scheduleSnapshotRetry(this, () => this.awaitingSnapshot && this.room?.send("snapshot.request"));
+        }
+        return;
+      }
       // Ignoring it silently would leave the game connected with no room to show, as when
       // a game keeps an older SDK than its service. Report it once per connection.
       if (!this.reportedUnreadable) {
@@ -1217,11 +1239,14 @@ export class MultiplayerClient<Game = unknown> {
     }
     if (value.sequence < (this.fromService?.sequence ?? -1)) return;
     this.awaitingSnapshot = false;
+    cancelSnapshotRetry(this);
     // A realtime room the service runs sends its snapshots on its tick.
     if (this.pacesToServiceTick() && !this.owner && value.state.phase === "playing") this.tickClock.arrived();
+    const first = !this.fromService;
+    // Capture pending commands before invoking onSnapshot, which may enqueue new commands.
+    const toResend = first ? [...(this.saved?.pending ?? [])] : [];
     this.fromService = value;
     this.updatePeers();
-    const first = !this.current;
     // While this player runs a round for the room, their own ticks are newer than any the
     // service sends back, about a round trip later, so the game keeps showing those. That
     // includes a round their rules just ended, which a late tick must not seem to reopen.
@@ -1238,12 +1263,11 @@ export class MultiplayerClient<Game = unknown> {
       this.prediction.confirm(value);
       this.showPredicted();
     } else {
+      if (this.prediction) this.prediction.confirm(value);
       this.current = value;
       this.callbacks.onSnapshot?.(value);
     }
-    if (first)
-      for (const command of this.saved?.pending ?? [])
-        this.room?.send("command", command);
+    for (const command of toResend) this.room?.send("command", command);
   }
   /**
    * A realtime tick as the changes since the snapshot before. Applied to the snapshot this
@@ -1262,13 +1286,14 @@ export class MultiplayerClient<Game = unknown> {
       }
       if (state) {
         const { acks: _acks, ...rest } = base;
-        this.receiveSnapshot({ ...rest, sequence: value.sequence, serverTime: value.serverTime, state, ...(value.acks ? { acks: value.acks } : {}) });
+        this.receiveSnapshot({ ...rest, sequence: value.sequence, serverTime: value.serverTime, state, ...(value.acks ? { acks: value.acks } : {}) }, true);
         return;
       }
     }
     if (value.sequence <= (base?.sequence ?? -1) || this.awaitingSnapshot) return;
     this.awaitingSnapshot = true;
     this.room.send("snapshot.request");
+    scheduleSnapshotRetry(this, () => this.awaitingSnapshot && this.room?.send("snapshot.request"));
   }
   private joinOptions(options: {
     displayName?: string;
@@ -1366,6 +1391,41 @@ function colyseusClient(serverUrl: string): ColyseusClient {
   client.http.options.credentials = "omit";
   return client;
 }
+const SNAPSHOT_RETRY_MS = 2000;
+const SNAPSHOT_MAX_RETRIES = 3;
+const retryTimers = new WeakMap<object, () => void>();
+const snapshotRetries = new WeakMap<object, ReturnType<typeof setTimeout>>();
+
+function cancelSnapshotRetry(client: object): void {
+  const timer = snapshotRetries.get(client);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    snapshotRetries.delete(client);
+  }
+}
+
+function scheduleSnapshotRetry(client: object, retry: () => void, attempt = 0): void {
+  cancelSnapshotRetry(client);
+  if (attempt >= SNAPSHOT_MAX_RETRIES) return;
+  snapshotRetries.set(
+    client,
+    setTimeout(() => {
+      snapshotRetries.delete(client);
+      retry();
+      scheduleSnapshotRetry(client, retry, attempt + 1);
+    }, SNAPSHOT_RETRY_MS),
+  );
+}
+
+function cancelAuxTimers(client: object): void {
+  cancelSnapshotRetry(client);
+  const cancelRetry = retryTimers.get(client);
+  if (cancelRetry) {
+    retryTimers.delete(client);
+    cancelRetry();
+  }
+}
+
 export type MultiplayerOptions = Omit<MultiplayerClientOptions, "manifest" | "identity" | "allowLocalhost">;
 
 /**

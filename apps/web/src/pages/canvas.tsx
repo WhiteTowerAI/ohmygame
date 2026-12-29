@@ -13,15 +13,17 @@ import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.
 import { formatBytes } from "../format.ts";
 import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, DangerCircle, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, IconButton, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm, useToast } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
+import { isEditableTarget } from "./chat-thread.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
 import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
-import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, renamedDocumentName, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
+import { AUDIO_STAGE_SIZE, canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, renamedDocumentName, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
@@ -107,7 +109,7 @@ function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
   useEffect(() => {
     const typing = (element: EventTarget | null) => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
     const down = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || event.repeat || typing(event.target) || !target.current?.matches(":hover")) return;
+      if (event.defaultPrevented || event.code !== "Space" || event.repeat || typing(event.target) || !target.current?.matches(":hover")) return;
       event.preventDefault();
       setHeld(true);
     };
@@ -264,24 +266,26 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
         const asset = assetId ? data.assets[assetId] : undefined;
         const rawKind = mediaKind(source, asset?.path);
         const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
+        const version = asset && !asset.missing ? fileVersion(asset) : undefined;
         media.push({
           type: "node",
           id: source.id,
           label: source.title || t(`canvas.kind.${inputKind}`),
           kind: inputKind,
-          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, fileVersion(asset)) } : {}),
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, version), path: asset.path, ...(version ? { version } : {}) } : {}),
           ...(asset?.missing ? { missing: true } : {}),
         });
       } else if (entry?.type === "library" && typeof entry.assetId === "string") {
         const asset = data.assets[entry.assetId];
         const rawKind = mediaKindOfPath(asset?.path);
         const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
+        const version = asset && !asset.missing ? fileVersion(asset) : undefined;
         media.push({
           type: "library",
           id: entry.assetId,
           label: asset?.name ?? entry.assetId,
           kind: inputKind,
-          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, fileVersion(asset)) } : {}),
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, version), path: asset.path, ...(version ? { version } : {}) } : {}),
           ...(!asset || asset.missing ? { missing: true } : {}),
         });
       }
@@ -407,15 +411,15 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
 export type CanvasFocus = { board: string; name: string; nodes: string[] } | undefined;
 
 /** `onSaveStyle`: "Save style as Skill" was picked for the selected pictures, which the chat then carries. */
-export function Canvas({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void }) {
+export function Canvas({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged, onRenamed }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void; onRenamed?: (from: string, to: string) => void }) {
   return (
     <ReactFlowProvider>
-      <Board client={client} root={root} phone={phone} files={files} knownFiles={knownFiles} onFocus={onFocus} onSaveStyle={onSaveStyle} onOpenProjectModels={onOpenProjectModels} onOpenDesign={onOpenDesign} onChanged={onChanged} />
+      <Board client={client} root={root} phone={phone} files={files} knownFiles={knownFiles} onFocus={onFocus} onSaveStyle={onSaveStyle} onOpenProjectModels={onOpenProjectModels} onOpenDesign={onOpenDesign} onChanged={onChanged} onRenamed={onRenamed} />
     </ReactFlowProvider>
   );
 }
 
-function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void }) {
+function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged, onRenamed }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void; onRenamed?: (from: string, to: string) => void }) {
   const [data, setData] = useState<CanvasBoardData>();
   const [boardId, setBoardId] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -844,6 +848,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           const listed = entry?.models ?? [];
           const shown = listed.map((model) => ({
             ...model.node,
+            catalogName: model.name,
             name: mediaModelName(model),
             settings: model.settings,
             ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}),
@@ -969,8 +974,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [files, data?.mainDocument],
   );
   const placeNode = async (type: AddType, extra: Record<string, unknown>, at?: { x: number; y: number }, from?: PortMenu) => {
-    const width = SIZED[type]?.width ?? WIDTH;
-    const height = SIZED[type]?.height ?? (type === "video" || type === "audio" ? 180 : WIDTH);
+    const width = SIZED[type]?.width ?? (type === "audio" ? AUDIO_STAGE_SIZE.width : WIDTH);
+    const height = SIZED[type]?.height ?? (type === "audio" ? AUDIO_STAGE_SIZE.height : type === "video" ? 180 : WIDTH);
     const anchor = from && flow.getNode(from.node);
     const dropAt = at ?? from?.at;
     let position: { x: number; y: number };
@@ -1171,23 +1176,33 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [client, load, say],
   );
+  const inFlightDocumentSaves = useRef(new Map<string, Promise<SaveDocumentResult>>());
   const saveDocument = useCallback(
     async (filePath: string, content: string, base?: string, notifyOnConflict = false): Promise<SaveDocumentResult> => {
-      try {
-        const result = await client.run("file_write", { path: filePath, content, ...(base !== undefined ? { base } : {}) });
-        const data = result.data as { merged?: boolean; content?: string } | undefined;
-        const merged = Boolean(data?.merged && typeof data.content === "string");
-        const written = merged ? data!.content! : content;
-        await load();
-        return { status: "saved", content: written, ...(merged ? { merged: true } : {}) };
-      } catch (cause) {
-        if ((cause as { body?: { code?: string } }).body?.code === "conflict") {
-          if (notifyOnConflict) say(t("designDoc.conflict"));
+      const runSave = async (): Promise<SaveDocumentResult> => {
+        try {
+          const result = await client.run("file_write", { path: filePath, content, ...(base !== undefined ? { base } : {}) });
+          const data = result.data as { merged?: boolean; content?: string } | undefined;
+          const merged = Boolean(data?.merged && typeof data.content === "string");
+          const written = merged ? data!.content! : content;
           await load();
-          return { status: "conflict" };
+          return { status: "saved", content: written, ...(merged ? { merged: true } : {}) };
+        } catch (cause) {
+          if ((cause as { body?: { code?: string } }).body?.code === "conflict") {
+            if (notifyOnConflict) say(t("designDoc.conflict"));
+            await load();
+            return { status: "conflict" };
+          }
+          say(cause);
+          return { status: "failed" };
         }
-        say(cause);
-        return { status: "failed" };
+      };
+      const pending = runSave();
+      inFlightDocumentSaves.current.set(filePath, pending);
+      try {
+        return await pending;
+      } finally {
+        if (inFlightDocumentSaves.current.get(filePath) === pending) inFlightDocumentSaves.current.delete(filePath);
       }
     },
     [client, load, say],
@@ -1198,14 +1213,23 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     (node: CanvasNode, next?: string) => {
       setRenamingId((currentId) => (currentId === node.id ? undefined : currentId));
       if (!next) return;
-      // A document node is its Markdown file, so renaming it renames the file; the node then shows the file's own name.
+      // A document node is its Markdown file, so renaming it renames the file; engine `moveAssets` clears any stale title across boards.
       const filePath = node.type === "document" && typeof node.data.path === "string" ? node.data.path : undefined;
       if (filePath && !dataRef.current?.documents[filePath]?.missing) {
-        const name = renamedDocumentName(next, filePath);
+        const renamed = renamedDocumentName(next, filePath);
+        if (renamed.kind === "invalid") return;
+        if (renamed.kind === "same") {
+          if (node.title) void change([{ op: "update", id: node.id, title: null }]);
+          return;
+        }
         void (async () => {
           try {
-            if (name) await client.run("file_rename", { path: filePath, name });
-            if (node.title) await change([{ op: "update", id: node.id, title: null }]);
+            const pendingSave = inFlightDocumentSaves.current.get(filePath);
+            if (pendingSave) await pendingSave;
+            const result = (await client.run("file_rename", { path: filePath, name: renamed.name })).data as { path?: string } | undefined;
+            if (result?.path && result.path !== filePath) onRenamed?.(filePath, result.path);
+            onChanged?.();
+            await load();
           } catch (cause) {
             say(cause);
           }
@@ -1220,7 +1244,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             : { op: "update", id: node.id, title: next };
       void change([editOp]);
     },
-    [change, client, say],
+    [change, client, load, onChanged, onRenamed, say],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number; kinds: ("image" | "video" | "audio")[] }>();
@@ -1245,8 +1269,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   useEffect(() => {
     if (!pickingOnCanvas) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
       if (document.querySelector('[role="dialog"]')) return;
+      if (isEditableTarget(event.target) || (event.target instanceof HTMLElement && event.target.closest(".user-message-editor"))) return;
       event.preventDefault();
       event.stopPropagation();
       const targetId = pickingOnCanvas;

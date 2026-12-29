@@ -13,6 +13,7 @@ import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings-shared.tsx";
 import { PluginPageIcon, pluginPagePath, pluginSection, usePluginPages } from "./plugin-pages.tsx";
 import { ProjectCover, projectPath } from "./shell.tsx";
+import { SkillTile } from "./skill-tile.tsx";
 import { type Command, CommandMenu } from "./ui/index.ts";
 
 const OPEN_EVENT = "omg:command-menu";
@@ -32,6 +33,7 @@ interface ListedSkill {
   name: string;
   description?: string;
   displayName?: Record<string, string>;
+  categories?: string[];
   scope?: string;
   plugin?: string;
   root?: string;
@@ -204,6 +206,7 @@ export function CommandMenuHost() {
   }, [open]);
 
   const commands = useMemo<Command[]>(() => {
+    const pluginByName = new Map(plugins.map((each) => [each.name, each]));
     if (!open) return [];
     const go = (path: string) => {
       const currentUrl = `${location.pathname}${location.search}`;
@@ -278,7 +281,22 @@ export function CommandMenuHost() {
           subtitle: skill.plugin ? `${skill.name} · ${skill.plugin}` : title !== skill.name ? skill.name : skill.description,
           keywords: [skill.name, allWords(skill.displayName), skill.plugin, skill.description, t("commandMenu.keywords.skill")].filter(Boolean).join(" "),
           searchOnly: true,
-          icon: <Skill size={16} />,
+          icon: (
+            <SkillTile
+              size="xs"
+              slug={skill.name}
+              name={title}
+              categories={skill.categories}
+              plugin={
+                skill.scope === "plugin" && skill.plugin
+                  ? (() => {
+                      const owner = pluginByName.get(skill.plugin);
+                      return { slug: skill.plugin, name: owner ? pluginTitle(owner) : skill.plugin, icon: owner?.icon };
+                    })()
+                  : undefined
+              }
+            />
+          ),
           run: () => go(`/skills?${params.toString()}`),
         };
       }),

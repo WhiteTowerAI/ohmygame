@@ -2,7 +2,24 @@
 // Interactive viewers reuse one WebGLRenderer + PMREM environment across model switches, guard against
 // re-entrant OrbitControls "change" rAF storms, and adapt DPR under load; tile stills share one offscreen
 // WebGLRenderer serialized through an abortable queue that yields between models.
-import { AnimationMixer, Box3, LoadingManager, PerspectiveCamera, PMREMGenerator, Scene, Sphere, type AnimationAction, type AnimationClip, type Object3D, type Texture, Vector3, WebGLRenderer } from "three";
+import {
+  AnimationMixer,
+  Box3,
+  GridHelper,
+  LoadingManager,
+  NeutralToneMapping,
+  PerspectiveCamera,
+  PMREMGenerator,
+  Scene,
+  Sphere,
+  Vector3,
+  WebGLRenderer,
+  type AnimationAction,
+  type AnimationClip,
+  type Material,
+  type Object3D,
+  type Texture,
+} from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -18,11 +35,43 @@ export interface ModelPayload {
   resolve: Resolve;
 }
 
+export interface ModelClipInfo {
+  index: number;
+  name: string;
+  duration: number;
+}
+
+export interface ModelStats {
+  triangles: number;
+  vertices: number;
+  meshes: number;
+  clips: ModelClipInfo[];
+}
+
+export interface ModelFraming {
+  fov: number;
+  near: number;
+  far: number;
+  target: Vector3;
+  radius: number;
+  distance: number;
+  position: Vector3;
+}
+
+export interface ModelSceneOptions {
+  /** Called during animation playback, seek, and clip switches with current time and clip duration in seconds. */
+  onTime?: (time: number, duration: number) => void;
+}
+
 export interface ModelScene {
-  load(payload: ModelPayload, signal?: AbortSignal): Promise<{ clips: string[] }>;
+  load(payload: ModelPayload, signal?: AbortSignal): Promise<ModelStats>;
   clear(): void;
-  play(clip: string | undefined): void;
-  setInteractive(on: boolean): void;
+  setAnimation(clipIndex: number, playing: boolean): void;
+  seek(clipIndex: number, seconds: number): void;
+  resetCamera(): void;
+  zoom(direction: "in" | "out"): void;
+  setGrid(on: boolean): void;
+  setWireframe(on: boolean): void;
   setPaused(paused: boolean): void;
   dispose(): void;
 }
@@ -119,6 +168,8 @@ const STILL_IDLE_DISPOSE_MS = 30_000;
 const DPR_SETTLE_MS = 120;
 const SLOW_FRAME_MS = 12;
 const SPIKE_FRAME_MS = 20;
+const DEFAULT_FOV = 35;
+const CAMERA_DIRECTION = new Vector3(0.45, 0.3, 1).normalize();
 const parseSemaphore = createSemaphore(2);
 const stillSemaphore = createSemaphore(1);
 
@@ -165,23 +216,93 @@ export async function parseModel(bytes: ArrayBuffer, folder: string, resolve: Re
   }, signal);
 }
 
-/** Centers `model` on the floor and returns framing parameters slightly above and to the side. */
-function frameModel(model: Object3D) {
-  const box = new Box3().setFromObject(model);
-  const middle = box.getCenter(new Vector3());
-  model.position.set(-middle.x, -box.min.y, -middle.z);
-  const radius = box.getBoundingSphere(new Sphere()).radius || 1;
-  const fov = 35;
-  const target = new Vector3(0, (box.max.y - box.min.y) / 2, 0);
-  const distance = (radius / Math.sin((fov * Math.PI) / 360)) * 1.15;
-  const position = target.clone().add(new Vector3(0.45, 0.3, 1).normalize().multiplyScalar(distance));
-  return { fov, near: radius / 100, far: radius * 100, target, distance, position };
+/** Computes mesh/triangle/vertex totals and indexed animation clip metadata for a parsed glTF scene. */
+export function computeModelStats(model: Object3D, clips: readonly AnimationClip[]): ModelStats {
+  let triangles = 0;
+  let vertices = 0;
+  let meshes = 0;
+  model.traverse((thing) => {
+    const mesh = thing as {
+      isMesh?: boolean;
+      geometry?: {
+        attributes?: { position?: { count?: number } };
+        index?: { count?: number } | null;
+      };
+    };
+    if (!mesh.isMesh || !mesh.geometry) return;
+    meshes += 1;
+    const posCount = mesh.geometry.attributes?.position?.count ?? 0;
+    vertices += posCount;
+    const indexCount = mesh.geometry.index?.count ?? 0;
+    triangles += indexCount > 0 ? Math.floor(indexCount / 3) : Math.floor(posCount / 3);
+  });
+  return {
+    triangles,
+    vertices,
+    meshes,
+    clips: clips.map((clip, index) => ({
+      index,
+      name: clip.name,
+      duration: Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0,
+    })),
+  };
 }
 
-/** Releases all geometries, materials, and material textures owned by `model`. */
+/** Computes camera distance fitting a sphere of `radius` inside both vertical and horizontal FOV. */
+function distanceForAspect(radius: number, fov: number, aspect: number): number {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const vFov = (fov * Math.PI) / 180;
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * safeAspect);
+  const halfAngle = Math.max(Math.min(vFov, hFov) / 2, 0.05);
+  return (radius / Math.sin(halfAngle)) * 1.15;
+}
+
+/**
+ * Centers `model` on the floor (`y = 0`) and returns framing parameters slightly above and to the side.
+ * Updates world matrices before computing bounds so `SkinnedMesh` sibling bones resolve accurately,
+ * falls back safely on empty scenes, and accounts for narrow viewports via horizontal FOV.
+ */
+export function frameModel(model: Object3D, aspect = 1): ModelFraming {
+  model.updateMatrixWorld(true);
+  const box = new Box3().setFromObject(model);
+  let radius = 1;
+  let target = new Vector3(0, 0, 0);
+  if (box.isEmpty()) {
+    model.position.set(0, 0, 0);
+  } else {
+    const middle = box.getCenter(new Vector3());
+    model.position.set(-middle.x, -box.min.y, -middle.z);
+    model.updateMatrixWorld(true);
+    const sphereRadius = box.getBoundingSphere(new Sphere()).radius;
+    radius = Number.isFinite(sphereRadius) && sphereRadius > 0 ? sphereRadius : 1;
+    target = new Vector3(0, (box.max.y - box.min.y) / 2, 0);
+  }
+  const fov = DEFAULT_FOV;
+  const distance = distanceForAspect(radius, fov, aspect);
+  const near = Math.max(radius / 200, 1e-5);
+  const far = Math.max(radius * 100, near * 1000);
+  const position = target.clone().addScaledVector(CAMERA_DIRECTION, distance);
+  return { fov, near, far, target, radius, distance, position };
+}
+
+/** Prevents animated skinned meshes from being frustum-culled against their bind-pose bounding sphere. */
+function prepareModel(model: Object3D): void {
+  model.traverse((thing) => {
+    if ((thing as { isSkinnedMesh?: boolean }).isSkinnedMesh) {
+      thing.frustumCulled = false;
+    }
+  });
+}
+
+/** Releases all geometries, materials, textures, and skinned-mesh skeletons owned by `model`. */
 function disposeModel(model: Object3D): void {
   model.traverse((thing) => {
-    const mesh = thing as { geometry?: { dispose(): void }; material?: unknown };
+    const mesh = thing as {
+      geometry?: { dispose(): void };
+      material?: unknown;
+      skeleton?: { dispose?: () => void };
+    };
+    mesh.skeleton?.dispose?.();
     mesh.geometry?.dispose();
     for (const material of [mesh.material].flat() as ({ dispose(): void; [key: string]: unknown } | undefined)[]) {
       if (!material) continue;
@@ -191,6 +312,27 @@ function disposeModel(model: Object3D): void {
       material.dispose();
     }
   });
+}
+
+function buildEnvironment(renderer: WebGLRenderer): Texture {
+  const pmrem = new PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const texture = pmrem.fromScene(room, 0.04).texture;
+  room.dispose();
+  pmrem.dispose();
+  return texture;
+}
+
+function createFloorGrid(radius: number): GridHelper {
+  const size = Math.max(Math.ceil(radius * 3.5), 2);
+  const grid = new GridHelper(size, 14, 0x8a8f98, 0x6b7280);
+  for (const material of [grid.material].flat()) {
+    material.transparent = true;
+    material.opacity = 0.28;
+    material.depthWrite = false;
+  }
+  grid.position.y = 0;
+  return grid;
 }
 
 // --- Shared offscreen WebGLRenderer + PMREM environment for 3D stills ---
@@ -254,14 +396,12 @@ function ensureStillHost(size: number): StillHost {
     canvas.addEventListener("webglcontextlost", onContextLost);
     const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: false, powerPreference: "low-power" });
     renderer.setPixelRatio(1);
-    const pmrem = new PMREMGenerator(renderer);
-    const room = new RoomEnvironment();
-    const envTexture = pmrem.fromScene(room, 0.04).texture;
-    room.dispose();
-    pmrem.dispose();
+    renderer.toneMapping = NeutralToneMapping;
+    renderer.toneMappingExposure = 1;
+    const envTexture = buildEnvironment(renderer);
     const scene = new Scene();
     scene.environment = envTexture;
-    const camera = new PerspectiveCamera(35, 1, 0.01, 100);
+    const camera = new PerspectiveCamera(DEFAULT_FOV, 1, 0.01, 100);
     stillHost = { canvas, copyCanvas, copyCtx, renderer, envTexture, scene, camera, size: 0, onContextLost };
   }
   if (stillHost.size !== size) {
@@ -288,8 +428,9 @@ export function renderModelStill(fetchSource: (signal: AbortSignal) => Promise<M
       disposeModel(model);
       throw abortError();
     }
+    prepareModel(model);
     const host = ensureStillHost(size);
-    const framing = frameModel(model);
+    const framing = frameModel(model, 1);
     host.camera.fov = framing.fov;
     host.camera.aspect = 1;
     host.camera.near = framing.near;
@@ -321,9 +462,9 @@ export function renderModelStill(fetchSource: (signal: AbortSignal) => Promise<M
 
 /**
  * Creates a reusable interactive WebGL viewer bound to `canvas` (one WebGLRenderer + precomputed RoomEnvironment
- * PMREM shared across `load()` calls), with single-flight rAF scheduling and adaptive DPR under load.
+ * PMREM shared across `load()` calls), with single-flight rAF scheduling, pan/zoom/reset controls, and adaptive DPR.
  */
-export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean): ModelScene {
+export function createModelScene(canvas: HTMLCanvasElement, options: ModelSceneOptions = {}): ModelScene {
   const maxDpr = () => Math.min(typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1, 2);
   let currentDpr = maxDpr();
   let viewWidth = 0;
@@ -331,25 +472,33 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
 
   const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: false });
   renderer.setPixelRatio(currentDpr);
+  renderer.toneMapping = NeutralToneMapping;
+  renderer.toneMappingExposure = 1;
   const scene = new Scene();
-  const environment = new PMREMGenerator(renderer);
-  const room = new RoomEnvironment();
-  const envTexture = environment.fromScene(room, 0.04).texture;
-  room.dispose();
-  environment.dispose();
+  let envTexture = buildEnvironment(renderer);
   scene.environment = envTexture;
 
-  const camera = new PerspectiveCamera(35, 1, 0.01, 100);
+  const camera = new PerspectiveCamera(DEFAULT_FOV, 1, 0.01, 100);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
-  controls.enablePan = false;
-  controls.enabled = interactive;
+  controls.enablePan = true;
+  controls.screenSpacePanning = true;
+  controls.zoomToCursor = true;
+  controls.cursorStyle = "grab";
 
   let currentModel: Object3D | undefined;
+  let currentFraming: ModelFraming | undefined;
+  let gridHelper: GridHelper | undefined;
+  let gridEnabled = false;
+  let wireframeEnabled = false;
+  const originalWireframes = new WeakMap<Material, boolean>();
   let animations: AnimationClip[] = [];
   let mixer: AnimationMixer | undefined;
   let action: AnimationAction | undefined;
+  let activeClipIndex = -1;
   let moving = false;
+  let externalPaused = false;
+  let contextLost = false;
   let disposed = false;
   let loadToken = 0;
   let slowFrames = 0;
@@ -368,20 +517,80 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
     renderer.setSize(viewWidth, viewHeight, false);
   };
 
-  const onContextLost = (event: Event) => {
-    event.preventDefault();
+  const currentAspect = () => (viewWidth > 0 && viewHeight > 0 ? viewWidth / viewHeight : 1);
+
+  const notifyTime = (explicitTime?: number, explicitDuration?: number) => {
+    if (!options.onTime) return;
+    const clip = activeClipIndex >= 0 ? animations[activeClipIndex] : undefined;
+    const duration = explicitDuration ?? (clip && Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0);
+    const time = explicitTime ?? (action ? (duration > 0 ? ((action.time % duration) + duration) % duration : 0) : 0);
+    options.onTime(time, duration);
   };
-  canvas.addEventListener("webglcontextlost", onContextLost);
+
+  const applyWireframe = (model: Object3D, enabled: boolean) => {
+    model.traverse((thing) => {
+      const mesh = thing as { material?: Material | Material[] };
+      if (!mesh.material) return;
+      for (const material of [mesh.material].flat()) {
+        if (!material || !("wireframe" in material)) continue;
+        const wireMat = material as Material & { wireframe: boolean };
+        if (!originalWireframes.has(material)) originalWireframes.set(material, Boolean(wireMat.wireframe));
+        wireMat.wireframe = enabled ? true : (originalWireframes.get(material) ?? false);
+      }
+    });
+  };
+
+  const disposeGrid = () => {
+    if (!gridHelper) return;
+    scene.remove(gridHelper);
+    gridHelper.geometry.dispose();
+    for (const material of [gridHelper.material].flat()) material.dispose();
+    gridHelper = undefined;
+  };
+
+  const syncGrid = () => {
+    disposeGrid();
+    if (!gridEnabled || !currentFraming) return;
+    gridHelper = createFloorGrid(currentFraming.radius);
+    scene.add(gridHelper);
+  };
+
+  const applyCameraFraming = (framing: ModelFraming) => {
+    const aspect = currentAspect();
+    const distance = distanceForAspect(framing.radius, framing.fov, aspect);
+    const position = framing.target.clone().addScaledVector(CAMERA_DIRECTION, distance);
+    camera.fov = framing.fov;
+    camera.near = framing.near;
+    camera.far = framing.far;
+    camera.aspect = aspect;
+    camera.position.copy(position);
+    camera.updateProjectionMatrix();
+    controls.target.copy(framing.target);
+    controls.cursor.copy(framing.target);
+    controls.maxTargetRadius = Math.max(framing.radius * 3, 1);
+    controls.minDistance = distance / 12;
+    controls.maxDistance = distance * 6;
+    // Clear residual damping momentum cleanly so model switches and camera resets land dead still.
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    controls.saveState();
+  };
 
   const scheduler = createFrameScheduler({
     onFrame(delta) {
+      if (contextLost) return false;
       if (!currentModel) {
         renderer.clear();
         return false;
       }
-      if (action && mixer) mixer.update(delta);
+      const playing = Boolean(action && !action.paused);
+      if (playing && mixer) {
+        mixer.update(delta);
+        notifyTime();
+      }
       const settling = controls.update();
-      const active = Boolean(action || moving || settling);
+      const active = Boolean(playing || moving || settling);
       const renderStart = performance.now();
       renderer.render(scene, camera);
       const renderMs = performance.now() - renderStart;
@@ -401,7 +610,7 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
         if (currentDpr < targetDpr && settleTimer === undefined) {
           settleTimer = setTimeout(() => {
             settleTimer = undefined;
-            if (disposed) return;
+            if (disposed || contextLost) return;
             currentDpr = maxDpr();
             applySize(currentDpr);
             scheduler.wake();
@@ -412,10 +621,39 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
     },
   });
 
+  const syncSchedulerPause = () => {
+    scheduler.setPaused(externalPaused || contextLost);
+  };
+
   const wake = () => {
+    if (contextLost) return;
     cancelSettle();
     scheduler.wake();
   };
+
+  const onContextLost = (event: Event) => {
+    event.preventDefault();
+    contextLost = true;
+    moving = false;
+    cancelSettle();
+    syncSchedulerPause();
+  };
+
+  const onContextRestored = () => {
+    if (disposed) return;
+    scene.environment = null;
+    envTexture.dispose();
+    envTexture = buildEnvironment(renderer);
+    scene.environment = envTexture;
+    contextLost = false;
+    currentDpr = maxDpr();
+    applySize(currentDpr);
+    syncSchedulerPause();
+    wake();
+  };
+
+  canvas.addEventListener("webglcontextlost", onContextLost);
+  canvas.addEventListener("webglcontextrestored", onContextRestored);
 
   controls.addEventListener("start", () => {
     moving = true;
@@ -443,8 +681,12 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
 
   const clearModel = (clearFrame = true) => {
     cancelSettle();
+    moving = false;
     action = undefined;
+    activeClipIndex = -1;
     animations = [];
+    currentFraming = undefined;
+    disposeGrid();
     if (mixer) {
       mixer.stopAllAction();
       mixer = undefined;
@@ -455,7 +697,7 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
       currentModel = undefined;
       renderer.renderLists.dispose();
     }
-    if (clearFrame) renderer.clear();
+    if (clearFrame && !contextLost) renderer.clear();
   };
 
   return {
@@ -468,45 +710,105 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
         throw abortError();
       }
       clearModel(false);
-      const framing = frameModel(model);
+      prepareModel(model);
+      const framing = frameModel(model, currentAspect());
+      const stats = computeModelStats(model, gltf.animations);
       currentModel = model;
+      currentFraming = framing;
       animations = gltf.animations;
       mixer = new AnimationMixer(model);
+      if (wireframeEnabled) applyWireframe(model, true);
       scene.add(model);
-      camera.fov = framing.fov;
-      camera.near = framing.near;
-      camera.far = framing.far;
-      camera.position.copy(framing.position);
-      camera.aspect = viewWidth && viewHeight ? viewWidth / viewHeight : 1;
-      camera.updateProjectionMatrix();
-      controls.target.copy(framing.target);
-      controls.minDistance = framing.distance / 6;
-      controls.maxDistance = framing.distance * 4;
-      controls.update();
+      syncGrid();
+      applyCameraFraming(framing);
 
       currentDpr = maxDpr();
       slowFrames = 0;
       applySize(currentDpr);
+      notifyTime(0, stats.clips[0]?.duration ?? 0);
       wake();
-      return { clips: animations.map((clip) => clip.name) };
+      return stats;
     },
     clear() {
       loadToken += 1;
       clearModel();
     },
-    play(name) {
+    setAnimation(clipIndex, playing) {
       if (!mixer) return;
-      mixer.stopAllAction();
-      const clip = name === undefined ? undefined : animations.find((each) => each.name === name);
-      action = clip ? mixer.clipAction(clip).play() : undefined;
+      if (clipIndex < 0 || clipIndex >= animations.length) {
+        mixer.stopAllAction();
+        action = undefined;
+        activeClipIndex = -1;
+        notifyTime(0, 0);
+        wake();
+        return;
+      }
+      const clip = animations[clipIndex]!;
+      if (activeClipIndex !== clipIndex || !action) {
+        // Stay on the model's natural bind/rest pose on initial load until the user plays or scrubs.
+        if (!playing && activeClipIndex === -1) {
+          notifyTime(0, clip.duration || 0);
+          return;
+        }
+        mixer.stopAllAction();
+        activeClipIndex = clipIndex;
+        action = mixer.clipAction(clip);
+        action.reset().play();
+        action.paused = !playing;
+        mixer.update(0);
+      } else {
+        // True pause/resume: freeze or continue at the exact current frame without snapping to bind pose.
+        action.paused = !playing;
+      }
+      notifyTime();
       wake();
     },
-    setInteractive(on) {
-      controls.enabled = on;
+    seek(clipIndex, seconds) {
+      if (!mixer || clipIndex < 0 || clipIndex >= animations.length) return;
+      const clip = animations[clipIndex]!;
+      const wasPlaying = Boolean(action && !action.paused);
+      if (activeClipIndex !== clipIndex || !action) {
+        mixer.stopAllAction();
+        activeClipIndex = clipIndex;
+        action = mixer.clipAction(clip);
+        action.reset().play();
+        action.paused = !wasPlaying;
+      }
+      const duration = Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0;
+      const targetTime = duration > 0 ? Math.max(0, Math.min(seconds, duration)) : 0;
+      // Keep an exact end-of-clip seek just inside LoopRepeat so mixer.update(0) renders the final pose instead of wrapping to 0.
+      action.time = duration > 0 && targetTime >= duration ? Math.max(0, duration - 1e-4) : targetTime;
+      mixer.update(0);
+      notifyTime(targetTime, duration);
+      wake();
+    },
+    resetCamera() {
+      if (!currentFraming) return;
+      applyCameraFraming(currentFraming);
+      wake();
+    },
+    zoom(direction) {
+      if (!currentModel) return;
+      if (direction === "in") controls.dollyIn(0.82);
+      else controls.dollyOut(0.82);
+      wake();
+    },
+    setGrid(on) {
+      if (gridEnabled === on) return;
+      gridEnabled = on;
+      syncGrid();
+      wake();
+    },
+    setWireframe(on) {
+      if (wireframeEnabled === on) return;
+      wireframeEnabled = on;
+      if (currentModel) applyWireframe(currentModel, on);
+      wake();
     },
     setPaused(next) {
+      externalPaused = next;
       if (next) cancelSettle();
-      scheduler.setPaused(next);
+      syncSchedulerPause();
     },
     dispose() {
       if (disposed) return;
@@ -516,6 +818,7 @@ export function createModelScene(canvas: HTMLCanvasElement, interactive: boolean
       scheduler.dispose();
       watcher.disconnect();
       canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       controls.dispose();
       clearModel(false);
       scene.environment = null;

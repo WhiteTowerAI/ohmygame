@@ -14,7 +14,7 @@ import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import { chosenDesign, chosenTitle } from "../project/paths.ts";
+import { chatOwnerProjectSync, chosenDesign, chosenTitle } from "../project/paths.ts";
 import { hasOhMyGameChatModels, isOwnModel, relayCatalogFor } from "../gateway/module.ts";
 import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { mediaUsageRows } from "../generate/usage.ts";
@@ -31,12 +31,12 @@ import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
-import { installedPlugins } from "../plugins/manifest.ts";
+import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
 import { exportChat } from "./export.ts";
 import { mcpToolName, permissionOf } from "./permissions.ts";
-import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
+import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_BASELINE_PANEL, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -90,7 +90,7 @@ async function boardRevision(root: string, index: CanvasIndex, boardId: string, 
  * shows. Skips redundant re-injection when the board revision and selection haven't changed since the agent was last
  * told, matching `designContext`. Undefined for a board the canvas doesn't have (removed meanwhile).
  */
-async function canvasContext(chat: Chat, board: string, selected: string[], fresh = false): Promise<Pick<Outgoing, "context" | "canvas" | "canvasStamp"> | undefined> {
+async function canvasContext(chat: Chat, board: string, selected: string[], fresh = false): Promise<{ context?: (usesMcp: boolean) => string; canvas: Outgoing["canvas"]; canvasStamp?: Outgoing["canvasStamp"] } | undefined> {
   const root = chat.project;
   const index = await readIndex(root).catch(() => undefined);
   const listed = index?.boards.find((option) => option.id === board);
@@ -113,40 +113,50 @@ async function canvasContext(chat: Chat, board: string, selected: string[], fres
     return `${id}${title} (${String(node.type)})`;
   });
   const more = chosen.length > NAMED_NODES ? `, and ${chosen.length - NAMED_NODES} more` : "";
-  const nodesNote = chosen.length ? `, with ${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. The selection shows what the message is about; it doesn't limit the work` : "";
+  const selectedText = chosen.length
+    ? `${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. Focus on the selected ${chosen.length === 1 ? "node" : "nodes"} and change related nodes only as needed`
+    : "";
   if (before && before.board === board && before.revision === revision) {
     // Only the selection changed while the board itself is unchanged: report the selection without nudging `canvas_read`.
-    const selectionNote = chosen.length
-      ? `now has ${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. The selection shows what the message is about; it doesn't limit the work`
-      : "cleared the node selection";
+    const text = `\n\n(On canvas board "${boardTitle}" (${board}), the person ${selectedText ? `now has ${selectedText}` : "cleared the node selection"}. The board itself is unchanged since you were last told.)`;
     return {
-      context: `\n\n(On canvas board "${boardTitle}" (${board}), the person ${selectionNote}. The board itself is unchanged since you were last told.)`,
+      context: () => text,
       canvas,
       canvasStamp,
     };
   }
   const changed = before && before.board === board ? " The board changed since you were last told;" : "";
   return {
-    context: `\n\n(The person has canvas board "${boardTitle}" (${board}) open${nodesNote}.${changed} canvas_read (\`omg canvas read --board ${board}\`) reads it; pass \`--board ${board}\` on canvas reads, edits, imports and generations targeting this board.)`,
+    context: (usesMcp) =>
+      `\n\n(The person has canvas board "${boardTitle}" (${board}) open${selectedText ? `, with ${selectedText}` : ""}.${changed} ${
+        usesMcp
+          ? `Use \`canvas_read\` with \`board: "${board}"\` to inspect it, and pass \`board: "${board}"\` on canvas reads, edits, imports, and generations targeting this board.`
+          : `Run \`omg canvas read --board ${board}\` to inspect it, and pass \`--board ${board}\` on canvas reads, edits, imports, and generations targeting this board.`
+      })`,
     canvas,
     canvasStamp,
   };
 }
 
 /**
- * The game's main design document (`design` in ohmygame.json), told when it is new to the agent or has changed since
+ * The project's main design document (`design` in ohmygame.json), told when it is new to the agent or has changed since
  * (rewritten, renamed or another chosen), not every turn: the agent reads it directly when the work needs it.
  */
 async function designContext(chat: Chat): Promise<string> {
   const design = await chosenDesign(chat.project).catch(() => undefined);
-  const markdown = design ? await readFile(path.join(chat.project, design), "utf8").catch(() => undefined) : undefined;
-  const now = design && markdown !== undefined ? `${design}:${createHash("sha256").update(markdown).digest("hex")}` : "";
+  if (!design) {
+    if (!chat.designTold) return "";
+    chat.designTold = "";
+    return "\n\n(This project no longer has a main design document.)";
+  }
+  const markdown = await readFile(path.join(chat.project, design), "utf8").catch(() => undefined);
+  if (markdown === undefined) return "";
+  const now = `${design}:${createHash("sha256").update(markdown).digest("hex")}`;
   const before = chat.designTold;
   if (now === (before ?? "")) return "";
   chat.designTold = now;
-  if (!now) return "\n\n(This project has no main game design document now.)";
   const told = before ? "changed since you were last told; " : "";
-  return `\n\n(The game's main design document is "${design}" (${told}read it directly). Follow it where the work touches the game's design.)`;
+  return `\n\n(The project's main design document is "${design}" (${told}read it directly when relevant). Use it as design context; the person's current request takes priority.)`;
 }
 
 /** A copy of a project document file the person sent with the message, as it was when sent. */
@@ -158,7 +168,7 @@ async function documentContext(root: string, docPath: string): Promise<{ context
   const title = oneLine(path.basename(relative).replace(/\.md$/i, "") || relative, 80);
   return {
     title,
-    context: `\n\n(The person sent the document "${relative}" with this message; here it is as it was when sent. Their request comes first; leave the file as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
+    context: `\n\n(The person attached the document "${relative}" as a reference snapshot. Their request comes first; edit the file only if requested, after rereading the current file.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
   };
 }
 const MAX_DOCUMENT_CONTEXT = 100_000;
@@ -168,7 +178,7 @@ const PickedElement = Type.Object({
   tag: Type.String({ pattern: "^[a-z][a-z0-9-]{0,40}$" }),
   text: Type.Optional(Type.String({ maxLength: 120, description: "Its label: aria-label, alt, title or text" })),
   selector: Type.String({ minLength: 1, maxLength: 500, description: "A CSS path to it" }),
-  box: Type.Object({ x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number() }, { description: "Where it is in the page, in CSS pixels" }),
+  box: Type.Object({ x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number() }, { description: "Viewport bounding rectangle in CSS pixels" }),
   page: Type.String({ minLength: 1, maxLength: 2000, description: "The page's path in the project" }),
 });
 const MAX_ELEMENTS = 6;
@@ -177,17 +187,20 @@ const MAX_ELEMENTS = 6;
  * What the agent is told when the person asks for a chat to be saved as a Skill (OhMyGame's skill request). The agent
  * writes it in the project; the Skills page or `omg skill move` makes it every project's.
  */
-/** With SAVE_SKILL when the Skill is the style of the selected canvas pictures, as OhMyGame's "Save as style Skill". */
-const SAVE_STYLE = `\n\n(This Skill is the art style of the pictures selected on the canvas, so agents can make new pictures in the same style: read the picture files (\`omg canvas read --board <id> --nodes <ids>\` gives their paths) and describe the style exactly: the palette as hex values, line and outline, shading and lighting, proportions, texture, perspective, detail or pixel density, and what to avoid. Copy the pictures into the Skill's folder as style references and tell agents to pass them as reference pictures when generating. Add the prompts and models that made them if .ohmygame/assets.json records them.)`;
-const SAVE_SKILL = `\n\n(Save what this chat worked out as a Skill (in a new chat, the Skill its message describes), so an agent can do it the same way next time: a folder .agents/skills/<name>/ in the project, where <name> is lowercase letters, digits and hyphens, at most 64. It holds SKILL.md, starting with front matter: name: <name>, and description: one or two sentences, under 300 characters, on what it does and when to use it (agents read every Skill's description on every turn, the rest only when they use it); then the steps, rules and values that made it work, in plain Markdown, written for an agent. Put files it needs (palettes, reference pictures, scripts) beside SKILL.md in that folder and refer to them by relative path. No keys, secrets or absolute paths. If a Skill there is about the same thing, update it instead. When done, say the Skill's name.)`;
+const saveSkillNote = (usesMcp: boolean) =>
+  `\n\n(Create or update a reusable project Skill under .agents/skills/<name>/ (lowercase alphanumeric words separated by single hyphens, at most 64 characters). Start SKILL.md with YAML front matter between --- lines containing \`name: <name>\` and a one- or two-sentence \`description\` under 300 characters on what it does and when to use it. Write concise, concrete steps, rules, exceptions, and verification checks in Markdown. Put supporting files beside SKILL.md using relative paths; omit secrets and machine-specific absolute paths. Update an existing project Skill if one covers the same topic. Validate with ${usesMcp ? "`skill_check`" : "`omg skill check .agents/skills/<name>`"} and report the Skill's name.)`;
+
+/** With saveSkillNote when the Skill captures the art style of selected canvas pictures. */
+const saveStyleNote = (usesMcp: boolean) =>
+  `\n\n(This Skill captures the art style of the pictures selected on the canvas: inspect each selected image file (${usesMcp ? "`canvas_read` with the board and `nodes`" : "`omg canvas read --board <id> --nodes <ids>`"} gives their paths) and describe the recurring visual traits—palette (distinguish measured hex values from estimates), linework, shading/lighting, proportions, texture, perspective, detail/pixel density, and what breaks consistency. Copy needed style references into the Skill folder with relative paths and instruct agents to pass them as reference images when the chosen model supports image inputs (with equivalent text rules otherwise). Include original prompts and model IDs when available via ${usesMcp ? "`project_assets`" : "`omg assets`"}.)`;
 
 /** What the agent is told about elements picked in the game, and how the chat names them (`<button> "Start"`). */
 export function elementContext(elements: Static<typeof PickedElement>[]): Pick<Outgoing, "context" | "elements"> {
   const label = (element: Static<typeof PickedElement>) => `<${element.tag}>${element.text?.trim() ? ` "${element.text.trim()}"` : ""}`;
-  const lines = elements.map((element) => `- ${label(element)} on page ${element.page}; CSS path: ${element.selector}; box in page pixels: x ${Math.round(element.box.x)}, y ${Math.round(element.box.y)}, ${Math.round(element.box.width)}×${Math.round(element.box.height)}`);
+  const lines = elements.map((element) => `- ${label(element)} on page ${element.page}; CSS path: ${element.selector}; viewport box: x ${Math.round(element.box.x)}, y ${Math.round(element.box.y)}, ${Math.round(element.box.width)}×${Math.round(element.box.height)}`);
   const one = elements.length === 1;
   return {
-    context: `\n\n(The person picked ${one ? "this element" : "these elements"} in the game preview:\n${lines.join("\n")}\nFind ${one ? "it" : "them"} in the project's source from the text, classes and structure; elements a script creates have no markup of their own.)`,
+    context: `\n\n(The person picked ${one ? "this element" : "these elements"} in the game preview:\n${lines.join("\n")}\nLocate ${one ? "it" : "them"} in the project's source from the text, classes, and structure; trace script-created elements to the component, template, or script that creates them.)`,
     elements: elements.map(label),
   };
 }
@@ -204,17 +217,22 @@ const commandsOf = (plugin: string, entries: EntryDescriptor[], usesMcp = false)
  * Skill to use), and, in a plugin page's own chat (`panel`), the page the person talks beside, where to read what it
  * shows, and its plugin's commands. A word that names neither is left as written, and so is one in a quote or in code.
  */
-function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false): string {
+function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false, snapshot?: PluginSnapshot): string {
   const isLab = isSkillLabPanel(panel);
   const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
   const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
-  const plugins = named.size ? pluginFolders(home) : new Map<string, string>();
-  const allSkills = named.size ? listSkills(home, project) : [];
+  const plugins = named.size ? pluginFolders(home, snapshot) : new Map<string, string>();
+  const allSkills = named.size ? listSkills(home, project, snapshot) : [];
   const labSkillNames = panel === SKILL_LAB_PANEL ? new Set(studioSkillFolders(project).map((folder) => path.basename(folder))) : new Set<string>();
-  const activeSkills = new Set([...allSkills.filter((skill) => skill.on).map((skill) => skill.name), ...labSkillNames]);
-  const dormantPluginSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
-  const dormantGlobalSkills = new Set(allSkills.filter((skill) => skill.off === "on-demand" && skill.scope === "global").map((skill) => skill.name));
+  const activeSkills =
+    panel === SKILL_LAB_BASELINE_PANEL
+      ? new Set(allSkills.filter((skill) => skill.on && skill.scope === "builtin").map((skill) => skill.name))
+      : panel === SKILL_LAB_PANEL
+        ? new Set([...allSkills.filter((skill) => skill.on && skill.scope === "builtin").map((skill) => skill.name), ...labSkillNames])
+        : new Set(allSkills.filter((skill) => skill.on).map((skill) => skill.name));
+  const dormantPluginSkills = isLab ? new Map<string, string>() : new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
+  const dormantGlobalSkills = isLab ? new Set<string>() : new Set(allSkills.filter((skill) => skill.off === "on-demand" && skill.scope === "global").map((skill) => skill.name));
   const showSkill = (name: string, target: { plugin: string } | { scope: "global" }) =>
     usesMcp
       ? `\`skill_show\` (${JSON.stringify({ name, ...target })})`
@@ -370,7 +388,7 @@ function snapshotChatItems(chat: Chat) {
   return [...chat.items.values()].map((item) => {
     if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
     if (item.kind === "tool") {
-      const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
+      const liveProgress = item.status === "running" ? (chat.delegateHelpers.progress.get(item.id) ?? chat.turn?.helpers.progress.get(item.id)) : undefined;
       let next = item;
       if (item.files?.length) {
         const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
@@ -398,6 +416,9 @@ export function chatModule(options: ChatOptions): EngineModule {
     const later = new Later(
       context.home,
       {
+        canSend(item) {
+          return !chats.isReserved(item.project, item.chat);
+        },
         due(item) {
           let chat: Chat | undefined;
           try {
@@ -412,7 +433,12 @@ export function chatModule(options: ChatOptions): EngineModule {
           const target = chat;
           try {
             context.job("chat_send", { cwd: item.project, subject: item.text.slice(0, 200) }, async (signal) => {
-              await chats.send(target, { text: item.text }, () => {}, signal).catch(failed);
+              try {
+                await chats.send(target, { text: item.text }, () => {}, signal);
+              } catch (cause) {
+                failed(cause);
+                throw cause;
+              }
               return { text: `Sent the scheduled message ${item.id}.` };
             });
           } catch (cause) {
@@ -428,6 +454,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       options.laterTickMs,
     );
     later.start();
+    chats.onReservationReleased = () => later.check();
     useAgentPrograms(context.home);
     chats.onLimit = (chat, at) => {
       if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit && !item.missed)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
@@ -490,14 +517,15 @@ export function chatModule(options: ChatOptions): EngineModule {
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
     // the rest of the chat (H9: three images were three questions); publishing asks every time.
     context.askInChat(async (request) => {
-      const known = chats.find(await project(request.cwd), request.chat);
+      const ownerRoot = request.cwd ? chatOwnerProjectSync(request.cwd) : await project(undefined);
+      const known = chats.find(ownerRoot, request.chat);
       if (!known) return false;
       const paid = request.entry.risk === "paid";
       const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { key: `omg ${request.entry.name}` } : {}), publishes: request.entry.risk === "public" }, request.signal);
       return answer !== "no";
     });
     context.onChatFiles((chatId, cwd, files) => {
-      void project(cwd)
+      void (cwd ? Promise.resolve(chatOwnerProjectSync(cwd)) : project(undefined))
         .then((root) => {
           const known = chats.find(root, chatId);
           if (known) chats.noteGeneratedFiles(known, files);
@@ -517,7 +545,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     const effortInput = Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" }));
     const speedInput = Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{1,32}$", description: "Speed tier for the model: one of its `speeds` (see `omg chat models`, e.g. `priority`, `ultrafast`, `fast`), `standard` for normal speed, or `default` for the agent's own; kept until the model changes" }));
     const checkTurnOptions = (named: string | undefined, options: { plan?: boolean; model?: string; effort?: string; speed?: string }) => {
-      if (options.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
+      if (options.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} does not support plan mode.`);
       const checkEffort = Boolean(named && options.effort && options.effort !== "default");
       const checkSpeed = Boolean(named && options.speed && options.speed !== "default" && options.speed !== "standard");
       if (!checkEffort && !checkSpeed) return;
@@ -619,7 +647,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           await userPathRead();
           const hidden = chats.hidden;
           const programs = agentPrograms(context.home);
-          const installedPluginSet = new Set(installedPlugins(context.home));
+          const installedPluginSet = new Set(context.plugins.snapshot().active.map((plugin) => plugin.name));
           const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
@@ -667,6 +695,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           }
           const typed = setProgram(context.home, input.agent, input.path);
           chats.programChanged(input.agent);
+          if (input.agent === "codex" || input.agent === "antigravity") context.publish("providers.changed", { agent: input.agent });
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
       }),
@@ -795,7 +824,9 @@ export function chatModule(options: ChatOptions): EngineModule {
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for the new chat: ask, accept-edits, auto, or bypass" })),
         }),
         async run(input, call) {
-          const chat = chats.start(await project(call.cwd), input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
+          const root = await project(call.cwd);
+          chats.assertWritable(root);
+          const chat = chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -826,7 +857,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out (in a new chat, the Skill its message describes) as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
           style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
           document: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A project document file (such as docs/design.md) to send a copy of with the message" })),
-          plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
+          plan: Type.Optional(Type.Boolean({ description: "Plan mode (for agents that support it): the agent inspects and proposes a plan without modifying files; send again without it to carry the plan out" })),
           now: Type.Optional(Type.Boolean({ description: "While the agent is busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next" })),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: effortInput,
@@ -842,6 +873,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             await before;
             const root = await project(call.cwd);
             const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
+            chats.assertWritable(root, found?.meta.id);
             const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
             // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
             const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
@@ -858,12 +890,12 @@ export function chatModule(options: ChatOptions): EngineModule {
               const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(switching)) : undefined;
               const picked = input.elements?.length ? elementContext(input.elements) : undefined;
               const design = control ? "" : await designContext(chat);
-              const trailing = (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-              // Format `@` mentions and panel hints when dispatching to the receiving agent (after any queued agent switches).
-              const context = control
-                ? design + trailing
-                : (usesMcp: boolean) => design + mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp) + trailing;
-              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
+              const trailing = (usesMcp: boolean) =>
+                (sent?.context ?? "") + (canvas?.context?.(usesMcp) ?? "") + (picked?.context ?? "") + (input.skill ? saveSkillNote(usesMcp) + (input.style ? saveStyleNote(usesMcp) : "") : "");
+              // Format `@` mentions, canvas/skill hints, and panel context when dispatching to the receiving agent (after any queued agent switches).
+              const turnContext = (usesMcp: boolean) =>
+                design + (control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp, context.plugins.snapshot())) + trailing(usesMcp);
+              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
               return outgoing;
             };
             sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
@@ -876,6 +908,123 @@ export function chatModule(options: ChatOptions): EngineModule {
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;
           if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
           return { text, data: { chat: chat.summary(), items: turn.items } };
+        },
+      }),
+      defineEntry({
+        name: "chat_delegate",
+        command: ["chat", "delegate"],
+        summary: "Delegate a task to a worker coding agent in another registered project and return its job id immediately",
+        description:
+          "Starts (or continues with --child) a worker chat in a distinct, non-overlapping registered project folder (for example one just made with `omg new`), asks the person for explicit confirmation, and returns immediately with its chat id and job id. Launch multiple workers back-to-back and wait together with `omg job wait` (or MCP `job_wait` with `job_ids`). Workers inherit at most the parent chat's permission mode (capped at auto) and cannot delegate further.",
+        risk: "write",
+        ai: true,
+        scope: "project",
+        experimental: true,
+        input: Type.Object({
+          project: Type.String({ minLength: 1, description: "Target registered project folder (relative, ~/..., or absolute), distinct from this project" }),
+          text: Type.String({ minLength: 1, maxLength: 60_000, description: "Task instructions for the worker agent" }),
+          agent: agentInput,
+          model: modelInput,
+          effort: effortInput,
+          speed: speedInput,
+          child: Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Existing delegated child chat id owned by this chat to continue" })),
+          title: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Short task label shown in the parent timeline" })),
+        }),
+        async run(input, call) {
+          if (!call.chat) {
+            throw new EngineError("invalid_input", "chat_delegate runs from an active chat turn; use `omg chat send` from the terminal.", { next: 'omg chat send "<message>"' });
+          }
+          const root = await project(call.cwd);
+          const started = await chats.delegate(root, call.chat, input, {
+            signal: call.signal,
+            validateTurn: (agent, opts) => checkTurnOptions(agent, opts),
+          });
+          const label = titleOf(started.agent);
+          const text = [
+            `Delegated to ${label} in ${started.projectName} (chat ${started.chat}, job ${started.jobId}).`,
+            `Wait with \`omg job wait ${started.jobId}\` (or MCP \`job_wait\` with \`{"job_id":"${started.jobId}"}\` / \`job_ids\` for parallel workers), or cancel with \`omg job cancel ${started.jobId}\` (\`job_cancel\`).`,
+          ].join("\n");
+          return { text, data: started };
+        },
+      }),
+      defineEntry({
+        name: "chat_delegates",
+        command: ["chat", "delegates"],
+        summary: "List delegated worker chats owned by this chat, and optionally discover available worker agents and models",
+        description:
+          "Lists every worker chat delegated from this chat with live status, outcome, and job id. Pass --agents (or agents: true) to also list ready coding agents and their models, efforts, and speed tiers in a compact format.",
+        risk: "read",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({
+          agents: Type.Optional(Type.Boolean({ default: false, description: "Include compact ready worker agents and their models/efforts/speeds" })),
+          chat: chatInput,
+        }),
+        async run(input, call) {
+          const root = await project(call.cwd);
+          const targetChatId = call.chat ?? input.chat;
+          const parent = chats.find(root, targetChatId);
+          const delegates = parent ? chats.listDelegates(parent) : [];
+          const lines: string[] = [];
+          if (delegates.length) {
+            for (const each of delegates) {
+              const suffix = [
+                each.outcome ? `outcome=${each.outcome}` : undefined,
+                each.waiting ? `waiting: ${each.waiting}` : undefined,
+                each.jobId ? `job ${each.jobId}` : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              lines.push(`${each.chat}  ${each.agent}  ${each.status.padEnd(7)}  ${each.projectName}  ${each.title}${suffix ? `  (${suffix})` : ""}`);
+            }
+          } else {
+            lines.push("No delegated workers yet.");
+          }
+          let availableAgents:
+            | {
+                id: string;
+                title: string;
+                ready: boolean;
+                models?: { id: string; title: string; default?: boolean; efforts?: string[]; defaultEffort?: string; speeds?: string[]; defaultSpeed?: string }[];
+              }[]
+            | undefined;
+          if (input.agents) {
+            await userPathRead();
+            const hidden = chats.hidden;
+            const visible = chats.agents.filter((name) => !hidden.has(name) && chats.installed(name));
+            availableAgents = await Promise.all(
+              visible.map(async (id) => {
+                const need = await needsOf(id);
+                const ready = !need;
+                const models = ready
+                  ? (await chats.models(id, false, false, call.signal).catch(() => [])).map((m) => ({
+                      id: m.id,
+                      title: m.title,
+                      ...(m.default ? { default: true } : {}),
+                      ...(m.efforts?.length ? { efforts: m.efforts } : {}),
+                      ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+                      ...(m.speeds?.length ? { speeds: m.speeds.map((s) => s.id) } : {}),
+                      ...(m.defaultSpeed ? { defaultSpeed: m.defaultSpeed } : {}),
+                    }))
+                  : undefined;
+                return { id, title: titleOf(id), ready, ...(models?.length ? { models } : {}) };
+              }),
+            );
+            lines.push("");
+            lines.push("Available worker agents:");
+            for (const each of availableAgents) {
+              const modelSummary = each.models?.length
+                ? each.models
+                    .slice(0, 8)
+                    .map((m) => `${m.id}${m.default ? "*" : ""}${m.efforts?.length ? `[${m.efforts.join(",")}]` : ""}`)
+                    .join(", ")
+                : each.ready
+                  ? "(default)"
+                  : "(sign-in or key needed)";
+              lines.push(`  ${each.id} (${each.title}): ${modelSummary}`);
+            }
+          }
+          return { text: lines.join("\n"), data: { delegates, ...(availableAgents ? { availableAgents } : {}) } };
         },
       }),
       defineEntry({
@@ -1028,7 +1177,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         agents: false,
         summary: "Show or set a chat's permission mode: ask, accept-edits, auto, or bypass",
         description:
-          "Maps onto each agent's native permission/sandbox mode. `ask` prompts for edits and commands, `accept-edits` auto-approves in-project edits, `auto` approves commands and spending while still asking on publishing, and `bypass` skips all confirmations including publishing.",
+          "Maps onto each agent's native permission/sandbox mode. `ask` prompts for edits and commands, `accept-edits` auto-approves in-project edits, `auto` approves commands and spending while still asking on publishing, and `bypass` auto-approves operations including publishing (explicit human confirmations still apply).",
         risk: "write",
         scope: "project",
         positional: ["mode"],

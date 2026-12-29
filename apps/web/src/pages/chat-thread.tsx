@@ -3,35 +3,38 @@
 import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatAnswer, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ChatAnswer, ChatDelegateRef, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
+import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { fileUrl, projectClient, useCanManageHost, useNow } from "../engine.ts";
 import { type ClassifiedRelayError, classifyRelayError, money, openPlansDialog } from "../relay-store.ts";
 import { openSignIn } from "./account.tsx";
 import { projectPath, refreshProjects } from "../shell.tsx";
-import { copyImageUrl, useCopied } from "../clipboard.ts";
-import { download } from "../download.ts";
+import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Bot, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
-import { foldGenerationWaits } from "./generation-steps.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
+import { AudioPlayer } from "../audio-player.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, releaseAudioElement, releaseAudioPlayback } from "../audio-waveform.ts";
+import { useImageContextMenu } from "../image-viewer.tsx";
+import { foldDelegateWaits, foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
-import { Markdown } from "../markdown.tsx";
+import { Markdown, PlainTextWithLinks } from "../markdown.tsx";
 import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { Button, CategoryMark, Disclosure, FLOATING_OVERLAY_SELECTOR, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, Disclosure, FLOATING_OVERLAY_SELECTOR, IconButton, Input, Kbd, PIXEL_ART } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { type OpenFile } from "./project.tsx";
-import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
+import { focusLabel, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
 export function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
-  const turns = turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
+  const visible = foldDelegateWaits(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item)));
+  const turns = turnsOf(group(visible));
   for (const turn of turns) {
     if (!turn.rewound) continue;
     const fromId = Number(turn.rewound.from);
@@ -138,9 +141,23 @@ interface TurnActions {
   carryOutPlan: () => void;
   scheduleLimit: () => void;
   compact: () => void;
+  openDelegate: (delegate: ChatDelegateRef) => void;
+  stopDelegate: (jobId: string) => void;
 }
 
-export function Thread({ state, items, onOpenFile, fileVersions }: { state: ChatState; items: ChatItem[]; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
+export function Thread({
+  state,
+  items,
+  onOpenFile,
+  previewHtml,
+  fileVersions,
+}: {
+  state: ChatState;
+  items: ChatItem[];
+  onOpenFile?: OpenFile;
+  previewHtml?: (file: string) => (() => void) | undefined;
+  fileVersions?: ReadonlyMap<string, string>;
+}) {
   const { status } = state;
   const busy = status === "working" || status === "waiting";
   const folded = useMemo(() => foldedItems(items), [items]);
@@ -238,23 +255,55 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     return max;
   }, [items, folded]);
   const afterLimitScheduled = state.later.some((each) => each.afterLimit);
-  /** The message being changed, and what it says so far. */
-  const [editing, setEditing] = useState<{ id: string; draft: string }>();
+  const chatKey = `${state.root}\0${state.current ?? ""}`;
+  const chatKeyRef = useRef(chatKey);
+  chatKeyRef.current = chatKey;
+  /** The message being changed, scoped to the current chat so switching chats never leaks drafts. */
+  const [editing, setEditing] = useState<{ chat: string; id: string; draft: string }>();
   /** A retry that would roll back files from later turns waits for confirmation first. */
-  const [retrying, setRetrying] = useState<string>();
+  const [retrying, setRetrying] = useState<{ chat: string; id: string }>();
   /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
-  const [conflict, setConflict] = useState<{ id: string; text?: string; message: string }>();
+  const [conflict, setConflict] = useState<{ chat: string; id: string; text?: string; message: string }>();
+  /** Chat key with an in-flight `chat_edit` request so double-submits are blocked and controls stay disabled. */
+  const [submittingChat, setSubmittingChat] = useState<string>();
+  const submittingRef = useRef(false);
+  const editSeqRef = useRef(0);
   const { copied, copy } = useCopied<string>();
+  const activeEditing = editing?.chat === chatKey ? editing : undefined;
+  const activeRetrying = retrying?.chat === chatKey ? retrying.id : undefined;
+  const activeConflict = conflict?.chat === chatKey ? conflict : undefined;
+  const activeSubmitting = submittingChat === chatKey;
+  useEffect(() => {
+    editSeqRef.current += 1;
+    submittingRef.current = false;
+    setSubmittingChat(undefined);
+    setEditing(undefined);
+    setRetrying(undefined);
+    setConflict(undefined);
+  }, [chatKey]);
   useEffect(() => {
     if (busy) setRetrying(undefined);
   }, [busy]);
   const goBack = (id: string, text?: string, conflicts?: "keep" | "overwrite") => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    const seq = ++editSeqRef.current;
+    const targetChat = chatKeyRef.current;
+    setSubmittingChat(targetChat);
     setConflict(undefined);
     state.edit(id, text, conflicts).then(
-      () => setEditing(undefined),
+      () => {
+        if (editSeqRef.current !== seq || chatKeyRef.current !== targetChat) return;
+        submittingRef.current = false;
+        setSubmittingChat(undefined);
+        if (text !== undefined) setEditing(undefined);
+      },
       (cause: unknown) => {
+        if (editSeqRef.current !== seq || chatKeyRef.current !== targetChat) return;
+        submittingRef.current = false;
+        setSubmittingChat(undefined);
         if (cause instanceof EngineCallError && cause.body.code === "conflict" && (cause.body.message.includes("changed after the turn") || /--conflicts/.test(cause.body.message))) {
-          setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
+          setConflict({ chat: targetChat, id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
         } else {
           state.fail(cause);
         }
@@ -265,23 +314,39 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
   actionsRef.current = {
     copyUser: (text, id) => void copy(text, id),
     startEdit: (id, text) => {
+      if (submittingRef.current) return;
       setRetrying(undefined);
-      setEditing({ id, draft: text });
+      setConflict(undefined);
+      setEditing({ chat: chatKeyRef.current, id, draft: text });
     },
-    changeEdit: (id, draft) => setEditing({ id, draft }),
-    cancelEdit: () => setEditing(undefined),
+    changeEdit: (id, draft) => {
+      setEditing({ chat: chatKeyRef.current, id, draft });
+      setConflict((current) => (current?.id === id ? undefined : current));
+    },
+    cancelEdit: () => {
+      if (submittingRef.current) return;
+      setEditing(undefined);
+      setConflict(undefined);
+    },
     goBack,
-    startRetry: (id) => setRetrying(id),
+    startRetry: (id) => {
+      if (submittingRef.current) return;
+      setEditing(undefined);
+      setConflict(undefined);
+      setRetrying({ chat: chatKeyRef.current, id });
+    },
     cancelRetry: () => setRetrying(undefined),
     undo: state.undo,
     diff: state.diff,
     branch: state.branch,
     carryOutPlan: () => {
       state.setPlanning(false);
-      void state.send(CARRY_OUT_PLAN).catch(() => {});
+      void state.send(t("chat.carryOutPlanPrompt")).catch(() => {});
     },
     scheduleLimit: () => void state.schedule("limit").catch(state.fail),
     compact: () => void state.send("/compact").catch(() => {}),
+    openDelegate: (delegate: ChatDelegateRef) => void state.openDelegate(delegate),
+    stopDelegate: (jobId: string) => void state.stopDelegate(jobId),
   };
   const actions = useMemo<TurnActions>(
     () => ({
@@ -298,6 +363,8 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       carryOutPlan: () => actionsRef.current.carryOutPlan(),
       scheduleLimit: () => actionsRef.current.scheduleLimit(),
       compact: () => actionsRef.current.compact(),
+      openDelegate: (delegate) => actionsRef.current.openDelegate(delegate),
+      stopDelegate: (jobId) => actionsRef.current.stopDelegate(jobId),
     }),
     [],
   );
@@ -307,8 +374,25 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     if (hasMention) loadMentions();
   }, [hasMention, loadMentions]);
 
+  const hiddenWaitingDelegates = useMemo(() => {
+    if (from <= 0) return [] as Tool[];
+    const found: Tool[] = [];
+    for (const turn of turns.slice(0, from)) {
+      for (const each of turn.entries) {
+        if (!Array.isArray(each)) continue;
+        for (const step of each) {
+          if (step.status === "running" && step.step?.action === "helper" && step.step.helper?.delegate && step.helperProgress?.state === "waiting") {
+            found.push(step);
+          }
+        }
+      }
+    }
+    return found;
+  }, [turns, from]);
+
   return (
     <>
+      {hiddenWaitingDelegates.length > 0 && <WaitingDelegateBanner delegates={hiddenWaitingDelegates} onOpen={actions.openDelegate} />}
       {from > 0 && (
         <div ref={earlierRef} className="chat-show-earlier">
           <Button
@@ -352,12 +436,15 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
             canCompact={state.canCompact}
             agent={state.agent}
             mentions={state.mentions}
-            editing={hasUserId(editing?.id) ? editing : undefined}
-            retryingId={hasUserId(retrying) ? retrying : undefined}
-            conflict={hasUserId(conflict?.id) ? conflict : undefined}
+            editing={hasUserId(activeEditing?.id) ? activeEditing : undefined}
+            editingAny={Boolean(activeEditing)}
+            retryingId={hasUserId(activeRetrying) ? activeRetrying : undefined}
+            conflict={hasUserId(activeConflict?.id) ? activeConflict : undefined}
+            submitting={activeSubmitting}
             copiedId={hasUserId(copied) ? copied : undefined}
             onOpenFile={stableOpenFile}
             onOpenMedia={stableOpenMedia}
+            previewHtml={previewHtml}
             actions={actions}
           />
         );
@@ -383,11 +470,14 @@ interface TurnProps {
   agent: string | undefined;
   mentions: ChatState["mentions"];
   editing: { id: string; draft: string } | undefined;
+  editingAny: boolean;
   retryingId: string | undefined;
   conflict: { id: string; text?: string; message: string } | undefined;
+  submitting: boolean;
   copiedId: string | undefined;
   onOpenFile?: OpenFile;
   onOpenMedia?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
   actions: TurnActions;
 }
 
@@ -435,13 +525,124 @@ function areTurnPropsEqual(prev: TurnProps, next: TurnProps): boolean {
     prev.agent === next.agent &&
     prev.mentions === next.mentions &&
     prev.editing === next.editing &&
+    prev.editingAny === next.editingAny &&
     prev.retryingId === next.retryingId &&
     prev.conflict === next.conflict &&
+    prev.submitting === next.submitting &&
     prev.copiedId === next.copiedId &&
     prev.onOpenFile === next.onOpenFile &&
     prev.onOpenMedia === next.onOpenMedia &&
+    prev.previewHtml === next.previewHtml &&
     prev.actions === next.actions &&
     sameTurnFileVersions(next.turn, prev.fileVersions, next.fileVersions)
+  );
+}
+
+/** Inline sent-message editor: places the caret at the end once on mount so typing and IME composition stay undisturbed, auto-grows with content, and keeps actions clear of the composer fade. */
+function UserMessageEditor({
+  draft,
+  busy,
+  submitting,
+  hasChangesAfter,
+  onChange,
+  onCancel,
+  onSubmit,
+}: {
+  draft: string;
+  busy: boolean;
+  submitting: boolean;
+  hasChangesAfter: boolean;
+  onChange: (draft: string) => void;
+  onCancel: () => void;
+  onSubmit: (text: string) => void;
+}) {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const lastHeightRef = useRef(0);
+
+  const fit = useCallback((revealOnGrowth: boolean) => {
+    const el = fieldRef.current;
+    if (!el) return;
+    const scrollTop = el.scrollTop;
+    el.style.height = "auto";
+    const nextHeight = el.scrollHeight;
+    el.style.height = `${nextHeight}px`;
+    if (el.scrollHeight > el.clientHeight) el.scrollTop = scrollTop;
+    if (revealOnGrowth && lastHeightRef.current > 0 && nextHeight > lastHeightRef.current) {
+      editorRef.current?.scrollIntoView({ block: "nearest" });
+    }
+    lastHeightRef.current = nextHeight;
+  }, []);
+
+  useLayoutEffect(() => {
+    fit(lastHeightRef.current > 0);
+  }, [draft, fit]);
+
+  useLayoutEffect(() => {
+    const el = fieldRef.current;
+    if (el) {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+    editorRef.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+
+  useEffect(() => {
+    const el = fieldRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let width = el.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.offsetWidth === width) return;
+      width = el.offsetWidth;
+      fit(false);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fit]);
+
+  return (
+    <div
+      ref={editorRef}
+      className="user-message-editor"
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          isComposing(event) ||
+          submitting ||
+          document.querySelector('[aria-modal="true"]') ||
+          document.querySelector(FLOATING_OVERLAY_SELECTOR)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }}
+    >
+      <textarea
+        ref={fieldRef}
+        rows={1}
+        value={draft}
+        readOnly={submitting}
+        aria-label={t("chat.editMessage")}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (!sendsMessage(event)) return;
+          event.preventDefault();
+          if (draft.trim() && !busy && !submitting) onSubmit(draft.trim());
+        }}
+      />
+      {hasChangesAfter && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
+      <div className="user-message-editor-actions">
+        <Button size="sm" variant="ghost" disabled={submitting} onClick={onCancel}>
+          {t("common.cancel")}
+        </Button>
+        <Button size="sm" variant="primary" disabled={busy || submitting || !draft.trim()} onClick={() => onSubmit(draft.trim())}>
+          {t("chat.send")}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -463,14 +664,31 @@ const Turn = memo(function Turn({
   agent,
   mentions,
   editing,
+  editingAny,
   retryingId,
   conflict,
+  submitting,
   copiedId,
   onOpenFile,
   onOpenMedia,
+  previewHtml,
   actions,
 }: TurnProps) {
-  const editFieldRef = useRef<HTMLTextAreaElement | null>(null);
+  const turnRef = useRef<HTMLElement>(null);
+  const restoreEditFocusRef = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const id = restoreEditFocusRef.current;
+    if (!id || editing) return;
+    restoreEditFocusRef.current = undefined;
+    const buttons = turnRef.current?.querySelectorAll<HTMLButtonElement>("button[data-edit-message]");
+    if (!buttons) return;
+    for (const button of buttons) {
+      if (button.dataset.editMessage === id) {
+        button.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }, [editing]);
   const userMessage = (item: ChatItem & { kind: "user" }) => {
     const itemEditingDraft = editing?.id === item.id ? editing.draft : undefined;
     const itemConflict = conflict?.id === item.id ? conflict : undefined;
@@ -503,53 +721,29 @@ const Turn = memo(function Turn({
           </div>
         ) : null}
         {itemEditingDraft !== undefined ? (
-          <div className="user-message-editor">
-            <textarea
-              ref={(el) => {
-                if (el && el !== editFieldRef.current) {
-                  editFieldRef.current = el;
-                  el.setSelectionRange(el.value.length, el.value.length);
-                } else if (!el) {
-                  editFieldRef.current = null;
-                }
-              }}
-              autoFocus
-              value={itemEditingDraft}
-              aria-label={t("chat.editMessage")}
-              onChange={(event) => actions.changeEdit(item.id, event.target.value)}
-              onKeyDown={(event) => {
-                if (isComposing(event)) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  actions.cancelEdit();
-                  return;
-                }
-                if (!sendsMessage(event)) return;
-                event.preventDefault();
-                if (itemEditingDraft.trim() && !busy) actions.goBack(item.id, itemEditingDraft.trim());
-              }}
-            />
-            {itemHasChangesAfter && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
-            <div className="user-message-editor-actions">
-              <Button size="sm" variant="ghost" onClick={actions.cancelEdit}>
-                {t("common.cancel")}
-              </Button>
-              <Button size="sm" variant="primary" disabled={busy || !itemEditingDraft.trim()} onClick={() => actions.goBack(item.id, itemEditingDraft.trim())}>
-                {t("chat.send")}
-              </Button>
-            </div>
-          </div>
+          <UserMessageEditor
+            key={item.id}
+            draft={itemEditingDraft}
+            busy={busy}
+            submitting={submitting}
+            hasChangesAfter={itemHasChangesAfter}
+            onChange={(draft) => actions.changeEdit(item.id, draft)}
+            onCancel={() => {
+              restoreEditFocusRef.current = item.id;
+              actions.cancelEdit();
+            }}
+            onSubmit={(text) => actions.goBack(item.id, text)}
+          />
         ) : (
           <div className="user-message">{renderMentions(item.text, mentions, "message")}</div>
         )}
         {itemConflict && (
           <div className="chat-edit-conflict" role="alert">
             <span>{itemConflict.message}</span>
-            <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, itemConflict.text, "keep")}>
+            <Button size="sm" variant="secondary" disabled={busy || submitting} onClick={() => actions.goBack(item.id, itemConflict.text, "keep")}>
               {t("chat.keepMine")}
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, itemConflict.text, "overwrite")}>
+            <Button size="sm" variant="secondary" disabled={busy || submitting} onClick={() => actions.goBack(item.id, itemConflict.text, "overwrite")}>
               {t("chat.overwrite")}
             </Button>
           </div>
@@ -602,6 +796,8 @@ const Turn = memo(function Turn({
             {!busy && (
               <button
                 type="button"
+                data-edit-message={item.id}
+                disabled={submitting}
                 aria-label={t("chat.editMessage")}
                 title={t("chat.edit")}
                 onClick={() => actions.startEdit(item.id, item.text)}
@@ -617,7 +813,7 @@ const Turn = memo(function Turn({
             <Button
               size="sm"
               variant="primary"
-              disabled={busy}
+              disabled={busy || submitting}
               onClick={() => {
                 actions.cancelRetry();
                 actions.goBack(item.id);
@@ -625,7 +821,7 @@ const Turn = memo(function Turn({
             >
               {t("common.retry")}
             </Button>
-            <Button size="sm" variant="ghost" onClick={actions.cancelRetry}>
+            <Button size="sm" variant="ghost" disabled={submitting} onClick={actions.cancelRetry}>
               {t("common.cancel")}
             </Button>
           </div>
@@ -640,13 +836,13 @@ const Turn = memo(function Turn({
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
       item[0]?.step?.action === "helper" ? (
-        <HelperGroup key={item[0]!.id} helpers={item} live={live} latest={latest} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+        <HelperGroup key={item[0]!.id} helpers={item} live={live} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} previewHtml={previewHtml} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
       ) : (
         <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
       )
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
-        <Markdown text={item.text} root={root} onFile={onOpenFile} directives />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} previewHtml={previewHtml} directives />
       </div>
     ) : item.kind === "confirm" ? (
       <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
@@ -658,7 +854,7 @@ const Turn = memo(function Turn({
           <ClipboardList size="xs" aria-hidden="true" />
           {t("proposedPlan.label")}
         </span>
-        <Markdown text={item.text} root={root} onFile={onOpenFile} />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} previewHtml={previewHtml} />
         {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
         {!busy && item.id === activePlanId ? (
           <footer className="proposed-plan-actions">
@@ -676,12 +872,12 @@ const Turn = memo(function Turn({
           key={item.id}
           item={item}
           retry={
-            isLatestUserTurn && turn.user && Number(item.id) > Number(turn.user.id) && !busy
+            isLatestUserTurn && turn.user && Number(item.id) > Number(turn.user.id) && !busy && !editingAny
               ? () => (latestChangesId > Number(turn.user!.id) ? actions.startRetry(turn.user!.id) : actions.goBack(turn.user!.id))
               : undefined
           }
           agent={agent}
-          busy={busy}
+          busy={busy || submitting}
           canCompact={canCompact && !busy}
           onCompact={actions.compact}
           afterLimitScheduled={afterLimitScheduled}
@@ -706,9 +902,11 @@ const Turn = memo(function Turn({
   const since = turn.user?.at ?? firstAt(turn.entries[0]);
   // The turn running: what it does so far, under how long it has worked.
   if (active) {
-    const lastIsTools = Array.isArray(turn.entries.at(-1));
+    const lastEntry = turn.entries.at(-1);
+    const lastIsTools = Array.isArray(lastEntry);
+    const lastIsSteps = lastIsTools && lastEntry[0]?.step?.action !== "helper";
     return (
-      <article className="agent-turn">
+      <article ref={turnRef} className="agent-turn">
         {turn.user && userMessage(turn.user)}
         {/* Waiting on a question with nothing done yet: the card above the composer is all there is. */}
         {(!waiting || turn.entries.length > 0) && (
@@ -718,9 +916,9 @@ const Turn = memo(function Turn({
               <div className="active-work-items">
                 {turn.entries.map((each, eachIndex) => {
                   const isFrontier = !waiting && lastIsTools && eachIndex === turn.entries.length - 1;
-                  return entry(each, true, isFrontier, isFrontier && quiet);
+                  return entry(each, true, isFrontier, isFrontier && lastIsSteps && quiet);
                 })}
-                {quiet && !lastIsTools && (
+                {quiet && !lastIsSteps && (
                   <div className="thinking-activity" role="status">
                     <Shimmer text={t("chat.thinking")} />
                   </div>
@@ -739,12 +937,18 @@ const Turn = memo(function Turn({
   const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
   const workHelpers = workTools.filter((step) => step.step?.action === "helper");
   const failedHelpers = workHelpers.filter((step) => step.status === "failed").length;
+  const waitingDelegates = workHelpers.filter(
+    (step) => step.status === "running" && step.step?.helper?.delegate && step.helperProgress?.state === "waiting",
+  );
+  const activeDelegates = workHelpers.filter((step) => step.status === "running" && step.step?.helper?.delegate).length;
   const helperSummaryTag =
     workHelpers.length > 0 ? (
       <span className="work-summary-helpers">
         <span>·</span>
         <UsersGroupRounded size="xs" aria-hidden="true" />
         <span>{t(workHelpers.length === 1 ? "steps.summary.helpersCount" : "steps.summary.helpersCountMany", { count: workHelpers.length })}</span>
+        {activeDelegates > 0 ? <span className="work-summary-helpers-running">· {t(activeDelegates === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: activeDelegates })}</span> : null}
+        {waitingDelegates.length > 0 ? <span className="work-summary-helpers-waiting">· {t("steps.helpersWaiting", { count: waitingDelegates.length })}</span> : null}
         {failedHelpers > 0 ? <span className="work-summary-helpers-failed">· {t("steps.summary.helpersFailed", { count: failedHelpers })}</span> : null}
       </span>
     ) : null;
@@ -758,7 +962,7 @@ const Turn = memo(function Turn({
   const trailingErrors = work.slice(splitErrorAt);
   const hasVisiblePriorWork = priorWork.some((each) => Array.isArray(each) || each.kind !== "note" || each.about !== "stopped");
   return (
-    <article className="agent-turn">
+    <article ref={turnRef} className="agent-turn">
       {turn.user && userMessage(turn.user)}
       {/* No answer at the end (stopped, failed): keep short prior work open, fold huge interrupted turns so thousands of steps don't flood the DOM. */}
       {!hasVisiblePriorWork ? (
@@ -789,6 +993,7 @@ const Turn = memo(function Turn({
           {() => <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>}
         </LazyDetails>
       )}
+      {waitingDelegates.length > 0 && <WaitingDelegateBanner delegates={waitingDelegates} onOpen={actions.openDelegate} />}
       {trailingErrors.length > 0 && trailingErrors.map((each) => entry(each, false))}
       {made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia} />}
       {final.length > 0 ? (
@@ -799,6 +1004,7 @@ const Turn = memo(function Turn({
           other={(each) => entry(each)}
           root={root}
           onFile={onOpenFile}
+          previewHtml={previewHtml}
           onBranch={busy ? undefined : () => actions.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}
         >
           {footer.map((each) => entry(each))}
@@ -868,7 +1074,7 @@ function turnUsage(entries: Entry[]): string | undefined {
 
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
 /** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
-function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
+function FinalResponse({ items, latest, usage, other, root, onFile, previewHtml, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; previewHtml?: (file: string) => (() => void) | undefined; onBranch?: () => void; children: ReactNode }) {
   const { copied, copy } = useCopied();
   const text = items.map((item) => (item.kind === "agent" ? stripChatDirectives(item.text) : item.text)).filter(Boolean).join("\n\n");
   const at = items.at(-1)!.at;
@@ -877,7 +1083,7 @@ function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, ch
       {items.map((item) =>
         item.kind === "agent" ? (
           <div key={item.id} className="assistant-message">
-            <Markdown text={item.text} root={root} onFile={onFile} directives />
+            <Markdown text={item.text} root={root} onFile={onFile} previewHtml={previewHtml} directives />
           </div>
         ) : (
           other(item)
@@ -967,6 +1173,7 @@ export function Event({ icon: Icon, text, muted = false, error = false, wrap = f
 
 /** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, Studio polishes it independently, and it can go to every project. */
 function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: string }) {
+  const local = useCanManageHost();
   const [moved, setMoved] = useState(false);
   const [working, setWorking] = useState<"share" | "studio">();
   const [error, setError] = useState<string>();
@@ -1009,7 +1216,7 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         </div>
       </div>
       <div className="chat-skill-actions">
-        {isLocal() ? (
+        {local ? (
           <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void openStudio()}>
             {t("chat.skillPolish")}
           </Button>
@@ -1017,7 +1224,7 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         <Button size="sm" variant="ghost" onClick={view}>
           {t("chat.skillView")}
         </Button>
-        {!moved && isLocal() ? (
+        {!moved && local ? (
           <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void share()}>
             {t("chat.skillShare")}
           </Button>
@@ -1202,7 +1409,7 @@ function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string
   const name = path.split("/").at(-1) ?? path;
   const render = (side: "before" | "after") => {
     const src = fileUrl(root, path, { id: checkpoint, side });
-    if (kind === "audio") return <audio className="turn-change-audio" src={src} controls preload="metadata" />;
+    if (kind === "audio") return <AudioPlayer className="turn-change-audio" variant="card" src={src} fileName={name} fileBytes={diff.bytes[side]} />;
     if (kind === "video") return <DiffVideoPreview src={src} />;
     return <img className="turn-change-image" src={src} alt={name} loading="lazy" />;
   };
@@ -1360,18 +1567,69 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
   );
 }
 
+/** Compact alert strip(s) for delegated worker chats waiting on human input. */
+function WaitingDelegateBanner({ delegates, onOpen }: { delegates: Tool[]; onOpen: (delegate: ChatDelegateRef) => void }) {
+  return (
+    <div className="helper-waiting-banner" role="status">
+      {delegates.map((step) => {
+        const delegate = step.step!.helper!.delegate!;
+        return (
+          <button key={step.id} type="button" className="helper-waiting-strip" onClick={() => onOpen(delegate)}>
+            <span className="helper-waiting-dot" aria-hidden="true" />
+            <span className="helper-waiting-text">
+              {t("steps.delegateNeedsInput", {
+                project: delegate.projectName || delegate.agent,
+                detail: step.helperProgress?.activityTitle || step.step?.target || "",
+              })}
+            </span>
+            <span className="helper-waiting-link">
+              {t("steps.delegateOpen")}
+              <ExternalLink size="xs" aria-hidden="true" />
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Inline subagent ("helper") cluster: single aligned 13px header icon with a borderless native tree on expand. */
-function HelperGroup({ helpers, live = false, latest = false, root, fileVersions, onOpenFile, onOpenMedia }: { helpers: Tool[]; live?: boolean; latest?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+export function HelperGroup({
+  helpers,
+  live = false,
+  root,
+  fileVersions,
+  onOpenFile,
+  onOpenMedia,
+  previewHtml,
+  onOpenDelegate,
+  onStopDelegate,
+}: {
+  helpers: Tool[];
+  live?: boolean;
+  root: string;
+  fileVersions?: ReadonlyMap<string, string>;
+  onOpenFile?: (file: string) => void;
+  onOpenMedia?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
+  onOpenDelegate?: (delegate: ChatDelegateRef) => void;
+  onStopDelegate?: (jobId: string) => void;
+}) {
   const allLaunch = helpers.every(isLaunchHelper);
   const running = helpers.filter((step) => step.status === "running");
+  const waitingCount = running.filter((step) => step.helperProgress?.state === "waiting").length;
   const failedCount = helpers.filter((step) => step.status === "failed").length;
+  const activeDelegateJobs = running
+    .map((step) => step.step?.helper?.delegate?.jobId)
+    .filter((jobId): jobId is string => Boolean(jobId));
   const anyRunning = running.length > 0;
+  const runningAllLaunch = anyRunning && running.every(isLaunchHelper);
   const userToggled = useRef(false);
-  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || (latest && anyRunning)));
+  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || anyRunning));
   useEffect(() => {
     if (userToggled.current || allLaunch || helpers.length <= 1) return;
-    if (live) setOpen(latest && anyRunning);
-  }, [allLaunch, helpers.length, live, latest, anyRunning]);
+    if (live) setOpen(anyRunning);
+  }, [allLaunch, helpers.length, live, anyRunning]);
   const { files: made, times: madeTimes } = collectStepFiles(helpers);
   const toggle = () => {
     userToggled.current = true;
@@ -1383,7 +1641,7 @@ function HelperGroup({ helpers, live = false, latest = false, root, fileVersions
     return (
       <>
         <div className="helper-single">
-          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} />
+          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} previewHtml={previewHtml} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
         </div>
         {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
       </>
@@ -1392,29 +1650,45 @@ function HelperGroup({ helpers, live = false, latest = false, root, fileVersions
 
   // Multiple helpers: single aligned 13px icon + concise label + borderless native tree (launch-only stays collapsed with Rocket).
   const headerLabel = anyRunning
-    ? allLaunch
-      ? t("steps.helpersStarting", { count: running.length })
+    ? runningAllLaunch
+      ? t(running.length === 1 ? "steps.helpersStartingOne" : "steps.helpersStarting", { count: running.length })
       : t(running.length === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: running.length })
     : stepsSummary(helpers);
-  const GroupIcon = allLaunch ? Rocket : running.length === 1 ? Bot : UsersGroupRounded;
+  const GroupIcon = (anyRunning ? runningAllLaunch : allLaunch) ? Rocket : UsersGroupRounded;
 
   return (
     <>
       <div className="helper-group">
-        <button type="button" className="helper-group-head" aria-expanded={open} onClick={toggle}>
-          <GroupIcon size={13} className={`helper-group-icon${!anyRunning && failedCount > 0 ? " is-failed" : ""}`} aria-hidden="true" />
-          <span className="helper-group-label">
-            <Shimmer text={headerLabel} active={anyRunning} title={headerLabel} />
-          </span>
-          {!open && anyRunning && failedCount > 0 ? (
-            <span className="helper-group-failed">· {t("steps.summary.helpersFailed", { count: failedCount })}</span>
+        <div className="helper-group-row">
+          <button type="button" className="helper-group-head" aria-expanded={open} onClick={toggle}>
+            <GroupIcon size={13} className={`helper-group-icon${!anyRunning && failedCount > 0 ? " is-failed" : ""}`} aria-hidden="true" />
+            <span className="helper-group-label">
+              <Shimmer text={headerLabel} active={anyRunning} title={headerLabel} />
+            </span>
+            {waitingCount > 0 ? (
+              <span className="helper-group-waiting">· {t("steps.helpersWaiting", { count: waitingCount })}</span>
+            ) : null}
+            {!open && anyRunning && failedCount > 0 ? (
+              <span className="helper-group-failed">· {t("steps.summary.helpersFailed", { count: failedCount })}</span>
+            ) : null}
+            <ChevronRight size="sm" className={`helper-group-chevron${open ? " is-open" : ""}`} aria-hidden="true" />
+          </button>
+          {activeDelegateJobs.length > 1 && onStopDelegate ? (
+            <button
+              type="button"
+              className="helper-row-action is-danger"
+              onClick={() => {
+                for (const jobId of activeDelegateJobs) onStopDelegate(jobId);
+              }}
+            >
+              {t("steps.delegateStopAll")}
+            </button>
           ) : null}
-          <ChevronRight size="sm" className={`helper-group-chevron${open ? " is-open" : ""}`} aria-hidden="true" />
-        </button>
+        </div>
         {open && (
           <div className="helper-tree">
             {helpers.map((helper) => (
-              <HelperRow key={helper.id} helper={helper} root={root} onOpenFile={onOpenFile} />
+              <HelperRow key={helper.id} helper={helper} grouped root={root} onOpenFile={onOpenFile} previewHtml={previewHtml} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
             ))}
           </div>
         )}
@@ -1425,24 +1699,50 @@ function HelperGroup({ helpers, live = false, latest = false, root, fileVersions
 }
 
 /** One borderless helper row: 13px monochrome semantic icon, concise task title, quiet sub-line activity while running, and expandable details. */
-function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; onOpenFile?: (file: string) => void }) {
+export function HelperRow({
+  helper,
+  grouped = false,
+  root,
+  onOpenFile,
+  previewHtml,
+  onOpenDelegate,
+  onStopDelegate,
+}: {
+  helper: Tool;
+  grouped?: boolean;
+  root: string;
+  onOpenFile?: (file: string) => void;
+  previewHtml?: (file: string) => (() => void) | undefined;
+  onOpenDelegate?: (delegate: ChatDelegateRef) => void;
+  onStopDelegate?: (jobId: string) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const { copied, copy } = useCopied();
   const step = helper.step;
+  const delegate = step?.helper?.delegate;
   const launchOnly = isLaunchHelper(helper);
+  const outcome = step?.helper?.outcome;
   const Icon = helperIcon(step);
   const running = helper.status === "running";
+  const waiting = running && helper.helperProgress?.state === "waiting";
+  const confirmedDone = helper.status === "done" && !launchOnly && outcome !== "unknown";
   const target = step?.target?.trim();
-  const title = launchOnly ? stepLine(helper).label : target || stepLine(helper).label;
+  const title = launchOnly && !grouped ? stepLine(helper).label : target || stepLine(helper).label;
   const activity = !launchOnly && running ? helperActivityLabel(helper) : undefined;
   const recent = launchOnly ? [] : (helper.helperProgress?.recent ?? []);
+  const delegateMeta = delegate
+    ? [delegate.projectName, delegate.agent, delegate.model].filter(Boolean).join(" · ")
+    : undefined;
   const subline = running
-    ? activity
-    : !launchOnly && helper.status === "done" && step?.helper?.outcome === "unknown"
-      ? t("steps.target.helperBackground.without")
-      : undefined;
+    ? [delegate ? [delegate.projectName, delegate.agent].filter(Boolean).join(" · ") : undefined, activity].filter(Boolean).join(" · ") || undefined
+    : !launchOnly && helper.status === "done" && outcome === "unknown"
+      ? [delegateMeta, t("steps.target.helperBackground.without")].filter(Boolean).join(" · ")
+      : helper.status === "failed" && outcome === "interrupted" && Boolean(target)
+        ? [delegateMeta, t("steps.target.helperStopped.without")].filter(Boolean).join(" · ")
+        : delegateMeta;
   const hasBody = recent.length > 0 || Boolean(helper.detail);
-  const stateClass = helper.status === "failed" ? "is-failed" : running ? "is-running" : "is-done";
+  const stateClass = helper.status === "failed" ? "is-failed" : waiting ? "is-waiting" : running ? "is-running" : "is-done";
+  const statusMark = helper.status === "failed" ? <X size="xs" /> : waiting ? <span className="helper-waiting-dot" aria-hidden="true" /> : running ? <Spinner size="xs" /> : confirmedDone ? <Check size="xs" /> : null;
 
   const content = (
     <span className="helper-row-inner">
@@ -1450,13 +1750,15 @@ function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; o
         <Icon size={13} className="helper-row-icon" aria-hidden="true" />
         <span className="helper-row-title" title={title}>{title}</span>
         {hasBody ? <ChevronRight size="xs" className={`helper-row-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" /> : null}
-        <span className="helper-row-status" aria-label={helper.status}>
-          {helper.status === "failed" ? <X size="xs" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
-        </span>
+        {statusMark ? (
+          <span className="helper-row-status" aria-label={waiting ? "waiting" : helper.status}>
+            {statusMark}
+          </span>
+        ) : null}
       </span>
       {subline ? (
         <span className="helper-row-activity" title={subline}>
-          {running ? <Shimmer text={subline} /> : subline}
+          {running && !waiting ? <Shimmer text={subline} /> : subline}
         </span>
       ) : null}
     </span>
@@ -1464,13 +1766,41 @@ function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; o
 
   return (
     <div className={`helper-row ${stateClass}`}>
-      {hasBody ? (
-        <button type="button" className="helper-row-trigger" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
-          {content}
-        </button>
-      ) : (
-        <div className="helper-row-static">{content}</div>
-      )}
+      <div className="helper-row-wrap">
+        {hasBody ? (
+          <button type="button" className="helper-row-trigger" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
+            {content}
+          </button>
+        ) : (
+          <div className="helper-row-static">{content}</div>
+        )}
+        {delegate && (onOpenDelegate || (running && delegate.jobId && onStopDelegate)) ? (
+          <span className="helper-row-actions">
+            {onOpenDelegate ? (
+              <button
+                type="button"
+                className={`helper-row-action${waiting ? " is-waiting" : ""}`}
+                onClick={() => onOpenDelegate(delegate)}
+                title={t("steps.delegateOpen")}
+              >
+                <span>{t(waiting ? "steps.delegateReview" : "steps.delegateOpen")}</span>
+                <ExternalLink size="xs" aria-hidden="true" />
+              </button>
+            ) : null}
+            {running && delegate.jobId && onStopDelegate ? (
+              <button
+                type="button"
+                className="helper-row-action is-danger"
+                onClick={() => onStopDelegate(delegate.jobId!)}
+                title={t("steps.delegateStop")}
+                aria-label={t("steps.delegateStop")}
+              >
+                {t("steps.delegateStop")}
+              </button>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
       {hasBody && expanded ? (
         <div className="helper-row-body">
           {recent.length > 0 ? (
@@ -1503,7 +1833,12 @@ function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; o
               >
                 {copied ? <Check size="xs" /> : <Copy size="xs" />}
               </button>
-              <Markdown text={helper.detail} root={root} onFile={onOpenFile} />
+              <Markdown
+                text={helper.detail}
+                root={delegate?.project ?? root}
+                onFile={delegate ? undefined : onOpenFile}
+                previewHtml={delegate ? undefined : previewHtml}
+              />
             </div>
           ) : null}
         </div>
@@ -1647,7 +1982,7 @@ function ToolDetailImage({ root, file, version, onOpen }: { root: string; file: 
   const [pixelatedSrc, setPixelatedSrc] = useState<string>();
   const url = fileUrl(root, file, version);
   const name = file.split("/").at(-1) ?? file;
-  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  const { onContextMenu, menu } = useImageContextMenu(url, name, { contained: true });
   if (failedUrl === url) return null;
   const image = (
     <img
@@ -1696,27 +2031,35 @@ function ToolDetailsDrawer({ action, head, preview, detail, copyable }: { action
       ) : null}
       {head}
       {preview}
-      {detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{detail}</pre> : null}
+      {detail ? (
+        <pre className={action === "command" ? "tool-shell-output" : undefined}>
+          <PlainTextWithLinks text={detail} />
+        </pre>
+      ) : null}
     </div>
   );
 }
 
 /** Inline play/pause toggle overlaid on a 96×96 generated sound tile so short SFX preview right in the thread. */
 function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; onOpen?: () => void }) {
-  const audioRef = useRef<HTMLAudioElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const setAudioNode = useCallback((node: HTMLAudioElement | null) => {
+    if (audioRef.current && audioRef.current !== node) releaseAudioElement(audioRef.current);
+    audioRef.current = node;
+  }, []);
   const [playing, setPlaying] = useState(false);
   const toggle = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
-      void audio.play().then(
-        () => setPlaying(true),
-        () => setPlaying(false),
-      );
+      claimAudioPlayback(audio);
+      void audio.play().catch(() => {
+        releaseAudioPlayback(audio);
+        setPlaying(false);
+      });
     } else {
       audio.pause();
-      setPlaying(false);
     }
   };
   const open = () => {
@@ -1729,7 +2072,21 @@ function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; o
   const mark = <CategoryMark category="audio" size={20} />;
   return (
     <>
-      <audio ref={audioRef} src={url} preload="none" onEnded={() => setPlaying(false)} onPause={() => setPlaying(false)} />
+      <audio
+        ref={setAudioNode}
+        src={url}
+        preload="none"
+        onPlay={(event) => setPlaying(confirmAudioPlayback(event.currentTarget))}
+        onEnded={(event) => {
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(false);
+        }}
+        onPause={(event) => {
+          if (!event.currentTarget.paused) return;
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(false);
+        }}
+      />
       {onOpen ? (
         <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={open}>
           {mark}
@@ -1763,35 +2120,8 @@ function collectStepFiles(steps: Tool[]): { files: string[]; times: Map<string, 
   return { files, times };
 }
 
-/** Right-click Copy image / Save image context menu for chat image thumbnails. */
-function useChatImageMenu(url: string, name: string, enabled = true) {
-  const toast = useToast();
-  const items = useMemo<MenuEntry[]>(
-    () => [
-      {
-        label: t("chat.copyImage"),
-        icon: <Copy size="sm" />,
-        onSelect: () => {
-          void copyImageUrl(url).then((copied) => {
-            if (copied === "image") toast({ title: t("imageViewer.copied"), tone: "success" });
-            else if (copied === "url") toast({ title: t("common.copied") });
-            else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
-          });
-        },
-      },
-      {
-        label: t("chat.saveImage"),
-        icon: <Download size="sm" />,
-        onSelect: () => download(url, name),
-      },
-    ],
-    [name, toast, url],
-  );
-  return useContextMenu(items, { disabled: !enabled, contained: true });
-}
-
 function ChatUserImage({ url, name, label, onOpen }: { url: string; name: string; label: string; onOpen?: () => void }) {
-  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  const { onContextMenu, menu } = useImageContextMenu(url, name, { contained: true });
   return (
     <>
       {onOpen ? (
@@ -1834,7 +2164,7 @@ function StepFileTile({
     rootMargin: "160px",
     trackExit: true,
   });
-  const imageMenu = useChatImageMenu(url, name, isPicture);
+  const imageMenu = useImageContextMenu(url, name, { disabled: !isPicture, contained: true });
 
   if (isPicture && (failedUrl === url || thumb.failed)) return null;
   if (isVideo && thumb.missing) return null;
@@ -2467,10 +2797,9 @@ export function splitRecommendedLabel(raw: string): { label: string; badge?: str
  * The agent's questions with choices, as OhMyGame's questionnaire card: one at a time with previous and next, options
  * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
  */
-export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
+export function Questions({ draftKey, item, onAnswer, onHold }: { draftKey: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
   const cardRef = useRef<HTMLElement>(null);
   const manualInputRef = useRef<HTMLInputElement>(null);
-  const draftKey = `${chatId}:${item.id}`;
   const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? { index: 0, picked: {}, own: {}, writing: {} });
   const [sending, setSending] = useState(false);
   const update = (next: typeof draft) => {

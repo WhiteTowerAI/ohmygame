@@ -1423,6 +1423,8 @@ export interface FakePluginIndex {
   add(id: string, version: string, description: string, plugin: Record<string, unknown>, repository: string, entriesSource?: string): void;
   /** Sets the GitHub star count reported for `repository` in the index. */
   setStars(repository: string, stars: number): void;
+  /** Signs the v3 pointer snapshot with optional version, expiry, or tampered signature (for anti-rollback/expiry tests). */
+  setSnapshot(options?: { snapshotVersion?: number; generatedAt?: string; expiresAt?: string; tamper?: boolean }): void;
   close(): Promise<void>;
 }
 
@@ -1484,11 +1486,22 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     });
   };
   const repositories: Record<string, { stars?: number }> = { "ada/tint-plugin": { stars: 12 } };
+  let snapshotOptions: { snapshotVersion?: number; generatedAt?: string; expiresAt?: string; tamper?: boolean } | undefined;
   const write = () => {
     const index = Buffer.from(JSON.stringify({ schemaVersion: 3, versions, repositories, featured: ["ada/tint"] }));
     const digest = createHash("sha256").update(index).digest("hex");
-    files.set(`/plugins/v3/index.${digest}.json`, index);
-    files.set("/plugins/v3/index.json", Buffer.from(JSON.stringify({ schemaVersion: 3, latest: `index.${digest}.json`, sha256: digest })));
+    const latest = `index.${digest}.json`;
+    files.set(`/plugins/v3/${latest}`, index);
+    const pointer: Record<string, unknown> = { schemaVersion: 3, latest, sha256: digest };
+    if (snapshotOptions) {
+      const snapshotVersion = snapshotOptions.snapshotVersion ?? 1;
+      const generatedAt = snapshotOptions.generatedAt ?? new Date().toISOString();
+      const expiresAt = snapshotOptions.expiresAt ?? new Date(Date.now() + 60 * 60_000).toISOString();
+      const payload = `ohmygame-plugin-index:1\n${latest}\n${digest}\n${snapshotVersion}\n${generatedAt}\n${expiresAt}`;
+      const sig = sign(null, Buffer.from(snapshotOptions.tamper ? `${payload}-tampered` : payload), privateKey).toString("base64");
+      Object.assign(pointer, { snapshotVersion, generatedAt, expiresAt, key: "fake-1", signature: sig });
+    }
+    files.set("/plugins/v3/index.json", Buffer.from(JSON.stringify(pointer)));
   };
   files.set("/plugins/v3/assets/tint.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#c0784a"/></svg>'));
   publish("ada/tint", "0.1.0", "Tints sprites");
@@ -1513,6 +1526,10 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     },
     setStars: (repository, stars) => {
       repositories[repository] = { stars };
+      write();
+    },
+    setSnapshot: (options) => {
+      snapshotOptions = options;
       write();
     },
     close: async () => {

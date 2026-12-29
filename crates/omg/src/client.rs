@@ -11,7 +11,9 @@ const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Valid `OMG_CHAT` identifier when invoked from inside an OhMyGame chat.
 pub fn chat_id() -> Option<String> {
-    std::env::var("OMG_CHAT").ok().filter(|chat| !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    std::env::var("OMG_CHAT")
+        .ok()
+        .filter(|chat| !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
 }
 
 pub struct Client {

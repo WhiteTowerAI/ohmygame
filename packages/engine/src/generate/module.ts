@@ -12,6 +12,7 @@ import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { hashFile, mapConcurrent } from "../core/files.ts";
+import { userPathRead } from "../core/process.ts";
 import { readPicture } from "../image/picture.ts";
 import type { EngineModule } from "../core/module.ts";
 import { antigravityFound, antigravityImageEntry, type AntigravityImageOptions } from "./antigravity-image.ts";
@@ -20,7 +21,7 @@ import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
 import { assetKind } from "../project/contents.ts";
 import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
-import { chooseBoard, finishRun, IO_CONCURRENCY, NODE_TYPE, readAssets, readBoard, readIndex, readJobs, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
+import { chooseBoard, finishRun, IO_CONCURRENCY, type JobReconcileContext, NODE_TYPE, readAssets, readBoard, readIndex, readJobs, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
@@ -417,7 +418,15 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
  * `value.node`) shows as generating, then the file is its new version. A canvas that can't be written doesn't stop
  * the generation; the result says so.
  */
-async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
+async function runOnCanvas(
+  media: GenMedia,
+  choice: Choice,
+  call: Record<string, unknown>,
+  value: GenInput,
+  context: CallContext,
+  placing: Placing = {},
+  reconcile?: JobReconcileContext,
+): Promise<CallResult> {
   const cwd = context.cwd ?? process.cwd();
   const root = await projectRoot(cwd);
   const params = { ...modelSettings(choice, value.options), ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
@@ -438,6 +447,7 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
         ...(value.node ? { node: value.node } : {}),
         ...(value.title ? { title: value.title } : {}),
         ...(context.jobId ? { jobId: context.jobId } : {}),
+        ...(reconcile ? { reconcile } : {}),
         ...(upstream ? { upstream } : {}),
         ...(!placing.keep && value.images?.length ? { images: value.images, cwd } : {}),
         ...(!placing.keep && value.videos?.length ? { videos: value.videos, cwd } : {}),
@@ -456,7 +466,11 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   let result: CallResult & { file?: string };
   const startedAt = Date.now();
   try {
-    result = await finish(await choice.entry.run(call, context), value, context);
+    const cancelReason = () => (context.signal.reason instanceof EngineError ? context.signal.reason : new EngineError("cancelled", "Cancelled"));
+    if (context.signal.aborted) throw cancelReason();
+    const rawResult = await choice.entry.run(call, context);
+    if (context.signal.aborted) throw cancelReason();
+    result = await finish(rawResult, value, context);
   } catch (cause) {
     if (run) await finishRun(run, { error: message(cause), ...extractFailureMeta(cause, context.home), cancelled: context.signal.aborted }).catch(() => {});
     throw cause;
@@ -765,7 +779,7 @@ export interface GenerateOptions {
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
-  return ({ home, catalog, config, publish, account }) => {
+  return ({ home, catalog, config, publish, account, jobStatus }) => {
     // Looked for each time: CLIs installed while the engine runs count at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
@@ -789,6 +803,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         .sort((one, other) => rank(one) - rank(other));
     };
     const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => {
+      await userPathRead();
       const saved = model ? undefined : await chosenDefault(config, media, cwd);
       // Explicit models and saved defaults still resolve even when hidden from pickers; automatic fallback uses visible models.
       const pool = model || saved ? listed(media, true) : listed(media, false);
@@ -801,8 +816,16 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     // Snapshot of the board and per-node resolved model/billing eligibility approved during `canvas_gen.cost`, keyed by the returned `Cost` object (GC-safe).
     const approvedBatches = new WeakMap<Cost, { boardId: string; nodes: Map<string, { model: string; free: boolean }>; free: boolean }>();
     const nodeRunKey = (root: string, boardId: string, nodeId: string) => `${root}\0${boardId}\0${nodeId}`;
-    const onCanvas: typeof runOnCanvas = (...args) => {
-      const work = runOnCanvas(...args);
+    const reconcile: JobReconcileContext = { home, jobStatus };
+    const onCanvas = (
+      media: GenMedia,
+      choice: Choice,
+      call: Record<string, unknown>,
+      value: GenInput,
+      context: CallContext,
+      placing: Placing = {},
+    ) => {
+      const work = runOnCanvas(media, choice, call, value, context, placing, reconcile);
       const settled = work.catch(() => {}).finally(() => running.delete(settled));
       running.add(settled);
       return work;
@@ -820,8 +843,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       return { choice, call };
     };
     catalog.register(
-      codexImageEntry(options.codex),
-      antigravityImageEntry(options.antigravity),
+      codexImageEntry({ ...options.codex, enabled: () => config.get("gen.codex-image").value !== "off" }),
+      antigravityImageEntry({ ...options.antigravity, enabled: () => config.get("gen.antigravity-image").value !== "off" }),
       ...GEN_MEDIA.map((media) =>
         defineEntry({
           name: `gen_${media}`,
@@ -1008,7 +1031,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 } catch (cause) {
                   if (cause instanceof Skipped) throw cause;
                   if (!context.signal.aborted) {
-                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined, extractFailureMeta(cause, home)).catch(() => {});
+                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined, { ...extractFailureMeta(cause, home), reconcile }).catch(() => {});
                     publish("canvas.changed", { project: root, board: boardId });
                   }
                   throw cause;
@@ -1101,6 +1124,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
         }),
         async run(value, context) {
+          await userPathRead();
           const lists = [];
           const hidden = value.all ? readHiddenModels(home) : undefined;
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
@@ -1170,6 +1194,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           clear: Type.Optional(Type.Boolean({ description: "Go back to this computer's default" })),
         }),
         async run(input, context) {
+          await userPathRead();
           const root = await findProject(context.cwd ?? process.cwd());
           if (!root) throw new EngineError("not_found", "This folder isn't an OhMyGame project.", { next: "omg init" });
           if (input.model && !input.media) throw new EngineError("invalid_input", "Name the kind of media before the model: `omg project models image <model>`.");
