@@ -230,9 +230,11 @@ export default [
         const errors = compileErrors(output);
         throw new Error(`Unity ${editor.version} ran no tests (exit ${exitCode}).${errors.length ? ` The scripts don't compile:\n${errors.join("\n")}` : `\n${tail(output)}`}`);
       }
-      const head = `${platform}: ${results.passed} passed, ${results.failed} failed${results.skipped ? `, ${results.skipped} skipped` : ""} of ${results.total}.`;
+      const failedRun = exitCode !== 0 && results.failed === 0 && results.failures.length === 0;
+      const head = `${platform}: ${results.passed} passed, ${results.failed} failed${results.skipped ? `, ${results.skipped} skipped` : ""} of ${results.total}${failedRun ? ` (Unity ${editor.version} ${exitCode === null ? "stopped" : `exited ${exitCode}`})` : ""}.`;
       const failures = results.failures.map((failure) => `✗ ${failure.test}${failure.message ? `\n  ${failure.message.split("\n").join("\n  ")}` : ""}`);
-      return { text: [head, ...failures].join("\n"), data: { version: editor.version, platform, ...results } };
+      const outputTail = failedRun ? tail(output) : "";
+      return { text: [head, ...failures, ...(outputTail ? [outputTail] : [])].join("\n"), data: { version: editor.version, platform, exitCode, ...results } };
     },
   },
   {
