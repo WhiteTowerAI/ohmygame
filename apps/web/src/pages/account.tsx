@@ -11,7 +11,7 @@ import { t } from "../i18n.ts";
 import { setTelemetryAccount } from "../telemetry.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound } from "../icons.ts";
 import { shortcut } from "../command-menu.tsx";
-import { includedUsagePercent, money, refreshAccountBilling, useRelayStore } from "../relay-store.ts";
+import { includedQuotaMeter, money, refreshAccountBilling, useRelayStore } from "../relay-store.ts";
 import { Avatar, Button, Dialog, DropdownMenu, Field, Input, type MenuEntry, Separator } from "../ui/index.ts";
 
 export interface User {
@@ -193,11 +193,7 @@ export function AccountMenu({ avatarSize, iconOnly = false }: { avatarSize: numb
 
   const menuHeader = currentPlan
     ? (close: () => void) => {
-        const usedPct = included ? includedUsagePercent(included) : 0;
-        const settledPct = included && included.totalUsd > 0 ? Math.min(100, (included.usedUsd / included.totalUsd) * 100) : 0;
-        const reservedPct = included && included.totalUsd > 0 ? Math.min(100 - settledPct, (included.reservedUsd / included.totalUsd) * 100) : 0;
-        const exhausted = Boolean(included && included.remainingUsd <= 0 && included.totalUsd > 0);
-        const tone = paymentIssue || exhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : "";
+        const { usedPct, settledPct, reservedPct, exhausted, tone } = includedQuotaMeter(included, Boolean(paymentIssue));
         return (
           <div className="account-menu-quota-wrap">
             <button

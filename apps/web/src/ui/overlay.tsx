@@ -435,13 +435,14 @@ export function DropdownMenu({
   placement?: Placement;
 }) {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const setNext = useCallback(
     (next: boolean) => {
-      setOpen((prev) => {
-        if (prev !== next) onOpenChange?.(next);
-        return next;
-      });
+      if (openRef.current === next) return;
+      openRef.current = next;
+      setOpen(next);
+      onOpenChange?.(next);
     },
     [onOpenChange],
   );

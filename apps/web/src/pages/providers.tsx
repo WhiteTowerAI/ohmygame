@@ -20,7 +20,7 @@ import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, providerLabel }
 import { ProviderMark } from "../providers/mark.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import {
-  includedUsagePercent,
+  includedQuotaMeter,
   money,
   openPlansDialog,
   paymentIssueStatusLabel,
@@ -782,10 +782,7 @@ function OhMyGameProviderDetail() {
   const paused = billing?.paused ?? null;
   const canChange = !suspended && !paused && (!paymentIssue || paymentIssue.status === "incomplete");
 
-  const usedPct = included ? includedUsagePercent(included) : 0;
-  const settledPct = included && included.totalUsd > 0 ? Math.min(100, (included.usedUsd / included.totalUsd) * 100) : 0;
-  const reservedPct = included && included.totalUsd > 0 ? Math.min(100 - settledPct, (included.reservedUsd / included.totalUsd) * 100) : 0;
-  const gaugeTone = Boolean(included && included.remainingUsd <= 0 && included.totalUsd > 0) || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : "";
+  const { usedPct, settledPct, reservedPct, tone: gaugeTone } = includedQuotaMeter(included, Boolean(paymentIssue));
 
   const modelGroups = KINDS.map((kind) => ({
     kind,

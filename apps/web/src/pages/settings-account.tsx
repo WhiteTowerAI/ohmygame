@@ -20,7 +20,7 @@ import {
   formatBillingDate,
   formatBillingInterval,
   formatBillingReset,
-  includedUsagePercent,
+  includedQuotaMeter,
   loadPublicPlans,
   money,
   openStripe,
@@ -32,7 +32,7 @@ import {
   useRelayStore,
   wholeMoney,
 } from "../relay-store.ts";
-import { Alert, Avatar, Badge, Button, IconButton, Input, Loading, Tooltip } from "../ui/index.ts";
+import { Alert, Avatar, Badge, Button, IconButton, Input, Loading } from "../ui/index.ts";
 import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./account.tsx";
 import { AccountPlansPage, formatMultiplier } from "./plans-dialog.tsx";
 import { failure, Group, Row } from "./settings-shared.tsx";
@@ -148,10 +148,21 @@ interface SuiteItem {
   routable?: boolean;
 }
 
+interface SuiteGroups {
+  code: SuiteItem[];
+  art: SuiteItem[];
+  artMixed: boolean;
+  threeD: SuiteItem[];
+}
+
 function classifySuiteModality(modalities: { output: string[] }, billingType?: string): "code" | "art" | "3d" {
   if (billingType === "free_daily_credits" || modalities.output.includes("3d")) return "3d";
   if (modalities.output.includes("image") || modalities.output.includes("video") || modalities.output.includes("audio")) return "art";
   return "code";
+}
+
+function hasNonImageMedia(modalities: { output: string[] }): boolean {
+  return modalities.output.includes("video") || modalities.output.includes("audio");
 }
 
 /** Builds D3 Creative Suite tiles from real live gateway models (or public plans fallback). */
@@ -159,9 +170,10 @@ function buildSuiteGroups(
   gatewayModels: readonly RelayModel[] | undefined,
   plans: readonly AccountPlan[] | undefined,
   currentPlanKey?: string | null,
-): { code: SuiteItem[]; art: SuiteItem[]; threeD: SuiteItem[] } {
+): SuiteGroups {
   const code: SuiteItem[] = [];
   const art: SuiteItem[] = [];
+  let artMixed = false;
   const threeD: SuiteItem[] = [];
 
   if (gatewayModels && gatewayModels.length > 0) {
@@ -192,15 +204,17 @@ function buildSuiteGroups(
         routable: model.routable,
       };
       if (bucket === "3d") threeD.push(item);
-      else if (bucket === "art") art.push(item);
-      else code.push(item);
+      else if (bucket === "art") {
+        art.push(item);
+        if (hasNonImageMedia(model.modalities)) artMixed = true;
+      } else code.push(item);
     }
-    return { code, art, threeD };
+    return { code, art, artMixed, threeD };
   }
 
   if (plans && plans.length > 0) {
     const sorted = [...plans].sort((a, b) => a.sort_order - b.sort_order || a.price - b.price);
-    const seen = new Map<string, { bucket: "code" | "art" | "3d"; item: SuiteItem }>();
+    const seen = new Map<string, { bucket: "code" | "art" | "3d"; nonImage: boolean; item: SuiteItem }>();
     for (const plan of sorted) {
       for (const model of plan.models) {
         const isCurrent = Boolean(currentPlanKey && plan.key === currentPlanKey);
@@ -215,6 +229,7 @@ function buildSuiteGroups(
         const bucket = classifySuiteModality(model.modalities);
         seen.set(model.id, {
           bucket,
+          nonImage: bucket === "art" && hasNonImageMedia(model.modalities),
           item: {
             id: model.id,
             name: displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id }),
@@ -227,14 +242,16 @@ function buildSuiteGroups(
         });
       }
     }
-    for (const { bucket, item } of seen.values()) {
+    for (const { bucket, nonImage, item } of seen.values()) {
       if (bucket === "3d") threeD.push(item);
-      else if (bucket === "art") art.push(item);
-      else code.push(item);
+      else if (bucket === "art") {
+        art.push(item);
+        if (nonImage) artMixed = true;
+      } else code.push(item);
     }
   }
 
-  return { code, art, threeD };
+  return { code, art, artMixed, threeD };
 }
 
 function CreativeSuiteGrid({
@@ -242,13 +259,18 @@ function CreativeSuiteGrid({
   subscribed,
   onCompare,
 }: {
-  groups: { code: SuiteItem[]; art: SuiteItem[]; threeD: SuiteItem[] };
+  groups: SuiteGroups;
   subscribed: boolean;
   onCompare: () => void;
 }) {
   const tiles = [
     { key: "code", icon: <Code2 size="xs" aria-hidden="true" />, title: t("settings.providerKinds.language"), items: groups.code },
-    { key: "art", icon: <Image size="xs" aria-hidden="true" />, title: t("settings.providerKinds.image"), items: groups.art },
+    {
+      key: "art",
+      icon: <Image size="xs" aria-hidden="true" />,
+      title: groups.artMixed ? t("settings.account.suiteArtMedia") : t("settings.providerKinds.image"),
+      items: groups.art,
+    },
     {
       key: "3d",
       icon: <Box size="xs" aria-hidden="true" />,
@@ -287,9 +309,7 @@ function CreativeSuiteGrid({
                 <span>{tile.title}</span>
               </span>
               {tile.badge ? (
-                <Tooltip content={tile.badgeHint}>
-                  <span className="settings-suite-tile-pill">{tile.badge}</span>
-                </Tooltip>
+                <span className="settings-suite-tile-pill" title={tile.badgeHint}>{tile.badge}</span>
               ) : (
                 <span className="settings-suite-tile-count">{tile.items.length}</span>
               )}
@@ -446,15 +466,11 @@ function SubscriptionSection({ userId }: { userId: string }) {
 
   const { included, promotionalUsd, creditUsd, extraUsd } = usdQuotas(quotas);
   const { totalUsd = 0, usedUsd = 0, reservedUsd = 0, remainingUsd = 0 } = included ?? {};
-  const usedPct = included ? includedUsagePercent(included) : 0;
-  const settledPct = included && totalUsd > 0 ? Math.min(100, (usedUsd / totalUsd) * 100) : 0;
-  const reservedPct = included && totalUsd > 0 ? Math.min(100 - settledPct, (reservedUsd / totalUsd) * 100) : 0;
-  const usdExhausted = Boolean(included && remainingUsd <= 0 && totalUsd > 0);
+  const { usedPct, settledPct, reservedPct, exhausted: usdExhausted, tone: gaugeTone } = includedQuotaMeter(included, Boolean(paymentIssue));
   const usdReset = formatBillingReset(included?.resetsAt);
   const initialLoading = billingLoading && !billing && !billingError;
   const hasSubscription = Boolean(current || activating || paymentIssue || paused);
   const isPaidPass = Boolean(current && !suspended);
-  const gaugeTone = usdExhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : "";
 
   const statusBadge = paymentIssue
     ? { tone: "danger" as const, label: paymentIssueStatusLabel(paymentIssue.status) }
@@ -471,11 +487,6 @@ function SubscriptionSection({ userId }: { userId: string }) {
     : undefined;
   const dateOnlyHint = granted && endDate ? t("settings.account.endsOn", { date: endDate }) : granted ? undefined : planDateHint;
   const subtitleParts = [priceSub, dateOnlyHint].filter(Boolean).join(" · ");
-  const quotaTooltip = [
-    t("settings.account.passSettled", { amount: money(usedUsd) }),
-    ...(reservedUsd > 0 ? [t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })] : []),
-    ...(usdReset ? [t("settings.account.quotaResets", { time: usdReset })] : []),
-  ].join(" · ");
 
   return (
     <div className="settings-subscription-stack">
@@ -599,14 +610,13 @@ function SubscriptionSection({ userId }: { userId: string }) {
                   <span>/ {wholeMoney(totalUsd)}</span>
                 </div>
               </div>
-              <Tooltip content={quotaTooltip}>
-                <div className="studio-pass-stats">
-                  <span>
-                    {t("settings.account.percentUsed", { percent: Math.round(usedPct) })}
-                    {reservedUsd > 0 ? ` · ${t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })}` : ""}
-                  </span>
-                </div>
-              </Tooltip>
+              <div className="studio-pass-stats">
+                <span>
+                  {t("settings.account.percentUsed", { percent: Math.round(usedPct) })}
+                  {reservedUsd > 0 ? ` · ${t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })}` : ""}
+                </span>
+                {usdReset ? <span className="studio-pass-reset">{t("settings.account.quotaResets", { time: usdReset })}</span> : null}
+              </div>
               <div
                 className={`studio-pass-gauge${gaugeTone}`}
                 role="meter"

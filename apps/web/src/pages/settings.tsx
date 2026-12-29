@@ -36,6 +36,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
   // Plugins' settings pages, after the app's own sections.
   const pluginPages = usePluginPages("settings") ?? [];
   const pluginShown = pluginPages.find((page) => pluginSection(page) === shown);
+  const hasSubpage = Boolean(detail) && (shown === "agents" || shown === "providers" || (shown === "account" && detail === "plans"));
   return (
     <div className="page-frame is-bare">
       {/* In the desktop shell, the page's top edge drags the window across both section and narrow list views. */}
@@ -84,7 +85,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
           <main className="settings-scroll">
             <div className="settings-body">
               {/* A page one step in has its own head, with the way back. */}
-              {detail ? null : (
+              {hasSubpage ? null : (
                 <header className="settings-head">
                   {narrow ? (
                     <IconButton label={t("settings.title")} onClick={() => navigate("/settings")}>

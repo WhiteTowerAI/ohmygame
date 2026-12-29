@@ -57,10 +57,11 @@ function roundFriendly(value: number): number {
   return Math.max(1, Math.floor(value));
 }
 
-/** Computes honest, dynamic creative-output bullets directly from real published model prices. */
-function planCreativeBullets(plan: AccountPlan, hasFree3d: boolean): string[] {
+/** Computes honest, dynamic creative-output bullets directly from plan quota and published model prices. */
+function planCreativeBullets(plan: AccountPlan): string[] {
   const bullets: string[] = [];
   if (plan.quota_usd > 0) {
+    bullets.push(t("settings.account.planQuota", { amount: wholeMoney(plan.quota_usd) }));
     let minImageCost: number | undefined;
     let minAudioCost: number | undefined;
     let minVideoCost: number | undefined;
@@ -96,7 +97,7 @@ function planCreativeBullets(plan: AccountPlan, hasFree3d: boolean): string[] {
   if (plan.models.length > 0) {
     bullets.push(t("settings.account.planCloudModelsBullet"));
   }
-  if ((plan.cloud_3d_daily_credits ?? 0) > 0 || hasFree3d) {
+  if ((plan.cloud_3d_daily_credits ?? 0) > 0) {
     bullets.push(t("settings.account.planDaily3dBullet"));
   }
   bullets.push(t("settings.account.planFlexibleCancelBullet"));
@@ -246,8 +247,8 @@ function PlansSurface({
     [store.plans?.plans],
   );
   const matrix = useMemo(() => buildComparisonMatrix(tiers), [tiers]);
-  const hasFree3d = Boolean(
-    tiers.some((p) => (p.cloud_3d_daily_credits ?? 0) > 0) || store.gateway?.models?.some((m) => m.billing_type === "free_daily_credits"),
+  const freeHas3d = Boolean(
+    (store.plans?.freeTier?.cloud_3d_daily_credits ?? 0) > 0 || store.gateway?.models?.some((m) => m.billing_type === "free_daily_credits"),
   );
   const freeCurrency = tiers[0]?.currency ?? billing?.currency ?? "USD";
 
@@ -561,7 +562,7 @@ function PlansSurface({
                   <ul className="settings-plan-features">
                     <li>{t("settings.account.planFreeApp")}</li>
                     <li>{t("settings.account.planFreeByok")}</li>
-                    {hasFree3d ? <li>{t("settings.account.planDaily3dBullet")}</li> : null}
+                    {freeHas3d ? <li>{t("settings.account.planDaily3dBullet")}</li> : null}
                     <li>{t("settings.account.planFreeUnlimitedLocal")}</li>
                   </ul>
 
@@ -592,7 +593,7 @@ function PlansSurface({
                   const isHigher = comparable && currentPrice !== undefined && plan.price > currentPrice;
                   const isLower = comparable && currentPrice !== undefined && plan.price < currentPrice;
                   const includesHighlight = Boolean(highlightModel && plan.models.some((m) => m.id === highlightModel));
-                  const bullets = planCreativeBullets(plan, hasFree3d);
+                  const bullets = planCreativeBullets(plan);
 
                   return (
                     <article

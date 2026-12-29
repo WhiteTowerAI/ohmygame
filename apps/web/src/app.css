@@ -5265,7 +5265,7 @@ a.project-row-open {
 
 .provider-cap-icon:hover {
   color: var(--color-text);
-  background: var(--color-surface-hover);
+  background: var(--color-hover);
 }
 
 .settings-ohmygame-model-meta {
@@ -9586,19 +9586,12 @@ button.game-subpage-path:hover {
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: linear-gradient(180deg, color-mix(in srgb, var(--color-surface-raised) 92%, var(--color-text) 3%) 0%, var(--color-surface) 100%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 12%),
-    inset 0 0 0 0.5px var(--color-border-strong),
-    0 14px 34px -16px rgb(0 0 0 / 50%);
+  box-shadow: var(--shadow-raised);
 }
 
 [data-appearance="light"] .studio-pass {
-  background: linear-gradient(180deg, #ffffff 0%, var(--color-surface-raised) 100%);
-  box-shadow:
-    inset 0 1px 0 #ffffff,
-    0 0 0 0.5px rgb(0 0 0 / 10%),
-    0 12px 28px -12px rgb(0 0 0 / 11%),
-    0 2px 5px rgb(0 0 0 / 4%);
+  background: linear-gradient(180deg, var(--color-surface) 0%, var(--color-surface-raised) 100%);
+  box-shadow: var(--shadow-raised);
 }
 
 .studio-pass > * {
@@ -9624,11 +9617,11 @@ button.game-subpage-path:hover {
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  background: linear-gradient(155deg, rgb(255 255 255 / 5.5%) 0%, rgb(255 255 255 / 1.5%) 38%, transparent 70%);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--color-text) 4%, transparent) 0%, transparent 65%);
 }
 
 [data-appearance="light"] .studio-pass::after {
-  background: linear-gradient(155deg, rgb(255 255 255 / 85%) 0%, rgb(255 255 255 / 20%) 45%, transparent 75%);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--color-surface) 75%, transparent) 0%, transparent 70%);
 }
 
 .studio-pass.is-free {
@@ -9693,7 +9686,7 @@ button.game-subpage-path:hover {
 .studio-pass-name > strong {
   font-size: 22px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1.2;
 }
 
@@ -9737,7 +9730,7 @@ button.game-subpage-path:hover {
 .studio-pass-balance > strong {
   font-size: 30px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.03em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1;
 }
 
@@ -9753,6 +9746,10 @@ button.game-subpage-path:hover {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.studio-pass-reset {
+  color: var(--color-text-tertiary);
 }
 
 .studio-pass-gauge {
@@ -9913,7 +9910,7 @@ button.game-subpage-path:hover {
   font-size: 11px;
   color: var(--color-text-secondary);
   background: var(--color-surface);
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--color-hairline);
   cursor: default;
 }
 
@@ -10010,7 +10007,7 @@ button.game-subpage-path:hover {
   margin: 0;
   font-size: 20px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
 }
 
 .settings-plans-page-title > p {
@@ -10047,17 +10044,17 @@ button.game-subpage-path:hover {
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), inset 0 0 0 0.5px var(--color-border);
+  box-shadow: var(--shadow-edge);
 }
 
 .settings-plan-card.is-free {
   background: var(--color-stage);
-  box-shadow: inset 0 0 0 0.5px var(--color-border);
+  box-shadow: var(--shadow-edge);
 }
 
 [data-appearance="light"] .settings-plan-card {
   background: var(--color-surface);
-  box-shadow: inset 0 1px 0 #ffffff, 0 0 0 0.5px rgb(0 0 0 / 9%), 0 4px 12px -6px rgb(0 0 0 / 7%);
+  box-shadow: var(--shadow-raised);
 }
 
 .settings-plan-card > * {
@@ -10067,18 +10064,12 @@ button.game-subpage-path:hover {
 
 .settings-plan-card.is-featured {
   background: linear-gradient(180deg, color-mix(in srgb, var(--color-surface-raised) 92%, var(--color-text) 4%) 0%, var(--color-surface-raised) 100%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 14%),
-    0 0 0 1px var(--color-border-strong),
-    0 14px 32px -14px rgb(0 0 0 / 48%);
+  box-shadow: inset 0 0 0 1px var(--color-border-strong), var(--shadow-raised);
 }
 
 [data-appearance="light"] .settings-plan-card.is-featured {
-  background: linear-gradient(180deg, #ffffff 0%, var(--color-surface-raised) 100%);
-  box-shadow:
-    inset 0 1px 0 #ffffff,
-    0 0 0 1px rgb(0 0 0 / 16%),
-    0 12px 26px -12px rgb(0 0 0 / 12%);
+  background: linear-gradient(180deg, var(--color-surface) 0%, var(--color-surface-raised) 100%);
+  box-shadow: inset 0 0 0 1px var(--color-border-strong), var(--shadow-raised);
 }
 
 .settings-plan-card.is-featured::before {
@@ -10131,7 +10122,7 @@ button.game-subpage-path:hover {
 .settings-plan-amount {
   font-size: 30px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.035em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1;
 }
 
@@ -12483,7 +12474,7 @@ textarea.skill-builder-textarea {
   font-size: var(--text-md);
   font-weight: var(--weight-semibold);
   color: var(--color-text);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-subtle);
 }
 
 .settings-ohmygame-sub-quota {
@@ -12548,7 +12539,7 @@ textarea.skill-builder-textarea {
   height: 30px;
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--color-hairline);
   flex: none;
 }
 
