@@ -1353,7 +1353,7 @@ function Workspace({
         // Keep Chat (unsent attachments), Canvas (board/undo state), Skill Lab (active A/B runs), and an actively recording Game alive across close/reopen.
         keepMounted: id === "chat" || id === "canvas" || (id === "lab" && skillProject) || (id === "game" && recording.status !== "idle"),
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
-        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined } : {}),
+        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined && !chat.chat } : {}),
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
