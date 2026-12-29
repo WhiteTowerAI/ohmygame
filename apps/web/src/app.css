@@ -11947,11 +11947,11 @@ button.game-subpage-path:hover {
   align-items: center;
   gap: var(--space-2);
   margin: 0 var(--space-2) var(--space-2) 0;
-  padding: 4px var(--space-2) 4px var(--space-3);
-  border: 1px solid var(--color-border);
+  padding: 7px var(--space-2) 7px var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 35%, var(--color-border));
   border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-warning) 9%, var(--color-surface));
+  color: var(--color-text);
   font-size: var(--text-sm);
 }
 
@@ -11959,18 +11959,72 @@ button.game-subpage-path:hover {
   margin-left: var(--space-2);
 }
 
-@media (max-width: 760px) {
-  .project-plugin-notice {
-    margin-left: var(--space-2);
-  }
+.project-plugin-notice-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  color: var(--color-warning);
 }
 
-.project-plugin-notice-text {
+.project-plugin-notice-content {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.project-plugin-notice-label {
+  font-weight: var(--weight-medium);
+  color: var(--color-text);
+  line-height: 1.4;
+}
+
+.project-plugin-notice-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.project-plugin-notice-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 34%, transparent);
+  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  line-height: 1.45;
+}
+
+.project-plugin-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: auto;
+}
+
+.project-plugin-notice-cta {
+  flex: none;
+}
+
+@media (max-width: 760px) {
+  .project-plugin-notice {
+    flex-wrap: wrap;
+    margin-left: var(--space-2);
+  }
 }
 
 /* The beta.6 letter (update-letter.tsx); goes with it at beta.8. */

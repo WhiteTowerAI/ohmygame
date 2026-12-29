@@ -1147,7 +1147,10 @@ export default {
     noticeMissing: "This project uses plugins not installed here: {{names}}",
     noticeDisabled: "This project uses disabled plugins: {{names}}",
     noticeBoth: "This project needs plugins: {{names}}",
-    review: "Review",
+    noticeMissingLabel: "Plugins not installed",
+    noticeDisabledLabel: "Disabled plugins",
+    noticeBothLabel: "Plugins required",
+    review: "Review plugins",
   },
   skillDiscover: {
     off: "The Skills market is off",

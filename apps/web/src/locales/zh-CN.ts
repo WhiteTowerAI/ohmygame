@@ -1148,7 +1148,10 @@ const zhCN: typeof en = {
     noticeMissing: "此项目使用了未安装的插件：{{names}}",
     noticeDisabled: "此项目使用的插件已停用：{{names}}",
     noticeBoth: "此项目需要安装或启用插件：{{names}}",
-    review: "查看",
+    noticeMissingLabel: "此项目需要以下未安装插件",
+    noticeDisabledLabel: "此项目使用了已停用插件",
+    noticeBothLabel: "此项目需要安装或启用以下插件",
+    review: "查看插件",
   },
   skillDiscover: {
     off: "技能市场已关闭",

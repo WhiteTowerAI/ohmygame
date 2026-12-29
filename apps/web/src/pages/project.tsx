@@ -1668,36 +1668,62 @@ function Workspace({
       <div className="project-body">
         {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
           ? (() => {
-              const allNeeded = [...projectPlugins.missing, ...projectPlugins.disabled].join(", ");
+              const neededList = [...projectPlugins.missing, ...projectPlugins.disabled];
+              const allNeeded = neededList.join(", ");
+              const hasMissing = projectPlugins.missing.length > 0;
+              const hasDisabled = projectPlugins.disabled.length > 0;
               const noticeText =
-                projectPlugins.missing.length > 0 && projectPlugins.disabled.length > 0
+                hasMissing && hasDisabled
                   ? t("projectPlugins.noticeBoth", { names: allNeeded })
-                  : projectPlugins.missing.length > 0
+                  : hasMissing
                     ? t("projectPlugins.noticeMissing", { names: projectPlugins.missing.join(", ") })
                     : t("projectPlugins.noticeDisabled", { names: projectPlugins.disabled.join(", ") });
+              const noticeLabel =
+                hasMissing && hasDisabled
+                  ? t("projectPlugins.noticeBothLabel")
+                  : hasMissing
+                    ? t("projectPlugins.noticeMissingLabel")
+                    : t("projectPlugins.noticeDisabledLabel");
               return (
                 <div className="project-plugin-notice" role="status">
-                  <Plug size="sm" aria-hidden="true" />
-                  <span className="project-plugin-notice-text" title={noticeText}>
-                    {noticeText}
+                  <span className="project-plugin-notice-icon" aria-hidden="true">
+                    <Plug size="sm" />
                   </span>
-                  <Button size="sm" variant="ghost" onClick={projectMenu.openPlugins}>
-                    {t("projectPlugins.review")}
-                  </Button>
-                  <IconButton
-                    size="sm"
-                    label={t("common.close")}
-                    onClick={() => {
-                      setPluginNoticeDismissed(noticeKey);
-                      try {
-                        sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
-                      } catch {
-                        // Ignore storage errors in restricted browsing modes.
-                      }
-                    }}
-                  >
-                    <X size="sm" />
-                  </IconButton>
+                  <div className="project-plugin-notice-content" title={noticeText}>
+                    <span className="project-plugin-notice-label">{noticeLabel}</span>
+                    <span className="project-plugin-notice-chips">
+                      {neededList.map((slug) => (
+                        <span key={slug} className="project-plugin-notice-chip">
+                          {slug}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                  <div className="project-plugin-notice-actions">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      className="project-plugin-notice-cta"
+                      onClick={projectMenu.openPlugins}
+                    >
+                      {t("projectPlugins.review")}
+                    </Button>
+                    <IconButton
+                      size="sm"
+                      className="project-plugin-notice-close"
+                      label={t("common.close")}
+                      onClick={() => {
+                        setPluginNoticeDismissed(noticeKey);
+                        try {
+                          sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
+                        } catch {
+                          // Ignore storage errors in restricted browsing modes.
+                        }
+                      }}
+                    >
+                      <X size="sm" />
+                    </IconButton>
+                  </div>
                 </div>
               );
             })()
