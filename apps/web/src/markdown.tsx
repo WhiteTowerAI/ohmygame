@@ -155,7 +155,7 @@ function MarkdownImage({ root, file, alt, onOpen }: { root: string; file: string
   }
   const img = <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />;
   return onOpen ? (
-    <button type="button" className="markdown-image-open" onClick={() => onOpen(file)} aria-label={alt || file}>
+    <button type="button" className="markdown-image-open" data-markdown-image={file} onClick={() => onOpen(file)} aria-label={alt || file}>
       {img}
     </button>
   ) : (

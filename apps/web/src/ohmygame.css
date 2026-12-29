@@ -6419,7 +6419,12 @@ button {
   padding: 0;
   border: 0;
   background: none;
-  cursor: pointer;
+  cursor: zoom-in;
+}
+.markdown-image-open:focus-visible {
+  border-radius: var(--radius-md);
+  outline: var(--focus-ring);
+  outline-offset: 2px;
 }
 :root[data-chat-font="serif"] :is(.assistant-message, .user-message, .user-message-editor textarea) {
   font-family: var(--font-chat);

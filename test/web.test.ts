@@ -6338,7 +6338,7 @@ createRoot(document.getElementById("root")!).render(h(Harness));
   }
 }, 60_000);
 
-test("ImageFileView, ImageDialog context menu, LAN copy fallback, and Dialog nav/overlay isolation", async () => {
+test("ImageFileView, ImageDialog context menu, LAN copy fallback, Dialog nav/overlay isolation, and Code Markdown lightbox", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "omg-image-viewer-"));
   mkdirSync(path.join(home, "app"), { recursive: true });
   const webRoot = path.join(import.meta.dirname, "../apps/web");
@@ -6346,9 +6346,12 @@ test("ImageFileView, ImageDialog context menu, LAN copy fallback, and Dialog nav
   const reactPath = path.join(webRoot, "node_modules/react/index.js");
   const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
   const viewerPath = path.join(webRoot, "src/image-viewer.tsx");
+  const codePath = path.join(webRoot, "src/pages/project-code.tsx");
+  const projectPath = path.join(webRoot, "src/pages/project.tsx");
   const uiPath = path.join(webRoot, "src/ui/index.ts");
   const i18nPath = path.join(webRoot, "src/i18n.ts");
   const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+  const ohmygameCssPath = path.join(webRoot, "src/ohmygame.css");
   const appCssPath = path.join(webRoot, "src/app.css");
   writeFileSync(
     entry,
@@ -6356,10 +6359,64 @@ test("ImageFileView, ImageDialog context menu, LAN copy fallback, and Dialog nav
 import { createElement as h, useState } from ${JSON.stringify(reactPath)};
 import { createRoot } from ${JSON.stringify(reactDomClientPath)};
 import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(ohmygameCssPath)};
 import ${JSON.stringify(appCssPath)};
 import { ImageDialog, ImageFileView } from ${JSON.stringify(viewerPath)};
+import { CodePanel } from ${JSON.stringify(codePath)};
+import { useOpenFile } from ${JSON.stringify(projectPath)};
 import { ToastProvider } from ${JSON.stringify(uiPath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const MARKDOWN_FILES = [
+  { path: "README.md", size: 256 },
+  { path: "docs/guide.md", size: 64 },
+  { path: "sprites/hero.png", size: 80 },
+  { path: "sprites/boss.png", size: 80 },
+  { path: "sprites/badge.png", size: 80 },
+  { path: "sprites/other.avif", size: 80 },
+];
+const EMPTY_ACTIONS = {
+  local: false,
+  dialogs: null,
+  menu: () => [],
+  fileItems: () => [],
+  openItems: () => [],
+  deleteItem: () => ({ label: "Delete", onSelect: () => {} }),
+};
+
+function CodeMarkdownHarness() {
+  const [selected, setSelected] = useState("README.md");
+  const [openCodeCalls, setOpenCodeCalls] = useState(0);
+  const [openFile, fileDialog] = useOpenFile("/tmp/demo", undefined, {
+    onOpenCode: (path) => {
+      setOpenCodeCalls((n) => n + 1);
+      setSelected(path);
+    },
+    editable: false,
+  });
+  return h(
+    "div",
+    {
+      id: "code-markdown-host",
+      "data-selected": selected ?? "",
+      "data-open-code-calls": String(openCodeCalls),
+      style: { width: "860px", height: "560px", display: "grid" },
+    },
+    h(CodePanel, {
+      root: "/tmp/demo",
+      files: MARKDOWN_FILES,
+      folders: ["docs", "sprites"],
+      git: undefined,
+      actions: EMPTY_ACTIONS,
+      selected,
+      onSelect: (path) => setSelected(path),
+      onOpenFile: openFile,
+      onRefresh: () => {},
+      narrow: false,
+    }),
+    fileDialog,
+  );
+}
 
 function Harness() {
   const [mode, setMode] = useState("dialog");
@@ -6411,6 +6468,7 @@ function Harness() {
             }),
           )
         : null,
+      mode === "markdown" ? h(CodeMarkdownHarness) : null,
     ),
   );
 }
@@ -6434,11 +6492,44 @@ void initLanguage().then(() => {
     "iVBORw0KGgoAAAANSUhEUgAAABAAAAAECAYAAACHtL/sAAAAE0lEQVR4nGP4z8DwnxLMMPQNAADDxH+BwX0thgAAAABJRU5ErkJggg==",
     "base64",
   );
+  const readmeText = [
+    "# Demo",
+    "",
+    "![Hero](sprites/hero.png)",
+    "",
+    "![Missing](sprites/missing.png)",
+    "",
+    "[![Badge](sprites/badge.png)](https://example.com)",
+    "",
+    "![Boss](sprites/boss.png)",
+    "",
+    "[Other image](sprites/other.avif)",
+    "",
+    "[Guide](docs/guide.md)",
+  ].join("\n");
+  const guideText = "# Guide\n\nSecond document.\n";
   let failStrip = true;
   const server = createHttpServer((req, res) => {
-    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pathname = parsedUrl.pathname;
     if (pathname === "/v1/files" || pathname === "/img/strip.png") {
+      const requested = parsedUrl.searchParams.get("path");
       if (pathname === "/img/strip.png" && failStrip) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (requested === "README.md") {
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" });
+        res.end(readmeText);
+        return;
+      }
+      if (requested === "docs/guide.md") {
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" });
+        res.end(guideText);
+        return;
+      }
+      if (requested === "sprites/missing.png") {
         res.writeHead(404);
         res.end();
         return;
@@ -6537,6 +6628,48 @@ void initLanguage().then(() => {
     await lanPage.locator(".image-viewer-dialog img").click({ button: "right" });
     await lanPage.waitForSelector(".ui-popover-menu [role='menuitem']");
     expect(await lanPage.locator(".ui-popover-menu [role='menuitem']").allTextContents()).toEqual(["Copy link", "Save image"]);
+    await lanPage.close();
+
+    // 7. Code panel Markdown opens embedded images in ImageDialog with document gallery nav while keeping README selected,
+    // skips degraded missing images and linked badges, opens non-embedded media links standalone, and keeps text links in CodePanel.
+    await page.evaluate("window.__ctrl.setMode('markdown')");
+    await page.waitForSelector(".design-doc-text .markdown-image-open[data-markdown-image='sprites/hero.png']");
+    await page.waitForSelector(".design-doc-text code[title='sprites/missing.png']");
+    expect(
+      await page.evaluate("[...document.querySelectorAll('.design-doc-text .markdown-image-open')].map((el) => el.getAttribute('data-markdown-image'))"),
+    ).toEqual([
+      "sprites/hero.png",
+      "sprites/boss.png",
+    ]);
+    await page.locator(".design-doc-text .markdown-image-open[data-markdown-image='sprites/hero.png']").click();
+    await page.waitForSelector(".image-viewer-dialog img");
+    expect(await page.locator("#code-markdown-host").getAttribute("data-selected")).toBe("README.md");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-title").textContent()).toBe("hero.png");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-count").textContent()).toBe("1 / 2");
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction("document.querySelector('.image-viewer-dialog .ui-dialog-title')?.textContent === 'boss.png'");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-count").textContent()).toBe("2 / 2");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.image-viewer-dialog')");
+    expect(await page.locator("#code-markdown-host").getAttribute("data-selected")).toBe("README.md");
+    expect(await page.evaluate("document.activeElement?.getAttribute('data-markdown-image')")).toBe("sprites/hero.png");
+
+    // Non-embedded media link (including .avif) opens standalone ImageDialog (no gallery nav).
+    await page.locator(".design-doc-text a[title='sprites/other.avif']").click();
+    await page.waitForSelector(".image-viewer-dialog img");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-title").textContent()).toBe("other.avif");
+    expect(await page.locator(".image-viewer-dialog .ui-dialog-count").count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.image-viewer-dialog')");
+    expect(await page.locator("#code-markdown-host").getAttribute("data-selected")).toBe("README.md");
+
+    // Non-media Markdown link navigates in-place via CodePanel's onSelect (never invoking useOpenFile's onOpenCode).
+    await page.locator(".design-doc-text a[title='docs/guide.md']").click();
+    await page.waitForFunction("document.getElementById('code-markdown-host')?.dataset.selected === 'docs/guide.md'");
+    await page.waitForSelector(".design-doc-text h1:has-text('Guide')");
+    expect(await page.locator(".image-viewer-dialog").count()).toBe(0);
+    expect(await page.locator("#code-markdown-host").getAttribute("data-open-code-calls")).toBe("0");
+    expect(errors).toEqual([]);
   } finally {
     await browser.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -70,7 +70,7 @@ import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
 import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
-import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon } from "./project-code.tsx";
+import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon, isPreviewableMedia } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
@@ -988,7 +988,7 @@ function Workspace({
       void chat.send(text).catch(() => {});
       if (narrow) show("chat");
     },
-    onOpenFile: openCodeFile,
+    onOpenFile: openFile,
     onChanged: loadContents,
     // A reload failing because the folder went is said once, by the page that replaces this one: no toast over it.
     onFailed: (message) =>
@@ -1165,6 +1165,7 @@ function Workspace({
         selected={codeFile}
         openTick={codeOpenTick}
         onSelect={setCodeFile}
+        onOpenFile={openFile}
         onRefresh={loadContents}
         narrow={narrow}
         visible={filesShown}
@@ -1796,13 +1797,13 @@ export function useOpenFile(
   const toast = useToast();
   const openFile = useCallback<OpenFile>(
     (path, details, gallery) => {
-      if (!viewable(path) && !MEDIA[extensionOf(path)]) {
+      if (!isPreviewableMedia(path)) {
         if (onOpenCode) onOpenCode(path);
         else open(fileUrl(root, path), "_blank");
         return;
       }
       if (gallery?.length) {
-        const items = gallery.filter((item) => viewable(item.path) || MEDIA[extensionOf(item.path)]);
+        const items = gallery.filter((item) => isPreviewableMedia(item.path));
         const index = items.findIndex((item) => item.path === path);
         if (index >= 0) {
           setShown({ items, index });
