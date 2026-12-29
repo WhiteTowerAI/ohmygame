@@ -2090,6 +2090,14 @@ export default {
     limitReached: "Only the first {{max}} files were imported",
     importFailed: "Couldn't import assets",
   },
+  audio: {
+    play: "Play audio",
+    pause: "Pause audio",
+    loop: "Loop playback",
+    mute: "Mute",
+    unmute: "Unmute",
+    seek: "Audio timeline",
+  },
   gameRecording: {
     start: "Record the game",
     stop: "Stop recording",

@@ -4,7 +4,7 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatDelegateRef, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { type ClassifiedRelayError, classifyRelayError, money, openPlansDialog } from "../relay-store.ts";
@@ -15,6 +15,8 @@ import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
+import { AudioPlayer } from "../audio-player.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, releaseAudioElement, releaseAudioPlayback } from "../audio-waveform.ts";
 import { useImageContextMenu } from "../image-viewer.tsx";
 import { foldDelegateWaits, foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
@@ -1252,7 +1254,7 @@ function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string
   const name = path.split("/").at(-1) ?? path;
   const render = (side: "before" | "after") => {
     const src = fileUrl(root, path, { id: checkpoint, side });
-    if (kind === "audio") return <audio className="turn-change-audio" src={src} controls preload="metadata" />;
+    if (kind === "audio") return <AudioPlayer className="turn-change-audio" variant="card" src={src} fileName={name} fileBytes={diff.bytes[side]} />;
     if (kind === "video") return <DiffVideoPreview src={src} />;
     return <img className="turn-change-image" src={src} alt={name} loading="lazy" />;
   };
@@ -1885,20 +1887,24 @@ function ToolDetailsDrawer({ action, head, preview, detail, copyable }: { action
 
 /** Inline play/pause toggle overlaid on a 96×96 generated sound tile so short SFX preview right in the thread. */
 function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; onOpen?: () => void }) {
-  const audioRef = useRef<HTMLAudioElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const setAudioNode = useCallback((node: HTMLAudioElement | null) => {
+    if (audioRef.current && audioRef.current !== node) releaseAudioElement(audioRef.current);
+    audioRef.current = node;
+  }, []);
   const [playing, setPlaying] = useState(false);
   const toggle = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
-      void audio.play().then(
-        () => setPlaying(true),
-        () => setPlaying(false),
-      );
+      claimAudioPlayback(audio);
+      void audio.play().catch(() => {
+        releaseAudioPlayback(audio);
+        setPlaying(false);
+      });
     } else {
       audio.pause();
-      setPlaying(false);
     }
   };
   const open = () => {
@@ -1911,7 +1917,21 @@ function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; o
   const mark = <CategoryMark category="audio" size={20} />;
   return (
     <>
-      <audio ref={audioRef} src={url} preload="none" onEnded={() => setPlaying(false)} onPause={() => setPlaying(false)} />
+      <audio
+        ref={setAudioNode}
+        src={url}
+        preload="none"
+        onPlay={(event) => setPlaying(confirmAudioPlayback(event.currentTarget))}
+        onEnded={(event) => {
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(false);
+        }}
+        onPause={(event) => {
+          if (!event.currentTarget.paused) return;
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(false);
+        }}
+      />
       {onOpen ? (
         <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={open}>
           {mark}

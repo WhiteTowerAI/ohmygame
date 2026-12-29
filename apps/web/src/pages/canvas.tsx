@@ -21,7 +21,7 @@ import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
 import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
-import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
+import { AUDIO_STAGE_SIZE, canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
@@ -972,8 +972,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [files, data?.mainDocument],
   );
   const placeNode = async (type: AddType, extra: Record<string, unknown>, at?: { x: number; y: number }, from?: PortMenu) => {
-    const width = SIZED[type]?.width ?? WIDTH;
-    const height = SIZED[type]?.height ?? (type === "video" || type === "audio" ? 180 : WIDTH);
+    const width = SIZED[type]?.width ?? (type === "audio" ? AUDIO_STAGE_SIZE.width : WIDTH);
+    const height = SIZED[type]?.height ?? (type === "audio" ? AUDIO_STAGE_SIZE.height : type === "video" ? 180 : WIDTH);
     const anchor = from && flow.getNode(from.node);
     const dropAt = at ?? from?.at;
     let position: { x: number; y: number };

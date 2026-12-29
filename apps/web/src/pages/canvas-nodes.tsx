@@ -19,6 +19,7 @@ import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecyc
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
+import { AudioPlayer } from "../audio-player.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
@@ -892,7 +893,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             </button>
           </div>
         )}
-        {(kind === "image" || kind === "video") && filePath && (
+        {(kind === "image" || kind === "video" || kind === "audio") && filePath && (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("imageViewer.open", { name: label })} title={t("imageViewer.open", { name: label })} onClick={() => setViewing(true)}>
             <Maximize size="xs" />
           </button>
@@ -905,8 +906,9 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
       </header>
       {viewing && kind === "video" && filePath && <VideoDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("video"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && kind === "audio" && filePath && <AudioDialog root={root} path={filePath} version={version} onClose={() => setViewing(false)} />}
       {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
-      <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
+      <div className={`canvas-media-stage${kind === "audio" ? " is-audio" : ""}${running ? " is-generating" : ""}`}>
         {file && kind === "image" && (
           <img
             src={file}
@@ -919,7 +921,16 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
           />
         )}
         {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined} />}
-        {file && kind === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
+        {file && kind === "audio" && (
+          <AudioPlayer
+            variant="card"
+            src={file}
+            fileName={filePath ?? label}
+            fileBytes={fileBytes}
+            suspended={viewing}
+            onOpen={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined}
+          />
+        )}
         {file && kind === "model" && turnable && largeModelGate && (
           <div className="canvas-media-empty canvas-model-gate">
             <Box size={30} aria-hidden="true" />
