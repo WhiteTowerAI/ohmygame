@@ -1349,3 +1349,71 @@ test("canvas_import references large in-project files without hitting the 200 MB
   const nodes = (await board()).data.board!.nodes;
   expect(nodes.some((node) => node.type === "file" && node.data.path === "assets/huge.bin")).toBe(true);
 });
+
+test("canvas_board_copy copies a board and its referenced assets, files, folders, and documents while preserving target files and reporting collisions and missing paths", async () => {
+  const target = path.join(path.dirname(project), "copy-target");
+  try {
+    mkdirSync(path.join(target, ".ohmygame/canvas/boards"), { recursive: true });
+    writeFileSync(path.join(target, "ohmygame.json"), JSON.stringify({ title: "Target" }));
+    writeFileSync(path.join(target, ".ohmygame/canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "existing", name: "Existing" }] }));
+    writeFileSync(path.join(target, ".ohmygame/canvas/boards/existing.json"), JSON.stringify({ version: 2, nodes: [], edges: [] }));
+    mkdirSync(path.join(target, "docs"), { recursive: true });
+    writeFileSync(path.join(target, "docs/gdd.md"), "target-doc");
+
+    write("docs/gdd.md", "source-doc");
+    write("sprites/hero.png", "hero-png");
+    write("sprites/hero.json", '{"frames":{}}');
+    write("assets/ref.png", "ref-png");
+    write(".ohmygame/assets.json", {
+      version: 2,
+      assets: {
+        "asset-ref": { name: "ref.png", path: "assets/ref.png" },
+        "asset-missing": { name: "gone.png", path: "assets/gone.png" },
+      },
+    });
+    write(".ohmygame/canvas/index.json", { version: 1, boards: [{ id: "src", name: "Characters" }] });
+    write(".ohmygame/canvas/boards/src.json", {
+      version: 2,
+      nodes: [
+        { id: "n1", type: "image", position: { x: 0, y: 0 }, data: { assetId: "asset-ref" } },
+        { id: "n2", type: "image", position: { x: 100, y: 0 }, data: { assetId: "asset-missing" } },
+        { id: "n3", type: "document", position: { x: 200, y: 0 }, data: { path: "docs/gdd.md" } },
+        { id: "n4", type: "folder", position: { x: 300, y: 0 }, data: { path: "sprites" } },
+      ],
+      edges: [{ id: "e1", source: "n1", target: "n3" }],
+    });
+
+    await expect(client.run("canvas_board_copy", { board: "src", target: project })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    const copied = (await client.run("canvas_board_copy", { board: "src", target })).data as {
+      board: string;
+      name: string;
+      boards: { id: string; name: string }[];
+      copied: string[];
+      skipped: string[];
+      missing: string[];
+      warnings: string[];
+    };
+    expect(copied.name).toBe("Characters");
+    expect(copied.boards.map((each) => each.id)).toContain("existing");
+    expect(copied.boards.map((each) => each.id)).toContain(copied.board);
+    expect(copied.copied).toEqual(expect.arrayContaining(["assets/ref.png", "sprites"]));
+    expect(copied.skipped).toEqual(["docs/gdd.md"]);
+    expect(copied.missing).toEqual(["assets/gone.png"]);
+    expect(readFileSync(path.join(target, "docs/gdd.md"), "utf8")).toBe("target-doc");
+    expect(readFileSync(path.join(target, "sprites/hero.png"), "utf8")).toBe("hero-png");
+    expect(readFileSync(path.join(target, "sprites/hero.json"), "utf8")).toBe('{"frames":{}}');
+    expect(readFileSync(path.join(target, "assets/ref.png"), "utf8")).toBe("ref-png");
+    const targetBoard = JSON.parse(readFileSync(path.join(target, `.ohmygame/canvas/boards/${copied.board}.json`), "utf8")) as { nodes: unknown[]; edges: unknown[] };
+    expect(targetBoard.nodes).toHaveLength(4);
+    expect(targetBoard.edges).toHaveLength(1);
+    const targetAssets = JSON.parse(readFileSync(path.join(target, ".ohmygame/assets.json"), "utf8")) as { assets: Record<string, { path: string }> };
+    expect(targetAssets.assets["asset-ref"]?.path).toBe("assets/ref.png");
+
+    // Copying again with the same name warns about the duplicate board name.
+    const again = (await client.run("canvas_board_copy", { board: "src", target })).data as { warnings: string[] };
+    expect(again.warnings.some((line) => line.includes("Characters"))).toBe(true);
+  } finally {
+    rmSync(target, { recursive: true, force: true });
+  }
+});

@@ -760,6 +760,124 @@ export function canvasModule(): EngineModule {
         },
       }),
       defineEntry({
+        name: "canvas_board_copy",
+        command: ["canvas", "copy-board"],
+        summary: "Copy a canvas board and its referenced files to another project",
+        description: "Copies a board (its nodes, groups, edges, layout, generation settings, and asset references) into another project as a new independent board. Local files, folders, documents, and registered assets referenced by the board are copied keeping their relative directory structure. Existing boards, documents, and files in the target project are preserved (collisions are skipped and reported). Missing source files are reported.",
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The source board id (optional when only one board exists)" })),
+          target: Type.String({ minLength: 1, description: "Target project folder path" }),
+          name: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Name for the copied board in the target project" })),
+        }),
+        async run(input, call) {
+          const sourceRoot = await projectRoot(call.cwd ?? process.cwd());
+          const targetRoot = await projectRoot(input.target);
+          if (path.resolve(sourceRoot) === path.resolve(targetRoot)) {
+            throw new EngineError("invalid_input", "Choose a different target project than the source project.");
+          }
+          const snapshot = await withCanvasLock(sourceRoot, async () => {
+            const index = await readIndex(sourceRoot);
+            if (!index || !index.boards.length) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
+            const chosenId = input.board ?? (index.boards.length === 1 ? index.boards[0]!.id : undefined);
+            if (!chosenId) throw new EngineError("invalid_input", "Say which board with --board.", { next: "omg canvas read" });
+            const entry = index.boards.find((option) => option.id === chosenId);
+            if (!entry) throw new EngineError("not_found", `The canvas has no board ${chosenId}; its boards: ${index.boards.map((option) => option.id).join(", ") || "none"}.`);
+            const board = await readBoard(sourceRoot, chosenId);
+            if (!board) throw new EngineError("not_found", `Board ${chosenId} has no file yet.`);
+            const assets = await readAssets(sourceRoot);
+            return { entry, board, assets };
+          });
+
+          const referencedAssets = new Set<string>();
+          const collectAssets = (value: unknown): void => {
+            if (Array.isArray(value)) value.forEach(collectAssets);
+            else if (isObject(value)) {
+              if (typeof value.assetId === "string") referencedAssets.add(value.assetId);
+              for (const [key, inner] of Object.entries(value)) if (key !== "assetId") collectAssets(inner);
+            }
+          };
+          const relPaths = new Set<string>();
+          for (const node of snapshot.board.nodes) {
+            collectAssets(node.data);
+            if ((node.type === "document" || node.type === "file" || node.type === "folder") && typeof node.data?.path === "string" && node.data.path.trim()) {
+              relPaths.add(node.data.path.trim().replace(/\\/g, "/"));
+            }
+          }
+          for (const id of referencedAssets) {
+            const asset = snapshot.assets[id];
+            if (asset && typeof asset.path === "string" && asset.path.trim()) {
+              relPaths.add(asset.path.trim().replace(/\\/g, "/"));
+            }
+          }
+
+          const result = await withCanvasLock(targetRoot, async () => {
+            const currentIndex = (await readIndex(targetRoot)) ?? { version: 1 as const, boards: [] };
+            if (currentIndex.boards.length >= MAX_BOARDS) {
+              throw new EngineError("conflict", `The target project already has ${MAX_BOARDS} boards.`);
+            }
+            const newBoardId = randomUUID();
+            const boardName = input.name?.trim() || snapshot.entry.name;
+            const warnings: string[] = [];
+            if (currentIndex.boards.some((option) => option.name === boardName)) {
+              warnings.push(`Target project already has a board named "${boardName}".`);
+            }
+            const copied: string[] = [];
+            const skipped: string[] = [];
+            const missing: string[] = [];
+            for (const rel of relPaths) {
+              const sourceFull = path.resolve(sourceRoot, rel);
+              const targetFull = path.resolve(targetRoot, rel);
+              if (!isWithinPath(sourceRoot, sourceFull) || !isWithinPath(targetRoot, targetFull)) {
+                warnings.push(`Skipped path outside project: ${rel}`);
+                continue;
+              }
+              const info = await lstat(sourceFull).catch(() => undefined);
+              if (!info) {
+                missing.push(rel);
+                continue;
+              }
+              if (info.isSymbolicLink()) {
+                warnings.push(`Skipped symbolic link: ${rel}`);
+                continue;
+              }
+              const exists = await lstat(targetFull).catch(() => undefined);
+              if (exists) {
+                skipped.push(rel);
+                continue;
+              }
+              await mkdir(path.dirname(targetFull), { recursive: true });
+              if (info.isDirectory()) await cp(sourceFull, targetFull, { recursive: true });
+              else await copyFile(sourceFull, targetFull);
+              copied.push(rel);
+            }
+            const targetAssets = await readAssets(targetRoot);
+            let assetsChanged = false;
+            for (const id of referencedAssets) {
+              const asset = snapshot.assets[id];
+              if (!asset || targetAssets[id]) continue;
+              targetAssets[id] = asset;
+              assetsChanged = true;
+            }
+            if (assetsChanged) await writeAssets(targetRoot, targetAssets);
+            await writeBoard(targetRoot, newBoardId, snapshot.board);
+            const nextIndex = { ...currentIndex, boards: [...currentIndex.boards, { id: newBoardId, name: boardName }] };
+            await writeIndex(targetRoot, nextIndex);
+            return { board: newBoardId, name: boardName, boards: nextIndex.boards, copied, skipped, missing, warnings };
+          });
+          watching.watch(targetRoot);
+          const summary = [
+            `Copied board "${result.name}" to ${targetRoot} as ${result.board}.`,
+            result.copied.length ? `Copied ${result.copied.length} referenced path(s).` : "",
+            result.skipped.length ? `Skipped ${result.skipped.length} existing path(s): ${result.skipped.join(", ")}.` : "",
+            result.missing.length ? `Missing ${result.missing.length} source path(s): ${result.missing.join(", ")}.` : "",
+            ...result.warnings,
+          ].filter(Boolean);
+          return { text: summary.join("\n"), data: { ...result, target: targetRoot } };
+        },
+      }),
+      defineEntry({
         name: "canvas_import",
         command: ["canvas", "import"],
         summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents, CSV and TSV as tables, anything else and folders as file nodes",
