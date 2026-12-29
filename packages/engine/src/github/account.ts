@@ -86,6 +86,19 @@ export class GitHubAccount {
     return this.#saved()?.token;
   }
 
+  /** Clears the saved token only if it still matches `token` (avoids wiping a freshly signed-in token). */
+  invalidateToken(token: string): boolean {
+    if (this.#saved()?.token !== token) return false;
+    this.#secret.delete();
+    return true;
+  }
+
+  /** Mutable token carrier for public reads; clears the stored token if GitHub rejects it with 401. */
+  publicAuth(): { token?: string; onInvalid?: (token: string) => void } {
+    const token = this.token();
+    return token ? { token, onInvalid: (bad) => this.invalidateToken(bad) } : {};
+  }
+
   /** Where the token is kept, for people. */
   get keptIn(): string {
     return this.#secret.keptIn;
