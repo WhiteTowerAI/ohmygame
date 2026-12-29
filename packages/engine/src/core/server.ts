@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { ACCESS_SCOPE_HEADER, CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
@@ -13,7 +13,7 @@ import { isUnchangedPreview, LOCAL_ONLY_MESSAGE } from "./entry.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { UiChoices } from "./ui.ts";
-import type { Jobs } from "./jobs.ts";
+import { jobOwner, type JobOwner, type Jobs, type ProjectResolver } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import type { Lan } from "../lan/module.ts";
@@ -81,6 +81,8 @@ export interface ServerOptions {
   account?: Account;
   /** OhMyGame's model relay for agents, at /gateway/v1/; this computer's listener only. */
   gateway?: Gateway;
+  /** Resolves a caller working directory to its canonical owning project root for job scoping. */
+  resolveProject?: ProjectResolver;
   /** Maximum upload size in bytes for `/v1/uploads` (defaults to 2 GB). */
   maxUploadBytes?: number;
   /** Inactivity timeout for un-finalized chunked uploads under `/v1/uploads` (defaults to 5 minutes). */
@@ -169,6 +171,7 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
+    response.setHeader(ACCESS_SCOPE_HEADER, options.lan ? "lan" : "local");
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2) {
       options.onActivity?.();
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
@@ -222,12 +225,19 @@ export function createEngineServer(options: ServerOptions): Server {
       return send(response, 200, options.catalog.document());
     }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
-    if (route === "GET jobs" && parts.length === 2)
-      return send(response, 200, { ok: true, jobs: options.jobs.list().map(({ result: _result, ...summary }) => summary) });
-    if (route === "GET jobs" && parts.length === 3)
-      return sendJob(response, await options.jobs.wait(parts[2]!, waitParameter(url, 0)));
-    if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
-      return sendJob(response, options.jobs.cancel(parts[2]!));
+    if (route === "GET jobs" && parts.length === 2) {
+      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request), options.resolveProject);
+      return send(response, 200, { ok: true, jobs: options.jobs.list(owner).map(({ result: _result, ...summary }) => summary) });
+    }
+    if (route === "GET jobs" && parts.length === 3) {
+      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request), options.resolveProject);
+      await waitAndRespond(request, response, parts[2]!, waitParameter(url, 0), false, owner);
+      return;
+    }
+    if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel") {
+      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request), options.resolveProject);
+      return sendJob(response, options.jobs.cancel(parts[2]!, undefined, owner));
+    }
     if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
     if (route === "PUT uploads" && parts.length === 2) return upload(request, response, url);
     if (route === "POST uploads" && parts.length === 2) return startUpload(request, response, url);
@@ -296,10 +306,8 @@ export function createEngineServer(options: ServerOptions): Server {
     }
     input = Default(entry.schema, input);
     options.catalog.validate(entry, input);
-    const cwdHeader = request.headers[CWD_HEADER];
-    const cwd = typeof cwdHeader === "string" && cwdHeader ? decodeSegment(cwdHeader) : undefined;
-    const chatHeader = request.headers[CHAT_HEADER];
-    const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
+    const cwd = parseCwdHeader(request);
+    const chat = parseChatHeader(request);
     if (chat && (entry.descriptor.risk === "secret" || (entry.descriptor.agents === false && entry.descriptor.risk !== "read")))
       return fail(response, new EngineError("unauthorized", `Only the person can run omg ${entry.descriptor.command.join(" ")}, not an agent in a chat.`));
     const noBrowser = request.headers[NO_BROWSER_HEADER] === "1";
@@ -338,7 +346,7 @@ export function createEngineServer(options: ServerOptions): Server {
     const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
     const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
     const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
-    const generation = chat && (/^gen_(image|video|audio|3d)$/.test(name) || name === "canvas_gen") ? { chat, linked: false } : undefined;
+    const generation = chat && (/^gen_(image|video|audio|3d)$/.test(name) || name === "canvas_gen") ? { linked: false } : undefined;
     const surface: "cli" | "mcp" | "web" | "chat" = chat
       ? "chat"
       : typeof mcpHeader === "string" && mcpHeader
@@ -346,6 +354,7 @@ export function createEngineServer(options: ServerOptions): Server {
         : options.lan || Boolean(options.web?.allows(request))
           ? "web"
           : "cli";
+    const owner = jobOwner(chat, cwd, options.resolveProject);
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {
@@ -354,19 +363,95 @@ export function createEngineServer(options: ServerOptions): Server {
           : undefined;
         if (approval?.unchanged) return approval.unchanged;
         signal.throwIfAborted();
-        const result = await entry.run(input, { ...base, signal, progress, jobId, ...(approval?.approved ? { approved: approval.approved } : {}) });
+        const result = await entry.run(input, {
+          ...base,
+          signal,
+          progress,
+          jobId,
+          ...(approval?.approved ? { approved: approval.approved } : {}),
+          ...(approval?.reviewId ? { approvedReviewId: approval.reviewId } : {}),
+        });
         // Linked steps receive the files with the final job state. Keep live delivery for agents that omit the id.
         if (chat && !generation?.linked && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);
         return result;
       },
       about,
-      generation,
+      { ...(generation ? { generation } : {}), ...(owner ? { owner } : {}) },
     );
     options.onJobStarted?.(state.id, entry.descriptor, surface, input);
-    const waited = await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS));
-    sendJob(response, waited, Boolean(generation));
+    const waited = await waitAndRespond(request, response, state.id, waitParameter(url, DEFAULT_WAIT_MS), Boolean(generation));
     // Synchronous calls never return `job.id` to the caller; drop large result payloads right after delivery.
     if (waited.status === "succeeded" && !generation) options.jobs.releaseResult(waited.id);
+  }
+
+  /**
+   * Waits for a job and answers with plain JSON by default; when the caller opts into `Accept: text/event-stream`
+   * and the job emits a `{ prompt: true }` progress message while waiting, upgrades to SSE so user-action prompts
+   * (device codes, browser OAuth links) reach the terminal immediately before ending with `event: done`.
+   */
+  async function waitAndRespond(
+    request: IncomingMessage,
+    response: ServerResponse,
+    jobId: string,
+    waitMs: number,
+    includeJobId = false,
+    owner?: JobOwner,
+  ): Promise<JobState> {
+    if (!acceptsEventStream(request) || waitMs <= 0) {
+      const waited = await options.jobs.wait(jobId, waitMs, owner ? { owner } : undefined);
+      sendJob(response, waited, includeJobId);
+      return waited;
+    }
+    let streamed = false;
+    let lastPrompt: string | undefined;
+    const disconnected = new AbortController();
+    const onClose = () => disconnected.abort();
+    response.once("close", onClose);
+    let waited: JobState;
+    try {
+      waited = await options.jobs.wait(jobId, waitMs, {
+        signal: disconnected.signal,
+        ...(owner ? { owner } : {}),
+        onProgress: (progress) => {
+          if (!progress.prompt || !progress.message || progress.message === lastPrompt) return;
+          if (disconnected.signal.aborted || response.destroyed || response.writableEnded) return;
+          try {
+            if (!streamed) {
+              response.writeHead(200, {
+                "content-type": "text/event-stream; charset=utf-8",
+                "cache-control": "no-cache",
+                connection: "keep-alive",
+              });
+              response.flushHeaders?.();
+              streamed = true;
+            }
+            lastPrompt = progress.message;
+            response.write(`event: progress\ndata: ${JSON.stringify({ message: progress.message })}\n\n`);
+          } catch {
+            disconnected.abort();
+          }
+        },
+      });
+    } finally {
+      response.off("close", onClose);
+    }
+    if (disconnected.signal.aborted || response.destroyed || response.writableEnded) return waited;
+    if (!streamed) {
+      sendJob(response, waited, includeJobId);
+      return waited;
+    }
+    const finalState =
+      waited.status === "running" && lastPrompt !== undefined && waited.progress?.message === lastPrompt
+        ? { ...waited, progress: undefined }
+        : waited;
+    const { status, body } = jobAnswer(finalState, includeJobId);
+    try {
+      response.write(`event: done\ndata: ${JSON.stringify({ status, body })}\n\n`);
+      response.end();
+    } catch {
+      // Caller disconnected while the final SSE frame was being written.
+    }
+    return waited;
   }
 
   function uploadFilePath(folder: string, id: string, name: string | null): string {
@@ -648,12 +733,22 @@ function waitParameter(url: URL, fallback: number): number {
   return Number.isFinite(ms) ? Math.max(0, Math.min(MAX_WAIT_MS, ms)) : fallback;
 }
 
+function acceptsEventStream(request: IncomingMessage): boolean {
+  return /\btext\/event-stream\b/i.test(String(request.headers.accept ?? ""));
+}
+
+/** Computes the HTTP status and CallResponse envelope for a job state. */
+function jobAnswer(state: JobState, includeJobId = false): { status: number; body: CallResponse } {
+  if (state.status === "succeeded") return { status: HTTP_STATUS.result, body: { ok: true, result: state.result ?? { text: "" } } };
+  if (state.status === "running") return { status: HTTP_STATUS.job, body: { ok: true, job: state } };
+  const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
+  return { status: statusOf(error), body: { ok: false, error: includeJobId ? { ...error, jobId: state.id } : error } };
+}
+
 /** A finished job answers like a direct result; a running one with its state. */
 function sendJob(response: ServerResponse, state: JobState, includeJobId = false): void {
-  if (state.status === "succeeded") return send(response, HTTP_STATUS.result, { ok: true, result: state.result ?? { text: "" } });
-  if (state.status === "running") return send(response, HTTP_STATUS.job, { ok: true, job: state });
-  const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
-  return send(response, statusOf(error), { ok: false, error: includeJobId ? { ...error, jobId: state.id } : error });
+  const { status, body } = jobAnswer(state, includeJobId);
+  send(response, status, body);
 }
 
 function statusOf(error: ErrorBody): number {
@@ -680,6 +775,18 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
     throw new EngineError("invalid_input", "The request body is not valid JSON");
   }
   return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+}
+
+function parseChatHeader(request: IncomingMessage): string | undefined {
+  const header = request.headers[CHAT_HEADER];
+  if (typeof header !== "string" || !header) return undefined;
+  if (!/^[a-z0-9]+$/.test(header)) throw new EngineError("invalid_input", "Invalid X-OMG-Chat header.");
+  return header;
+}
+
+function parseCwdHeader(request: IncomingMessage): string | undefined {
+  const header = request.headers[CWD_HEADER];
+  return typeof header === "string" && header ? decodeSegment(header) : undefined;
 }
 
 function decodeSegment(value: string): string {

@@ -5,7 +5,11 @@ How OhMyGame's engine is built, run, packaged and spoken to. The overview is in 
 ## Running it
 
 The engine keeps its state in `~/.ohmygame` (or `OMG_HOME`) and stops
-after 30 idle minutes; `omg stop` stops it now. `omg doctor` checks that this
+after 30 idle minutes; `omg stop` stops it now. `omg open` opens the signed-in
+web UI in your default browser; pass `omg open --app` to launch it in a
+standalone Chromium-based app window (Chrome, Chromium, Brave, or Edge—respecting
+`OMG_BROWSER` on the running engine when set to a GUI browser, and falling back
+to the default browser when none is found). `omg doctor` checks that this
 computer has what OhMyGame needs (an agent, a browser for playtests, the programs
 plugins start, a local network address) and says how to fix what it lacks;
 `omg doctor --bundle report.zip` adds the engine's log and settings, tokens and
@@ -132,7 +136,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/catalog` | Every entry: command, risk, input schema |
 | `POST /v1/call/<entry>?wait=<ms>&yes=1` | A result, a running job, a preview to confirm, or an error |
 | `GET /v1/jobs` | Running and recent jobs |
-| `GET /v1/jobs/<id>?wait=<ms>` | The job, once done or when the wait ends |
+| `GET /v1/jobs/<id>?wait=<ms>` | The result or error once finished, or the running job when the wait ends |
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
 | `GET /v1/events?since=<id>` | Server-sent events; `x-omg-boot` names this run of the engine (ids start at 1 again in the next) and `x-omg-oldest` the oldest event still kept. While one is open the engine doesn't stop for being idle |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
@@ -147,6 +151,16 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `POST /v1/pair` | Trades `omg device pair`'s code for a paired device's cookie (network listener only) |
 | `GET /auth/callback/<id>` | Where the browser comes back after `omg account login github` (this computer only) |
 | `/gateway/v1/…` | OhMyGame's model relay for agents: takes the engine's token (bearer or `x-api-key`) and sends the request on with the account's relay key (this computer only) |
+
+To show sign-in prompts as they arrive, send
+`Accept: text/event-stream, application/json` on a call or job lookup with a
+positive `wait` in milliseconds. Check the response's `Content-Type`. A zero
+wait or a wait without a prompt returns JSON.
+
+The first prompt starts an HTTP 200 `text/event-stream` response. Each
+`progress` event carries JSON such as `{"message":"Enter the code"}`. Read the
+final `done` event's JSON for the actual `status` and `body`. If `status` is
+`202`, the job is still running. Use `body.job.id` to wait again.
 
 Signing in and sharing need three settings, the public values OhMyGame's
 builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`;
@@ -167,8 +181,12 @@ When a generation tool returns a job ID, its chat item can include `generation` 
 
 Chats with coding agents: `omg chat send "<message>"` talks
 to the project's latest chat; `omg chat list`, `omg chat show`, `omg chat export`,
-`stop` and `answer` do the rest. The engine runs the agent and puts what it says and
-does on the event stream (`chat.status`, `chat.item`, `chat.delta`); when it
+`stop` and `answer` do the rest. Within an active chat turn, `omg chat delegate`
+(and MCP `chat_delegate`) dispatches a worker chat in a distinct registered
+project after explicit human confirmation, returning its chat and job IDs
+immediately for parallel waiting with `job_wait`; `omg chat delegates` lists
+outgoing workers and optional compact ready-agent/model discovery. The engine runs the agent and puts what it says and
+does on the event stream (`chat.status`, `chat.item`, `chat.delta`, `chat.helper`, `chat.changed`, `projects.changed`); when it
 needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out
 of git, previews and shares. `omg chat models` lists an agent's models (asked

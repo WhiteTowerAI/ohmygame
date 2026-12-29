@@ -7,7 +7,7 @@ import { ConfirmRequired } from "@omg/client";
 import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
-import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
+import { engine, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
@@ -20,10 +20,12 @@ import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading,
 import { startProject } from "./new-game.tsx";
 import {
   AddSkill,
+  cleanSkillReadme,
   localizedText,
   type Market,
   type MarketCollection,
   MarketCover,
+  type MarketReadmeTarget,
   searchableWords,
   SkillCategoryIcon,
   SkillDiscover,
@@ -125,11 +127,23 @@ const skillTabFromQuery = (): SkillsTab | undefined => {
 
 const chosenSkillFromQuery = (): Chosen | undefined => {
   const asked = new URLSearchParams(location.search);
-  const name = asked.get("name");
+  const collection = asked.get("collection");
   const scope = asked.get("scope") as Scope | null;
+  if (collection && (scope === "global" || scope === "project")) {
+    return { kind: "pack", collectionId: collection, scope, ...(asked.get("root") ? { root: asked.get("root")! } : {}) };
+  }
+  const name = asked.get("name");
   return name && scope
     ? { kind: "skill", name, scope, ...(asked.get("plugin") ? { plugin: asked.get("plugin")! } : {}), ...(asked.get("root") ? { root: asked.get("root")! } : {}) }
     : undefined;
+};
+
+const discoverOpenFromQuery = (): { collection: string } | { skill: string } | undefined => {
+  const raw = new URLSearchParams(location.search).get("open");
+  if (!raw) return undefined;
+  if (raw.startsWith("collection:") && raw.length > "collection:".length) return { collection: raw.slice("collection:".length) };
+  if (raw.startsWith("skill:") && raw.length > "skill:".length) return { skill: raw.slice("skill:".length) };
+  return undefined;
 };
 
 const DIR_WIDTH_DEFAULT = 336;
@@ -194,7 +208,8 @@ export function Skills() {
   const allProjects = useProjects();
   const projectList = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && isGameProject(project)), [allProjects]);
   const skillStudios = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && projectKind(project) === "skill"), [allProjects]);
-  const [tab, setTab] = useState<SkillsTab>(() => (new URLSearchParams(location.search).get("name") ? "installed" : (skillTabFromQuery() ?? "discover")));
+  const [tab, setTab] = useState<SkillsTab>(() => (chosenSkillFromQuery() ? "installed" : (skillTabFromQuery() ?? "discover")));
+  const [discoverOpen, setDiscoverOpen] = useState(discoverOpenFromQuery);
   useEffect(() => {
     const syncFromLocation = () => {
       const next = chosenSkillFromQuery();
@@ -202,16 +217,18 @@ export function Skills() {
         setQuery("");
         setTab("installed");
         setChosen(next);
+        setDiscoverOpen(undefined);
       } else {
         setChosen(undefined);
         setTab(skillTabFromQuery() ?? "discover");
+        setDiscoverOpen(discoverOpenFromQuery());
       }
     };
     addEventListener("popstate", syncFromLocation);
     return () => removeEventListener("popstate", syncFromLocation);
   }, []);
   const [adding, setAdding] = useState<"github" | "computer">();
-  const local = isLocal();
+  const local = useCanManageHost();
   const projectsId = useId();
   const bundledId = useId();
   const { narrow } = useSidebarLayout();
@@ -335,6 +352,10 @@ export function Skills() {
   };
   const coverOf = (skill: Skill) => marketEntryOf(skill)?.cover;
   const motionOf = (skill: Skill) => marketEntryOf(skill)?.motion;
+  const marketReadmeTargetOf = (skill: Skill): MarketReadmeTarget | undefined => {
+    const entry = marketEntryOf(skill);
+    return entry ? { kind: "skill", id: entry.id, readme: entry.readme, readmes: entry.readmes } : undefined;
+  };
   const categoriesOf = (skill: Skill) => (skill.categories?.length ? skill.categories : marketEntryOf(skill)?.categories);
   const displayNameOf = (skill: Skill) => skill.displayName ?? marketEntryOf(skill)?.displayName;
   const summaryMapOf = (skill: Skill) => skill.summary ?? marketEntryOf(skill)?.summary;
@@ -629,7 +650,7 @@ export function Skills() {
         style={{ "--skills-dir-width": `${dirWidth}px` } as CSSProperties}
         data-compact={narrow || undefined}
       >
-        <aside className="skills-dir scroll-on-hover" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
+        <aside className="skills-dir" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
           {local && hasUpdates ? (
             <div className="skills-updates-strip" role="status">
               <span className="skills-updates-label">
@@ -733,7 +754,7 @@ export function Skills() {
             </div>
           ) : null}
           {open?.kind === "pack" ? (
-            <div className="skills-reader-scroll scroll-on-hover">
+            <div className="skills-reader-scroll">
               <InstalledCollectionPage
                 key={`pack:${open.pack.root ?? open.pack.scope}/${open.pack.collection.id}`}
                 pack={open.pack}
@@ -756,7 +777,7 @@ export function Skills() {
               />
             </div>
           ) : open?.kind === "skill" ? (
-            <div className="skills-reader-scroll scroll-on-hover">
+            <div className="skills-reader-scroll">
               <SkillPage
                 key={`${open.root ?? open.skill.scope}/${open.skill.plugin ?? ""}/${open.skill.name}`}
                 skill={open.skill}
@@ -764,7 +785,7 @@ export function Skills() {
                 displaySummary={summaryOf(open.skill)}
                 cover={coverOf(open.skill)}
                 motion={motionOf(open.skill)}
-                marketReadmeUrl={marketEntryOf(open.skill)?.readme}
+                marketReadmeTarget={marketReadmeTargetOf(open.skill)}
                 categories={categoriesOf(open.skill)}
                 pluginTile={pluginTileOf(open.skill)}
                 marketCategories={market?.categories}
@@ -893,10 +914,10 @@ export function Skills() {
 
   const searchPlaceholder =
     tab === "installed" ? t("skills.searchInstalled") : tab === "mine" ? t("skills.searchMine") : t("skills.search");
-  const split = tab === "installed" && !!listed && (globalEntries.length > 0 || projects.length > 0 || bundled.length > 0);
+  const split = tab === "installed" && ((!listed && !failed) || Boolean(listed && (globalEntries.length > 0 || projects.length > 0 || bundled.length > 0)));
   return (
     <>
-      <section className={`skills-page plugins-page${split ? " page-wide is-split" : ""}`}>
+      <section className={`skills-page plugins-page page-wide${split ? " is-split" : ""}`}>
         <PageHeader
           title={t("skills.title")}
           lead={
@@ -947,6 +968,11 @@ export function Skills() {
               failed={marketFailed}
               query={query}
               projects={projectList}
+              initialOpen={discoverOpen}
+              onInitialOpenConsumed={() => {
+                setDiscoverOpen(undefined);
+                if (new URLSearchParams(location.search).has("open")) history.replaceState(null, "", location.pathname);
+              }}
               onRetry={() => void refreshAll()}
               onInstalled={() => installedFromDiscover()}
               onOpenInstalled={openFromDiscover}
@@ -1021,8 +1047,8 @@ function InstalledCollectionPage({
   const [section, setSection] = useState<"about" | "skills">("about");
   const [descExpanded, setDescExpanded] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
-  const readme = useMarketReadme(pack.collection.readme);
-  const local = isLocal();
+  const readme = useMarketReadme({ kind: "collection", id: pack.collection.id, readme: pack.collection.readme, readmes: pack.collection.readmes });
+  const local = useCanManageHost();
   const client = useMemo(() => (pack.root ? projectClient(pack.root) : engine), [pack.root]);
   const outdated = pack.skills.filter((skill) => skill.update);
   const usedIn = projectName ?? t("skills.everyProject");
@@ -1212,7 +1238,7 @@ function InstalledCollectionPage({
                 </div>
               ) : null}
               <div className="skill-markdown">
-                <Markdown text={readme.text} levels />
+                <Markdown text={cleanSkillReadme(readme.text)} levels />
               </div>
             </div>
           ) : (
@@ -1237,7 +1263,7 @@ function SkillPage({
   displaySummary,
   cover,
   motion,
-  marketReadmeUrl,
+  marketReadmeTarget,
   categories,
   pluginTile,
   marketCategories,
@@ -1261,7 +1287,7 @@ function SkillPage({
   displaySummary: string;
   cover?: string;
   motion?: string;
-  marketReadmeUrl?: string;
+  marketReadmeTarget?: MarketReadmeTarget;
   categories?: readonly string[];
   pluginTile?: { slug: string; name: string; icon?: string };
   marketCategories?: { id: string; name: Record<string, string> }[];
@@ -1293,7 +1319,7 @@ function SkillPage({
   const [promoting, setPromoting] = useState(false);
   const [modeBusy, setModeBusy] = useState(false);
   const client = useMemo(() => (root ? projectClient(root) : engine), [root]);
-  const local = isLocal();
+  const local = useCanManageHost();
   const claudeOnly = isClaudeOnly(skill);
   const manageable = local && (skill.scope === "global" || skill.scope === "project");
   const removable = manageable && !claudeOnly;
@@ -1347,16 +1373,17 @@ function SkillPage({
     }
   };
 
+  const locale = language();
   useEffect(() => {
     let current = true;
-    client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}) }).then(
+    client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), locale }).then(
       (result) => current && setShown(result.data as { skill?: Skill; text: string; readme?: string; readmeFile?: string; files: string[] }),
       (cause: unknown) => current && setFailed(failure(cause)),
     );
     return () => {
       current = false;
     };
-  }, [client, skill.name, skill.scope, skill.plugin, skill.version]);
+  }, [client, skill.name, skill.scope, skill.plugin, skill.version, locale]);
 
   const remove = async () => {
     const project = skill.scope === "project";
@@ -1416,8 +1443,8 @@ function SkillPage({
   const source = detailed.id ? `${t("skills.sourceMarket")} · ${detailed.id}` : detailed.source;
   const sourceHref = githubRepoUrl(detailed.source);
   const globallyDisabled = isGlobalDisabled(skill);
-  const marketReadme = useMarketReadme(shown && !shown.readme?.trim() ? marketReadmeUrl : undefined);
-  const aboutMarkdown = shown ? (shown.readme?.trim() || marketReadme.text || body(shown.text)) : "";
+  const marketReadme = useMarketReadme(shown && !shown.readme?.trim() ? marketReadmeTarget : undefined);
+  const aboutMarkdown = shown ? cleanSkillReadme(shown.readme?.trim() || marketReadme.text || body(shown.text)) : "";
   const activeMode = skill.mode ?? "always";
 
   const summaryText = displaySummary || t("skills.noDescription");

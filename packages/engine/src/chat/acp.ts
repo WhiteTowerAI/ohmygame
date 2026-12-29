@@ -12,9 +12,16 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, CHAT_INTRO, PLAN_ONLY_NOTE, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programOutput, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
+
+/** Built-in ACP status/compaction commands that perform no substantive project work and must stay free of injected blocks. */
+const ACP_PURE_CONTROL_COMMANDS = new Set(["compact", "context", "usage"]);
+function isPureControlCommand(text: string): boolean {
+  const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
+  return Boolean(match && ACP_PURE_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));
+}
 
 /** The ACP version this driver speaks. */
 const PROTOCOL_VERSION = 1;
@@ -45,12 +52,10 @@ function isRecoverableSessionError(cause: unknown): boolean {
   return !/(?:didn't answer |quit \(|stopped\.|closed output|input is closed)/i.test(message);
 }
 
-/** Said before a message in plan mode to an agent that has no plan mode of its own. */
-const PLAN_ONLY = "[Plan mode: read what you need, change nothing and run nothing that changes anything; reply with a plan for the person to approve.]\n\n";
 /** Tool kinds a plan-mode turn refuses. */
 const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`, and \`web_search\` for public web research). For interactive websites, use your native browser capabilities or a configured browser MCP server when available. ${chatApprovalInstructions("mcp")}`;
+const INSTRUCTIONS = `${CHAT_INTRO} Use the ohmygame MCP tools for OhMyGame (media generation, playtesting with \`play\`, and public web research with \`search\`). ${chatApprovalInstructions("mcp")}`;
 
 /** The variable that says where an agent's program is, as OMG_CLAUDE does for Claude Code: OMG_OPENCODE for "opencode". */
 export const agentSetting = (id: string) => `OMG_${id.toUpperCase().replaceAll("-", "_")}`;
@@ -74,6 +79,25 @@ export function acpDriver(
     installed: () => isFound(program()),
     program,
     version: () => programVersion(program(), ["--version"]),
+    ...(spec.id === "antigravity"
+      ? {
+          async auth() {
+            const said = await programOutput(program(), ["login", "--status"]);
+            if (!said) return undefined;
+            if (said.ok) {
+              const match = /signed in(?:\s+as\s+([^\s(]+))?(?:\s*\(([^)]+)\))?/i.exec(said.text);
+              if (!match) return undefined;
+              const account = match[1]?.trim();
+              const detail = match[2]?.trim();
+              return { signedIn: true, ...(account ? { account } : {}), ...(detail ? { detail } : {}) };
+            }
+            if (/\b(?:not signed in|not logged in|signed out|logged out|unauthenticated)\b/i.test(said.text)) {
+              return { signedIn: false };
+            }
+            return undefined;
+          },
+        }
+      : {}),
     async models(start) {
       return (await listed(program(), args, spec, start, false)).models;
     },
@@ -285,7 +309,9 @@ class AcpSession {
     this.#syncThought();
     this.#setModes(opened.modes);
     this.#setModels(opened.models);
-    if (!listing) this.#sink.session(this.#session!);
+    // Defer reporting a brand-new session until its first substantive prompt so a pure control turn (`/usage`)
+    // followed by process close or restart never resumes an uninstructed session and drops OhMyGame instructions.
+    if (!listing && !this.#fresh) this.#sink.session(this.#session!);
   }
 
   /** OhMyGame's MCP server, then the person's, as ACP passes them: values as the server's own variables or headers. */
@@ -517,8 +543,10 @@ class AcpSession {
         this.#planned = "";
         this.#planFile = undefined;
         this.#costBefore = this.#cost?.amount ?? 0;
-        const control = isSlashControlCommand(message.text);
-        const prompt = await this.#prompt(message, this.#planning && !ownPlan, control);
+        const raw = message.rawText ?? message.text;
+        const control = isSlashControlCommand(raw, this.#spec.id);
+        const pureControl = isPureControlCommand(raw);
+        const prompt = await this.#prompt(message, this.#planning && !ownPlan, control, pureControl);
         // Stopped while the agent was starting or taking the settings: the message never goes.
         if (this.#stopped) {
           this.#busy = false;
@@ -545,7 +573,10 @@ class AcpSession {
           }
           answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
         }
-        this.#fresh = false;
+        if (!pureControl) {
+          if (this.#fresh && this.#session) this.#sink.session(this.#session);
+          this.#fresh = false;
+        }
         if (!control) this.#resumeLost = false;
         this.#modelConfirmed = true;
         this.#busy = false;
@@ -630,12 +661,15 @@ class AcpSession {
     };
   }
 
-  async #prompt(message: UserMessage, planOnly: boolean, control = false): Promise<Message[]> {
+  async #prompt(message: UserMessage, planOnly: boolean, control = false, pureControl = false): Promise<Message[]> {
     const blocks: Message[] = [];
-    if (this.#fresh) blocks.push({ type: "text", text: this.#instructions() });
     const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
+    const body = pureControl || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY_NOTE);
+    blocks.push({ type: "text", text: body + attachedNote(message, this.#start.cwd) + handoff });
+    // Put first-turn instructions after the user prompt block so ACP servers that parse leading `/<command>`
+    // prefixes (e.g. `agy` `/goal`) recognize slash commands on turn 1; skip on pure control commands (`/usage`, `/compact`, `/context`).
+    if (this.#fresh && !pureControl) blocks.push({ type: "text", text: `\n\n${this.#instructions()}` });
     const images = this.#capabilities.promptCapabilities?.image === true;
-    blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) + handoff });
     if (images) {
       for (const file of message.images) {
         const bytes = await readFile(file);
@@ -792,7 +826,8 @@ class AcpSession {
         // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
         if (isTodoTool(details)) return;
         const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
-        const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
+        const cancelled = update.status === "cancelled" || update.status === "canceled";
+        const status = update.status === "completed" ? "done" : update.status === "failed" || update.status === "error" || cancelled ? "failed" : "running";
         // Ignore a late running tick for an already-settled tool call.
         if (finishedKnown && status === "running") return;
         if (status === "done" && this.#planning && details.path && /\.md$/i.test(details.path) && (described.step.action === "write" || described.step.action === "edit")) {
@@ -810,7 +845,7 @@ class AcpSession {
           if (described.step.action === "helper" && described.step.helper?.mode === "tracked") {
             const liveText = oneLine(nonEmpty(update.title) ?? outputOf(update.content));
             this.#sink.helperProgress?.(id, {
-              state: "running",
+              state: update.status === "pending" ? "starting" : "running",
               ...(liveText ? { activityTitle: liveText } : {}),
               lastActivityAt: new Date().toISOString(),
             });
@@ -825,7 +860,7 @@ class AcpSession {
         if (!known) this.#segment++;
         const finalStep: ChatStep =
           described.step.action === "helper" && described.step.helper?.mode === "tracked"
-            ? { ...described.step, helper: { ...described.step.helper, outcome: status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
+            ? { ...described.step, helper: { ...described.step.helper, outcome: cancelled ? "interrupted" : status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
             : described.step;
         this.#sink.tool(id, described.title, status, outputOf(update.content), finalStep);
         return;
@@ -972,13 +1007,18 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
   if (rawAction === "other" && (normalizedTool === "subagent" || normalizedTool === "run_subagent" || normalizedTool === "task" || normalizedTool === "agent")) {
     const role = oneLine(inputString(call.rawInput, ["subagent_type", "role", "Role", "agent", "type"]));
     const target = oneLine(inputString(call.rawInput, ["description", "prompt", "task"])) ?? role;
-    if (role || target) {
+    const isAsync =
+      call.rawInput?.run_in_background === true ||
+      call.rawInput?.background === true ||
+      call.rawInput?.async === true;
+    if (role || target || normalizedTool === "subagent" || normalizedTool === "run_subagent") {
       return {
-        title: target ? `Asked a helper: ${target}` : "Asked a helper",
+        title: target ? `${isAsync ? "Started a helper" : "Asked a helper"}: ${target}` : isAsync ? "Started a helper" : "Asked a helper",
         step: {
           action: "helper",
+          ...(isAsync ? { name: "start" } : {}),
           ...(target ? { target } : {}),
-          helper: { mode: "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
+          helper: { mode: isAsync ? "launch" : "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
         },
       };
     }

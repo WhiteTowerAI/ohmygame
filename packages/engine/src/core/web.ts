@@ -12,12 +12,14 @@ import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
 import { WEB_HEADER } from "@omg/protocol";
 import { isLockedFsError, readFileForServe, responseGone, statForServe, streamFile } from "./files.ts";
+import { envValue, onPath, runnable, spawnProgram } from "./process.ts";
 import { readStored, writeStored } from "./stored.ts";
 import { Type } from "typebox";
 import { defineEntry, type CallContext, type Entry } from "./entry.ts";
 
 export const SESSION_COOKIE = "omg_session";
-const CODE_TTL_MS = 2 * 60_000;
+/** One-time loopback login codes stay usable long enough for manual `--no-browser` / SSH / dev opens. */
+const CODE_TTL_MS = 15 * 60_000;
 
 const WEB_FILE = "web.json";
 /** A browser session lasts this long from when `omg open` signed it in. */
@@ -300,16 +302,86 @@ export async function serveApp(
   await streamFile(file, info.size, headers["content-type"], response, request, headers, asset ? undefined : { missingStatus: 503 });
 }
 
-/** Opens `url` in the person's browser, best effort. Only `http:` and `https:` URLs are allowed. */
-export function openBrowser(url: string): boolean {
+const LINUX_CHROMIUM_BINARIES = [
+  "google-chrome",
+  "google-chrome-stable",
+  "chromium",
+  "chromium-browser",
+  "brave-browser",
+  "brave-browser-stable",
+  "brave",
+  "microsoft-edge",
+  "microsoft-edge-stable",
+] as const;
+
+/** Whether `file` points to a headless Chromium shell (Playwright, Debian, or legacy) rather than a GUI browser. */
+export function isHeadlessBrowser(file: string): boolean {
+  const normalized = file.replaceAll("\\", "/").toLowerCase();
+  const base = path.posix.basename(normalized);
+  return /^(?:chrom(?:e|ium)[-_])?headless[-_]shell(?:\.exe)?$/.test(base) || normalized.includes("/chromium_headless_shell-");
+}
+
+/** Standard system installation paths for GUI Chromium-based browsers on `platform`. */
+export function installedChromiumPaths(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (platform === "darwin") {
+    const apps = ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"];
+    const home = env.HOME?.trim() || userHome();
+    const roots = [...new Set(["/Applications", path.posix.join(home, "Applications")])];
+    return roots.flatMap((root) => apps.map((app) => path.posix.join(root, `${app}.app/Contents/MacOS/${app}`)));
+  }
+  if (platform === "win32") {
+    const roots = [
+      ...new Set(
+        [envValue(env, "PROGRAMFILES", platform), envValue(env, "PROGRAMFILES(X86)", platform), envValue(env, "LOCALAPPDATA", platform)].filter(Boolean) as string[],
+      ),
+    ];
+    return roots.flatMap((root) => [
+      path.win32.join(root, "Google/Chrome/Application/chrome.exe"),
+      path.win32.join(root, "Microsoft/Edge/Application/msedge.exe"),
+      path.win32.join(root, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      path.win32.join(root, "Chromium/Application/chrome.exe"),
+    ]);
+  }
+  return LINUX_CHROMIUM_BINARIES.flatMap((name) => (name === "chromium-browser" ? [`/usr/bin/${name}`, "/snap/bin/chromium"] : [`/usr/bin/${name}`]));
+}
+
+/**
+ * Finds a runnable GUI Chromium-based browser for `omg open --app`.
+ * Respects `OMG_BROWSER` on the running engine unless it points to a headless shell.
+ */
+export function findAppBrowser(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+  const configured = envValue(env, "OMG_BROWSER", platform)?.trim();
+  if (configured && !isHeadlessBrowser(configured)) {
+    const hasSeparator = configured.includes("/") || (platform === "win32" && configured.includes("\\"));
+    if (hasSeparator || path.isAbsolute(configured)) {
+      return runnable(configured, env, platform) ? configured : undefined;
+    }
+    return onPath(configured, env, { accept: (file) => !isHeadlessBrowser(file) && runnable(file, env, platform), platform });
+  }
+  if (platform !== "darwin" && platform !== "win32") {
+    for (const name of LINUX_CHROMIUM_BINARIES) {
+      const found = onPath(name, env, { accept: (file) => !isHeadlessBrowser(file) && runnable(file, env, platform), platform });
+      if (found) return found;
+    }
+  }
+  return installedChromiumPaths(platform, env).find((candidate) => !isHeadlessBrowser(candidate) && runnable(candidate, env, platform));
+}
+
+function validateHttpUrl(url: string): string | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return false;
+    return undefined;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  const target = parsed.toString();
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  return parsed.toString();
+}
+
+/** Opens `url` in the person's browser, best effort. Only `http:` and `https:` URLs are allowed. */
+export function openBrowser(url: string): boolean {
+  const target = validateHttpUrl(url);
+  if (!target) return false;
   const [command, ...args] =
     process.platform === "darwin"
       ? ["open", target]
@@ -326,6 +398,36 @@ export function openBrowser(url: string): boolean {
   }
 }
 
+/**
+ * Opens `url` in a standalone Chromium-based app window (`--app=<url>`), resolving once the browser process spawns.
+ * Best effort: returns `false` when no runnable GUI Chromium browser is found or spawning fails.
+ */
+export async function openAppBrowser(
+  url: string,
+  options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): Promise<boolean> {
+  const target = validateHttpUrl(url);
+  if (!target) return false;
+  const browser = findAppBrowser(options.env, options.platform);
+  if (!browser) return false;
+  return new Promise((resolve) => {
+    try {
+      const child = spawnProgram(browser, [`--app=${target}`], {
+        stdio: "ignore",
+        detached: true,
+        ...(options.env ? { env: options.env } : {}),
+      });
+      child.once("error", () => resolve(false));
+      child.once("spawn", () => {
+        child.unref();
+        resolve(true);
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 /** Whether an entry may open the host OS browser for this call. */
 export function mayOpenBrowser(context: Pick<CallContext, "lan" | "noBrowser">, browser = true): boolean {
   return Boolean(browser && !context.lan && !context.noBrowser && process.env.OMG_NO_BROWSER !== "1");
@@ -339,16 +441,29 @@ export function webEntries(access: WebAccess, engineUrl: () => string): Entry[] 
       agents: false,
       localOnly: true,
       summary: "Open OhMyGame in the browser",
-      description: "Opens the web UI, signed in. The address works once, within two minutes; run it again for a new one. With --no-browser it is only printed, to open elsewhere on this computer.",
+      description: "Opens the web UI, signed in. The address works once, within two minutes; run it again for a new one. Pass --app to open in a standalone Chromium app window (falling back to the default browser). With --no-browser it is only printed, to open elsewhere on this computer.",
       risk: "write",
       scope: "global",
       input: Type.Object({
         browser: Type.Boolean({ default: true, description: "Open the browser; --no-browser only prints the address" }),
+        app: Type.Optional(Type.Boolean({ description: "Open in a standalone Chromium app window (falls back to the default browser)" })),
       }),
       async run(input, context) {
         const url = `${engineUrl()}/login#${access.newCode()}`;
-        const opened = mayOpenBrowser(context, input.browser) && openBrowser(url);
-        return { text: opened ? `Opened ${engineUrl()} in the browser.` : url, data: { url, opened } };
+        const allowed = mayOpenBrowser(context, input.browser);
+        if (!input.app) {
+          const opened = allowed && openBrowser(url);
+          return { text: opened ? `Opened ${engineUrl()} in the browser.` : url, data: { url, opened } };
+        }
+        if (!allowed) return { text: url, data: { url, opened: false, app: false } };
+        if (await openAppBrowser(url)) {
+          return { text: `Opened ${engineUrl()} in an app window.`, data: { url, opened: true, app: true } };
+        }
+        const opened = openBrowser(url);
+        return {
+          text: opened ? `No Chromium-based browser found for --app; opened ${engineUrl()} in the browser.` : url,
+          data: { url, opened, app: false },
+        };
       },
     }),
   ];

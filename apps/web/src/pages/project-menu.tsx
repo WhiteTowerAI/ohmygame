@@ -20,7 +20,7 @@ import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../she
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
 import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Select, Tabs, useToast } from "../ui/index.ts";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
-import { ProviderMark } from "./model-picker.tsx";
+import { ProviderMark } from "../providers/mark.tsx";
 import { Group, Row } from "./settings-shared.tsx";
 
 const loadMediaPicker = () => import("./media-picker.tsx");
@@ -592,7 +592,14 @@ function ProjectModelsPanel({ project, compact = false }: { project: Project; co
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "providers.changed" || event.type === "plugin.changed") void load();
+        if (
+          event.type === "providers.changed" ||
+          event.type === "plugin.changed" ||
+          event.type === "catalog.changed" ||
+          event.type === "relay.catalog.changed"
+        ) {
+          void load();
+        }
       }),
     [project.root],
   );

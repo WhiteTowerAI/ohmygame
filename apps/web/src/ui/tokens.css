@@ -137,6 +137,10 @@
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
+  /* Negative display tracking for Latin headings; zeroed under :lang(zh). */
+  --tracking-tight: -0.02em;
+  --tracking-snug: -0.015em;
+  --tracking-subtle: -0.01em;
 
   /* shape and space (4px grid) */
   --radius-sm: 6px;
@@ -274,9 +278,21 @@
   color-scheme: light;
 }
 
-/* The chat's reading font, set in Settings › Appearance. */
-:root[data-chat-font="serif"] {
+/* The chat's reading font, set in Settings › Appearance. Serif faces have a
+   smaller x-height than sans at the same em size, so bump by 1px to match
+   perceived size. */
+:root[data-chat-font="serif"],
+:root[data-chat-font="serif"] [data-appearance] {
   --font-chat: var(--font-serif);
+  --text-chat: 14px;
+}
+
+/* Negative tracking tightens Latin display type, but crowds full-width CJK glyphs. */
+:root:lang(zh),
+:root:lang(zh) [data-appearance] {
+  --tracking-tight: 0;
+  --tracking-snug: 0;
+  --tracking-subtle: 0;
 }
 
 /* Warm: a paper-and-ink grey with a slight brown cast, like Claude's apps. */

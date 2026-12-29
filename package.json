@@ -24,6 +24,7 @@
     "bench:big": "bun run build:web && node scripts/big-project.ts",
     "build:web": "bun run --cwd apps/web build",
     "package": "node scripts/package.ts",
+    "seeds:sync": "node scripts/sync-seeds.ts",
     "release": "node scripts/release.ts",
     "check:desktop": "node scripts/desktop.ts",
     "build:multiplayer": "cd sdk && bun install --frozen-lockfile && bun run build:service",

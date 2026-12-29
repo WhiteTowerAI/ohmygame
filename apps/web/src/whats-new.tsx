@@ -38,7 +38,7 @@ function renderInlineNodes(nodes: InlineNode[]): ReactNode {
 /** Renders inline Markdown (`code`, **strong**, etc.) in release highlights without turning text into links. */
 const renderInline = (text: string): ReactNode => renderInlineNodes(parseInline(text, { suppressLinks: true }));
 
-function compactVersionLabel(version: string): string {
+export function compactVersionLabel(version: string): string {
   return version.startsWith("0.0.0-") ? version.slice("0.0.0-".length) : `v${version}`;
 }
 

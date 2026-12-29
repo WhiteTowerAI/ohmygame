@@ -1,5 +1,5 @@
 // `omg gen` and `omg models`: plugins' models (entries that `provides` the media) and Codex Image, behind one command.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -8,8 +8,11 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData } from "../packages/protocol/src/index.ts";
 import { canvasModule, generateModule, pluginsModule, projectModule, providerKeys, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { classifyFailure, sealedAntigravityImageSettings } from "../packages/engine/src/generate/antigravity-image.ts";
 import { sealedCodexImageConfig } from "../packages/engine/src/generate/codex-image.ts";
 import { askFirst } from "../packages/engine/src/core/consent.ts";
+import { defineEntry } from "../packages/engine/src/core/entry.ts";
+import { EngineError } from "../packages/engine/src/core/errors.ts";
 import { customImageEntry, customVideoEntry } from "../packages/engine/src/providers/custom-media.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
@@ -1428,6 +1431,70 @@ describe("on the canvas", () => {
       status: "skipped",
       reason: expect.stringContaining("not approved for paid generation"),
     });
+
+    // An orphaned `"running"` record left behind on disk (e.g. after a crash or restart) must not block re-running the node.
+    const orphanFile = path.join(game, ".ohmygame/jobs/orphan-shared.json");
+    writeFileSync(
+      orphanFile,
+      JSON.stringify({
+        id: "orphan-shared",
+        jobId: "dead-engine-job",
+        toolId: "generate-image",
+        createdAt: new Date(Date.now() - 10).toISOString(),
+        status: "running",
+        title: "orphan",
+        context: { boardId: secondBoard.board, nodeId: "shared" },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const recovered = await client().run("canvas_gen", { board: secondBoard.board, nodes: ["shared"], force: true });
+    expect((recovered.data as { results: { node: string; status: string }[] }).results[0]).toMatchObject({ node: "shared", status: "succeeded" });
+    expect(JSON.parse(readFileSync(orphanFile, "utf8"))).toMatchObject({
+      status: "failed",
+      error: "Generation was interrupted before it finished.",
+    });
+    const afterRecovery = (await client().run("canvas_board", { board: secondBoard.board })).data as { runs: Record<string, { status: string }> };
+    expect(afterRecovery.runs["shared"]).toMatchObject({ status: "succeeded" });
+
+    // A provider that ignores abort and still returns a file after cancellation must NOT overwrite the node or record success.
+    const beforeCancel = (await client().run("canvas_board", { board: secondBoard.board })).data as {
+      board: { nodes: { id: string; data: { assetId?: string } }[] };
+    };
+    const originalAssetId = beforeCancel.board.nodes.find((n) => n.id === "shared")?.data.assetId;
+    const cancelCtrl = new AbortController();
+    engine!.catalog.register(
+      defineEntry({
+        name: "pics_late_resolve",
+        command: ["pics", "late-resolve"],
+        summary: "Resolves with a file after abort",
+        risk: "paid",
+        scope: "project",
+        provides: "image",
+        input: { type: "object", properties: { prompt: { type: "string", minLength: 1 } }, required: ["prompt"] } as never,
+        async run(_input, ctx) {
+          await new Promise<void>((resolve) => {
+            if (ctx.signal.aborted) resolve();
+            else ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+          const out = path.join(game, ".ohmygame/media/plugins/pics/late.png");
+          mkdirSync(path.dirname(out), { recursive: true });
+          await writePicture(out, sprite());
+          return { text: "late", files: [out] };
+        },
+      }),
+    );
+    const lateGen = engine!.catalog.get("gen_image")!.run(
+      { prompt: "cancelled mid-flight", model: "pics/late-resolve", board: secondBoard.board, node: "shared" },
+      { ...context(), signal: cancelCtrl.signal },
+    );
+    setTimeout(() => cancelCtrl.abort(new EngineError("cancelled", "Cancelled")), 25);
+    await expect(lateGen).rejects.toMatchObject({ code: "cancelled" });
+    const afterLate = (await client().run("canvas_board", { board: secondBoard.board })).data as {
+      board: { nodes: { id: string; data: { assetId?: string } }[] };
+      runs: Record<string, { status: string }>;
+    };
+    expect(afterLate.board.nodes.find((n) => n.id === "shared")?.data.assetId).toBe(originalAssetId);
+    expect(afterLate.runs["shared"]).toMatchObject({ status: "cancelled" });
   });
 
   test("gen_image binds the approved model from askFirst and rejects default model drift or free-to-paid flips", async () => {
@@ -1597,8 +1664,13 @@ describe("Codex Image", () => {
       expect((await client().run("models", { media: "image" })).text).toBe(
         "image:\n  pics/sketch  (default)  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
       );
-      // Codex installed while the engine runs counts at once.
-      process.env.OMG_CODEX = path.join(home, "codex");
+      // Codex installed while the engine runs counts at once (only runnable files, never missing paths or directories).
+      process.env.OMG_CODEX = home;
+      expect((await client().run("models", { media: "image" })).text).not.toContain("codex/codex-image");
+      const runnableCodex = path.join(home, process.platform === "win32" ? "codex.cmd" : "codex");
+      writeFileSync(runnableCodex, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
+      if (process.platform !== "win32") chmodSync(runnableCodex, 0o755);
+      process.env.OMG_CODEX = runnableCodex;
       expect((await client().run("models", { media: "image" })).text).toBe(
         "image:\n  codex/codex-image  Codex Image  (default)  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
       );
@@ -1636,6 +1708,8 @@ describe("Antigravity Image", () => {
     delete process.env.FAKE_AGY_BRAIN;
     delete process.env.FAKE_AGY_OUT;
     delete process.env.FAKE_AGY_CLEANED;
+    delete process.env.FAKE_AGY_MODE;
+    delete process.env.FAKE_AGY_BYSTANDER;
   });
 
   test("draws in an isolated folder with low effort, ranks after Codex Image, costs nothing extra, and cleans up", async () => {
@@ -1655,6 +1729,8 @@ describe("Antigravity Image", () => {
     expect((await client().run("models", { media: "image" })).text).toBe(
       "image:\n  pics/sketch  (default)  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
     );
+    await expect(client().run("gen_image", { prompt: "a ship", model: "antigravity/antigravity-image" })).rejects.toMatchObject({ body: { code: "not_found" } });
+    await expect(client().run("antigravity_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable", retryable: false } });
     await client().run("config_unset", { key: "gen.antigravity-image" });
 
     process.env.FAKE_AGY_OUT = path.join(home, "agy-run.json");
@@ -1666,27 +1742,51 @@ describe("Antigravity Image", () => {
     expect(made.data).toMatchObject({ model: "antigravity/antigravity-image" });
     expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Antigravity Image", free: true });
 
-    const runInfo = JSON.parse(readFileSync(path.join(home, "agy-run.json"), "utf8")) as { args: string[]; cwd: string; files: string[] };
+    const runInfo = JSON.parse(readFileSync(path.join(home, "agy-run.json"), "utf8")) as {
+      args: string[];
+      cwd: string;
+      files: string[];
+      prompt: string;
+      settingsPath?: string;
+      settings?: Record<string, unknown>;
+    };
     expect(runInfo.cwd).not.toBe(game);
     expect(runInfo.files).toEqual(["ref-1.png"]);
-    expect(runInfo.args).toEqual(expect.arrayContaining(["--effort", "low", "--output-format", "stream-json", "--sandbox", "--disable-slash-commands"]));
+    // Prompt goes over stream-json stdin (preserving multiline text unaltered and keeping argv free of user prompts).
+    expect(runInfo.prompt).toContain("a sunset rooftop\nwith neon signs");
+    expect(runInfo.prompt).toContain("ref-1.png");
+    expect(runInfo.args).toEqual(
+      expect.arrayContaining(["--no-server", "--input-format", "stream-json", "--output-format", "stream-json", "--effort", "low", "--sandbox", "--disable-slash-commands", "--settings"]),
+    );
+    expect(runInfo.args).not.toContain("-p");
     expect(runInfo.args).not.toContain("--dangerously-skip-permissions");
-    expect(runInfo.args.every((arg) => !/[\r\n]/.test(arg))).toBe(true);
-    // Ephemeral conversation is cleaned up afterward.
+    // Sealed settings file lives outside the agent's workspace and is cleaned up after the run.
+    expect(runInfo.settingsPath).toBeTruthy();
+    expect(path.dirname(runInfo.settingsPath!)).not.toBe(runInfo.cwd);
+    expect(existsSync(runInfo.settingsPath!)).toBe(false);
+    expect(runInfo.settings).toEqual(sealedAntigravityImageSettings());
+    // Both conversation DB cleanup AND brain artifact folder cleanup ran (fake-agy leaves brain/<id> intact like real agy).
     const cleaned = JSON.parse(readFileSync(path.join(home, "agy-cleaned.json"), "utf8")) as string[];
     expect(cleaned).toHaveLength(1);
     expect(existsSync(path.join(brainDir, cleaned[0]!))).toBe(false);
 
-    // Fallback: finds the picture in the conversation's brain folder even when the reply omits the path.
+    // Fallback: finds the picture in the conversation's brain folder even when the reply omits the path, uses file://, or writes to subagent brain.
     const fallback = await client().run("gen_image", { prompt: "no-path-in-reply" });
     expect(fallback.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    const fileUrl = await client().run("gen_image", { prompt: "file-url" });
+    expect(fileUrl.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    const subagentPic = await client().run("gen_image", { prompt: "subagent-brain" });
+    expect(subagentPic.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    expect(readdirSync(brainDir)).toEqual([]);
 
-    // Rejects unsupported ratios, non-image files, directories, and symlinks escaping the project (for both Antigravity Image and Codex Image).
+    // Rejects unsupported ratios, empty/whitespace prompts, non-image files, directories, and symlinks escaping the project.
+    await expect(client().run("gen_image", { prompt: "   \n  " })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "7:3" })).rejects.toMatchObject({ body: { message: expect.stringContaining("antigravity/antigravity-image takes aspect ratio") } });
     writeFileSync(path.join(game, "art/notes.txt"), "not an image");
     await expect(client().run("gen_image", { prompt: "a ship", images: ["art/notes.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("gen_image", { prompt: "a ship", images: ["art"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await client().run("config_unset", { key: "gen.codex-image" });
+    await expect(client().run("gen_image", { prompt: "   ", model: "codex/codex-image" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "codex/codex-image", images: ["art/notes.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "codex/codex-image", images: ["art"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await client().run("config_set", { key: "gen.codex-image", value: "off" });
@@ -1697,10 +1797,55 @@ describe("Antigravity Image", () => {
     }
   });
 
-  test("handles brain paths with spaces, nested subdirectories, and prompt job cancellation", async () => {
+  test("handles Orchestrator/non-effort fallback, older CLI --no-server fallback, and fails closed before sending the prompt", async () => {
+    await startWithAgy(false);
+    process.env.FAKE_AGY_OUT = path.join(home, "agy-compat.json");
+
+    // When the saved user model (e.g. Orchestrator) rejects `--effort low` at startup, retry once without `--effort`.
+    process.env.FAKE_AGY_MODE = "invalid-effort";
+    const retriedEffort = await client().run("gen_image", { prompt: "a crystal", model: "antigravity/antigravity-image" });
+    expect(retriedEffort.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    const effortLog = JSON.parse(readFileSync(path.join(home, "agy-compat.json"), "utf8")) as { attempts: { args: string[]; promptReceived: boolean }[] };
+    expect(effortLog.attempts).toHaveLength(2);
+    expect(effortLog.attempts[0]!.args).toContain("--effort");
+    expect(effortLog.attempts[0]!.promptReceived).toBe(false);
+    expect(effortLog.attempts[1]!.args).not.toContain("--effort");
+    expect(effortLog.attempts[1]!.promptReceived).toBe(true);
+
+    // Older `agy` (<1.6.0) without `--no-server` retries once without `--no-server`.
+    rmSync(path.join(home, "agy-compat.json"), { force: true });
+    process.env.FAKE_AGY_MODE = "old-no-server";
+    const retriedServer = await client().run("gen_image", { prompt: "a crystal", model: "antigravity/antigravity-image" });
+    expect(retriedServer.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    const serverLog = JSON.parse(readFileSync(path.join(home, "agy-compat.json"), "utf8")) as { attempts: { args: string[]; promptReceived: boolean }[] };
+    expect(serverLog.attempts).toHaveLength(2);
+    expect(serverLog.attempts[0]!.args).toContain("--no-server");
+    expect(serverLog.attempts[1]!.args).not.toContain("--no-server");
+
+    // Older `agy` without `--settings`, unsealed `always-proceed`, or missing `permission_mode` fails closed BEFORE sending the prompt.
+    process.env.FAKE_AGY_MODE = "old-no-settings";
+    await expect(client().run("gen_image", { prompt: "a crystal", model: "antigravity/antigravity-image" })).rejects.toMatchObject({
+      body: { code: "unavailable", reason: "unsupported_cli", next: "agy update", retryable: false },
+    });
+    for (const badMode of ["unsealed-mode", "missing-permission-mode"]) {
+      rmSync(path.join(home, "agy-compat.json"), { force: true });
+      process.env.FAKE_AGY_MODE = badMode;
+      await expect(client().run("gen_image", { prompt: "do not send me", model: "antigravity/antigravity-image" })).rejects.toMatchObject({
+        body: { code: "unavailable", reason: "unsupported_cli", next: "agy update", retryable: false },
+      });
+      if (existsSync(path.join(home, "agy-compat.json"))) {
+        const unsealedLog = JSON.parse(readFileSync(path.join(home, "agy-compat.json"), "utf8")) as { promptReceived: boolean };
+        expect(unsealedLog.promptReceived).toBe(false);
+      }
+    }
+    delete process.env.FAKE_AGY_MODE;
+  });
+
+  test("handles brain paths with spaces, nested subdirectories, and prompt job cancellation with cleanup", async () => {
     const spacedBrain = path.join(home, "brain with spaces");
     mkdirSync(spacedBrain, { recursive: true });
     process.env.FAKE_AGY_BRAIN = spacedBrain;
+    process.env.FAKE_AGY_CLEANED = path.join(home, "agy-cancel-cleaned.json");
     engine = await startEngine({
       home,
       modules: [projectModule(), generateModule({ codex: { command: [path.join(home, "no-codex")] }, antigravity: { command: agyCommand, brainDir: spacedBrain } })],
@@ -1710,21 +1855,110 @@ describe("Antigravity Image", () => {
     const nested = await client().run("gen_image", { prompt: "nested no-path-in-reply", model: "antigravity/antigravity-image" });
     expect(nested.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
 
-    // Cancelling a running Antigravity job kills its process tree promptly without hanging.
+    // Cancelling a running Antigravity job kills its process tree promptly and cleans up its conversation & brain dir.
     const started = await client().call("gen_image", { prompt: "slow", model: "antigravity/antigravity-image" }, { wait: 0 });
     expect(started).toMatchObject({ ok: true, job: { status: "running" } });
     const jobId = (started as { ok: true; job: { id: string } }).job.id;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // Wait until fake-agy creates its brain directory so cancellation tests live mid-run cleanup.
+    for (let i = 0; i < 40 && readdirSync(spacedBrain).length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     await client().cancel(jobId);
     const ended = await client().job(jobId, 5_000);
     expect(ended).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    // Job settles immediately on cancel while the driver's `finally` runs `conversations clean` and removes the brain dir.
+    for (let i = 0; i < 60 && readdirSync(spacedBrain).length > 0; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(readdirSync(spacedBrain)).toEqual([]);
+    const cancelCleaned = JSON.parse(readFileSync(path.join(home, "agy-cancel-cleaned.json"), "utf8")) as string[];
+    expect(cancelCleaned).toHaveLength(3);
   });
 
-  test("rejects escaped brain paths, refusals, signed-out runs, and missing binary cleanly", async () => {
+  test("classifies upstream errors and redacts secrets without false positives", async () => {
+    // Pure classifier matrix covers every status/network/auth/quota/rate/safety branch in <1ms.
+    const classify = (patch: Partial<Parameters<typeof classifyFailure>[0]>) =>
+      classifyFailure({ errorText: "", response: "", toolError: "", deniedActions: [], status: "SUCCESS", noPicture: true, ...patch });
+    expect(classify({ response: "HTTP 503 UNAVAILABLE: No capacity available for model gemini-nano-banana-3" })).toMatchObject({
+      code: "unavailable",
+      reason: "model_temporarily_unavailable",
+      retryable: true,
+    });
+    expect(classify({ response: "Image generation failed: quota exceeded for your Antigravity account." })).toMatchObject({
+      code: "failed",
+      reason: "insufficient_user_quota",
+      retryable: false,
+    });
+    expect(classify({ errorText: "HTTP 429: rate limit reached", status: "ERROR", noPicture: false })).toMatchObject({
+      code: "unavailable",
+      reason: "rate_limited",
+      retryable: true,
+    });
+    expect(classify({ response: "I cannot draw that due to safety policy." })).toMatchObject({
+      code: "failed",
+      reason: "safety_refusal",
+      retryable: false,
+    });
+    expect(classify({ errorText: "Image generation failed: HTTP 401. Please run agy login.", status: "ERROR", noPicture: false })).toMatchObject({
+      code: "auth_required",
+      reason: "authentication_required",
+      next: "agy login",
+      retryable: false,
+    });
+    expect(classify({ deniedActions: ["ReadFile"] })).toMatchObject({
+      code: "failed",
+      reason: "permission_denied",
+      retryable: false,
+    });
+    // HTTP 407 proxy auth and network "Connection refused" must not misclassify as Antigravity sign-in or safety refusal.
+    const proxy407 = classify({ errorText: "HTTP 407 Proxy Authentication Required", status: "ERROR", noPicture: false });
+    expect(proxy407.code).toBe("failed");
+    expect(proxy407.reason).toBeUndefined();
+    const connRefused = classify({ errorText: "Connection refused", status: "ERROR", noPicture: false });
+    expect(connRefused.code).toBe("failed");
+    expect(connRefused.reason).toBeUndefined();
+
+    // End-to-end IPC/stderr/denied_actions verification through fake-agy.
     await startWithAgy(false);
+    await expect(client().run("gen_image", { prompt: "capacity-503", model: "antigravity/antigravity-image" })).rejects.toMatchObject({
+      body: { code: "unavailable", reason: "model_temporarily_unavailable", retryable: true },
+    });
+    await expect(client().run("gen_image", { prompt: "signed-out", model: "antigravity/antigravity-image" })).rejects.toMatchObject({
+      body: { code: "auth_required", reason: "authentication_required", next: "agy login", retryable: false },
+    });
+    const secretErr = await client().run("gen_image", { prompt: "secret-stderr", model: "antigravity/antigravity-image" }).catch((cause: unknown) => cause);
+    const errText = JSON.stringify(secretErr);
+    expect(errText).not.toContain("topsecretpass");
+    expect(errText).toContain("[redacted]");
+    const deniedSecretErr = await client().run("gen_image", { prompt: "denied-secret", model: "antigravity/antigravity-image" }).catch((cause: unknown) => cause);
+    const deniedText = JSON.stringify(deniedSecretErr);
+    expect(deniedText).not.toContain("deniedsecret");
+    expect(deniedText).toContain("[redacted]");
+  });
+
+  test("enforces strict success, image decoding, symlink/bystander containment, safe cleanup, and missing binary", async () => {
+    await startWithAgy(false);
+    await expect(client().run("gen_image", { prompt: "nonzero-with-success", model: "antigravity/antigravity-image" })).rejects.toMatchObject({ body: { code: "failed" } });
+    await expect(client().run("gen_image", { prompt: "missing-status", model: "antigravity/antigravity-image" })).rejects.toMatchObject({ body: { code: "failed" } });
     await expect(client().run("gen_image", { prompt: "escape", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
-    await expect(client().run("gen_image", { prompt: "refuse", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
-    await expect(client().run("gen_image", { prompt: "signed-out", model: "antigravity/antigravity-image" })).rejects.toMatchObject({ body: { code: "auth_required", next: "agy acp --login" } });
+    await expect(client().run("gen_image", { prompt: "symlink-brain", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+    await expect(client().run("gen_image", { prompt: "corrupt-png", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+    await expect(client().run("gen_image", { prompt: "tiny-webp", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+
+    // A mismatched step_update naming another conversation's brain dir must neither be read nor deleted.
+    const bystanderId = "bystander-conv-123";
+    const bystanderDir = path.join(brainDir, bystanderId);
+    mkdirSync(bystanderDir, { recursive: true });
+    await writePicture(path.join(bystanderDir, "precious.png"), sprite());
+    process.env.FAKE_AGY_BYSTANDER = bystanderId;
+    await expect(client().run("gen_image", { prompt: "foreign-subagent", model: "antigravity/antigravity-image" })).rejects.toThrow("Antigravity made no picture");
+    expect(existsSync(path.join(bystanderDir, "precious.png"))).toBe(true);
+    delete process.env.FAKE_AGY_BYSTANDER;
+
+    // Failed `conversations clean` preserves brain/<id> instead of deleting unverified artifacts.
+    const beforeCleanFail = new Set(readdirSync(brainDir));
+    process.env.FAKE_AGY_MODE = "clean-fail";
+    const kept = await client().run("gen_image", { prompt: "keep-on-clean-fail", model: "antigravity/antigravity-image" });
+    expect(kept.files?.[0]).toMatch(/antigravity-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    expect(readdirSync(brainDir).filter((name) => !beforeCleanFail.has(name))).toHaveLength(1);
+    delete process.env.FAKE_AGY_MODE;
+
     await engine!.close();
     engine = await startEngine({ home, modules: [projectModule(), generateModule({ codex: { command: [path.join(home, "no-codex")] }, antigravity: { command: [path.join(home, "no-agy")], brainDir } })] });
     await expect(client().run("gen_image", { prompt: "a ship", model: "antigravity/antigravity-image" })).rejects.toThrow("OMG_ANTIGRAVITY");

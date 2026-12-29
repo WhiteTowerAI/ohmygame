@@ -1,5 +1,6 @@
 // Exporting a chat transcript as Markdown or structured JSON for post-mortem review and sharing (`omg chat export`).
 // Redacts secrets centrally via `core/redact.ts`, reuses `describe.ts` aggregations, and omits internal session IDs.
+import path from "node:path";
 import type { ChatErrorDiagnostics, ChatItem, ChatPermissionMode, ChatStep, ChatSummary, ChatUsage } from "@omg/protocol";
 import { redactSecrets } from "../core/redact.ts";
 import { sanitizeExportName } from "../project/archive.ts";
@@ -91,9 +92,20 @@ export function providerOfModel(model: string | undefined): string | undefined {
 
 function redactStep(step: ChatStep | undefined): ChatStep | undefined {
   if (!step) return undefined;
+  const helper = step.helper?.delegate
+    ? {
+        ...step.helper,
+        delegate: {
+          ...step.helper.delegate,
+          // Never export raw local machine paths; keep the human-readable project label instead.
+          project: step.helper.delegate.projectName || path.basename(step.helper.delegate.project),
+        },
+      }
+    : step.helper;
   return {
     ...step,
     ...(step.target !== undefined ? { target: redactSecrets(step.target) } : {}),
+    ...(helper !== undefined ? { helper } : {}),
   };
 }
 
@@ -329,7 +341,11 @@ function formatIsoTime(iso: string): string {
 
 function renderToolMarkdown(item: ChatItem & { kind: "tool" }): string {
   const clock = localClock(item.at);
-  const mark = item.status === "failed" ? "✗" : item.status === "running" ? "…" : "✓";
+  const unconfirmedHelper =
+    item.status === "done" &&
+    item.step?.action === "helper" &&
+    (item.step.helper?.mode === "launch" || item.step.name === "start" || item.step.helper?.outcome === "unknown");
+  const mark = item.status === "failed" ? "✗" : item.status === "running" ? "…" : unconfirmedHelper ? "•" : "✓";
   const prefix = clock ? `[${clock}] ` : "";
   const metaParts: string[] = [];
   if (item.step?.action === "helper" && item.step.helper) {

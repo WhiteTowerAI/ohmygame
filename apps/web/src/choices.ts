@@ -35,7 +35,6 @@ const NAMES = new Set([
   "ohmygame:model-recents",
   "ohmygame:command-recents",
   "ohmygame:chat-permission",
-  "ohmygame:new-game-kind",
   "ohmygame:canvas-views",
   "omg.onboarding",
   "omg.setupBannerDismissed",
@@ -243,6 +242,7 @@ export function followChoices(
   onEvents: (listener: (event: EngineEvent) => void) => () => void,
   onSettled?: (state: Exclude<ChoiceSyncState, "loading">) => void,
 ): () => void {
+  here = false;
   let stopped = false;
   // The page hears the engine's recent events as it loads: only the changes after the values read count, the ones
   // already in them would replay old choices. Until they are read, changes wait.

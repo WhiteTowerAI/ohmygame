@@ -664,6 +664,17 @@ export function isZombieOrExitingStat(stat: string): boolean {
   return /^Z|E/.test(stat);
 }
 
+/** Whether OS process `pid` currently exists (including processes owned by another user, which fail with `EPERM`). */
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 /** Whether POSIX process group `pgid` still has at least one process that is neither a zombie nor exiting. */
 export function isGroupAlive(rows: readonly ProcessRow[], pgid: number): boolean {
   return rows.some((row) => row.pgid === pgid && !isZombieOrExitingStat(row.stat));

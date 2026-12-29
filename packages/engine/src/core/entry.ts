@@ -10,8 +10,8 @@ export interface CallContext {
   cwd?: string;
   /** Aborted when the job is cancelled. */
   signal: AbortSignal;
-  /** Reports progress on the running job; shown live by every frontend. */
-  progress(message: string, fraction?: number): void;
+  /** Reports progress on the running job; shown live by every frontend. Pass `{ prompt: true }` for user-action prompts. */
+  progress(message: string, detail?: number | { fraction?: number; prompt?: true }): void;
   /** The engine's home directory. */
   home: string;
   /** The chat whose agent made this call, when one did. */
@@ -24,6 +24,10 @@ export interface CallContext {
   noBrowser?: boolean;
   /** Paid-entry cost approved in chat before running, used to prevent model/billing drift before dispatch. */
   approved?: Cost;
+  /** Preview review token approved in chat before running, binding execution to the exact previewed candidate. */
+  approvedReviewId?: string;
+  /** Internal flag set by `provider_key` / `provider_enable` so `plugin_config` never writes a vendor key into an unofficial plugin. */
+  officialSeedOnly?: boolean;
   /** Internal recursion depth across nested plugin `host.call` invocations; preserved across context copies. */
   callDepth?: number;
 }

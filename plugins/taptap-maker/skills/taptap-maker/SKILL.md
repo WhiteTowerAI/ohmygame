@@ -1,13 +1,17 @@
 ---
 name: taptap-maker
-description: Work on a TapTap Maker game (UrhoX and Lua) with Maker's own tools, run it in Maker Runtime's window, and submit a Maker build when asked. Use in a project with .maker-mcp/config.json, or when asked to make a TapTap Maker game.
+description: Build TapTap Maker games (UrhoX and Lua) with Maker tools, preview in Maker Runtime, and submit approved builds. Use in projects with .maker-mcp/config.json or when building for TapTap Maker.
+metadata:
+  ohmygame-title: TapTap Maker
+  ohmygame-title-zh-CN: TapTap Maker 游戏开发
+  ohmygame-description-zh-CN: 使用 UrhoX 和 Lua 开发 TapTap Maker 游戏，调用 Maker 工具、在 Maker Runtime 试玩并按需提交构建。
 ---
 
 # TapTap Maker
 
-Maker games are UrhoX and Lua. The TapTap Maker plugin runs Maker's own CLI for you; read the project's AGENTS.md (Maker writes its rules there) and its `.agents/skills/*/SKILL.md` first.
+TapTap Maker games use UrhoX and Lua. Once the project is connected, read Maker's `AGENTS.md` and only the relevant `.agents/skills/*/SKILL.md` files for the current task.
 
-- **Ready?** `omg taptap-maker status`. When Maker isn't prepared, signed in or connected, tell the person to do it in the TapTap Maker panel (or `prepare`, `sign-in`, `create <name>`, `connect <id>`). Never ask for tokens, run Maker's installers, `init` or upgrades yourself, or change a connection, the Git history or the dev kit's files.
-- **Preview:** `omg taptap-maker preview start|refresh|stop|status|logs`. The game runs in its own window, not in Next's Game tab. `refresh` starts it again with the latest files (its state starts over). Don't start a preview the person stopped; stop the ones you start for a check. Read `logs` for Lua errors, and run the project's Lua checks as its Skills say. Say which inputs you couldn't try.
-- **Maker's tools & guides:** `omg taptap-maker tools` lists tools (images, sounds, music, voices, 3D, video…) with their inputs; `omg taptap-maker tool <name> --arguments '{...}'` runs one in this project. When a Maker tool references a `maker://` guide (such as `maker://ads-integration-guide`), list guides with `omg taptap-maker resources` and read them with `omg taptap-maker resource <uri>`.
-- **Builds & sync:** only when asked to submit or build: `omg taptap-maker publish maker_build_current_directory`. It commits and pushes `main` first, then checks if Maker added a follow-up commit (such as `.project/project.json` on the first build). When a follow-up commit is pending, run `omg taptap-maker sync` to pull it cleanly (never run generic `git push` or destructive resets). If the outcome is unclear, check before trying again; give the person the build's page it answers. For the TapTap store page and review, use the `taptap-release` Skill.
+- **Status & setup**: run `omg taptap-maker status` first. If Maker is not prepared, signed in, or connected, guide the person in the TapTap Maker panel (or run `omg taptap-maker prepare`, `sign-in`, `projects`, `connect <id>`, or `create <name> --yes` only when asked). Never ask for tokens, run Maker's installers/upgrades directly, run destructive Git resets, or edit dev kit files.
+- **Preview**: `omg taptap-maker preview status|start|refresh|stop|logs|install`. The game runs in Maker Runtime's own window, not OhMyGame's Game tab. `refresh` reloads with latest files and resets state. Don't start a preview the person stopped, stop previews you started for checks, read `logs` for Lua errors, and report any inputs you couldn't exercise.
+- **Maker tools & resources**: run `omg taptap-maker tools` to inspect available tools and their input schemas, then `omg taptap-maker tool <name> --arguments '<valid-json>'`. When a tool references a `maker://` guide, list guides with `omg taptap-maker resources` and read them with `omg taptap-maker resource <uri>`.
+- **Builds & sync**: `omg taptap-maker publish maker_build_current_directory --yes` is a **public** action that commits and pushes `main`—run it only when the person explicitly asks to submit a build. If `syncPending` is reported (for example after a first build adds `.project/project.json`), run `omg taptap-maker sync` (never generic `git push` or destructive resets). If a build outcome is unclear, check status before retrying. Return the build URL when provided. For TapTap store listing work, use the `taptap-release` Skill.

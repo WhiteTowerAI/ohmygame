@@ -34,6 +34,7 @@ export interface AskFirst {
 export interface AskFirstResult {
   unchanged?: CallResult;
   approved?: Cost;
+  reviewId?: string;
 }
 
 /**
@@ -71,5 +72,7 @@ export async function askFirst(entry: Entry, input: unknown, context: CallContex
     signal: context.signal,
   });
   if (!yes) throw new EngineError("failed", `The person said no to ${shown} in the chat. Don't try this again unless they ask for it.`);
-  return cost ? { approved: cost } : undefined;
+  const previewData = preview?.data as { reviewId?: unknown } | undefined;
+  const reviewId = typeof previewData?.reviewId === "string" ? previewData.reviewId : undefined;
+  return cost || reviewId ? { ...(cost ? { approved: cost } : {}), ...(reviewId ? { reviewId } : {}) } : undefined;
 }

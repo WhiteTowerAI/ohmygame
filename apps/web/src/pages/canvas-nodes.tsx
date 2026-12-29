@@ -1,23 +1,27 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
-import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
+import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
 import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
 import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { classifyRelayError, findRelayModel, openPlansDialog, useRelayStore } from "../relay-store.ts";
+import { openSignIn } from "./account.tsx";
 import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
+import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
 import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
-import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
+import { Button, Dialog, type DialogNav, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecycle } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
-import { ImageDialog } from "../image-viewer.tsx";
+import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
+import { ProviderMark } from "../providers/mark.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 
 /** Compact expandable & copyable error strip for narrow canvas generation nodes. */
@@ -64,6 +68,9 @@ export interface NodeMediaInput {
   label: string;
   kind: "image" | "video" | "audio" | "model";
   file?: string;
+  /** Project-relative file path when available, used for preview dialogs. */
+  path?: string;
+  version?: string;
   missing?: boolean;
 }
 
@@ -157,6 +164,8 @@ export const Actions = createContext<{
 export interface MediaModel {
   provider: string;
   id: string;
+  /** Canonical catalog name (`<provider>/<id>`), used for presentation and provider marks. */
+  catalogName: string;
   name: string;
   /** What can be set for it, by input name (aspectRatio, seconds, the model's own). */
   settings: Record<string, Setting>;
@@ -171,7 +180,13 @@ export interface MediaModel {
 }
 
 export type { Setting };
-const NAMED: Record<string, string> = { aspectRatio: "canvas.aspectRatio", resolution: "canvas.resolution", seconds: "canvas.seconds" };
+const NAMED: Record<string, string> = {
+  aspectRatio: "canvas.aspectRatio",
+  resolution: "canvas.resolution",
+  seconds: "canvas.seconds",
+  format: "canvas.format",
+  voice: "canvas.voice",
+};
 
 /** A model's settings for a node, kept in its `params`, behind one chip that says the chosen choices. */
 function Settings({ node, settings }: { node: CanvasNode; settings: Record<string, Setting> }) {
@@ -222,8 +237,8 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
                 options={shape.choices.map((choice) => ({ value: String(choice.value), label: choice.label }))}
                 value={value === undefined ? [] : [String(value)]}
                 onChange={(picked) => {
-                  const choice = shape.choices.find((option) => String(option.value) === picked.at(-1));
-                  if (choice && choice.value !== value) set(key, choice.value);
+                  const next = nextChoiceSettingValue(setting, shape.choices, value, picked);
+                  if (next !== undefined) set(key, next);
                 }}
               />
             ) : shape === "switch" ? (
@@ -751,6 +766,7 @@ function CanvasModelStage({
   version,
   label,
   active,
+  suspended,
   autoLive,
   onOpen,
 }: {
@@ -758,6 +774,7 @@ function CanvasModelStage({
   version: string;
   label: string;
   active: boolean;
+  suspended?: boolean;
   autoLive?: boolean;
   onOpen?: () => void;
 }) {
@@ -765,18 +782,18 @@ function CanvasModelStage({
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [liveFile, setLiveFile] = useState<string | undefined>(() => (autoLive ? file : undefined));
   const wasActive = useRef(active);
-  const live = liveFile === file && active && near;
+  const live = liveFile === file && active && near && !suspended;
 
   useEffect(() => {
     const deselected = wasActive.current && !active;
     wasActive.current = active;
-    if ((deselected || !near) && liveFile) setLiveFile(undefined);
-  }, [active, near, liveFile]);
+    if ((deselected || !near || suspended) && liveFile) setLiveFile(undefined);
+  }, [active, near, suspended, liveFile]);
 
   return (
     <div ref={stageRef} className="canvas-model-stage" onDoubleClick={!live ? onOpen : undefined}>
       {live ? (
-        <ModelView url={file} label={label} interactive controls posterVersion={version} />
+        <ModelView url={file} label={label} posterVersion={version} />
       ) : (
         <>
           <ModelStill url={file} version={version} />
@@ -786,6 +803,7 @@ function CanvasModelStage({
             aria-label={t("modelView.interact")}
             title={t("modelView.interact")}
             onClick={() => setLiveFile(file)}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             <RotateCcw size="xs" aria-hidden="true" />
             <span>{t("modelView.interact")}</span>
@@ -886,7 +904,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         )}
       </header>
       {viewing && kind === "video" && filePath && <VideoDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("video"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
-      {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
         {file && kind === "image" && (
@@ -922,6 +940,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             version={version ?? file}
             label={label}
             active={modelActive}
+            suspended={viewing}
             autoLive={loadedLargeFile === file}
             onOpen={!pickingOnCanvas ? () => setViewing(true) : undefined}
           />
@@ -942,7 +961,18 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {node.type === "asset" ? assetHandles : mediaHandles}
-      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && <Form node={node} inputs={inputs} canPickOnCanvas={canPickOnCanvas} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
+      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && (
+        <Form
+          node={node}
+          inputs={inputs}
+          canPickOnCanvas={canPickOnCanvas}
+          running={running}
+          jobId={run?.jobId}
+          error={run?.status === "failed" ? run.error : undefined}
+          errorCode={run?.status === "failed" ? run.errorCode : undefined}
+          errorMeta={run?.status === "failed" ? run.errorMeta : undefined}
+        />
+      )}
     </div>
   );
 });
@@ -989,8 +1019,27 @@ function Generating({ at, jobId }: { at: string; jobId?: string }) {
 }
 
 /** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
-function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; canPickOnCanvas?: boolean; running: boolean; jobId?: string; error?: string }) {
-  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+function Form({
+  node,
+  inputs,
+  canPickOnCanvas,
+  running,
+  jobId,
+  error,
+  errorCode,
+  errorMeta,
+}: {
+  node: CanvasNode;
+  inputs?: NodeInputs;
+  canPickOnCanvas?: boolean;
+  running: boolean;
+  jobId?: string;
+  error?: string;
+  errorCode?: string;
+  errorMeta?: ChatErrorDiagnostics["meta"];
+}) {
+  const { root, change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+  const relayStore = useRelayStore();
   const { cancelling, cancel } = useCancelRun(jobId);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -1003,6 +1052,7 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
   const prompt = promptField.value;
   // A long prompt is written in a dialog, the same form made big.
   const [expanded, setExpanded] = useState(false);
+  const [viewingRefKey, setViewingRefKey] = useState<string>();
   const submitting = useRef(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
   const media = GEN_MEDIA[node.type];
@@ -1013,8 +1063,28 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
   const options = typeof list === "object" ? list.models : [];
   const isDefaultOff = typeof list === "object" && Boolean(list.off) && !model;
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
+  const isTombstonedOhMyGame = Boolean(
+    typeof list === "object" &&
+      model?.provider === "ohmygame" &&
+      model.id &&
+      !chosen,
+  );
+  const chosenRelayMeta = chosen?.provider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, chosen.id) : undefined;
+  const isTemporarilyUnavailableOhMyGame = Boolean(
+    chosenRelayMeta && (!chosenRelayMeta.routable || chosenRelayMeta.health === "unavailable"),
+  );
   // A node without a model of its own runs with the default: its settings are that one's.
+  // Never fall back to a BYOK paid model when a node explicitly pins a tombstoned `ohmygame/*` model.
   const shaped = chosen ?? (model || isDefaultOff ? undefined : options.find((option) => option.default));
+  const relayClassified = error
+    ? classifyRelayError(
+        errorCode,
+        undefined,
+        errorMeta,
+        model?.provider && model.id ? `${model.provider}/${model.id}` : undefined,
+        model?.provider,
+      )
+    : undefined;
   const hasVideoRef = Boolean(inputs?.media.some((item) => item.kind === "video"));
   const hasAudioRef = Boolean(inputs?.media.some((item) => item.kind === "audio"));
   const unsupportedVideo = Boolean(node.type === "video" && shaped && hasVideoRef && shaped.maxVideos === 0);
@@ -1034,10 +1104,22 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         ? [{ label: t("canvas.modelsFailed"), disabled: true }]
         : options.length
           ? options.map((option) => {
+              const slash = option.catalogName.indexOf("/");
+              const catalogProvider = slash > 0 ? option.catalogName.slice(0, slash) : option.provider;
               const repeated = options.some((other) => other !== option && other.name === option.name);
+              const relayMeta = catalogProvider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, option.id) : undefined;
+              const descParts: string[] = [];
+              if (repeated || catalogProvider === "ohmygame") descParts.push(providerLabel(catalogProvider));
+              if (relayMeta) {
+                if (relayMeta.billing_type === "free_daily_credits") descParts.push(t("settings.ownFreeDaily"));
+                else if (relayMeta.active_multiplier !== null) descParts.push(`${relayMeta.active_multiplier}×`);
+                if (relayMeta.health === "unavailable" || !relayMeta.routable) descParts.push(t("settings.healthUnavailable"));
+                else if (relayMeta.health === "degraded") descParts.push(t("settings.healthDegraded"));
+              }
               return {
                 label: option.name,
-                ...(repeated ? { description: providerLabel(option.provider) } : {}),
+                icon: <ProviderMark provider={catalogProvider} model={option.catalogName} />,
+                ...(descParts.length ? { description: descParts.join(" · ") } : {}),
                 checked: option === chosen,
                 radio: true,
                 onSelect: () => {
@@ -1098,6 +1180,23 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
     const field = node.type === "video" ? "references" : "images";
     removeLibraryReference(node.id, field, item.id);
   };
+  const previewableRefs = (inputs?.media ?? []).flatMap((item) => {
+    if (item.missing || !item.file || !item.path) return [];
+    if (item.kind === "model" && !viewable(item.path)) return [];
+    return [{ key: `${item.type}:${item.id}`, item, file: item.file, path: item.path }];
+  });
+  const previewableKeys = new Set(previewableRefs.map((entry) => entry.key));
+  const viewingRefIndex = viewingRefKey ? previewableRefs.findIndex((entry) => entry.key === viewingRefKey) : -1;
+  const viewingRef = viewingRefIndex >= 0 ? previewableRefs[viewingRefIndex] : undefined;
+  const refNav: DialogNav | undefined =
+    viewingRef && previewableRefs.length > 1
+      ? {
+          index: viewingRefIndex,
+          total: previewableRefs.length,
+          onPrev: viewingRefIndex > 0 ? () => setViewingRefKey(previewableRefs[viewingRefIndex - 1]!.key) : undefined,
+          onNext: viewingRefIndex < previewableRefs.length - 1 ? () => setViewingRefKey(previewableRefs[viewingRefIndex + 1]!.key) : undefined,
+        }
+      : undefined;
   const promptPreview = inputs?.prompt?.text.replace(/\s+/g, " ").trim();
   const promptTitle = inputs?.prompt
     ? promptPreview
@@ -1137,22 +1236,40 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
             </div>
           )}
           {inputs?.media.map((item) => {
+            const itemKey = `${item.type}:${item.id}`;
             const label = item.type === "node" ? t("canvas.referenceFromNode", { title: item.label }) : item.label;
             const removeLabel = item.type === "node" ? t("canvas.disconnect") : t("canvas.removeReference");
+            const canPreview = previewableKeys.has(itemKey);
+            const thumb =
+              item.file && item.kind === "image" ? (
+                <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
+              ) : item.file && item.kind === "video" ? (
+                <ReferenceVideoThumb url={item.file} label={item.label} />
+              ) : item.missing ? (
+                <TriangleAlert size="md" aria-hidden="true" />
+              ) : item.kind === "video" ? (
+                <Film size="md" aria-hidden="true" />
+              ) : item.kind === "audio" ? (
+                <Music2 size="md" aria-hidden="true" />
+              ) : item.kind === "model" ? (
+                <Box size="md" aria-hidden="true" />
+              ) : (
+                <Image size="md" aria-hidden="true" />
+              );
             return (
-              <div key={`${item.type}:${item.id}`} className={`canvas-media-reference${item.missing ? " is-missing" : ""}`} title={label}>
-                {item.file && item.kind === "image" ? (
-                  <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
-                ) : item.file && item.kind === "video" ? (
-                  <ReferenceVideoThumb url={item.file} label={item.label} />
-                ) : item.missing ? (
-                  <TriangleAlert size="md" aria-hidden="true" />
-                ) : item.kind === "video" ? (
-                  <Film size="md" aria-hidden="true" />
-                ) : item.kind === "audio" ? (
-                  <Music2 size="md" aria-hidden="true" />
+              <div key={itemKey} className={`canvas-media-reference${item.missing ? " is-missing" : ""}${canPreview ? " is-previewable" : ""}`} title={canPreview ? undefined : label}>
+                {canPreview ? (
+                  <button
+                    type="button"
+                    className="canvas-media-reference-preview"
+                    aria-label={t(item.kind === "model" ? "canvas.openModel" : "imageViewer.open", { name: label })}
+                    title={label}
+                    onClick={() => setViewingRefKey(itemKey)}
+                  >
+                    {thumb}
+                  </button>
                 ) : (
-                  <Image size="md" aria-hidden="true" />
+                  thumb
                 )}
                 <button type="button" aria-label={removeLabel} title={removeLabel} disabled={running} onClick={() => removeMedia(item)}>
                   <X size={10} />
@@ -1217,18 +1334,65 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         />
       </div>
       {refIssue && <p role="alert">{refIssue}</p>}
-      {error && <CanvasNodeError text={error} />}
+      {isTombstonedOhMyGame && model?.id ? (
+        <div className="canvas-node-error-recovery" role="status">
+          <p>{t("canvas.tombstoneModelHint", { model: model.id })}</p>
+          <div className="canvas-node-error-actions">
+            <Button size="sm" variant="secondary" onClick={() => openPlansDialog({ highlightModel: model.id })}>
+              {t("settings.account.viewPlans")}
+            </Button>
+          </div>
+        </div>
+      ) : isTemporarilyUnavailableOhMyGame && model?.id ? (
+        <div className="canvas-node-error-recovery" role="status">
+          <p>{t("canvas.temporaryUnavailableHint", { model: model.id })}</p>
+        </div>
+      ) : null}
+      {error ? (
+        <div className="canvas-node-error-recovery">
+          <CanvasNodeError text={error} />
+          {relayClassified ? (
+            <div className="canvas-node-error-actions">
+              {(relayClassified.kind === "subscription_required" || relayClassified.kind === "model_not_entitled" || relayClassified.kind === "quota_exhausted") ? (
+                <Button size="sm" variant="primary" onClick={() => openPlansDialog("model" in relayClassified ? { highlightModel: relayClassified.model } : {})}>
+                  {t("settings.account.viewPlans")}
+                </Button>
+              ) : null}
+              {relayClassified.kind === "auth_required" ? (
+                <Button size="sm" variant="primary" onClick={openSignIn}>
+                  {t("sidebar.signIn")}
+                </Button>
+              ) : null}
+              {relayClassified.kind === "provider_disabled" ? (
+                <Button size="sm" variant="secondary" onClick={() => navigate("/settings/providers/ohmygame")}>
+                  {t("chat.openProviders")}
+                </Button>
+              ) : null}
+              {(relayClassified.kind === "route_unavailable" || relayClassified.kind === "rate_limited") && !running ? (
+                <Button size="sm" variant="secondary" onClick={() => void submit()}>
+                  {relayClassified.kind === "rate_limited" && relayClassified.retryAfterSeconds
+                    ? t("chat.relayError.rateLimitedWaitHint", { seconds: relayClassified.retryAfterSeconds })
+                    : t("common.retry")}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="canvas-media-controls">
         {media && (
           <DropdownMenu
             items={modelItems}
             trigger={(props) => {
+              const rawName = chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel"));
               const modelLabel = isDefaultOff
                 ? t("canvas.modelOff")
-                : (chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel")));
+                : isTombstonedOhMyGame
+                  ? `${rawName} (${t("settings.healthUnavailable")})`
+                  : rawName;
               return (
-                <button {...props} type="button" className={`canvas-chip${isDefaultOff ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
-                  {isDefaultOff && <Ban size="xs" aria-hidden="true" />}
+                <button {...props} type="button" className={`canvas-chip${isDefaultOff || isTombstonedOhMyGame ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
+                  {(isDefaultOff || isTombstonedOhMyGame) && <Ban size="xs" aria-hidden="true" />}
                   <span>{modelLabel}</span>
                   <ChevronDown size="xs" />
                 </button>
@@ -1273,6 +1437,16 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
       ) : (
         composer
       )}
+      {viewingRef &&
+        (viewingRef.item.kind === "image" ? (
+          <ImageDialog root={root} path={viewingRef.path} version={viewingRef.item.version} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : viewingRef.item.kind === "video" ? (
+          <VideoDialog root={root} path={viewingRef.path} version={viewingRef.item.version} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : viewingRef.item.kind === "audio" ? (
+          <AudioDialog root={root} path={viewingRef.path} version={viewingRef.item.version} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ) : (
+          <ModelDialog url={viewingRef.file} name={viewingRef.item.label} root={root} path={viewingRef.path} editable={false} nav={refNav} onClose={() => setViewingRefKey(undefined)} />
+        ))}
     </div>
   );
 }

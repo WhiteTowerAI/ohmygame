@@ -3,12 +3,12 @@
 // filtered by category pills. Each row opens a README-first detail modal with a borderless 264px right hairline rail
 // (holding the 3:2 cover/motion stage when present so the header never duplicates it) and Install for every project
 // or one of them. A collection installs all its Skills; a Skill brings the ones it links to.
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { t, wordsIn } from "../i18n.ts";
+import { language, t, wordsIn } from "../i18n.ts";
 import {
   Bolt,
   Book,
@@ -51,6 +51,7 @@ export interface MarketSkill {
   cover?: string;
   motion?: string;
   readme?: string;
+  readmes?: Record<string, string>;
   scripts: boolean;
   size: number;
 }
@@ -65,6 +66,7 @@ export interface MarketCollection {
   summary?: Record<string, string>;
   cover?: string;
   readme?: string;
+  readmes?: Record<string, string>;
   skills: string[];
 }
 
@@ -179,40 +181,119 @@ const clientFor = (target: Target): EngineClient => (target.scope === "project" 
 
 const marketReadmeCache = new Map<string, string | null>();
 const MAX_MARKET_README_CHARS = 120_000;
+const MAX_MARKET_README_CACHE = 200;
 
-/** Lazily loads an optional same-origin market README URL, caching HTTP results in memory without poisoning transient network failures. */
-export function useMarketReadme(url: string | undefined): { text?: string; loading: boolean } {
+function cacheMarketReadme(url: string, text: string | null): void {
+  if (marketReadmeCache.has(url)) marketReadmeCache.delete(url);
+  marketReadmeCache.set(url, text);
+  if (marketReadmeCache.size > MAX_MARKET_README_CACHE) {
+    const oldest = marketReadmeCache.keys().next().value;
+    if (oldest !== undefined) marketReadmeCache.delete(oldest);
+  }
+}
+
+export interface MarketReadmeTarget {
+  kind: "skill" | "collection";
+  id: string;
+  readme?: string;
+  readmes?: Record<string, string>;
+}
+
+function pickMarketReadmeUrl(target: MarketReadmeTarget | undefined, locale: string): string | undefined {
+  if (!target) return undefined;
+  const map = target.readmes;
+  if (map) {
+    const lower = locale.trim().toLowerCase();
+    const entries = Object.entries(map);
+    const exact = entries.find(([key]) => key.toLowerCase() === lower);
+    if (exact) return exact[1];
+    const base = lower.split("-")[0];
+    if (base) {
+      const neutral = entries.find(([key]) => key.toLowerCase() === base);
+      if (neutral) return neutral[1];
+      const regional = entries.find(([key]) => key.toLowerCase().startsWith(`${base}-`));
+      if (regional) return regional[1];
+    }
+  }
+  if (target.readme) return target.readme;
+  if (map) {
+    const english = Object.entries(map).find(([key]) => key.toLowerCase() === "en");
+    if (english) return english[1];
+    const first = Object.entries(map)[0];
+    if (first) return first[1];
+  }
+  return undefined;
+}
+
+/** Lazily loads a market README through the engine (`skill_readme`) so R2 CORS and proxy rules work transparently. */
+export function useMarketReadme(target: MarketReadmeTarget | undefined): { text?: string; loading: boolean } {
+  const locale = language();
+  const url = pickMarketReadmeUrl(target, locale);
+  const id = target?.id;
+  const kind = target?.kind;
   const cached = url ? marketReadmeCache.get(url) : undefined;
   const [loaded, setLoaded] = useState<{ url: string; text: string | null } | undefined>(() =>
     url && cached !== undefined ? { url, text: cached } : undefined,
   );
   useEffect(() => {
-    if (!url) return;
+    if (!url || !id || !kind) return;
     if (marketReadmeCache.has(url)) {
       setLoaded({ url, text: marketReadmeCache.get(url) ?? null });
       return;
     }
-    const controller = new AbortController();
-    fetch(url, { signal: controller.signal })
-      .then(async (response): Promise<{ cache: boolean; text: string | null }> => {
-        if (!response.ok) return { cache: response.status >= 400 && response.status < 500, text: null };
-        const type = response.headers.get("content-type") ?? "";
-        if (type && !/(?:text|markdown|plain|charset)/i.test(type)) return { cache: true, text: null };
-        const raw = (await response.text()).slice(0, MAX_MARKET_README_CHARS).trim();
-        return { cache: true, text: raw || null };
-      })
-      .catch(() => ({ cache: false, text: null }))
-      .then(({ cache, text }) => {
-        if (controller.signal.aborted) return;
-        if (cache) marketReadmeCache.set(url, text);
+    let active = true;
+    engine
+      .run("skill_readme", { id, kind, locale })
+      .then(
+        (result): { cacheUrl?: string; text: string | null } => {
+          const data = result.data as { readme?: string; url?: string };
+          const raw = (data.readme ?? "").slice(0, MAX_MARKET_README_CHARS).trim();
+          return { cacheUrl: data.url ?? url, text: raw || null };
+        },
+        () => ({ cacheUrl: undefined as string | undefined, text: null }),
+      )
+      .then(({ cacheUrl, text }) => {
+        if (!active) return;
+        if (cacheUrl) cacheMarketReadme(cacheUrl, text);
         setLoaded({ url, text });
       });
-    return () => controller.abort();
-  }, [url]);
+    return () => {
+      active = false;
+    };
+  }, [url, id, kind, locale]);
   if (!url) return { loading: false };
   if (loaded?.url === url) return { text: loaded.text ?? undefined, loading: false };
   if (cached !== undefined) return { text: cached ?? undefined, loading: false };
   return { loading: true };
+}
+
+/** Strips unresolved relative images and degrades relative links so market/global Skill READMEs render cleanly without a project root. */
+export function cleanSkillReadme(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  let fence: string | undefined;
+  for (const line of lines) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!fence) fence = marker[0]!.repeat(marker.length);
+      else if (marker[0] === fence[0] && marker.length >= fence.length && /^\s*$/.test(line.slice(fenceMatch[0].length))) fence = undefined;
+      out.push(line);
+      continue;
+    }
+    if (fence) {
+      out.push(line);
+      continue;
+    }
+    // Drop standalone relative image lines (e.g. `![Title](cover.webp)` already shown in the right rail).
+    if (/^\s*!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)\s*$/i.test(line)) continue;
+    // Strip inline relative images and degrade relative Markdown links (`[label](path/SKILL.md)`) to their label.
+    const cleaned = line
+      .replace(/!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "")
+      .replace(/\[([^\]]+)\]\(\s*<?(?!(?:https?:|mailto:|#))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "$1");
+    out.push(cleaned);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** Installs `sources` (market ids, a folder, a GitHub address) at `target`; returns the names installed. */
@@ -241,6 +322,8 @@ export function SkillDiscover({
   failed,
   query,
   projects,
+  initialOpen,
+  onInitialOpenConsumed,
   onRetry,
   onInstalled,
   onOpenInstalled,
@@ -249,6 +332,8 @@ export function SkillDiscover({
   failed?: string;
   query: string;
   projects: Project[];
+  initialOpen?: Open;
+  onInitialOpenConsumed?: () => void;
   onRetry: () => void;
   onInstalled: (name: string, target: Target, collectionId?: string) => Promise<void> | void;
   onOpenInstalled: (target: { kind: "pack"; collectionId: string } | { kind: "skill"; name: string }) => void;
@@ -256,6 +341,16 @@ export function SkillDiscover({
   const [group, setGroup] = useState<string>();
   const [subCategory, setSubCategory] = useState<string>();
   const [open, setOpen] = useState<Open>();
+  useEffect(() => {
+    if (!initialOpen || !market) return;
+    const exists =
+      "collection" in initialOpen
+        ? (market.collections ?? []).some((each) => each.id === initialOpen.collection)
+        : (market.skills ?? []).some((each) => each.id === initialOpen.skill);
+    if (!exists) return;
+    setOpen(initialOpen);
+    onInitialOpenConsumed?.();
+  }, [initialOpen, market, onInitialOpenConsumed]);
   if (failed && !market)
     return (
       <Empty
@@ -777,7 +872,7 @@ function CollectionView({
   onOpenInstalled: (target: { kind: "pack"; collectionId: string } | { kind: "skill"; name: string }) => void;
 }) {
   const [section, setSection] = useState<"about" | "skills">("about");
-  const readme = useMarketReadme(collection.readme);
+  const readme = useMarketReadme({ kind: "collection", id: collection.id, readme: collection.readme, readmes: collection.readmes });
   useEffect(() => {
     setSection("about");
   }, [collection.id]);
@@ -848,7 +943,7 @@ function CollectionView({
             </div>
             {section === "about" ? (
               <div className="skill-markdown skills-m2-markdown">
-                <Markdown text={readme.text} levels />
+                <Markdown text={cleanSkillReadme(readme.text)} levels />
               </div>
             ) : (
               <SkillRows skills={members} lead={lead?.id} installed={installed} onOpen={(id) => onOpenMember(id)} />
@@ -926,7 +1021,7 @@ function SkillView({
   onInstalled: (target: Target) => Promise<void> | void;
   onOpenInstalled: () => void;
 }) {
-  const readme = useMarketReadme(skill.readme);
+  const readme = useMarketReadme({ kind: "skill", id: skill.id, readme: skill.readme, readmes: skill.readmes });
   const links = (skill.links ?? []).flatMap((id) => all.find((each) => each.id === id) ?? []);
   const title = localizedText(skill.displayName, skill.name);
   const description = localizedText(skill.summary, skill.description);
@@ -972,7 +1067,7 @@ function SkillView({
 
         {readme.text ? (
           <div className="skill-markdown skills-m2-markdown">
-            <Markdown text={readme.text} levels />
+            <Markdown text={cleanSkillReadme(readme.text)} levels />
           </div>
         ) : readme.loading ? (
           <div className="skills-m2-readme-skeleton" aria-hidden="true">
@@ -1153,6 +1248,75 @@ function InstallMenu({
   );
 }
 
+/** Whether a motion preview URL points at a video format, ignoring any query string or hash. */
+export function isMotionVideo(url: string): boolean {
+  return /\.(?:mp4|webm|mov)$/i.test(url.replace(/[?#].*$/, ""));
+}
+
+/** Mounted motion layer whose readiness resets per element instance so re-hover never flashes an unloaded video frame. */
+function MotionOverlay({ src, onReady, onError }: { src: string; onReady: () => void; onError: () => void }) {
+  const [ready, setReady] = useState(false);
+  const video = isMotionVideo(src);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    const alreadyReady = video
+      ? (videoRef.current?.readyState ?? 0) >= 2
+      : Boolean(imgRef.current?.complete && imgRef.current.naturalWidth > 0);
+    if (alreadyReady) {
+      setReady(true);
+      onReadyRef.current();
+    }
+  }, [src, video]);
+  const handleReady = () => {
+    setReady(true);
+    onReady();
+  };
+  const className = `skills-market-motion${ready ? " is-ready" : ""}`;
+  return video ? (
+    <video ref={videoRef} className={className} src={src} muted loop autoPlay playsInline onLoadedData={handleReady} onError={onError} />
+  ) : (
+    <img ref={imgRef} className={className} src={src} alt="" onLoad={handleReady} onError={onError} />
+  );
+}
+
+/** Shared cover + hover/modal motion layering: keeps cover or fallback underneath until the active motion frame loads. */
+function useSkillMedia(cover?: string, motion?: string) {
+  const [brokenCover, setBrokenCover] = useState<string>();
+  const [brokenMotion, setBrokenMotion] = useState<string>();
+  const [readyMotion, setReadyMotion] = useState<string>();
+  const showCover = Boolean(cover && brokenCover !== cover);
+  const activeMotion = motion && brokenMotion !== motion ? motion : undefined;
+  useEffect(() => {
+    setReadyMotion(undefined);
+  }, [activeMotion]);
+  const motionReady = Boolean(activeMotion && readyMotion === activeMotion);
+  const hasMedia = showCover || Boolean(activeMotion);
+  const renderLayers = (fallback: ReactNode) => (
+    <>
+      {showCover ? (
+        <img src={cover} alt="" onError={() => setBrokenCover(cover)} />
+      ) : (
+        <span className={`skills-media-fallback${motionReady ? " is-hidden" : ""}`}>{fallback}</span>
+      )}
+      {activeMotion ? (
+        <MotionOverlay
+          key={activeMotion}
+          src={activeMotion}
+          onReady={() => setReadyMotion(activeMotion)}
+          onError={() => {
+            setReadyMotion(undefined);
+            setBrokenMotion(activeMotion);
+          }}
+        />
+      ) : null}
+    </>
+  );
+  return { hasMedia, renderLayers };
+}
+
 /** 84×56 3:2 thumbnail (Discover/Mine) or 48×48 square tile (modal fallback); renders cover/motion or semantic icon. */
 export function SkillThumb({
   cover,
@@ -1165,40 +1329,23 @@ export function SkillThumb({
   categories?: readonly string[];
   variant?: "wide" | "square";
 }) {
-  const [brokenUrl, setBrokenUrl] = useState<string>();
-  const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
-  const showMedia = Boolean(motion || (cover && brokenUrl !== cover));
+  const { hasMedia, renderLayers } = useSkillMedia(cover, motion);
   return (
-    <span className={`skills-thumb is-${variant}${showMedia ? " has-media" : ""}`} aria-hidden="true">
-      {motion && video ? (
-        <video src={motion} muted loop autoPlay playsInline />
-      ) : motion ? (
-        <img src={motion} alt="" />
-      ) : cover && brokenUrl !== cover ? (
-        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
-      ) : (
-        <SkillCategoryIcon categories={categories} size={variant === "wide" ? "md" : "lg"} />
-      )}
+    <span className={`skills-thumb is-${variant}${hasMedia ? " has-media" : ""}`} aria-hidden="true">
+      {renderLayers(<SkillCategoryIcon categories={categories} size={variant === "wide" ? "md" : "lg"} />)}
     </span>
   );
 }
 
 /** A 3:2 market cover/motion preview used in the MD3 right rail and Installed reader when a Skill has media. */
 export function MarketCover({ cover, motion, large = false }: { cover?: string; motion?: string; large?: boolean }) {
-  const [brokenUrl, setBrokenUrl] = useState<string>();
-  const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
+  const { renderLayers } = useSkillMedia(cover, motion);
   return (
     <span className={`skills-market-cover${large ? " skills-market-cover-large" : ""}`} aria-hidden="true">
-      {motion && video ? (
-        <video src={motion} muted loop autoPlay playsInline />
-      ) : motion ? (
-        <img src={motion} alt="" />
-      ) : cover && brokenUrl !== cover ? (
-        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
-      ) : (
+      {renderLayers(
         <span className="skills-cover-icon">
           <SkillMark size="lg" />
-        </span>
+        </span>,
       )}
     </span>
   );

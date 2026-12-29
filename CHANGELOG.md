@@ -4,6 +4,63 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6.4] - 2026-12-27
+
+### Highlights
+
+- **Redesigned Home, Skills & Plugins**: Start games straight from Home with curated shelves and an Updates drawer, browse Skills by discipline with localized READMEs, and manage Plugins in a redesigned workspace.
+- **Cross-project agent delegation**: Let an agent dispatch worker chats in other registered projects via `omg chat delegate` after explicit confirmation, showing live progress and status.
+- **Export conversations**: Save any chat as redacted Markdown or JSON from the chat menu or `omg chat export`, safe to share without local paths or secrets.
+- **Galgame, Voxa3D & 8 new examples**: Build visual novels with the official **Galgame** plugin, generate 3D assets with **Voxa3D**, and jump into 8 refreshed playable example games.
+- **Automatic background updates**: Auto-update (`update.auto`) is now enabled by default, downloading releases in the background and applying them cleanly on exit with bilingual What's New notes.
+
+### Added
+
+- Redesigned **Home** with a direct quick-create dock, curated shelves, and an Updates drawer; redesigned **Skills** with discipline groups, localized market READMEs, and a resizable split reader; and redesigned the **Plugins** workspace, detail modal, and install flow.
+  ([#2069](https://github.com/WhiteTowerAI/ohmygame/pull/2069), [#2065](https://github.com/WhiteTowerAI/ohmygame/pull/2065), [#2072](https://github.com/WhiteTowerAI/ohmygame/pull/2072), [#2042](https://github.com/WhiteTowerAI/ohmygame/pull/2042) by @dogxii)
+- Added cross-project agent delegation (`omg chat delegate` / `omg chat delegates`) with confirmation, worker chat visibility, and live progress.
+  ([#2104](https://github.com/WhiteTowerAI/ohmygame/pull/2104) by @dogxii)
+- Export conversations as redacted Markdown or JSON from Chat or `omg chat export`.
+  ([#2032](https://github.com/WhiteTowerAI/ohmygame/pull/2032) by @dogxii)
+- Preview project HTML pages directly in the Preview panel and open local development URLs from chat replies.
+  ([#2106](https://github.com/WhiteTowerAI/ohmygame/pull/2106) by @dogxii)
+- Launch OhMyGame in a standalone Chromium app window via `omg open --app`.
+  ([#2073](https://github.com/WhiteTowerAI/ohmygame/pull/2073) by @dogxii)
+- Added the official **Galgame** plugin, built-in **Voxa3D** 3D provider plugin, `web.match` plugin routing (scoping Cocos Creator to 3.x), and 8 refreshed playable web example games.
+  ([#1998](https://github.com/WhiteTowerAI/ohmygame/pull/1998), [#1970](https://github.com/WhiteTowerAI/ohmygame/pull/1970), [#2041](https://github.com/WhiteTowerAI/ohmygame/pull/2041), [#1794](https://github.com/WhiteTowerAI/ohmygame/pull/1794) by @xinyang6879)
+- Surfaced degraded deployment notices in **My Games** with one-click unpublish confirmation for faulty shared games.
+  ([#2026](https://github.com/WhiteTowerAI/ohmygame/pull/2026) by @xinyang6879, [#2053](https://github.com/WhiteTowerAI/ohmygame/pull/2053), [#2063](https://github.com/WhiteTowerAI/ohmygame/pull/2063) by @dogxii)
+
+### Changed
+
+- Enabled automatic background updates (`update.auto`) by default with clean exit installation and unified bilingual What's New release notes.
+  ([#2050](https://github.com/WhiteTowerAI/ohmygame/pull/2050), [#2025](https://github.com/WhiteTowerAI/ohmygame/pull/2025) by @dogxii)
+- Unified the subscription model relay catalog, structured billing errors, and bounded catalog refreshes with cleaner 304 and clear-path recovery.
+  ([#1958](https://github.com/WhiteTowerAI/ohmygame/pull/1958), [#2092](https://github.com/WhiteTowerAI/ohmygame/pull/2092) by @dogxii)
+- Hardened plugin inventory, verified offline seed packaging, and streamlined plugin security and client flows.
+  ([#2095](https://github.com/WhiteTowerAI/ohmygame/pull/2095) by @dogxii)
+- Removed the built-in Browser panel and `browser_*` entries in favor of the Preview panel and external browsers.
+  ([#2054](https://github.com/WhiteTowerAI/ohmygame/pull/2054) by @dogxii)
+- Audited and streamlined built-in game-making prompts, bundled skills, and UI translations.
+  ([#2126](https://github.com/WhiteTowerAI/ohmygame/pull/2126) by @dogxii)
+
+### Fixed
+
+- Hardened cross-project delegation reservations, subagent completion checkmarks, project-scoped background chat alerts, concurrent Plan checkpoints, and SSE prompt isolation.
+  ([#2123](https://github.com/WhiteTowerAI/ohmygame/pull/2123), [#2110](https://github.com/WhiteTowerAI/ohmygame/pull/2110), [#2107](https://github.com/WhiteTowerAI/ohmygame/pull/2107), [#2108](https://github.com/WhiteTowerAI/ohmygame/pull/2108) by @dogxii)
+- Isolated panel chat drafts against async submit races, kept streaming overlays and scroll steady, constrained proposed-plan and questionnaire cards, and preserved leading ACP slash commands on the first turn.
+  ([#2105](https://github.com/WhiteTowerAI/ohmygame/pull/2105), [#2089](https://github.com/WhiteTowerAI/ohmygame/pull/2089), [#2045](https://github.com/WhiteTowerAI/ohmygame/pull/2045), [#2030](https://github.com/WhiteTowerAI/ohmygame/pull/2030) by @dogxii, [#2078](https://github.com/WhiteTowerAI/ohmygame/pull/2078) by @ShiYioo)
+- Recovered desktop and web game views cleanly after hiding, process crashes, or WebGL context loss, synced desktop appearance without load races, suppressed blank-chrome WebView context menus, ignored non-game docs in preview reloads, and transferred iframe focus on `pointerdown`.
+  ([#2124](https://github.com/WhiteTowerAI/ohmygame/pull/2124), [#2074](https://github.com/WhiteTowerAI/ohmygame/pull/2074), [#2035](https://github.com/WhiteTowerAI/ohmygame/pull/2035), [#2031](https://github.com/WhiteTowerAI/ohmygame/pull/2031) by @dogxii, [#2083](https://github.com/WhiteTowerAI/ohmygame/pull/2083) by @ShiYioo)
+- Refined dark-mode contrast, CJK typography, scrollbars, single-tab dock headers, composer model/effort layout, persistent sidebar caching, empty Assets/Code controls, and StrictMode loader coalescing.
+  ([#2103](https://github.com/WhiteTowerAI/ohmygame/pull/2103), [#2101](https://github.com/WhiteTowerAI/ohmygame/pull/2101), [#2094](https://github.com/WhiteTowerAI/ohmygame/pull/2094), [#2076](https://github.com/WhiteTowerAI/ohmygame/pull/2076), [#2064](https://github.com/WhiteTowerAI/ohmygame/pull/2064), [#2056](https://github.com/WhiteTowerAI/ohmygame/pull/2056), [#2038](https://github.com/WhiteTowerAI/ohmygame/pull/2038), [#2034](https://github.com/WhiteTowerAI/ohmygame/pull/2034), [#2029](https://github.com/WhiteTowerAI/ohmygame/pull/2029) by @dogxii)
+- Polished Skills and Plugins split layouts and 3:2 market cover transitions, enabled `MeshoptDecoder` for compressed GLB 3D previews, kept the Plugins discover grid intact on empty states, and preserved typed document names in the Canvas picker.
+  ([#2084](https://github.com/WhiteTowerAI/ohmygame/pull/2084), [#2071](https://github.com/WhiteTowerAI/ohmygame/pull/2071), [#2068](https://github.com/WhiteTowerAI/ohmygame/pull/2068) by @dogxii, [#2066](https://github.com/WhiteTowerAI/ohmygame/pull/2066) by @xinyang6879, [#2061](https://github.com/WhiteTowerAI/ohmygame/pull/2061), [#2051](https://github.com/WhiteTowerAI/ohmygame/pull/2051) by @ShiYioo, [#2060](https://github.com/WhiteTowerAI/ohmygame/pull/2060) by @FrancescoPazz)
+- Hardened game SDK auth, cloud saves, netcode, game server, and Postgres store, preserved concurrent local saves across in-flight requests, preserved `share.json` on external import, and validated service URLs and auth keys.
+  ([#2122](https://github.com/WhiteTowerAI/ohmygame/pull/2122), [#2059](https://github.com/WhiteTowerAI/ohmygame/pull/2059), [#2048](https://github.com/WhiteTowerAI/ohmygame/pull/2048) by @dogxii, [#2022](https://github.com/WhiteTowerAI/ohmygame/pull/2022) by @lvhaojie456, [#2043](https://github.com/WhiteTowerAI/ohmygame/pull/2043) by @xinyang6879)
+- Displayed CLI login prompts while waiting for sign-in, extended web login-code TTL to 15 minutes, rotated custom search keys on endpoint origin change, improved Windows installer process cleanup, ZIP workspace unwrapping, and local/official plugin discovery, and fixed recording and upload test races.
+  ([#2086](https://github.com/WhiteTowerAI/ohmygame/pull/2086), [#2023](https://github.com/WhiteTowerAI/ohmygame/pull/2023), [#2021](https://github.com/WhiteTowerAI/ohmygame/pull/2021), [#2024](https://github.com/WhiteTowerAI/ohmygame/pull/2024), [#2039](https://github.com/WhiteTowerAI/ohmygame/pull/2039), [#2020](https://github.com/WhiteTowerAI/ohmygame/pull/2020) by @jsdhwfmax, [#2075](https://github.com/WhiteTowerAI/ohmygame/pull/2075), [#2062](https://github.com/WhiteTowerAI/ohmygame/pull/2062) by @dogxii, [#2019](https://github.com/WhiteTowerAI/ohmygame/pull/2019), [#2017](https://github.com/WhiteTowerAI/ohmygame/pull/2017), [#2016](https://github.com/WhiteTowerAI/ohmygame/pull/2016) by @Aden-Q)
+
 ## [0.0.0-beta.6.3] - 2026-12-22
 
 ### Highlights

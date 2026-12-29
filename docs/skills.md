@@ -21,7 +21,7 @@ A Skill is a standard [Agent Skills](https://agentskills.io) folder: a `SKILL.md
 
 Agents carry every active Skill's `name` and `description` on every turn, while reading the full `SKILL.md` body only when needed (see [decisions](decisions.md), "Skill descriptions cost tokens on every step"). Keep `description` to one or two sentences under 300 characters, put detailed procedures in the `SKILL.md` body and companion files, and install game-specific Skills into that project rather than globally.
 
-For human-facing overview documentation, a Skill (or collection repository) may include a top-level `README.md` (or localized `README.<locale>.md`). `stageSkills()` strips top-level `README*.md` alongside `cover.*` and `preview/` so agent workspaces stay clean, while `omg skill show` returns optional `readme` and `readmeFile` fields (and `omg skill market` resolves same-origin `readme` URLs) so the UI renders the human guide first and falls back to `SKILL.md` when absent.
+For human-facing overview documentation, a Skill (or collection repository) may include a top-level `README.md` (or localized `README.<locale>.md`). `stageSkills()` strips top-level `README*.md` alongside `cover.*` and `preview/` so agent workspaces stay clean, while `omg skill show [--locale <tag>]` returns optional `readme` and `readmeFile` fields (and `omg skill market` resolves same-origin `readme` / `readmes` URLs read through `omg skill readme <id> [--kind skill|collection] [--locale <tag>]`) so the UI renders the human guide first without needing R2 CORS and falls back to `SKILL.md` when absent.
 
 ## Optional UI localization and categories
 
@@ -66,7 +66,8 @@ OhMyGame stages active Skills when starting an agent process for a chat and remo
 - `omg project skill`: inspects a Skill Studio's Skills, validation issues, token budgets, dev-link state, and saved lab test cases.
 - `omg skill open <name> [--scope …] [--plugin …]`: opens the Skill's folder in the system file manager (local machine only).
 - `omg skill market [--refresh]`: lists Skills and collections from the marketplace and marks installed ones, falling back to the cached index with a notice when offline.
-- `omg skill show <name> [--scope …] [--plugin …] [--file <path>]`: reads the active Skill's `SKILL.md` (or another text or image file inside it) along with its file listing.
+- `omg skill readme <id> [--kind skill|collection] [--locale <tag>]`: reads a marketplace Skill or collection's README through the engine (using its proxy, same-origin check, and cache).
+- `omg skill show <name> [--scope …] [--plugin …] [--file <path>] [--locale <tag>]`: reads the active Skill's `SKILL.md` (or another text or image file inside it) along with its file listing and localized `README*.md` when present.
 - `omg skill move <name> --to global|project|agents [--replace]`: moves a Skill between the current project and all projects (preserving its recorded install source), or with `--to agents`, copies a Claude-only `.claude/skills` Skill into `.agents/skills` for every agent.
 - `omg skill publish <name>… [--project] [--folder <dir>] [--cover <image>] [--categories a,b] [--repository <repo> --title <title> [--description …]]`: publishes to the marketplace; see [Publishing](#publishing) below.
 - `omg github login [--background]`, `omg github status`, `omg github logout`: manages the GitHub account used for publishing.

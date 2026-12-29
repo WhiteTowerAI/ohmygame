@@ -9,8 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { openProjectPlugins } from "../plugins/pages.ts";
 import { chosenSkillSync, projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
-import { installedPlugins, MANIFEST } from "../plugins/manifest.ts";
-import { parseJson } from "../core/stored.ts";
+import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
 import { isInsidePath, isWithinPath } from "../core/relative.ts";
 
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -359,31 +358,24 @@ export function studioSkillFolders(project: string): string[] {
   return skillsIn(root).map((each) => each.folder);
 }
 
-/** The Skills of the installed plugins (plugins.json), each plugin's from the folder its manifest's `skills` names. */
-function pluginSkills(home: string): (Found & { plugin: string })[] {
-  return installedPlugins(home).flatMap((plugin) => {
-    const root = path.join(home, "plugins", plugin);
-    let folder: unknown;
-    try {
-      folder = (parseJson(readFileSync(path.join(root, MANIFEST), "utf8")) as { skills?: unknown }).skills;
-    } catch {
-      return [];
-    }
-    return pluginFolder(root, folder).map((skill) => ({ ...skill, plugin }));
-  });
+/** The Skills of the active, version-compatible plugins, each plugin's from the folder its manifest's `skills` names. */
+function pluginSkills(home: string, snapshot?: PluginSnapshot): (Found & { plugin: string })[] {
+  return (snapshot ?? readPluginSnapshot(home)).active.flatMap(({ name: plugin, folder: root, manifest }) =>
+    pluginFolder(root, manifest.skills).map((skill) => ({ ...skill, plugin })),
+  );
 }
 
 type Found = SkillMeta & { folder: string };
 
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
-export function listSkills(home: string, project?: string): Skill[] {
+export function listSkills(home: string, project?: string, snapshot?: PluginSnapshot): Skill[] {
   const overrides = project ? skillOverrides(project) : { on: new Set<string>(), off: new Set<string>() };
   const activePlugins = project ? activeProjectPlugins(home, project) : undefined;
   const disabledGlobals = disabledGlobalSkills(home);
   const { onDemand: onDemandGlobals, dev: devGlobals } = globalSkillMeta(home);
   const builtin = builtinSkill();
   const builtins: Found[] = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
-  const plugins = pluginSkills(home).filter((skill) => skill.name !== "ohmygame");
+  const plugins = pluginSkills(home, snapshot).filter((skill) => skill.name !== "ohmygame");
   const globals = skillsIn(globalSkills(home)).filter((skill) => skill.name !== "ohmygame");
   const own = project ? skillsIn(path.join(project, PROJECT_SKILLS)) : [];
   const globalActive = (skill: Found) => !disabledGlobals.has(skill.name) && (!project || !onDemandGlobals.has(skill.name) || overrides.on.has(skill.name));
@@ -436,7 +428,7 @@ export function listSkills(home: string, project?: string): Skill[] {
 }
 
 /** The folders of the Skills a chat in `project` hands to its agent. */
-export function sessionSkills(home: string, project: string): string[] {
+export function sessionSkills(home: string, project: string, snapshot?: PluginSnapshot): string[] {
   // In a Skill Studio's authoring chat, exclude the studio's own dev-linked Skills so the authoring agent edits them
   // rather than trying to execute them; Sandbox Lab chats explicitly stage `studioSkillFolders(project)` instead.
   const studioRoot = chosenSkillSync(project);
@@ -448,7 +440,7 @@ export function sessionSkills(home: string, project: string): string[] {
       studioReal = path.resolve(studioRoot);
     }
   }
-  return listSkills(home, project)
+  return listSkills(home, project, snapshot)
     .filter((skill) => {
       if (!skill.on || skill.agents.length !== EVERY_AGENT.length) return false;
       if (studioReal && skill.scope === "global") {

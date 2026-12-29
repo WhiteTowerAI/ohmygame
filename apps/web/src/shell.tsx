@@ -10,7 +10,7 @@ import { useFaultyGamesCount } from "./community-faults.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
-import { fileUrl, isGameProject, isLocal, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind } from "./engine.ts";
+import { fileUrl, isGameProject, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind, useCanManageHost } from "./engine.ts";
 import { PluginTile } from "./plugin-tile.tsx";
 import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
@@ -167,7 +167,7 @@ function notifyProjects(): void {
 
 const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined);
 
-/** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
+/** Last known count of live non-plugin projects, so Projects reserves matching skeletons on cold reload. */
 export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
 
 function sameRecord(a: unknown, b: unknown): boolean {
@@ -269,6 +269,10 @@ function followRenames(): void {
   followingRenames = true;
   onResync(() => void refreshProjects());
   onNewEvents((event) => {
+    if (event.type === "projects.changed") {
+      void refreshProjects();
+      return;
+    }
     if (event.type === "project.changed") {
       const { project: root, files } = event.data as ProjectChangedEvent;
       if (!files.includes("ohmygame.json")) {
@@ -289,13 +293,15 @@ function followRenames(): void {
     renameProjectChoices(from, to);
     const seq = ++projectsSeq;
     loadingProjects = undefined;
-    void listProjects().then((list) => {
-      if (seq !== projectsSeq) return;
-      publishProjects(list);
+    const updateRoute = () => {
       if (decodeURIComponent(location.pathname) !== `/p/${pathName(from)}`) return;
       history.replaceState(null, "", projectPath({ name: pathName(to) }));
       dispatchEvent(new PopStateEvent("popstate"));
-    }, () => {});
+    };
+    void listProjects().then((list) => {
+      if (seq === projectsSeq) publishProjects(list);
+      updateRoute();
+    }, updateRoute);
   });
 }
 
@@ -371,7 +377,7 @@ export function PageFrame({
   const sheetContent = bare ? (
     children
   ) : (
-    <main ref={pageScroll} className="sidebar-page scroll-on-hover">
+    <main ref={pageScroll} className="sidebar-page">
       <div className="sidebar-page-inner">{children}</div>
     </main>
   );
@@ -470,6 +476,7 @@ export function PageFrame({
 
 /** The pages' entries, as kept in Settings › Appearance; right-click one to hide it or to arrange them all. */
 function SidebarEntries({ active }: { active: string }) {
+  const local = useCanManageHost();
   const { entries, save } = useSidebarEntries();
   const faultyGamesCount = useFaultyGamesCount();
   const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
@@ -478,7 +485,7 @@ function SidebarEntries({ active }: { active: string }) {
     {
       label: t("sidebar.hideEntry"),
       // Changing the setting is for this computer; a paired phone only looks.
-      disabled: !isLocal(),
+      disabled: !local,
       onSelect: () => {
         const next = entries.map((entry) => (entry.id === menu?.id ? { ...entry, hidden: true } : entry));
         save(next).catch((cause: unknown) =>

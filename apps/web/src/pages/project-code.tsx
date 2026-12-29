@@ -29,7 +29,8 @@ import {
 import { fileProtection, type FileTarget, useFileActions } from "./code-actions.tsx";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
-import { ModelView, viewable } from "./model-view.tsx";
+import { ImageFileView } from "../image-viewer.tsx";
+import { ModelFileView, viewable } from "./model-view.tsx";
 import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
@@ -474,7 +475,7 @@ export function CodePanel({
           />
         </div>
         {changing ? (
-          <div className="git-changes-list scroll-on-hover" aria-label={t("files.viewChanges")}>
+          <div className="git-changes-list" aria-label={t("files.viewChanges")}>
             {shownChanges.length ? (
               shownChanges.map((item) => (
                 <button key={item.path} type="button" className={`git-change-row${item.path === changePath ? " is-selected" : ""}`} aria-pressed={item.path === changePath} onClick={() => setChangePath(item.path)}>
@@ -493,7 +494,7 @@ export function CodePanel({
         <div
           ref={treeVirtual.ref}
           hidden={changing}
-          className="file-tree scroll-on-hover"
+          className="file-tree"
           role="tree"
           tabIndex={0}
           aria-label={t("panels.files")}
@@ -877,7 +878,7 @@ function FileView({
     return (
       <div className="workspace-media-preview">
         {media === "image" ? (
-          <img src={url} alt={nameOf(file.path)} />
+          <ImageFileView key={url} root={root} path={file.path} url={url} refreshTick={refreshTick} />
         ) : media === "audio" ? (
           <audio src={url} controls />
         ) : (
@@ -888,7 +889,7 @@ function FileView({
   if (viewable(file.path))
     return (
       <div className="workspace-media-preview">
-        <ModelView url={url} label={nameOf(file.path)} />
+        <ModelFileView url={url} label={nameOf(file.path)} path={file.path} visible={visible} />
       </div>
     );
   if (isMarkdown) {
@@ -1009,7 +1010,7 @@ function GitDiff({
         {diff && !("failed" in diff) && diff.hunks ? <ChangeCounts added={diff.added} removed={diff.removed} /> : null}
         <span className="git-diff-base">{t(first ? "files.gitFirstCommit" : "files.gitBase")}</span>
       </div>
-      <div className="git-diff-content scroll-on-hover">{body}</div>
+      <div className="git-diff-content">{body}</div>
     </>
   );
 }

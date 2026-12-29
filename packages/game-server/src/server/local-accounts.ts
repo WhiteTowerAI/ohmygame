@@ -1,4 +1,4 @@
-// Copied from sdk/server/src/local-accounts.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/local-accounts.ts at 8dfa67abb by scripts/game-server.ts; don't edit, copy again.
 import { createHash, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import express, { type Application, type Request, type Response } from "express";
 import { exportJWK, SignJWT } from "jose";

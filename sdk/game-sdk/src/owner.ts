@@ -7,11 +7,14 @@
  */
 import {
   isOwnerFrame,
+  isOwnerSharedChange,
   isSequence,
   isOwnerSharedUpdate,
   isOwnerState,
   isOwnerSync,
   isRecord,
+  OWNER_SHARED_MAX_CHANGES,
+  OWNER_STATE_MAX_LENGTH,
   sameJson,
   type OwnerPatch,
   type OwnerSharedChange,
@@ -131,12 +134,12 @@ export class OwnerSession {
     for (const [id, seq] of Object.entries(value.seqs ?? {})) if (id !== me && isSequence(seq)) this.versions.set(id, seq);
     this.shared = new Map(Object.entries(value.shared));
     const held = me === undefined ? undefined : value.players[me];
-    this.sent = isRecord(held) ? { ...held } : {};
+    this.sent = isRecord(held) ? structuredClone(held) : {};
     const heldSeq = me === undefined ? undefined : value.seqs?.[me];
     this.sentSeq = heldSeq ?? 0;
     if (heldSeq !== undefined) this.seq = Math.max(this.seq, heldSeq + SEQ_RESUME_GAP);
     // A new round starts empty; back in the same round, the page carries on with its own state.
-    if (newRound) this.own = { ...this.sent };
+    if (newRound) this.own = structuredClone(this.sent);
     this.flush();
     this.hooks.show();
   }
@@ -148,6 +151,8 @@ export class OwnerSession {
     let changed = false;
     for (const [id, patch] of Object.entries(value.players ?? {})) {
       if (id === me || !isRecord(patch)) continue;
+      // A rejoining player in a drop-in room may reclaim their ID; re-allow direct updates once confirmed by the server.
+      this.departed.delete(id);
       // A newer state already came straight from the player's page. A patch builds on the
       // service's previous frame, which this page's version is at least as new as, so a
       // newer patch still applies on top of a direct state.
@@ -214,7 +219,14 @@ export class OwnerSession {
 
   /** Asks the service to change shared data; resolves whether it did. */
   updateShared(changes: OwnerSharedChange[]): Promise<boolean> {
-    if (!this.active) return Promise.resolve(false);
+    if (
+      !this.active ||
+      !Array.isArray(changes) ||
+      changes.length < 1 ||
+      changes.length > OWNER_SHARED_MAX_CHANGES ||
+      !changes.every(isOwnerSharedChange)
+    )
+      return Promise.resolve(false);
     const requestId = `${Date.now().toString(36)}-${(this.requests++).toString(36)}`;
     return new Promise((done) => {
       const timer = setTimeout(() => {
@@ -281,34 +293,53 @@ export class OwnerSession {
   /** Sends the keys of this page's state that changed since the service last had it; whether there were any. */
   private flush(): boolean {
     if (!this.active) return false;
-    const patch: OwnerPatch = {};
+    const setEntries: Record<string, unknown> = {};
+    let hasSet = false;
     const deletedFromSent: string[] = [];
     const deletedExtra: string[] = [];
-    for (const [key, value] of Object.entries(this.own))
-      if (this.directAhead || !sameJson(value, this.sent[key])) (patch.set ??= {})[key] = value;
+    for (const [key, value] of Object.entries(this.own)) {
+      if (this.directAhead || !sameJson(value, this.sent[key])) {
+        setEntries[key] = value;
+        hasSet = true;
+      }
+    }
     for (const key of Object.keys(this.sent)) if (!Object.hasOwn(this.own, key)) deletedFromSent.push(key);
     for (const key of this.directExtraKeys)
       if (!Object.hasOwn(this.own, key) && !Object.hasOwn(this.sent, key)) deletedExtra.push(key);
     const allDeletes = [...deletedFromSent, ...deletedExtra];
     const batchDeletes = allDeletes.slice(0, OWNER_PATCH_MAX_DELETES);
-    if (batchDeletes.length) patch.delete = batchDeletes;
-    const remaining = allDeletes.length > OWNER_PATCH_MAX_DELETES;
-    if (!patch.set && !patch.delete) {
+    const moreDeletes = allDeletes.length > OWNER_PATCH_MAX_DELETES;
+    if (!hasSet && !batchDeletes.length) {
       this.directAhead = false;
       this.directExtraKeys.clear();
       this.pendingDeleteChunk = false;
       return false;
     }
-    patch.seq = this.seq;
+    // If deletions must be chunked or combining sets with remaining old keys could exceed OWNER_STATE_MAX_LENGTH
+    // on the server, drain deletions first before sending new sets so intermediate states never fail validation.
+    let deferSets = false;
+    if (hasSet && moreDeletes) {
+      const candidate: Record<string, unknown> = { ...this.sent, ...setEntries };
+      for (const key of batchDeletes) delete candidate[key];
+      if (JSON.stringify(candidate).length > OWNER_STATE_MAX_LENGTH) deferSets = true;
+    }
+    const patch: OwnerPatch = { seq: this.seq };
+    if (batchDeletes.length) patch.delete = batchDeletes;
+    if (hasSet && !deferSets) patch.set = setEntries;
     this.hooks.send("owner.state", patch);
     const sentDeletes = new Set(batchDeletes);
-    const nextSent = structuredClone(this.own);
-    for (const key of deletedFromSent) if (!sentDeletes.has(key)) nextSent[key] = this.sent[key];
+    const nextSent = deferSets ? { ...this.sent } : structuredClone(this.own);
+    if (deferSets) {
+      for (const key of sentDeletes) delete nextSent[key];
+    } else {
+      for (const key of deletedFromSent) if (!sentDeletes.has(key)) nextSent[key] = this.sent[key];
+    }
     this.sent = nextSent;
     this.sentSeq = this.seq;
-    this.directAhead = false;
+    const remaining = moreDeletes || deferSets;
+    if (!deferSets) this.directAhead = false;
     for (const key of sentDeletes) this.directExtraKeys.delete(key);
-    for (const key of Object.keys(this.own)) this.directExtraKeys.delete(key);
+    if (!deferSets) for (const key of Object.keys(this.own)) this.directExtraKeys.delete(key);
     this.pendingDeleteChunk = remaining;
     if (remaining) this.seq++;
     this.pacer.sent();

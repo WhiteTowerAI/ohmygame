@@ -7,7 +7,8 @@ import { access, cp, copyFile, lstat, mkdir, readdir, readFile, writeFile } from
 import path from "node:path";
 import { parseJson } from "../core/stored.ts";
 import { EngineError } from "../core/errors.ts";
-import { iconOf, installedPlugins, type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
+import { iconOf, type Manifest, type Words, words } from "../plugins/manifest.ts";
+import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
 
 export const TEMPLATES = path.join(import.meta.dirname, "templates");
 export const DEFAULT_TEMPLATE = "canvas";
@@ -66,13 +67,12 @@ export async function builtInTemplates(): Promise<Template[]> {
 
 const TEMPLATE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-/** Templates of the plugins installed in `home`, plugin by plugin; a plugin that can't be read adds none. */
-export async function pluginTemplates(home: string): Promise<Template[]> {
+/** Templates of the active, version-compatible plugins in `home`, plugin by plugin. */
+export async function pluginTemplates(home: string, snapshot?: PluginSnapshot): Promise<Template[]> {
+  const current = snapshot ?? readPluginSnapshot(home);
   const found: Template[] = [];
-  for (const plugin of installedPlugins(home)) {
-    const root = path.join(home, "plugins", plugin);
-    const manifest = await readManifest(root).catch(() => undefined);
-    if (manifest) found.push(...(await templatesOf(root, manifest)));
+  for (const plugin of current.active) {
+    found.push(...(await templatesOf(plugin.folder, plugin.manifest)));
   }
   return found;
 }
@@ -91,8 +91,8 @@ export async function templatesOf(root: string, manifest: Manifest): Promise<Tem
 }
 
 /** The engine's templates, then the plugins'. */
-export async function allTemplates(home: string): Promise<Template[]> {
-  return [...(await builtInTemplates()), ...(await pluginTemplates(home))];
+export async function allTemplates(home: string, snapshot?: PluginSnapshot): Promise<Template[]> {
+  return [...(await builtInTemplates()), ...(await pluginTemplates(home, snapshot))];
 }
 
 const exists = (file: string) => access(file).then(() => true, () => false);

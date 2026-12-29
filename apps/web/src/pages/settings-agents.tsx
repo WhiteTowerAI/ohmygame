@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
-import { engine, isLocal, onNewEvents } from "../engine.ts";
+import { engine, onNewEvents, useCanManageHost } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
 import { displayModelName } from "../providers/icons.ts";
@@ -281,6 +281,7 @@ function ChatSettings() {
 
 /** One agent's page: signing in, its usage windows, whether pickers show it, and where its program is. */
 function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: readonly AgentRow[]; limits: AgentLimit[]; state: ReturnType<typeof useAgents> }) {
+  const local = useCanManageHost();
   const { failed, run } = state;
   const [toggling, setToggling] = useState(false);
   const [copiedUpdate, setCopiedUpdate] = useState(false);
@@ -311,7 +312,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
     }
   };
   const signIn = agentSignInCommand(agent);
-  const showUpdate = Boolean(agent.installed && agent.updateCommand && isLocal());
+  const showUpdate = Boolean(agent.installed && agent.updateCommand && local);
   const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined || showUpdate;
   return (
     <div className="settings-agent-detail">
@@ -404,7 +405,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
                 value={agent.programSet ?? undefined}
                 defaultValue={agent.program ?? undefined}
                 emptyLabel={!agent.program ? t("settings.agentNotFound") : undefined}
-                editable={isLocal()}
+                editable={local}
                 placeholder={`/usr/local/bin/${agent.name}`}
                 onSave={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
               />
@@ -666,7 +667,7 @@ function AgentInstructionsPage() {
 
 /** What this computer has for OhMyGame (`omg doctor`), checked again on asking, and the bundle for a problem report: in About. */
 export function Diagnostics() {
-  const local = isLocal();
+  const local = useCanManageHost();
   const [checks, setChecks] = useState<Check[]>();
   const [failed, setFailed] = useState<string>();
   const [checking, setChecking] = useState(false);

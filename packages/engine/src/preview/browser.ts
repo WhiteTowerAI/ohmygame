@@ -8,6 +8,7 @@ import path from "node:path";
 import type { Browser } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
 import { bypassInUse, proxyInUse } from "../core/network.ts";
+import { installedChromiumPaths } from "../core/web.ts";
 
 export type PlayEngine = "chromium" | "webkit";
 
@@ -60,22 +61,12 @@ function downloaded(): string[] {
     });
 }
 
-function installed(): string[] {
-  if (process.platform === "darwin")
-    return ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"].map((app) => `/Applications/${app}.app/Contents/MacOS/${app}`);
-  if (process.platform === "win32") {
-    const roots = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean) as string[];
-    return roots.flatMap((root) => [path.join(root, "Google/Chrome/Application/chrome.exe"), path.join(root, "Microsoft/Edge/Application/msedge.exe")]);
-  }
-  return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"];
-}
-
 /** The browser to use and where it was found, or undefined when there is none. */
 export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright" | "installed" } | undefined {
   if (process.env.OMG_BROWSER) return { path: process.env.OMG_BROWSER, from: "OMG_BROWSER" };
   const shell = downloaded().find((file) => existsSync(file));
   if (shell) return { path: shell, from: "playwright" };
-  const app = installed().find((file) => existsSync(file));
+  const app = installedChromiumPaths().find((file) => existsSync(file));
   return app ? { path: app, from: "installed" } : undefined;
 }
 

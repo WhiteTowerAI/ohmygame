@@ -1,5 +1,6 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,10 +8,12 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { canvasModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { clearDimensionsCache, readMediaDimensions } from "../packages/engine/src/canvas/dimensions.ts";
+import { engineHomeTag } from "../packages/engine/src/canvas/store.ts";
 import { latestCanvasCover, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
+import { cloneNodeForDuplicate } from "../apps/web/src/pages/canvas-drag.ts";
 
 let temp: string;
 let project: string;
@@ -756,9 +759,22 @@ test("cached job record reads reflect added, updated, corrupted, and deleted job
   expect(initial.runs.ship).toEqual({ status: "succeeded", at: "2026-12-04T14:45:00.000Z", by: "agent" });
   expect(initial.versions.ship).toHaveLength(2);
 
-  // Adding a new job file appears immediately on the next read.
-  job("j4", "ship", "running", "2026-12-04T14:50:00.000Z", { jobId: "eng-4" });
-  expect((await board()).data.runs.ship).toEqual({ status: "running", at: "2026-12-04T14:50:00.000Z", jobId: "eng-4" });
+  // Adding a new job file appears immediately on the next read (live jobId exposure is guarded in test/generate.test.ts).
+  job("j4", "ship", "running", "2026-12-04T14:50:00.000Z");
+  expect((await board()).data.runs.ship).toEqual({ status: "running", at: "2026-12-04T14:50:00.000Z" });
+
+  // An orphaned running record with a dead/unknown engine jobId is reconciled to failed on read and persisted to disk.
+  job("j4-orphan", "ship", "running", "2026-12-04T14:50:30.000Z", { jobId: "eng-4" });
+  expect((await board()).data.runs.ship).toEqual({
+    status: "failed",
+    at: "2026-12-04T14:50:30.000Z",
+    error: "Generation was interrupted before it finished.",
+  });
+  expect(JSON.parse(readFileSync(path.join(project, ".ohmygame/jobs/j4-orphan.json"), "utf8"))).toMatchObject({
+    status: "failed",
+    error: "Generation was interrupted before it finished.",
+  });
+  rmSync(path.join(project, ".ohmygame/jobs/j4-orphan.json"));
 
   // Updating an existing job file in place (including transitioning status) invalidates its cache entry.
   job("j4", "ship", "succeeded", "2026-12-04T14:50:00.000Z", { run: { files: [{ assetId: "asset-ship-3", path: "ship3.png" }] } });
@@ -809,6 +825,67 @@ test("cached job record reads reflect added, updated, corrupted, and deleted job
   expect(loaded.files["files/f-19.bin"]).toEqual({ bytes: 20, mtimeMs: expect.any(Number) });
   expect(loaded.assets["a-19"]).toEqual({ name: "img-19.png", path: ".ohmygame/media/img-19.png", bytes: 3, mtimeMs: expect.any(Number) });
   expect(loaded.tables["t-19"]?.title).toBe("T19");
+});
+
+test("canvas reconciles orphaned running jobs (dead PIDs, same-home PID reuse, legacy jobIds) without touching live foreign engines or newer-version files", async () => {
+  seed();
+  const dead = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  const deadPid = dead.pid!;
+  await new Promise<void>((resolve) => dead.once("exit", () => resolve()));
+
+  const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  const livePid = live.pid!;
+  try {
+    const recent = new Date().toISOString();
+    // 1. Dead PID from a crashed engine reconciles to failed.
+    job("dead-engine", "ship", "running", "2026-12-04T15:00:00.000Z", { jobId: "old-job-1", pid: deadPid });
+    // 2. Live foreign engine (different engine home tag, recent createdAt) stays running AND omits un-cancellable foreign jobId.
+    job("live-peer", "enemy", "running", recent, { jobId: "peer-job-1", pid: livePid, engine: "foreign00000" });
+
+    const data = (await board()).data;
+    expect(data.runs.ship).toEqual({
+      status: "failed",
+      at: "2026-12-04T15:00:00.000Z",
+      error: "Generation was interrupted before it finished.",
+    });
+    expect(data.runs.enemy).toEqual({
+      status: "running",
+      at: recent,
+    });
+
+    // `canvas_read` reflects the reconciled state.
+    const summary = (await client.run("canvas_read", {})).text;
+    expect(summary).toContain("ship image");
+    expect(summary).toContain("[last run failed: Generation was interrupted before it finished.]");
+    expect(summary).toContain("enemy image");
+    expect(summary).toContain("[generating]");
+
+    // 3. Same-home record with a reused live PID still reconciles because engine.lock forbids two engines per home.
+    const ourHomeTag = engineHomeTag(path.join(temp, "home"));
+    job("reused-pid", "ship", "running", recent, { jobId: "old-home-job", pid: livePid, engine: ourHomeTag });
+    expect((await board()).data.runs.ship).toEqual({
+      status: "failed",
+      at: recent,
+      error: "Generation was interrupted before it finished.",
+    });
+
+    // 4. Newer-version record (`version: 2`) is never overwritten on disk (docs/compatibility.md).
+    const futureFile = path.join(project, ".ohmygame/jobs/future-ver.json");
+    const futurePayload = {
+      version: 2,
+      id: "future-ver",
+      jobId: "future-job",
+      pid: deadPid,
+      status: "running",
+      createdAt: "2099-01-01T00:00:00.000Z",
+      context: { boardId: BOARD, nodeId: "ship" },
+    };
+    write(".ohmygame/jobs/future-ver.json", futurePayload);
+    await board();
+    expect(JSON.parse(readFileSync(futureFile, "utf8"))).toEqual(futurePayload);
+  } finally {
+    live.kill("SIGKILL");
+  }
 });
 
 function pngChunk(type: string, body: Buffer): Buffer {
@@ -1164,6 +1241,47 @@ test("canvas edit stages asset writes atomically, rejects malformed edits, sprea
   for (const id of ["sound", "unset"]) {
     expect(redone.find((node) => node.id === id)!.data.params).toEqual({ seconds: 4, loop: true });
   }
+  // Setting an optional param to `null` removes only that key via mergePatch, and undo restores it.
+  await edit([{ op: "update", id: "sound", data: { params: { format: "wav", voice: "Pat" } } }]);
+  const clearedVoice = await edit([{ op: "update", id: "sound", data: { params: { voice: null } } }]);
+  expect((await board()).data.board!.nodes.find((node) => node.id === "sound")!.data.params).toEqual({ seconds: 4, loop: true, format: "wav" });
+  await edit((clearedVoice.data as { undo: unknown[] }).undo);
+  expect((await board()).data.board!.nodes.find((node) => node.id === "sound")!.data.params).toEqual({ seconds: 4, loop: true, format: "wav", voice: "Pat" });
+
+  // Duplicating or pasting image/video nodes with cleared default params does not restore cleared defaults.
+  await edit([
+    { op: "add", id: "img-clear", type: "image", data: { prompt: "hero" } },
+    { op: "add", id: "vid-clear", type: "video", data: { prompt: "clip" } },
+  ]);
+  await edit([
+    { op: "update", id: "img-clear", data: { params: { aspectRatio: null } } },
+    { op: "update", id: "vid-clear", data: { params: { aspectRatio: null, duration: null } } },
+  ]);
+  const beforeDupNodes = (await board()).data.board!.nodes;
+  const clearedImg = beforeDupNodes.find((node) => node.id === "img-clear")!;
+  const clearedVid = beforeDupNodes.find((node) => node.id === "vid-clear")!;
+  expect(clearedImg.data.params).toEqual({ resolution: "1K" });
+  expect(clearedVid.data.params).toEqual({ resolution: "720p" });
+  await edit([
+    cloneNodeForDuplicate(clearedImg, { x: 400, y: 100 }, { id: "img-dup" }),
+    { op: "add", id: "img-paste", type: "image", position: { x: 500, y: 100 }, data: clearedImg.data },
+    cloneNodeForDuplicate(clearedVid, { x: 400, y: 300 }, { id: "vid-dup" }),
+    { op: "add", id: "vid-paste", type: "video", position: { x: 500, y: 300 }, data: clearedVid.data },
+  ]);
+  await edit([{ op: "update", id: "img-clear", data: { params: { resolution: null } } }]);
+  const emptyImg = (await board()).data.board!.nodes.find((node) => node.id === "img-clear")!;
+  expect(emptyImg.data.params).toEqual({});
+  await edit([
+    cloneNodeForDuplicate(emptyImg, { x: 600, y: 100 }, { id: "img-empty-dup" }),
+    { op: "add", id: "img-empty-paste", type: "image", position: { x: 700, y: 100 }, data: emptyImg.data },
+  ]);
+  const afterDupNodes = (await board()).data.board!.nodes;
+  expect(afterDupNodes.find((node) => node.id === "img-dup")!.data.params).toEqual({ resolution: "1K" });
+  expect(afterDupNodes.find((node) => node.id === "img-paste")!.data.params).toEqual({ resolution: "1K" });
+  expect(afterDupNodes.find((node) => node.id === "vid-dup")!.data.params).toEqual({ resolution: "720p" });
+  expect(afterDupNodes.find((node) => node.id === "vid-paste")!.data.params).toEqual({ resolution: "720p" });
+  expect(afterDupNodes.find((node) => node.id === "img-empty-dup")!.data.params).toEqual({});
+  expect(afterDupNodes.find((node) => node.id === "img-empty-paste")!.data.params).toEqual({});
 
   // Discriminated references and model selectors revert atomically instead of mixing keys from concurrent replacements.
   await edit([

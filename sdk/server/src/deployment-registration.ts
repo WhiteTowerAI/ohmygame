@@ -74,6 +74,7 @@ export function cloudGameOwnerCheck(cloudApiUrl: string, request: typeof fetch =
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5000),
     });
+    await response.body?.cancel().catch(() => {});
     if (response.status === 200) return true;
     if ([401, 403, 404].includes(response.status)) return false;
     throw new Error(`The cloud API answered ${response.status}.`);

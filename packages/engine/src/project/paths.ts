@@ -1,5 +1,5 @@
 // Where projects are: a folder with ohmygame.json, found from any folder inside it.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
@@ -46,6 +46,30 @@ export async function findProject(cwd: string): Promise<string | undefined> {
 /** The project folder for `cwd`: the nearest folder with ohmygame.json, else `cwd` itself. */
 export async function projectRoot(cwd: string): Promise<string> {
   return (await findProject(cwd)) ?? (await realpath(cwd));
+}
+
+/**
+ * Resolves the canonical chat-owning project root for a working directory: walks up to the nearest `ohmygame.json`,
+ * unwrapping a Skill Studio's clean-room `<studio>/sandbox` (`"sandbox": true`) back to its enclosing Skill Studio so
+ * Skill Lab chats own jobs, approvals, and searches run inside `sandbox/`. Falls back to canonicalized `cwd`.
+ */
+export function chatOwnerProjectSync(cwd: string): string {
+  let start: string;
+  try {
+    start = realpathSync(cwd);
+  } catch {
+    start = path.resolve(cwd);
+  }
+  for (let folder = start; ; folder = path.dirname(folder)) {
+    if (existsSync(path.join(folder, PROJECT_FILE))) {
+      if (path.basename(folder) === "sandbox" && isSandboxProject(readProjectSettingsSync(folder))) {
+        const parent = path.dirname(folder);
+        if (existsSync(path.join(parent, PROJECT_FILE)) && chosenSkillSync(parent)) return parent;
+      }
+      return folder;
+    }
+    if (path.dirname(folder) === folder) return start;
+  }
 }
 
 /** Pictures a project's cover can be. */

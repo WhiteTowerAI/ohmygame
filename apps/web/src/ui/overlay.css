@@ -12,6 +12,10 @@
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
+[data-appearance="light"] .ui-popover {
+  background: var(--color-surface);
+}
+
 /* Menus and popovers grow out of their trigger (useAnchoredPosition sets the
    origin), and close at once. */
 @keyframes ui-pop-in {
@@ -230,19 +234,6 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   max-width: 880px;
 }
 
-.ui-dialog-media {
-  flex: none;
-  height: calc(var(--space-6) * 4);
-  overflow: hidden;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-}
-
-.ui-dialog-media img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
 .ui-dialog-head {
   display: flex;
   align-items: flex-start;
@@ -275,6 +266,7 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .ui-dialog-description {
@@ -283,6 +275,7 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   font-size: var(--text-md);
   line-height: 1.55;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .ui-dialog-body {
@@ -290,10 +283,10 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   flex-direction: column;
   gap: var(--space-3);
   min-height: 0;
-  padding: var(--space-2) var(--dialog-inset) var(--space-4);
-  overflow: auto;
+  padding: var(--space-2) calc(var(--dialog-inset) - var(--scrollbar-size, 0px)) var(--space-4) var(--dialog-inset);
+  overflow-x: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 .ui-dialog-footer {
@@ -338,10 +331,10 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   flex-direction: column;
   gap: var(--space-3);
   min-height: 0;
-  padding: var(--space-2) var(--dialog-inset) var(--dialog-inset);
-  overflow: auto;
+  padding: var(--space-2) calc(var(--dialog-inset) - var(--scrollbar-size, 0px)) var(--dialog-inset) var(--dialog-inset);
+  overflow-x: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 /* toast */
@@ -536,10 +529,10 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
 }
 
 .ui-command-list {
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding: var(--space-1) var(--space-2) var(--space-2);
+  padding: var(--space-1) calc(var(--space-2) - var(--scrollbar-size, 0px)) var(--space-2) var(--space-2);
 }
 
 .ui-command-heading {

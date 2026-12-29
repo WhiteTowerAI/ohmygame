@@ -118,10 +118,43 @@ mod mac {
         let _: () = msg_send![view, setUIDelegate: delegate];
         let navigation: *mut AnyObject = msg_send![view, navigationDelegate];
         if !navigation.is_null() {
+            let nav_class = object_getClass(navigation.cast());
             DECIDE.get_or_init(|| {
-                let nav_class = object_getClass(navigation.cast());
                 class_replaceMethod(nav_class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
             });
+            class_addMethod(nav_class, sel!(webView:didFailProvisionalNavigation:withError:), did_fail_navigation as *const c_void, c"v@:@@@".as_ptr());
+            class_addMethod(nav_class, sel!(webView:didFailNavigation:withError:), did_fail_navigation as *const c_void, c"v@:@@@".as_ptr());
+            let _: () = msg_send![view, setNavigationDelegate: navigation];
+        }
+    }
+
+    /// Reports genuine main-frame navigation failures on `game-*` WebViews so they never stay stuck transparent.
+    extern "C" fn did_fail_navigation(_this: *mut AnyObject, _: Sel, view: *mut AnyObject, _navigation: *mut AnyObject, error: *mut AnyObject) {
+        if view.is_null() || error.is_null() {
+            return;
+        }
+        unsafe {
+            let code: isize = msg_send![error, code];
+            let domain_obj: *mut AnyObject = msg_send![error, domain];
+            let domain_ptr: *const c_char = if domain_obj.is_null() { std::ptr::null() } else { msg_send![domain_obj, UTF8String] };
+            let domain = if domain_ptr.is_null() {
+                ""
+            } else {
+                std::ffi::CStr::from_ptr(domain_ptr).to_str().unwrap_or("")
+            };
+            // NSURLErrorCancelled (-999) and WebKitErrorFrameLoadInterruptedByPolicyChange (102) occur during normal
+            // superseded navigations or external-link handoffs and are not load failures.
+            if (code == -999 && domain == "NSURLErrorDomain") || (code == 102 && domain == "WebKitErrorDomain") {
+                return;
+            }
+            let desc_obj: *mut AnyObject = msg_send![error, localizedDescription];
+            let desc_ptr: *const c_char = if desc_obj.is_null() { std::ptr::null() } else { msg_send![desc_obj, UTF8String] };
+            let message = if desc_ptr.is_null() {
+                format!("Navigation failed ({code})")
+            } else {
+                std::ffi::CStr::from_ptr(desc_ptr).to_string_lossy().into_owned()
+            };
+            crate::game_view::handle_mac_navigation_failed(view as usize, &message);
         }
     }
 

@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, type PiRuntimeLike, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
+import { stagingFolder } from "../packages/engine/src/skills/module.ts";
 import { piHasKey, providerKeys } from "../packages/engine/src/providers/module.ts";
 import { lookupModelsDev, readPiModels } from "../packages/engine/src/providers/custom.ts";
 import { imageBudgetExtension, maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
@@ -47,7 +48,7 @@ const AGENTS = [
     allowedAgain: "agent:Allowed always.",
     denied: /Claude Code: Denied: The person said no\.$/,
     // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
-    planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
+    planned: "Claude Code: Told: The plan is visible in chat. Stop here and wait for the person's response.",
     working: "auto",
     // Effort: every model's levels as Claude Code lists them; with none set it thinks at its own (no --effort).
     efforts: ["low", "medium", "high", "xhigh", "max"],
@@ -392,7 +393,7 @@ describe.each(AGENTS)("$title", (agent) => {
     if (agent.name !== "codex") return;
     // Codex's own: a review of what was asked, else the code (no Git here); a compaction in a turn of its own; /init a request.
     expect(texts((await send("/review the jump")).items).at(-1)).toBe('agent:Reviewed "the jump": no bugs found.');
-    expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the game's code/);
+    expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the project's code/);
     const compacted = await send("/compact");
     expect(texts(compacted.items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
     expect(compacted.items.at(-1)).toMatchObject({ kind: "tool", step: { action: "other", name: "context_compaction" } });
@@ -401,7 +402,7 @@ describe.each(AGENTS)("$title", (agent) => {
     const init = await sendAndAsk("/init");
     await client.run("chat_answer", { question: init.question.id, answer: "no" });
     await init.finish();
-    expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Write AGENTS.md in the project folder');
+    expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Create or update AGENTS.md in the project folder');
 
     // `/goal`: native `thread/goal/*` lifecycle (status, multi-turn completion, blocked, stop-to-pause, resume, clear).
     expect(texts((await send("/goal")).items)).toEqual(["user:/goal", "agent:No goal is set on this chat. Use `/goal <objective>` to start one."]);
@@ -564,11 +565,12 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining([agent.skill("ohmygame"), agent.skill("glow"), agent.skill("maps")]));
     expect(commands.map((command) => command.name)).not.toContain(agent.skill("muted"));
     expect(commands.map((command) => command.name)).not.toContain(agent.skill("unused"));
-    // A chat's agent gets its own copies, in a folder named by the chat, without unstarred plugin Skills or the one turned off.
+    // A chat's agent gets its own copies, scoped per `(project, chat)`, without unstarred plugin Skills or the one turned off.
     await send("hello");
     const chat = readdirSync(path.join(project, ".ohmygame/chats"))[0]!.replace(/\.jsonl$/, "");
-    const copies = path.join(temp, "home/chat-skills", chat, agent.name === "claude" ? "skills" : "");
+    const copies = path.join(stagingFolder(path.join(temp, "home"), chat, project), agent.name === "claude" ? "skills" : "");
     expect(readdirSync(copies).sort()).toEqual(["glow", "maps", "ohmygame"]);
+    expect(stagingFolder(path.join(temp, "home"), chat, project)).not.toBe(stagingFolder(path.join(temp, "home"), chat, `${project}-copy`));
   });
 
   test("asked to save the chat as a Skill, the agent is told how and the Skill it writes is noted; skill move makes it every project's", async () => {
@@ -839,6 +841,11 @@ describe.each(AGENTS)("$title", (agent) => {
     // Out of plan mode again, and into it again.
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
     expect((await client.run("chat_send", { text: "now the enemies", plan: true })).text).toContain("1. Read now the enemies");
+    if (agent.name === "codex") {
+      const blockedEdit = (await client.run("chat_send", { text: "try file edit", plan: true })).data as Turn;
+      expect(blockedEdit.items.some((item) => item.kind === "confirm")).toBe(false);
+      expect(blockedEdit.items.find((item) => item.kind === "plan")).toMatchObject({ text: expect.stringContaining("(fileChange=decline)") });
+    }
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
     // Its to-do list is one item a turn, as it last said it (TodoWrite, turn/plan/updated), not a step.
     const todo = await client.run("chat_send", { text: "make a to-do" });
@@ -1385,10 +1392,14 @@ describe("Pi", () => {
     // Pi's settings are the engine's: its models file names the key's variable, never the key.
     const settings = path.join(temp, "home/pi");
     mkdirSync(settings, { recursive: true });
-    // Fake Two thinks, at the levels Pi offers a model that names no others.
-    const models = [{ id: "fake-1", name: "Fake One" }, { id: "fake-2", name: "Fake Two", reasoning: true }].map((each) => ({ ...each, input: ["text", "image"] }));
+    // Fake Two and Fake Three think, at the levels Pi offers a model that names no others.
+    const models = [
+      { id: "fake-1", name: "Fake One" },
+      { id: "fake-2", name: "Fake Two", reasoning: true },
+      { id: "fake-3", name: "Fake Three", reasoning: true },
+    ].map((each) => ({ ...each, input: ["text", "image"] }));
     writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: model.url, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models } } }));
-    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1", retry: { enabled: true, maxRetries: 2, baseDelayMs: 20 } }));
+    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1", defaultThinkingLevel: "medium", retry: { enabled: true, maxRetries: 2, baseDelayMs: 20 } }));
     model.requests.length = 0;
     await start();
   });
@@ -1403,6 +1414,7 @@ describe("Pi", () => {
     expect(models).toEqual([
       { id: "fake/fake-1", title: "Fake One", description: "fake", default: true },
       { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
+      { id: "fake/fake-3", title: "Fake Three", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
     ]);
     // The page offers to send a message into a turn and plan mode for Pi.
     expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "OhMyGame", installed: true, default: true, steers: true, plans: true }]);
@@ -1412,12 +1424,13 @@ describe("Pi", () => {
     // The key came from the engine's environment, not from a file.
     expect(model.requests.map((request) => request.key)).toEqual(["Bearer test-key", "Bearer test-key"]);
     expect(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).not.toContain("test-key");
-    // Its thinking level: set for the turn and kept; default puts back Pi's own (its settings', else medium).
-    const efforts = () => model.requests.slice(-3).map((request) => [request.model, request.effort]);
+    // Its thinking level: set for the turn, reapplied across a model switch even at the same explicit level (Pi's `setModel` resets to `defaultThinkingLevel: "medium"`), and default puts back Pi's own.
+    const efforts = () => model.requests.slice(-4).map((request) => [request.model, request.effort]);
     await client.run("chat_send", { text: "think hard", model: "fake/fake-2", effort: "high" });
     await send("and again");
+    await client.run("chat_send", { text: "same high on another reasoning model", model: "fake/fake-3", effort: "high" });
     await client.run("chat_send", { text: "as before", effort: "default" });
-    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
+    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-3", "high"], ["fake-3", "medium"]]);
 
     const piRetryEvents: ChatItem[] = [];
     const retryWatch = new AbortController();
@@ -1457,24 +1470,33 @@ describe("Pi", () => {
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
       await start();
-      // The engine writes Pi's OhMyGame provider once it has the account's models: the chat ones, at its gateway.
+      // The engine writes Pi's OhMyGame provider once it has the account's models: accurate per-model wire APIs at its gateway.
       const provider = async () => (JSON.parse(readFileSync(path.join(settings, "models.json"), "utf8")) as { providers: Record<string, any> }).providers.ohmygame;
       for (let tries = 0; !(await provider()) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(await provider()).toEqual({ name: "OhMyGame", baseUrl: `${engine.url}/gateway/v1`, api: "openai-completions", apiKey: "$OMG_GATEWAY_KEY", models: [{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }] });
+      expect(await provider()).toMatchObject({
+        name: "OhMyGame",
+        baseUrl: `${engine.url}/gateway/v1`,
+        api: "openai-completions",
+        apiKey: "$OMG_GATEWAY_KEY",
+        models: [
+          expect.objectContaining({ id: "gpt-5.1", api: "openai-responses", baseUrl: `${engine.url}/gateway/v1` }),
+          expect.objectContaining({ id: "claude-sonnet-4-5", api: "anthropic-messages", baseUrl: `${engine.url}/gateway` }),
+        ],
+      });
       expect((await client.run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, models: ["gpt-5.1", "claude-sonnet-4-5"] } });
 
       const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
       // With no other key and nothing chosen, Pi starts on the first of them.
       expect(models.map((each) => [each.id, each.default ?? false])).toEqual([["ohmygame/gpt-5.1", true], ["ohmygame/claude-sonnet-4-5", false]]);
       await client.run("chat_start", { agent: "pi", model: "ohmygame/gpt-5.1" });
-      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:You said: hello"]);
-      // Pi sent the engine's token to the gateway; the relay got the account's key, never the token.
-      const chats = cloud.relay.seen.filter((seen) => seen.path === "/chat/completions");
+      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:Hello from the relay."]);
+      // Pi sent the engine's token to the gateway; the relay got the account's key via Responses API, never the token.
+      const chats = cloud.relay.seen.filter((seen) => seen.path === "/responses");
       expect(chats.length).toBeGreaterThan(0);
       expect(chats.every((seen) => seen.key === "sk-relay-1" && seen.body?.model === "gpt-5.1")).toBe(true);
       expect(JSON.stringify(cloud.relay.seen)).not.toContain(engine.token);
       expect(readFileSync(path.join(settings, "models.json"), "utf8")).not.toContain(engine.token);
-      // The monthly subscription quota runs out: the chat says so, and where to manage the plan.
+      // The monthly subscription quota runs out: the chat says so, preserves diagnostics.code, and where to manage the plan.
       cloud.relay.broke = true;
       const broke = await client.run("chat_send", { text: "hello again" }).catch((cause: EngineCallError) => cause.body);
       expect(broke).toMatchObject({ code: "failed", message: expect.stringContaining("Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.") });
@@ -1549,7 +1571,7 @@ describe("Pi", () => {
     rmSync(path.join(piFolder(path.join(temp, "home")), "sessions"), { recursive: true, force: true });
     await client.run("chat_send", { text: "recovered branch", chat: orphaned.chat.id });
     expect(users().at(-1)).toContain("recovered branch");
-    expect(users().at(-1)).toContain("earlier agent session could not be resumed");
+    expect(users().at(-1)).toContain("previous agent session could not be resumed");
     expect(users().at(-1)).toContain("changed");
   });
 
@@ -1614,6 +1636,16 @@ describe("Pi", () => {
     // Plan mode on Pi produces a plan item and leaves workspace files unchanged.
     const planned = (await client.run("chat_send", { text: "plan the boss", plan: true })).data as Turn;
     expect(planned.items.find((item) => item.kind === "plan")).toMatchObject({ kind: "plan", text: expect.stringContaining("plan the boss") });
+    // Plan mode on Pi keeps leading slash commands at offset 0 so Skills and custom commands still expand.
+    const plannedSkill = (await client.run("chat_send", { text: "/skill:wave", plan: true })).data as Turn;
+    expect(JSON.stringify(model.requests.at(-1)!.messages.at(-1))).toContain("Wave back.");
+    expect(plannedSkill.items.find((item) => item.kind === "plan")).toBeDefined();
+  });
+
+  test("plan mode keeps earlier steps but drops partial text from a retried stream", async () => {
+    const result = (await client.run("chat_send", { text: "retry a partial plan", plan: true })).data as Turn;
+    expect(model.requests).toHaveLength(3);
+    expect(result.items.filter((item) => item.kind === "plan")).toEqual([expect.objectContaining({ text: "First step. Last step." })]);
   });
 
   test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
@@ -1944,10 +1976,11 @@ describe("Pi", () => {
     writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "openrouter", defaultModel: "openai/gpt-4o-mini" }));
     const attribution = { "http-referer": "https://ohmygame.ai/", "x-openrouter-title": "OhMyGame", "x-openrouter-categories": "mine" };
     await piDriver().answer!({ prompt: "credited", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
-    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    expect(model.requests.at(-1)).toMatchObject({ model: "openai/gpt-4o-mini", headers: attribution });
+    model.requests.length = 0;
     await client.run("chat_start", { agent: "pi", model: "openrouter/openai/gpt-4o-mini" });
     await send("credited too");
-    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    expect(model.requests.at(-1)).toMatchObject({ model: "openai/gpt-4o-mini", headers: attribution });
 
     await engine.close();
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });
@@ -2316,7 +2349,7 @@ describe("ACP agent", () => {
     const items = ((await client.run("chat_show", {})).data as { items: ChatItem[] }).items;
     const edit = items.find((item) => item.kind === "user" && item.text === "edit the notes")!;
     expect(texts(((await client.run("chat_edit", { item: edit.id, text: "edit the notes again", conflicts: "overwrite" })).data as Turn).items).at(-1)).toBe("changes:");
-    expect(prompts().at(-1)).toContain("This chat went back to an earlier point");
+    expect(prompts().at(-1)).toContain("This chat resumed from an earlier point");
     expect(prompts().at(-1)).toContain("Person: told?\n\nYou: Told.");
     await client.run("chat_send", { chat: first.id, agent: "fake", text: "told?" });
     expect(prompts().at(-1)).toContain("Another agent had this chat until now");
@@ -2357,6 +2390,52 @@ describe("ACP agent", () => {
       expect(texts(retried.items).at(-1)).toContain(`(pictures: image/jpeg ${jpeg.length} B)`);
     } finally {
       delete process.env.FAKE_ACP_IMAGES;
+    }
+  });
+
+  test("fresh ACP sessions keep slash commands at offset 0 and keep control commands clean of instructions (#2077)", async () => {
+    // Pure control slash command on a fresh session: no instructions attached, and instructions survive a process restart/resume.
+    const restarted = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/usage", { chat: restarted.id })).items).at(-1)).toBe("agent:Usage: 0 tokens");
+    expect(requests("session/prompt").at(-1)!.params.prompt).toEqual([{ type: "text", text: "/usage" }]);
+    await engine.close();
+    await start();
+    expect(texts((await send("told?", { chat: restarted.id })).items).at(-1)).toBe("agent:Told.");
+    expect(texts((await send("told?", { chat: restarted.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Pure control slash command on a fresh session in the same process also defers instructions to the next substantive turn.
+    const first = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/usage", { chat: first.id })).items).at(-1)).toBe("agent:Usage: 0 tokens");
+    expect(requests("session/prompt").at(-1)!.params.prompt).toEqual([{ type: "text", text: "/usage" }]);
+    expect(texts((await send("told?", { chat: first.id })).items).at(-1)).toBe("agent:Told.");
+    expect(texts((await send("told?", { chat: first.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Substantive slash commands (`/init`) still receive first-turn instructions (after the command) and honor fallback plan mode.
+    const initChat = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    await send("/init", { chat: initChat.id });
+    const initPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+    expect(initPrompt[0]?.text).toBe("/init");
+    expect(initPrompt[1]?.text).toMatch(/^\n\n<instructions from OhMyGame>/);
+    expect(texts((await send("told?", { chat: initChat.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Prompt-carrying slash command (`/goal`) on a fresh session: user command stays at offset 0 while instructions follow cleanly.
+    const second = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/goal polish the boss fight", { chat: second.id })).items).at(-1)).toBe("agent:Goal started: polish the boss fight (told=true)");
+    const goalPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+    expect(goalPrompt[0]?.text).toBe("/goal polish the boss fight");
+    expect(goalPrompt[1]?.text).toMatch(/^\n\n<instructions from OhMyGame>/);
+    expect(texts((await send("told?", { chat: second.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Fallback plan mode (`planOnly`) also keeps leading slash commands at offset 0 instead of prepending `[Plan mode: ...]`.
+    process.env.FAKE_ACP_NO_MODES = "1";
+    try {
+      const third = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+      const planned = (await client.run("chat_send", { chat: third.id, text: "/goal design the boss", plan: true })).data as Turn;
+      expect(texts(planned.items).at(-1)).toBe("plan:Goal started: design the boss (told=true)");
+      const planPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+      expect(planPrompt[0]?.text).toMatch(/^\/goal design the boss\n\n\[Plan mode:/);
+    } finally {
+      delete process.env.FAKE_ACP_NO_MODES;
     }
   });
 
@@ -4230,8 +4309,16 @@ rl.on("line", (line) => {
   send({ type: "assistant", uuid: "parent-u1b", message: { id: "m1b", model: "claude-sonnet-4-6", content: [{ type: "tool_use", id: "tu-bg", name: "Agent", input: { description: "Bg check", subagent_type: "reviewer", run_in_background: true } }] } });
   send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-bg", content: "Launched background agent" }] } });
   send({ type: "system", subtype: "task_started", task_id: "task-bg-1", tool_use_id: "tu-bg", task_type: "reviewer" });
+  send({ type: "assistant", parent_tool_use_id: "tu-bg", uuid: "sub-bg-1", message: { id: "m-sub-bg", model: "claude-haiku-4-5", content: [{ type: "tool_use", id: "sub-grep", name: "Grep", input: { pattern: "TODO" } }] } });
+  // task_progress while an inner tool is active must preserve the active tool's rich activity rather than clobbering it with bare tool name.
   send({ type: "system", subtype: "task_progress", task_id: "task-bg-1", last_tool_name: "Grep", usage: { tool_uses: 3 } });
+  send({ type: "user", parent_tool_use_id: "tu-bg", message: { content: [{ type: "tool_result", tool_use_id: "sub-grep", content: "match" }] } });
   send({ type: "system", subtype: "task_notification", task_id: "task-bg-1", status: "failed", summary: "Found blocker" });
+  // Foreground agent promoted to background via task_started must NOT prematurely settle on launch tool_result.
+  send({ type: "assistant", uuid: "parent-u1c", message: { id: "m1c", model: "claude-sonnet-4-6", content: [{ type: "tool_use", id: "tu-promoted", name: "Agent", input: { description: "Promoted check" } }] } });
+  send({ type: "system", subtype: "task_started", task_id: "task-prom-1", tool_use_id: "tu-promoted", task_type: "research" });
+  send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-promoted", content: "Moved to background" }] } });
+  send({ type: "system", subtype: "task_notification", task_id: "task-prom-1", status: "completed", summary: "Promoted done" });
   send({ type: "assistant", uuid: "parent-u2", message: { id: "m2", model: "claude-sonnet-4-6", usage: { input_tokens: 1200, output_tokens: 40 }, content: [{ type: "text", text: "Parent final reply" }] } });
   send({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1200, output_tokens: 40 }, modelUsage: { "claude-sonnet-4-6": { contextWindow: 200000 } } });
 });
@@ -4265,7 +4352,7 @@ rl.on("line", (line) => {
         claudeSession.send({ text: "go", images: [] });
         const outcome = await claudeDone;
         expect(claudeText.join("")).toBe("Parent final reply");
-        expect(claudeMarks).toEqual(["parent-u1", "parent-u1b", "parent-u2"]);
+        expect(claudeMarks).toEqual(["parent-u1", "parent-u1b", "parent-u1c", "parent-u2"]);
         expect(claudeTodos).toEqual([]);
         expect(claudeRetries).toEqual([]);
         expect(outcome.usage?.context).toEqual({ used: 1240, window: 200000 });
@@ -4287,12 +4374,30 @@ rl.on("line", (line) => {
             }),
           }),
         );
-        // Background agent: launched -> upgraded to tracked via task_started -> settled as failed via task_notification.
+        // After the only inner tool completes, progress must NOT re-emit the completed tool as active `activity`.
+        const agentProgressAfterRead = claudeProgress.filter((entry) => entry.id === "tu-agent" && entry.progress !== null).at(-1);
+        expect((agentProgressAfterRead?.progress as { activity?: unknown } | undefined)?.activity).toBeUndefined();
+        // Background agent: launched -> upgraded to tracked via task_started -> preserves active inner tool during task_progress -> settled as failed.
+        expect(claudeProgress).toContainEqual(
+          expect.objectContaining({
+            id: "tu-bg",
+            progress: expect.objectContaining({ state: "running", steps: 3, activity: { action: "search", target: "TODO" } }),
+          }),
+        );
         expect(claudeTools.filter((entry) => entry.id === "tu-bg").at(-1)).toMatchObject({
           id: "tu-bg",
           status: "failed",
           detail: "Found blocker",
           step: { action: "helper", target: "Bg check", helper: { mode: "tracked", role: "reviewer", outcome: "failed", steps: 3 } },
+        });
+        // Foreground agent promoted via task_started stays running across background tool_result until task_notification.
+        const promotedStates = claudeTools.filter((entry) => entry.id === "tu-promoted");
+        expect(promotedStates.some((entry) => entry.detail === "Moved to background")).toBe(false);
+        expect(promotedStates.at(-1)).toMatchObject({
+          id: "tu-promoted",
+          status: "done",
+          detail: "Promoted done",
+          step: { action: "helper", target: "Promoted check", helper: { mode: "tracked", role: "research", outcome: "completed" } },
         });
       } finally {
         await claudeSession.close();
@@ -4333,13 +4438,27 @@ rl.on("line", (line) => {
       // Foreign subagent thread traffic on same stdio: prose/usage/turn lifecycle stay isolated, while tracked inner command relays as helperProgress.
       send({ method: "turn/started", params: { threadId: "t-sub-ok", turn: { id: "turn-sub" } } });
       send({ method: "item/started", params: { threadId: "t-sub-ok", item: { type: "commandExecution", id: "sub-cmd-1", command: "bun test", status: "inProgress" } } });
+      send({ method: "item/completed", params: { threadId: "t-sub-ok", item: { type: "commandExecution", id: "sub-cmd-1", command: "bun test", status: "completed", exitCode: 1 } } });
       send({ method: "item/agentMessage/delta", params: { threadId: "t-sub-ok", itemId: "sub-msg", delta: "SUB LEAK" } });
       send({ method: "thread/tokenUsage/updated", params: { threadId: "t-sub-ok", tokenUsage: { total: { inputTokens: 9999, outputTokens: 999, cachedInputTokens: 0 }, last: { inputTokens: 9999, outputTokens: 999, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
       send({ method: "turn/completed", params: { threadId: "t-sub-ok", turn: { id: "turn-sub", status: "completed" } } });
+      // Parallel spawnAgent race: two spawns start with empty receivers, B's subAgentActivity arrives before either completes.
+      // Buffering until receiverThreadIds arrive must keep Audit A <-> role_a and Audit B <-> role_b without FIFO swap.
+      send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-par-a", tool: "spawnAgent", status: "inProgress", prompt: "Audit A", receiverThreadIds: [], agentsStates: {} } } });
+      send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-par-b", tool: "spawnAgent", status: "inProgress", prompt: "Audit B", receiverThreadIds: [], agentsStates: {} } } });
+      send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-par-b", kind: "started", agentPath: "/root/role_b", agentThreadId: "t-par-b" } } });
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-par-b", tool: "spawnAgent", status: "completed", prompt: "Audit B", receiverThreadIds: ["t-par-b"], agentsStates: { "t-par-b": { status: "running" } } } } });
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-par-a", tool: "spawnAgent", status: "completed", prompt: "Audit A", receiverThreadIds: ["t-par-a"], agentsStates: { "t-par-a": { status: "running" } } } } });
+      // Closing a still-running subagent must record interrupted/failed, never fabricated completed!
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-close-running", tool: "closeAgent", status: "completed", receiverThreadIds: ["t-par-b"], agentsStates: { "t-par-b": { status: "running" } } } } });
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-par-a-done", kind: "completed", agentPath: "/root/role_a", agentThreadId: "t-par-a" } } });
       // wait completes with errored status for t-sub-fail; a trailing subAgentActivity(completed) must NOT overwrite failed or clear detail!
       send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-wait-1", tool: "wait", status: "completed", receiverThreadIds: ["t-sub-fail"], agentsStates: { "t-sub-fail": { status: "errored", message: "shader crash" } } } } });
       send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-stale-ok", kind: "completed", agentPath: "/root/shader_auditor", agentThreadId: "t-sub-fail" } } });
       send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-2", kind: "completed", agentPath: "/root/explorer", agentThreadId: "t-sub-ok" } } });
+      // Same-turn follow-up on settled t-sub-ok starts a fresh helper assignment instead of being silently dropped.
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-send-same", tool: "sendInput", status: "completed", prompt: "Same-turn follow-up", receiverThreadIds: ["t-sub-ok"], agentsStates: {} } } });
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-same-done", kind: "completed", agentPath: "/root/explorer", agentThreadId: "t-sub-ok" } } });
       send({ method: "item/agentMessage/delta", params: { threadId: "t-main", itemId: "main-msg-1", delta: "Turn 1 done" } });
       send({ method: "thread/tokenUsage/updated", params: { threadId: "t-main", tokenUsage: { total: { inputTokens: 200, outputTokens: 20, cachedInputTokens: 0 }, last: { inputTokens: 200, outputTokens: 20, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
       send({ method: "turn/completed", params: { threadId: "t-main", turn: { id: turnId, status: "completed" } } });
@@ -4379,11 +4498,14 @@ rl.on("line", (line) => {
         const outcome1 = await turnDone;
         expect(codexText.join("")).toBe("Turn 1 done");
         expect(outcome1.usage?.input).toBe(200);
-        // Exactly two distinct helper tool IDs: call-spawn-1 (failed via wait, preserved across trailing completed) and t-sub-ok (done).
+        // Five distinct helper tool IDs: call-spawn-1, explorer, call-par-a, call-par-b, and same-turn follow-up call-send-same.
         const byId = new Map<string, { status: string; detail?: string; step?: unknown }>();
         for (const entry of codexTools) byId.set(entry.id, entry);
-        expect(byId.size).toBe(2);
+        expect(byId.size).toBe(5);
         expect(byId.get("call-spawn-1")).toMatchObject({ status: "failed", detail: "shader crash", step: { action: "helper", target: "Inspect shaders", helper: { mode: "tracked", role: "shader_auditor", outcome: "failed" } } });
+        expect(byId.get("call-par-a")).toMatchObject({ status: "done", step: { action: "helper", target: "Audit A", helper: { mode: "tracked", role: "role_a", outcome: "completed" } } });
+        expect(byId.get("call-par-b")).toMatchObject({ status: "failed", step: { action: "helper", target: "Audit B", helper: { mode: "tracked", role: "role_b", outcome: "interrupted" } } });
+        expect(byId.get("call-send-same")).toMatchObject({ status: "done", step: { action: "helper", target: "Same-turn follow-up", helper: { mode: "tracked", role: "explorer", outcome: "completed" } } });
         const okEntry = [...byId.entries()].find(([, entry]) => (entry.step as { target?: string })?.target === "explorer");
         expect(okEntry?.[1]).toMatchObject({ status: "done", step: { helper: { mode: "tracked", outcome: "completed", steps: 1 } } });
         expect(codexProgress).toContainEqual(
@@ -4392,6 +4514,10 @@ rl.on("line", (line) => {
             progress: expect.objectContaining({ state: "running", steps: 1, activity: { action: "command", target: "bun test" } }),
           }),
         );
+        // Non-zero exit code on child command records `failed` in `recent` and clears active `activity`.
+        const okAfterExit = codexProgress.filter((entry) => entry.id === okEntry?.[0] && entry.progress !== null).at(-1);
+        expect(okAfterExit?.progress).toMatchObject({ recent: [{ status: "failed" }] });
+        expect((okAfterExit?.progress as { activity?: unknown } | undefined)?.activity).toBeUndefined();
 
         codexText.length = 0;
         const turn1Ids = new Set(byId.keys());
@@ -4443,6 +4569,11 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call", toolCallId: "inv-1", name: "invoke_subagent", kind: "other", status: "in_progress", title: "Run invoke_subagent", rawInput: { Role: "Quick Echo", TypeName: "research" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "inv-1", status: "completed", rawInput: {} } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "inv-1", status: "completed", rawInput: {} } } });
+    // Cancelled tracked helper settles as failed/interrupted; background task stays launch-only instead of fabricating completed.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call", toolCallId: "sub-cancel", name: "task", kind: "other", status: "in_progress", rawInput: { description: "Cancel me", role: "reviewer" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "sub-cancel", status: "cancelled" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call", toolCallId: "sub-async", name: "task", kind: "other", status: "in_progress", rawInput: { description: "Async worker", run_in_background: true } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "sub-async", status: "completed" } } });
     // Foreign sessionId (even with path) and missing sessionId permission requests reusing toolCallId "shared-1" must NOT inherit secret.ts or offer always.
     send({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { sessionId: "acp-child", toolCall: { toolCallId: "shared-1", title: "Child op", kind: "edit", rawInput: { path: "other.ts" } }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "always", kind: "allow_always" }] } });
     send({ jsonrpc: "2.0", id: 100, method: "session/request_permission", params: { toolCall: { toolCallId: "shared-1", title: "Unscoped op", kind: "other" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "always", kind: "allow_always" }] } });
@@ -4483,6 +4614,18 @@ rl.on("line", (line) => {
           title: "Started a helper: Quick Echo",
           status: "done",
           step: { action: "helper", name: "start", target: "Quick Echo", helper: { mode: "launch", role: "Quick Echo" } },
+        });
+        expect(acpTools).toContainEqual(
+          expect.objectContaining({
+            title: "Asked a helper: Cancel me",
+            status: "failed",
+            step: expect.objectContaining({ action: "helper", target: "Cancel me", helper: expect.objectContaining({ mode: "tracked", role: "reviewer", outcome: "interrupted" }) }),
+          }),
+        );
+        expect(acpTools).toContainEqual({
+          title: "Started a helper: Async worker",
+          status: "done",
+          step: { action: "helper", name: "start", target: "Async worker", helper: { mode: "launch" } },
         });
         expect(acpConfirms).toEqual([
           { title: "Child op", always: false, key: undefined },
@@ -4627,6 +4770,36 @@ rl.on("line", (line) => {
       expect(((await c.run("chat_models", { agent: "dyn" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["dyn-v2"]);
     } finally {
       await engine?.close();
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Antigravity ACP driver probes sign-in status via `agy login --status`", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agy-auth-")));
+    const fakeAgy = path.join(temp, process.platform === "win32" ? "agy.cmd" : "agy");
+    const fixture = path.resolve(import.meta.dirname, "fixtures/fake-agy.ts");
+    writeFileSync(
+      fakeAgy,
+      process.platform === "win32"
+        ? `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const prevAuth = process.env.FAKE_AGY_AUTH;
+    try {
+      const driver = acpDriver(
+        { id: "antigravity", title: "Antigravity CLI", driver: "acp", command: "agy", args: ["acp"] },
+        { program: fakeAgy },
+      );
+      process.env.FAKE_AGY_AUTH = "signed-in";
+      expect(await driver.auth?.()).toEqual({ signedIn: true, account: "tester@example.com", detail: "Google OAuth" });
+      process.env.FAKE_AGY_AUTH = "signed-out";
+      expect(await driver.auth?.()).toEqual({ signedIn: false });
+      process.env.FAKE_AGY_AUTH = "old";
+      expect(await driver.auth?.()).toBeUndefined();
+    } finally {
+      if (prevAuth === undefined) delete process.env.FAKE_AGY_AUTH;
+      else process.env.FAKE_AGY_AUTH = prevAuth;
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }
   });

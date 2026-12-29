@@ -1,4 +1,5 @@
 // The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts.
+import { createHash } from "node:crypto";
 import { expandTilde, isWithinPath, nameProblem, relativePath } from "../core/relative.ts";
 import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, watch } from "node:fs";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -19,10 +20,35 @@ import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
 import { activeProjectPlugins, globalSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, type Skill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
-import { cachedMarket, type MarketIndex, marketUrl, readMarket } from "./market.ts";
+import { cachedMarket, type MarketIndex, marketUrl, pickMarketReadme, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap } from "./market.ts";
 import { type Collection, COVER_MAX_BYTES, prepare, publish, type PublishCover, type PublishOptions, slug } from "./publish.ts";
 import { checkSkillFolder, discoverSkillDirs, scaffoldSkillFiles, skillAuthoringSkill } from "./scaffold.ts";
 
+/** Returns candidate top-level README files in priority order (exact locale -> neutral base -> regional -> README.md). */
+function localReadmeCandidates(files: readonly string[], locale?: string): string[] {
+  const top = files.filter((each) => !each.includes("/") && /^readme(?:\.[^/]+)?\.md$/i.test(each));
+  if (!top.length) return [];
+  const ordered: string[] = [];
+  const push = (candidate: string | undefined) => {
+    if (candidate && !ordered.includes(candidate)) ordered.push(candidate);
+  };
+  const wanted = locale?.trim().toLowerCase();
+  if (wanted) {
+    push(top.find((each) => each.toLowerCase() === `readme.${wanted}.md`));
+    const base = wanted.split("-")[0];
+    if (base) {
+      push(top.find((each) => each.toLowerCase() === `readme.${base}.md`));
+      push(
+        top.find((each) => {
+          const lower = each.toLowerCase();
+          return lower.startsWith(`readme.${base}-`) && lower.endsWith(".md");
+        }),
+      );
+    }
+  }
+  push(top.find((each) => each.toLowerCase() === "readme.md"));
+  return ordered;
+}
 /** The largest text file `skill_show` returns inline. */
 const MAX_SHOWN = 512 * 1024;
 /** The largest image file `skill_show` returns as a data URL preview. */
@@ -57,8 +83,11 @@ const readdirSafe = (folder: string) => {
   }
 };
 
-/** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
-export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
+/** Where each chat's agent gets its Skills copied: scoped by `(project, chat)` when `project` is given so duplicate chat IDs across projects never collide. */
+export const stagingFolder = (home: string, chat: string, project?: string) => {
+  const key = project ? `${chat}-${createHash("sha256").update(project).digest("hex").slice(0, 12)}` : chat;
+  return path.join(home, "chat-skills", key);
+};
 
 const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with OhMyGame", plugin: "comes with a plugin", global: "every project", project: "this project" };
 const LAB_FILE = "skill-lab.json";
@@ -129,7 +158,7 @@ export async function initSkillStudioBase(root: string): Promise<void> {
 }
 
 export function skillsModule(): EngineModule {
-  return ({ home, catalog, config, log, publish: emit, onRelease }) => {
+  return ({ home, catalog, config, log, publish: emit, onRelease, plugins }) => {
     const notifyChanged = (project?: string) => emit("skills.changed", project ? { project } : {});
     const watchers = new Map<string, () => void>();
     const unwatchDev = (name: string) => {
@@ -334,13 +363,13 @@ export function skillsModule(): EngineModule {
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           const versions = cachedVersions();
-          const skills = listSkills(home, project).map(withRecords(project, versions));
+          const skills = listSkills(home, project, plugins.snapshot()).map(withRecords(project, versions));
           // The Skills page: every known game project's own Skills, beside the ones for all of them.
           // Plugin and Skill Studio workspaces hold internal meta-skills (`ohmygame-plugin`, `ohmygame-skill`) that aren't game skills.
           const projects = input.everywhere
             ? (await ProjectRegistry.for(home).list()).flatMap(({ name, title, root, missing, kind }) => {
                 if (missing || kind !== "game") return [];
-                const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
+                const own = listSkills(home, root, plugins.snapshot()).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
                 return own.length ? [{ name, ...(title ? { title } : {}), root, skills: own }] : [];
               })
             : undefined;
@@ -480,21 +509,20 @@ export function skillsModule(): EngineModule {
           const read = await readMarket(home, url, input.refresh ?? false);
           // Pictures and optional README docs only from the market's own host, as its archives.
           const origin = new URL(url).origin;
-          const sameOrigin = (file: string | undefined) => {
-            if (!file) return undefined;
-            try {
-              const address = new URL(file, read.from);
-              return address.origin === origin ? address.href : undefined;
-            } catch {
-              return undefined;
-            }
-          };
-          const resolveAssets = <T extends { cover?: string; motion?: string; readme?: string }>(item: T): T => {
-            const { cover, motion, readme, ...rest } = item;
+          const sameOrigin = (file: unknown) => resolveMarketAsset(file, read.from, origin);
+          const resolveAssets = <T extends { cover?: string; motion?: string; readme?: string; readmes?: Record<string, string> }>(item: T): T => {
+            const { cover, motion, readme, readmes, ...rest } = item;
             const still = sameOrigin(cover);
             const moving = sameOrigin(motion);
             const doc = sameOrigin(readme);
-            return { ...rest, ...(still ? { cover: still } : {}), ...(moving ? { motion: moving } : {}), ...(doc ? { readme: doc } : {}) } as T;
+            const docs = resolveMarketAssetMap(readmes, read.from, origin);
+            return {
+              ...rest,
+              ...(still ? { cover: still } : {}),
+              ...(moving ? { motion: moving } : {}),
+              ...(doc ? { readme: doc } : {}),
+              ...(docs ? { readmes: docs } : {}),
+            } as T;
           };
           const index: MarketIndex = { ...read.index, collections: read.index.collections.map(resolveAssets), skills: read.index.skills.map(resolveAssets) };
           const installed = installedIds(home);
@@ -503,6 +531,60 @@ export function skillsModule(): EngineModule {
           return {
             text: [...note, ...(lines.length ? lines : ["The market has no Skills."])].join("\n"),
             data: { ...index, installed: [...installed].filter((id) => index.skills.some((skill) => skill.id === id)), ...(read.saved ? { saved: true, problem: read.problem } : {}) },
+          };
+        },
+      }),
+      defineEntry({
+        name: "skill_readme",
+        command: ["skill", "readme"],
+        agents: false,
+        summary: "Read a market Skill or collection's README through the engine",
+        description: "Reads a Skills market entry's README (matching --locale when a localized copy exists) from the market's own host, using the engine's proxy and cache.",
+        risk: "read",
+        scope: "global",
+        positional: ["id"],
+        input: Type.Object({
+          id: Type.String({ minLength: 1, description: "Market Skill or collection id (`publisher/name`)" }),
+          kind: Type.Optional(Type.Union([Type.Literal("skill"), Type.Literal("collection")], { description: "Disambiguate when a collection and a Skill share an id" })),
+          locale: Type.Optional(Type.String({ minLength: 1, maxLength: 32, description: "Preferred locale tag (e.g. zh-CN); falls back to the default README" })),
+        }),
+        run: async (input) => {
+          const url = marketUrl(config.get("skills.url").value);
+          if (!url) throw new EngineError("unavailable", "The Skills market is turned off (skills.url is off).");
+          const read = await readMarket(home, url);
+          const origin = new URL(url).origin;
+          const collection = input.kind !== "skill" ? read.index.collections.find((each) => each.id === input.id) : undefined;
+          const skill = input.kind !== "collection" ? read.index.skills.find((each) => each.id === input.id) : undefined;
+          const target = input.kind === "collection"
+            ? (collection ? { kind: "collection" as const, entry: collection } : undefined)
+            : input.kind === "skill"
+              ? (skill ? { kind: "skill" as const, entry: skill } : undefined)
+              : skill
+                ? { kind: "skill" as const, entry: skill }
+                : collection
+                  ? { kind: "collection" as const, entry: collection }
+                  : undefined;
+          if (!target) throw new EngineError("not_found", `The Skills market has no ${input.kind ?? "entry"} ${input.id}`, { next: "omg skill market" });
+          const safeReadme = resolveMarketAsset(target.entry.readme, read.from, origin);
+          const safeReadmes = resolveMarketAssetMap(target.entry.readmes, read.from, origin);
+          const picked = pickMarketReadme(
+            {
+              ...(safeReadme ? { readme: safeReadme } : {}),
+              ...(safeReadmes ? { readmes: safeReadmes } : {}),
+            },
+            input.locale,
+          );
+          if (!picked) return { text: "", data: { id: input.id, kind: target.kind } };
+          const readme = await readMarketReadme(picked.file, origin);
+          return {
+            text: readme ?? "",
+            data: {
+              id: input.id,
+              kind: target.kind,
+              url: picked.file,
+              ...(readme !== undefined ? { readme } : {}),
+              ...(readme !== undefined && picked.locale ? { locale: picked.locale } : {}),
+            },
           };
         },
       }),
@@ -519,10 +601,11 @@ export function skillsModule(): EngineModule {
           scope: Type.Optional(Type.Union([Type.Literal("builtin"), Type.Literal("plugin"), Type.Literal("global"), Type.Literal("project")], { description: "Where it comes from, when there are several of the name" })),
           plugin: Type.Optional(Type.String({ minLength: 1, description: "Plugin name, when reading a plugin's Skill" })),
           file: Type.Optional(Type.String({ minLength: 1, description: "One of its text files instead of SKILL.md, as listed" })),
+          locale: Type.Optional(Type.String({ minLength: 1, maxLength: 32, description: "Preferred locale tag for localized README.<locale>.md" })),
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const files = filesOf(skill.folder);
@@ -541,19 +624,18 @@ export function skillsModule(): EngineModule {
           let readme: string | undefined;
           let readmeFile: string | undefined;
           if (!input.file) {
-            const candidate = files.find((each) => !each.includes("/") && each.toLowerCase() === "readme.md");
-            if (candidate) {
+            for (const candidate of localReadmeCandidates(files, input.locale)) {
               try {
                 const candidateReal = realpathSync(path.join(skill.folder, candidate));
-                if (isWithinPath(folderReal, candidateReal)) {
-                  const readmeBytes = readFileSync(candidateReal);
-                  if (readmeBytes.length <= MAX_SHOWN && !readmeBytes.includes(0)) {
-                    readme = readmeBytes.toString("utf8");
-                    readmeFile = candidate;
-                  }
+                if (!isWithinPath(folderReal, candidateReal)) continue;
+                const readmeBytes = readFileSync(candidateReal);
+                if (readmeBytes.length <= MAX_SHOWN && !readmeBytes.includes(0)) {
+                  readme = readmeBytes.toString("utf8");
+                  readmeFile = candidate;
+                  break;
                 }
               } catch {
-                // Ignore unreadable README.
+                // Try the next README candidate.
               }
             }
           }
@@ -673,7 +755,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           await openFolder(skill.folder);
@@ -695,7 +777,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           if (input.global) {
-            const global = listSkills(home).find((skill) => skill.scope === "global" && skill.name === input.name);
+            const global = listSkills(home, undefined, plugins.snapshot()).find((skill) => skill.scope === "global" && skill.name === input.name);
             if (!global) throw new EngineError("not_found", `No global Skill ${input.name}`, { next: "omg skill list" });
             setGlobalEnabled(home, input.name, input.enabled);
             notifyChanged();
@@ -706,7 +788,7 @@ export function skillsModule(): EngineModule {
           }
           const root = context.cwd ? await findProject(context.cwd) : undefined;
           if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder, or add --global for every project" });
-          const skills = listSkills(home, root);
+          const skills = listSkills(home, root, plugins.snapshot());
           const own = skills.find((skill) => skill.name === input.name && skill.scope === "project");
           const shared =
             skills.find((skill) => skill.name === input.name && skill.scope !== "project" && skill.off !== "shadowed") ??
@@ -776,7 +858,7 @@ export function skillsModule(): EngineModule {
           mode: Type.Union([Type.Literal("always"), Type.Literal("on-demand")], { description: "always: active in every project; on-demand: 0 tokens until enabled in a project or @-mentioned" }),
         }),
         run: async (input) => {
-          const found = listSkills(home).find((skill) => skill.scope === "global" && skill.name === input.name);
+          const found = listSkills(home, undefined, plugins.snapshot()).find((skill) => skill.scope === "global" && skill.name === input.name);
           if (!found) throw new EngineError("not_found", `No global Skill ${input.name}`, { next: "omg skill list" });
           setGlobalMode(home, input.name, input.mode);
           notifyChanged();
@@ -908,7 +990,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const finalName = input.newName?.trim() || skill.name;
@@ -944,7 +1026,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const registry = ProjectRegistry.for(home);
