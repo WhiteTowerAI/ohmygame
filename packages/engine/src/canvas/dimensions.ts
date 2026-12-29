@@ -1,9 +1,11 @@
 // Zero-decode binary header reader for canvas media dimensions (PNG, JPEG, WebP, GIF, MP4/MOV, SVG).
-// Sniffs file signatures rather than trusting extensions, reads only the header bytes needed via FileHandle.read(),
-// and caches results keyed by file path + size:mtimeMs:ctimeMs:ino in a bounded LRU so canvas_board stays near-zero cost.
+// Sniffs file signatures rather than trusting extensions, reads only the header/tail bytes needed via FileHandle.read(),
+// and caches results (plus definitively recognized non-dimension containers like GLB/WAV/MP3/OGG/FLAC/FBX) keyed by
+// file path + size:mtimeMs:ctimeMs:ino in a bounded LRU so canvas_board stays near-zero cost.
 import type { Stats } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import { exifOrientation } from "../image/picture.ts";
 
 export interface MediaDimensions {
@@ -11,19 +13,28 @@ export interface MediaDimensions {
   height: number;
 }
 
-const MAX_CACHE = 500;
+type ParseResult =
+  | { kind: "dimensions"; dimensions: MediaDimensions }
+  | { kind: "unsupported" }
+  | { kind: "error" };
+
+const MAX_CACHE = 4_000;
 const MAX_DIMENSION = 1_000_000;
 const MAX_CHUNKS = 2048;
 const MAX_BOXES = 512;
 const MAX_EXIF_BYTES = 65_536;
-const SVG_PROBE_BYTES = 4096;
+const PROBE_HEAD_BYTES = 4_096;
+const PNG_TAIL_BYTES = 262_144;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_EXIF_TAG = Buffer.from("eXIf", "ascii");
 const MP4_BOXES = new Set(["ftyp", "moov", "mdat", "free", "wide", "skip", "pnot"]);
+const MP4_NON_VIDEO_HANDLERS = new Set(["soun", "meta", "sbtl", "text", "tmcd", "hint", "odsm", "sdsm", "mdir"]);
 const VIDEO_SAMPLE_ENTRIES = new Set(["avc1", "avc3", "hev1", "hvc1", "vp09", "av01", "mp4v"]);
 
-const cache = new Map<string, { key: string; dimensions: MediaDimensions }>();
+// `null` records a definitively recognized non-dimension container (e.g. GLB, WAV, MP3); parse errors are never cached.
+const cache = new Map<string, { key: string; dimensions: MediaDimensions | null }>();
 
-function cacheGet(file: string, key: string): MediaDimensions | undefined {
+function cacheGet(file: string, key: string): MediaDimensions | null | undefined {
   const entry = cache.get(file);
   if (!entry || entry.key !== key) return undefined;
   cache.delete(file);
@@ -31,7 +42,7 @@ function cacheGet(file: string, key: string): MediaDimensions | undefined {
   return entry.dimensions;
 }
 
-function cacheSet(file: string, key: string, dimensions: MediaDimensions): void {
+function cacheSet(file: string, key: string, dimensions: MediaDimensions | null): void {
   cache.delete(file);
   cache.set(file, { key, dimensions });
   while (cache.size > MAX_CACHE) {
@@ -69,13 +80,25 @@ export async function readMediaDimensions(file: string, info?: Stats): Promise<M
     }
     const key = `${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}:${stats.ino}`;
     const cached = cacheGet(resolved, key);
-    if (cached) return cached;
+    if (cached !== undefined) return cached ?? undefined;
     const handle = await open(resolved, "r");
     try {
-      const dimensions = valid(await parse(handle, stats.size));
-      if (dimensions) cacheSet(resolved, key, dimensions);
-      else cache.delete(resolved);
-      return dimensions;
+      const parsed = await parse(handle, stats.size);
+      if (parsed.kind === "dimensions") {
+        const dimensions = valid(parsed.dimensions);
+        if (dimensions) {
+          cacheSet(resolved, key, dimensions);
+          return dimensions;
+        }
+        cache.delete(resolved);
+        return undefined;
+      }
+      if (parsed.kind === "unsupported") {
+        cacheSet(resolved, key, null);
+        return undefined;
+      }
+      cache.delete(resolved);
+      return undefined;
     } finally {
       await handle.close();
     }
@@ -85,46 +108,162 @@ export async function readMediaDimensions(file: string, info?: Stats): Promise<M
   }
 }
 
-async function parse(handle: FileHandle, size: number): Promise<MediaDimensions | undefined> {
-  const head = await read(handle, 0, Math.min(size, 64));
+function isKnownUnsupportedSignature(head: Buffer, size: number, ascii: (start: number, end: number) => string): boolean {
+  // Definitively recognized non-dimension containers with intact header fields (never truncated/corrupt media).
+  if (head.length >= 12 && ascii(0, 4) === "glTF") {
+    const version = head.readUInt32LE(4);
+    const totalLength = head.readUInt32LE(8);
+    return version >= 1 && totalLength >= 12 && totalLength <= size;
+  }
+  if (head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE" && head.readUInt32LE(4) >= 4) return true;
+  if (head.length >= 5 && ascii(0, 4) === "OggS" && head[4] === 0) return true;
+  if (head.length >= 8 && ascii(0, 4) === "fLaC") return true;
+  if (
+    head.length >= 10 &&
+    ascii(0, 3) === "ID3" &&
+    head[3]! < 0xff &&
+    head[4]! < 0xff &&
+    (head[6]! & 0x80) === 0 &&
+    (head[7]! & 0x80) === 0 &&
+    (head[8]! & 0x80) === 0 &&
+    (head[9]! & 0x80) === 0
+  ) {
+    return true;
+  }
+  if (head.length >= 21 && ascii(0, 20) === "Kaydara FBX Binary  " && head[20] === 0) return true;
+  if (
+    size >= 128 &&
+    head.length >= 4 &&
+    head[0] === 0xff &&
+    (head[1]! & 0xe0) === 0xe0 &&
+    (head[1]! & 0x18) !== 0x08 &&
+    (head[1]! & 0x06) !== 0x00 &&
+    (head[2]! & 0xf0) !== 0xf0 &&
+    (head[2]! & 0x0c) !== 0x0c
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function parse(handle: FileHandle, size: number): Promise<ParseResult> {
+  const head = await read(handle, 0, Math.min(size, PROBE_HEAD_BYTES));
   const ascii = (start: number, end: number) => (head.length >= end ? head.subarray(start, end).toString("ascii") : "");
 
   if (head.length >= 24 && head.subarray(0, 8).equals(PNG_SIGNATURE) && ascii(12, 16) === "IHDR") {
-    return png(handle, size, { width: head.readUInt32BE(16), height: head.readUInt32BE(20) });
+    return png(handle, head, size, { width: head.readUInt32BE(16), height: head.readUInt32BE(20) });
   }
   if (head.length >= 10 && (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a")) {
-    return { width: head.readUInt16LE(6), height: head.readUInt16LE(8) };
+    return { kind: "dimensions", dimensions: { width: head.readUInt16LE(6), height: head.readUInt16LE(8) } };
   }
   if (head.length >= 25 && ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") {
-    return webp(head);
+    const dims = webp(head);
+    return dims ? { kind: "dimensions", dimensions: dims } : { kind: "error" };
   }
   if (head.length >= 4 && head[0] === 0xff && head[1] === 0xd8) {
-    return jpeg(handle, size);
+    const dims = await jpeg(handle, head, size);
+    return dims ? { kind: "dimensions", dimensions: dims } : { kind: "error" };
   }
   if (head.length >= 8 && MP4_BOXES.has(ascii(4, 8))) {
     return mp4(handle, size);
   }
+  if (isKnownUnsupportedSignature(head, size, ascii)) {
+    return { kind: "unsupported" };
+  }
   if (looksLikeMarkup(head)) {
-    const snippet = size <= head.length ? head : await read(handle, 0, Math.min(size, SVG_PROBE_BYTES));
-    return svg(snippet.toString("utf8"));
+    const dims = svg(head.toString("utf8"));
+    return dims ? { kind: "dimensions", dimensions: dims } : { kind: "error" };
+  }
+  return { kind: "error" };
+}
+
+async function readFromHeadOrHandle(handle: FileHandle, head: Buffer, position: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  if (position + length <= head.length) return head.subarray(position, position + length);
+  return read(handle, position, length);
+}
+
+function endsWithPngIend(tail: Buffer): boolean {
+  return tail.length >= 12 && tail.readUInt32BE(tail.length - 12) === 0 && tail.subarray(tail.length - 8, tail.length - 4).toString("ascii") === "IEND";
+}
+
+/**
+ * Finds a CRC- and chunk-chain-verified post-IDAT `eXIf` chunk in a PNG's trailing bytes so large PNGs never need
+ * to walk thousands of `IDAT` chunks one `pread()` at a time.
+ */
+function findTrailingPngExif(tail: Buffer): number | undefined {
+  for (let searchFrom = 4; searchFrom < tail.length; ) {
+    const pos = tail.indexOf(PNG_EXIF_TAG, searchFrom);
+    if (pos < 0) return undefined;
+    const chunkStart = pos - 4;
+    const length = tail.readUInt32BE(chunkStart);
+    const dataStart = pos + 4;
+    const crcStart = dataStart + length;
+    if (crcStart >= dataStart && crcStart + 4 <= tail.length) {
+      const expectedCrc = tail.readUInt32BE(crcStart);
+      if (crc32(tail.subarray(pos, crcStart)) === expectedCrc && chainsToPngIend(tail, crcStart + 4)) {
+        return exifOrientation(tail.subarray(dataStart, dataStart + Math.min(length, MAX_EXIF_BYTES)));
+      }
+    }
+    searchFrom = pos + 1;
   }
   return undefined;
 }
 
-async function png(handle: FileHandle, size: number, dimensions: MediaDimensions): Promise<MediaDimensions | undefined> {
-  let offset = 8;
-  for (let steps = 0; steps < MAX_CHUNKS && offset + 12 <= size; steps++) {
-    const header = await read(handle, offset, 8);
-    if (header.length < 8) return undefined;
-    const length = header.readUInt32BE(0);
-    const type = header.subarray(4, 8).toString("ascii");
+function chainsToPngIend(buffer: Buffer, start: number): boolean {
+  let offset = start;
+  for (let steps = 0; steps < MAX_CHUNKS && offset + 12 <= buffer.length; steps++) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
     const next = offset + 12 + length;
-    if (next > size || next <= offset) return undefined;
-    if (type === "eXIf") return oriented(dimensions, exifOrientation(await read(handle, offset + 8, Math.min(length, MAX_EXIF_BYTES))));
-    if (type === "IEND") return dimensions;
+    if (next > buffer.length || next <= offset) return false;
+    if (type === "IEND") return length === 0;
     offset = next;
   }
-  return dimensions;
+  return false;
+}
+
+async function png(handle: FileHandle, head: Buffer, size: number, dimensions: MediaDimensions): Promise<ParseResult> {
+  let offset = 8;
+  for (let steps = 0; steps < MAX_CHUNKS && offset + 12 <= size; steps++) {
+    const header = await readFromHeadOrHandle(handle, head, offset, 8);
+    if (header.length < 8) return { kind: "error" };
+    const length = header.readUInt32BE(0);
+    const type = header.subarray(4, 8).toString("ascii");
+    if (steps === 0 && (type !== "IHDR" || length !== 13)) return { kind: "error" };
+    const next = offset + 12 + length;
+    if (next > size || next <= offset) return { kind: "error" };
+    if (type === "eXIf") {
+      const exif = await readFromHeadOrHandle(handle, head, offset + 8, Math.min(length, MAX_EXIF_BYTES));
+      return { kind: "dimensions", dimensions: oriented(dimensions, exifOrientation(exif)) };
+    }
+    if (type === "IEND") return { kind: "dimensions", dimensions };
+    if (type === "IDAT") {
+      // PNG spec (§11.3.7) forbids eXIf between IDAT chunks; inspect only the trailing window after IDAT when IEND is intact.
+      if (size <= head.length) {
+        offset = next;
+        continue;
+      }
+      const tailStart = Math.max(next, size - PNG_TAIL_BYTES);
+      if (tailStart < size) {
+        const tail = await read(handle, tailStart, size - tailStart);
+        if (!endsWithPngIend(tail)) {
+          // Missing IEND at EOF (e.g. truncated/in-progress PNG): fall back to chunk walk so malformed bounds return error.
+          offset = next;
+          continue;
+        }
+        const orientation = findTrailingPngExif(tail);
+        if (orientation !== undefined) {
+          return { kind: "dimensions", dimensions: oriented(dimensions, orientation) };
+        }
+        return { kind: "dimensions", dimensions };
+      }
+      // File ended right after IDAT without IEND; treat as incomplete/error rather than caching.
+      return { kind: "error" };
+    }
+    offset = next;
+  }
+  return { kind: "dimensions", dimensions };
 }
 
 function webp(head: Buffer): MediaDimensions | undefined {
@@ -145,11 +284,11 @@ function webp(head: Buffer): MediaDimensions | undefined {
   return undefined;
 }
 
-async function jpeg(handle: FileHandle, size: number): Promise<MediaDimensions | undefined> {
+async function jpeg(handle: FileHandle, head: Buffer, size: number): Promise<MediaDimensions | undefined> {
   let offset = 2;
   let orientation = 1;
   for (let steps = 0; steps < MAX_CHUNKS && offset + 4 <= size; steps++) {
-    const segment = await read(handle, offset, Math.min(9, size - offset));
+    const segment = await readFromHeadOrHandle(handle, head, offset, Math.min(9, size - offset));
     if (segment.length < 2 || segment[0] !== 0xff) return undefined;
     const marker = segment[1]!;
     if (marker === 0xff) {
@@ -165,8 +304,8 @@ async function jpeg(handle: FileHandle, size: number): Promise<MediaDimensions |
     if (segment.length < 4) return undefined;
     const length = segment.readUInt16BE(2);
     if (length < 2 || offset + 2 + length > size) return undefined;
-    if (marker === 0xe1 && length >= 8 && (await read(handle, offset + 4, 6)).toString("latin1") === "Exif\0\0") {
-      orientation = exifOrientation(await read(handle, offset + 10, Math.min(length - 8, MAX_EXIF_BYTES))) ?? orientation;
+    if (marker === 0xe1 && length >= 8 && (await readFromHeadOrHandle(handle, head, offset + 4, 6)).toString("latin1") === "Exif\0\0") {
+      orientation = exifOrientation(await readFromHeadOrHandle(handle, head, offset + 10, Math.min(length - 8, MAX_EXIF_BYTES))) ?? orientation;
     }
     // SOF0-SOF15 carry frame dimensions; DHT (C4), JPG (C8), and DAC (CC) share the range.
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
@@ -183,14 +322,52 @@ function oriented(dimensions: MediaDimensions, orientation = 1): MediaDimensions
   return orientation >= 5 && orientation <= 8 ? { width: dimensions.height, height: dimensions.width } : dimensions;
 }
 
-async function mp4(handle: FileHandle, size: number): Promise<MediaDimensions | undefined> {
+async function readBoxHeader(
+  handle: FileHandle,
+  offset: number,
+  end: number,
+): Promise<{ type: string; start: number; end: number } | undefined> {
+  if (offset + 8 > end) return undefined;
+  const header = await read(handle, offset, Math.min(16, end - offset));
+  if (header.length < 8) return undefined;
+  let length = header.readUInt32BE(0);
+  let body = 8;
+  if (length === 1) {
+    if (header.length < 16) return undefined;
+    const extended = header.readBigUInt64BE(8);
+    if (extended > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;
+    length = Number(extended);
+    body = 16;
+  } else if (length === 0) {
+    length = end - offset;
+  }
+  if (length < body || offset + length > end) return undefined;
+  return { type: header.subarray(4, 8).toString("ascii"), start: offset + body, end: offset + length };
+}
+
+async function mp4TrackHandler(handle: FileHandle, start: number, end: number): Promise<string | undefined> {
+  const mdia = await findBox(handle, start, end, "mdia");
+  const hdlr = mdia && (await findBox(handle, mdia.start, mdia.end, "hdlr"));
+  if (!hdlr || hdlr.end - hdlr.start < 12) return undefined;
+  // HandlerBox (ISO 14496-12 §8.4.3): 4-byte version/flags + 4-byte pre_defined + 4-byte handler_type.
+  const tag = await read(handle, hdlr.start + 8, 4);
+  return tag.length === 4 ? tag.toString("ascii") : undefined;
+}
+
+async function mp4(handle: FileHandle, size: number): Promise<ParseResult> {
   const moov = await findBox(handle, 0, size, "moov");
-  if (!moov) return undefined;
-  for (let offset = moov.start, steps = 0; steps < MAX_BOXES && offset < moov.end; steps++) {
-    const trak = await findBox(handle, offset, moov.end, "trak");
-    if (!trak) return undefined;
+  if (!moov) return { kind: "error" };
+  let sawAudioTrack = false;
+  let sawVideoOrUnknownTrack = false;
+  let offset = moov.start;
+  let steps = 0;
+  for (; steps < MAX_BOXES && offset < moov.end; steps++) {
+    const box = await readBoxHeader(handle, offset, moov.end);
+    if (!box) return { kind: "error" };
+    offset = box.end;
+    if (box.type !== "trak") continue;
     let rotated = false;
-    const tkhd = await findBox(handle, trak.start, trak.end, "tkhd");
+    const tkhd = await findBox(handle, box.start, box.end, "tkhd");
     if (tkhd && tkhd.end - tkhd.start >= 84) {
       const version = (await read(handle, tkhd.start, 1))[0];
       const matrixAt = tkhd.start + (version === 1 ? 52 : 40);
@@ -201,16 +378,23 @@ async function mp4(handle: FileHandle, size: number): Promise<MediaDimensions | 
           const height = Math.round(matrix.readUInt32BE(40) / 65536);
           // A ±90° display matrix (a = 0, d = 0, b != 0, c != 0) displays the stored frame rotated.
           rotated = matrix.readInt32BE(0) === 0 && matrix.readInt32BE(16) === 0 && matrix.readInt32BE(4) !== 0 && matrix.readInt32BE(12) !== 0;
-          if (width > 0 && height > 0) return rotated ? { width: height, height: width } : { width, height };
+          if (width > 0 && height > 0) {
+            return { kind: "dimensions", dimensions: rotated ? { width: height, height: width } : { width, height } };
+          }
         }
       }
     }
     // Fallback to visual sample entry dimensions (avc1/hev1/vp09/av01) when tkhd omits track dimensions.
-    const stsdDims = await mp4SampleEntryDimensions(handle, trak.start, trak.end);
-    if (stsdDims) return rotated ? { width: stsdDims.height, height: stsdDims.width } : stsdDims;
-    offset = trak.end;
+    const stsdDims = await mp4SampleEntryDimensions(handle, box.start, box.end);
+    if (stsdDims) {
+      return { kind: "dimensions", dimensions: rotated ? { width: stsdDims.height, height: stsdDims.width } : stsdDims };
+    }
+    const handler = await mp4TrackHandler(handle, box.start, box.end);
+    if (handler === "soun") sawAudioTrack = true;
+    else if (!handler || !MP4_NON_VIDEO_HANDLERS.has(handler)) sawVideoOrUnknownTrack = true;
   }
-  return undefined;
+  // Negatively cache only when every moov child parsed cleanly to moov.end and positively confirmed audio-only tracks.
+  return offset === moov.end && sawAudioTrack && !sawVideoOrUnknownTrack ? { kind: "unsupported" } : { kind: "error" };
 }
 
 async function mp4SampleEntryDimensions(handle: FileHandle, start: number, end: number): Promise<MediaDimensions | undefined> {
@@ -231,22 +415,10 @@ async function mp4SampleEntryDimensions(handle: FileHandle, start: number, end: 
 
 async function findBox(handle: FileHandle, start: number, end: number, type: string): Promise<{ start: number; end: number } | undefined> {
   for (let offset = start, steps = 0; steps < MAX_BOXES && offset + 8 <= end; steps++) {
-    const header = await read(handle, offset, Math.min(16, end - offset));
-    if (header.length < 8) return undefined;
-    let length = header.readUInt32BE(0);
-    let body = 8;
-    if (length === 1) {
-      if (header.length < 16) return undefined;
-      const extended = header.readBigUInt64BE(8);
-      if (extended > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;
-      length = Number(extended);
-      body = 16;
-    } else if (length === 0) {
-      length = end - offset;
-    }
-    if (length < body || offset + length > end) return undefined;
-    if (header.subarray(4, 8).toString("ascii") === type) return { start: offset + body, end: offset + length };
-    offset += length;
+    const box = await readBoxHeader(handle, offset, end);
+    if (!box) return undefined;
+    if (box.type === type) return { start: box.start, end: box.end };
+    offset = box.end;
   }
   return undefined;
 }

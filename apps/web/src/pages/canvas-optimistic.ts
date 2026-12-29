@@ -38,7 +38,7 @@ function mergePatch(target: Json | undefined, patch: Json): Json {
     if (key === "__proto__") continue;
     if (change === null) delete value[key];
     else if (isObject(change)) value[key] = mergePatch(isObject(value[key]) ? value[key] : undefined, change);
-    else value[key] = change;
+    else value[key] = Array.isArray(change) ? structuredClone(change) : change;
   }
   return value;
 }
@@ -138,10 +138,13 @@ export function applyOptimisticEdits(
   knownAssets?: ReadonlyMap<string, CanvasBoardData["assets"][string]>,
 ): CanvasBoardData | undefined {
   if (!data.board || !edits.length) return undefined;
-  let nodes: CanvasNode[] = data.board.nodes.map((node) => ({ ...node, position: { ...node.position }, data: structuredClone(node.data) }));
-  let edges = data.board.edges.map((edge) => ({ ...edge }));
-  const assets: CanvasBoardData["assets"] = { ...data.assets };
-  const tables: CanvasBoardData["tables"] = { ...data.tables };
+  // Share untouched node/edge references structurally so `toFlow()` short-circuits on unchanged nodes.
+  let nodes: CanvasNode[] = [...data.board.nodes];
+  let edges = data.board.edges;
+  let assets: CanvasBoardData["assets"] = data.assets;
+  let tables: CanvasBoardData["tables"] = data.tables;
+  let assetsCopied = false;
+  let tablesCopied = false;
 
   for (const raw of edits) {
     if (!isObject(raw) || typeof raw.op !== "string") return undefined;
@@ -170,6 +173,10 @@ export function applyOptimisticEdits(
         if (!(nextAssetId in assets)) {
           const cached = knownAssets?.get(nextAssetId);
           if (!cached) return undefined;
+          if (!assetsCopied) {
+            assets = { ...assets };
+            assetsCopied = true;
+          }
           assets[nextAssetId] = cached;
         }
       }
@@ -231,11 +238,15 @@ export function applyOptimisticEdits(
       }
       if (raw.columns !== undefined) {
         if (!isFullColumns(raw.columns)) return undefined;
-        nextTable.columns = raw.columns;
+        nextTable.columns = structuredClone(raw.columns);
       }
       if (raw.rows !== undefined) {
         if (!isFullRows(raw.rows)) return undefined;
-        nextTable.rows = raw.rows;
+        nextTable.rows = structuredClone(raw.rows);
+      }
+      if (!tablesCopied) {
+        tables = { ...tables };
+        tablesCopied = true;
       }
       tables[tableId] = nextTable;
     } else {

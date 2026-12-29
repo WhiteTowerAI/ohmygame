@@ -32,6 +32,8 @@ export interface AudioPlayerProps {
   fileBytes?: number;
   /** Pause inline playback automatically while an external viewer modal is open over this card. */
   suspended?: boolean;
+  /** Defer cold waveform/metadata decoding (e.g. while Canvas is zoomed out in overview or actively moving). */
+  deferDecode?: boolean;
   /** Auto-start playback once mounted (used by `AudioDialog`). */
   autoPlay?: boolean;
   /**
@@ -53,6 +55,7 @@ export function AudioPlayer({
   fileName,
   fileBytes,
   suspended = false,
+  deferDecode = false,
   autoPlay = false,
   spaceShortcut,
   onOpen,
@@ -112,7 +115,7 @@ export function AudioPlayer({
     [src],
   );
 
-  // Lazily decode waveform peaks + duration once near the viewport.
+  // Lazily decode waveform peaks + duration once near the viewport (serving cached peaks immediately even when deferred).
   useEffect(() => {
     if (!nearViewport) return;
     const cached = cachedAudioWaveform(src, barCount);
@@ -120,6 +123,7 @@ export function AudioPlayer({
       setWaveform(cached);
       return;
     }
+    if (deferDecode) return;
     const controller = new AbortController();
     let live = true;
     void loadAudioWaveform(src, barCount, { fileBytes, signal: controller.signal }).then((result) => {
@@ -130,13 +134,13 @@ export function AudioPlayer({
       live = false;
       controller.abort();
     };
-  }, [src, barCount, fileBytes, nearViewport]);
+  }, [src, barCount, fileBytes, nearViewport, deferDecode]);
 
   // Fall back to `preload="metadata"` only when waveform decode failed or was skipped (>20 MB) so duration still loads.
   useEffect(() => {
-    if (!nearViewport || waveform !== null) return;
+    if (!nearViewport || deferDecode || waveform !== null) return;
     attachSource("metadata");
-  }, [nearViewport, waveform, attachSource]);
+  }, [nearViewport, deferDecode, waveform, attachSource]);
 
   // Pause inline playback when a modal viewer opens over this card.
   useEffect(() => {
@@ -163,18 +167,38 @@ export function AudioPlayer({
     });
   }, [autoPlay, attachSource]);
 
-  // Smooth 60 fps playhead animation while playing (native `timeupdate` ticks only ~4×/s).
+  const hasPeaks = Boolean(waveform?.peaks);
+  // Smooth playhead animation while playing without triggering redundant 60Hz React renders when neither bar nor timestamp changed.
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
+    let lastBar = -1;
+    let lastTick = -1;
+    let lastTime = -1;
     const tick = () => {
       const audio = audioRef.current;
-      if (audio && !scrubbingRef.current) setCurrentTime(audio.currentTime);
+      if (audio && !scrubbingRef.current) {
+        const next = audio.currentTime;
+        const total = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+        if (hasPeaks && total && total > 0) {
+          const ratio = clamp01(next / total);
+          const bar = Math.floor(ratio * barCount + 0.5);
+          const displayTick = total < 10 ? Math.round(next * 10) : Math.floor(next);
+          if (bar !== lastBar || displayTick !== lastTick) {
+            lastBar = bar;
+            lastTick = displayTick;
+            setCurrentTime(next);
+          }
+        } else if (Math.abs(next - lastTime) >= 0.016) {
+          lastTime = next;
+          setCurrentTime(next);
+        }
+      }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing]);
+  }, [playing, hasPeaks, duration, barCount]);
 
   const togglePlay = useCallback(() => {
     const audio = attachSource("auto");
@@ -402,7 +426,8 @@ export function AudioPlayer({
           }
         }}
         onTimeUpdate={(event) => {
-          if (!scrubbingRef.current) setCurrentTime(event.currentTarget.currentTime);
+          // While playing, the throttled rAF loop drives discrete bar/timestamp updates without redundant renders.
+          if (!playing && !scrubbingRef.current) setCurrentTime(event.currentTarget.currentTime);
         }}
       />
       <div

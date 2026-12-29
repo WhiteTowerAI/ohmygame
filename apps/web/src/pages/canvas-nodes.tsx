@@ -21,7 +21,7 @@ import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from 
 import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { AudioPlayer } from "../audio-player.tsx";
 import { claimAudioPlayback, confirmAudioPlayback, formatAudioTime, releaseAudioPlayback } from "../audio-waveform.ts";
-import { type CanvasUiSnapshot, type CanvasUiStore, type MediaModelList, NO_TOOLS } from "./canvas-store.ts";
+import { type CanvasMediaPolicy, type CanvasUiSnapshot, type CanvasUiStore, type MediaModelList, NO_TOOLS } from "./canvas-store.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
@@ -689,16 +689,101 @@ export const handles = (
 
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
+/** Defers cold heavy media work (3D stills, video posters, audio waveforms) while viewport settles, moves, or shows overview. */
+const shouldDeferCanvasMedia = (policy: CanvasMediaPolicy, selected: boolean): boolean =>
+  !policy.ready || policy.moving || (policy.zoomTier === "overview" && !selected);
+
+/**
+ * Canvas image stage: renders bounded 320px/640px cached thumbnails by zoom tier so large boards don't decode
+ * gigabytes of full-res RGBA, and seamlessly upgrades to the original image only when zoomed in close (`detail`).
+ */
+function CanvasImageStage({
+  file,
+  fileBytes,
+  dimensions,
+  onDimensions,
+  onOpen,
+}: {
+  file: string;
+  fileBytes?: number;
+  dimensions?: { width: number; height: number };
+  onDimensions?: (width: number, height: number) => void;
+  onOpen?: () => void;
+}) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const mediaPolicy = useCanvasUi((ui) => ui.mediaPolicy);
+  const [fullLoadedFile, setFullLoadedFile] = useState<string>();
+  const [fullFailedFile, setFullFailedFile] = useState<string>();
+
+  const thumbMaxDim = mediaPolicy.zoomTier === "normal" || mediaPolicy.zoomTier === "detail" ? 640 : 320;
+  const deferCold = !mediaPolicy.ready || mediaPolicy.moving;
+  const knownMaxDim = dimensions ? Math.max(dimensions.width, dimensions.height) : undefined;
+
+  // Keep the thumbnail hook active while near the viewport so zooming back out from detail swaps to the warm
+  // thumbnail on the same render frame with zero IntersectionObserver delay or blank flash.
+  const thumb = useMediaThumbnail(stageRef, file, "image", {
+    bytes: fileBytes,
+    knownMaxDim,
+    maxDim: thumbMaxDim,
+    rootMargin: "240px",
+    trackExit: true,
+    deferCold,
+  });
+
+  const fullFailed = fullFailedFile === file;
+  const keepFull = !fullFailed && fullLoadedFile === file && mediaPolicy.zoomTier === "detail" && thumb.near;
+  const wantsFull =
+    !fullFailed &&
+    (keepFull || (mediaPolicy.zoomTier === "detail" && mediaPolicy.ready && !mediaPolicy.moving && thumb.near));
+  const showFull = wantsFull && !thumb.passthrough;
+  const fullReady = showFull && fullLoadedFile === file;
+  const showFallback = !fullFailed && thumb.failed && !thumb.missing && !showFull;
+  const showThumb = Boolean(thumb.src && !fullReady);
+
+  return (
+    <div ref={stageRef} className="canvas-image-stage" onDoubleClick={onOpen}>
+      {showThumb && (
+        <img
+          src={thumb.src}
+          alt=""
+          draggable={false}
+          decoding="async"
+          onLoad={(event) => {
+            if (thumb.passthrough) onDimensions?.(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
+          }}
+        />
+      )}
+      {(showFull || showFallback) && (
+        <img
+          src={file}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onLoad={(event) => {
+            onDimensions?.(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
+            if (showFull) setFullLoadedFile(file);
+          }}
+          onError={() => setFullFailedFile(file)}
+        />
+      )}
+      {!showThumb && !showFull && !showFallback && <Image size={34} className="canvas-video-mark" aria-hidden="true" />}
+    </div>
+  );
+}
+
 /** Canvas video stage: shows a bounded WebP poster when idle and only mounts a live `<video>` while playing. */
 function CanvasVideoStage({
   file,
   label,
+  selected = false,
   suspended = false,
   onDimensions,
   onOpen,
 }: {
   file: string;
   label: string;
+  selected?: boolean;
   suspended?: boolean;
   onDimensions?: (width: number, height: number) => void;
   onOpen?: () => void;
@@ -707,6 +792,7 @@ function CanvasVideoStage({
   const videoRef = useRef<HTMLVideoElement>(null);
   const progressRef = useRef<HTMLDivElement>(null);
   const scrubbingRef = useRef(false);
+  const mediaPolicy = useCanvasUi((ui) => ui.mediaPolicy);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [activeFile, setActiveFile] = useState<string>();
   const [isPlaying, setIsPlaying] = useState(false);
@@ -715,7 +801,13 @@ function CanvasVideoStage({
   const [currentTime, setCurrentTime] = useState(0);
   const [scrubRatio, setScrubRatio] = useState<number>();
   const active = activeFile === file && near && !suspended;
-  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !active && !suspended });
+  const deferCold = shouldDeferCanvasMedia(mediaPolicy, selected);
+  const thumb = useMediaThumbnail(stageRef, file, "video", {
+    rootMargin: "200px",
+    trackExit: true,
+    active: !active && !suspended,
+    deferCold,
+  });
   useVideoLifecycle(videoRef, active ? file : undefined);
   useForegroundVideo(active && isPlaying);
 
@@ -1003,6 +1095,7 @@ function CanvasModelStage({
   file,
   version,
   label,
+  selected = false,
   active,
   suspended,
   autoLive,
@@ -1011,16 +1104,19 @@ function CanvasModelStage({
   file: string;
   version: string;
   label: string;
+  selected?: boolean;
   active: boolean;
   suspended?: boolean;
   autoLive?: boolean;
   onOpen?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const mediaPolicy = useCanvasUi((ui) => ui.mediaPolicy);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [liveFile, setLiveFile] = useState<string | undefined>(() => (autoLive ? file : undefined));
   const wasActive = useRef(active);
   const live = liveFile === file && active && near && !suspended;
+  const deferCold = shouldDeferCanvasMedia(mediaPolicy, selected);
 
   useEffect(() => {
     const deselected = wasActive.current && !active;
@@ -1034,7 +1130,7 @@ function CanvasModelStage({
         <ModelView url={file} label={label} posterVersion={version} />
       ) : (
         <>
-          <ModelStill url={file} version={version} />
+          <ModelStill url={file} version={version} deferCold={deferCold} />
           <button
             type="button"
             className="canvas-model-interact nodrag"
@@ -1049,6 +1145,52 @@ function CanvasModelStage({
         </>
       )}
     </div>
+  );
+}
+
+/** Canvas audio stage: defers cold waveform decoding during overview or active pan/zoom while keeping playback instant. */
+function CanvasAudioStage({
+  file,
+  fileName,
+  fileBytes,
+  selected,
+  suspended,
+  spaceShortcut,
+  onOpen,
+}: {
+  file: string;
+  fileName: string;
+  fileBytes?: number;
+  selected: boolean;
+  suspended: boolean;
+  spaceShortcut?: "tap";
+  onOpen?: () => void;
+}) {
+  const mediaPolicy = useCanvasUi((ui) => ui.mediaPolicy);
+  const deferDecode = shouldDeferCanvasMedia(mediaPolicy, selected);
+  return (
+    <AudioPlayer
+      key={file}
+      variant="card"
+      src={file}
+      fileName={fileName}
+      fileBytes={fileBytes}
+      suspended={suspended}
+      deferDecode={deferDecode}
+      spaceShortcut={spaceShortcut}
+      onOpen={onOpen}
+    />
+  );
+}
+
+/** Reference chip thumbnail for image inputs in the selected node composer without decoding full-res originals for 44px chips. */
+function ReferenceImageThumb({ url, label }: { url: string; label: string }) {
+  const boxRef = useRef<HTMLSpanElement>(null);
+  const thumb = useMediaThumbnail(boxRef, url, "image", { rootMargin: "120px", trackExit: true });
+  return (
+    <span ref={boxRef} className="canvas-media-reference-thumb">
+      {thumb.src ? <img src={thumb.src} alt={label} draggable={false} decoding="async" /> : <Image size="md" aria-hidden="true" />}
+    </span>
   );
 }
 
@@ -1149,24 +1291,30 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
       {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${kind === "audio" ? " is-audio" : ""}${running ? " is-generating" : ""}`}>
         {file && kind === "image" && (
-          <img
-            src={file}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            onLoad={(event) => rememberDims(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)}
-            onDoubleClick={filePath && !picking ? () => setViewing(true) : undefined}
+          <CanvasImageStage
+            file={file}
+            fileBytes={fileBytes}
+            dimensions={dimensions}
+            onDimensions={rememberDims}
+            onOpen={filePath && !picking ? () => setViewing(true) : undefined}
           />
         )}
-        {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !picking ? () => setViewing(true) : undefined} />}
+        {file && kind === "video" && (
+          <CanvasVideoStage
+            file={file}
+            label={label}
+            selected={Boolean(selected)}
+            suspended={viewing}
+            onDimensions={rememberDims}
+            onOpen={filePath && !picking ? () => setViewing(true) : undefined}
+          />
+        )}
         {file && kind === "audio" && (
-          <AudioPlayer
-            key={file}
-            variant="card"
-            src={file}
+          <CanvasAudioStage
+            file={file}
             fileName={filePath ?? label}
             fileBytes={fileBytes}
+            selected={Boolean(selected)}
             suspended={viewing}
             spaceShortcut={selected && !multiSelected && !viewing && !renaming && !picking ? "tap" : undefined}
             onOpen={filePath && !picking ? () => setViewing(true) : undefined}
@@ -1191,6 +1339,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             file={file}
             version={version ?? file}
             label={label}
+            selected={Boolean(selected)}
             active={modelActive}
             suspended={viewing}
             autoLive={loadedLargeFile === file}
@@ -1501,7 +1650,7 @@ function Form({
             const canPreview = previewableKeys.has(itemKey);
             const thumb =
               item.file && item.kind === "image" ? (
-                <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
+                <ReferenceImageThumb url={item.file} label={item.label} />
               ) : item.file && item.kind === "video" ? (
                 <ReferenceVideoThumb url={item.file} label={item.label} />
               ) : item.missing ? (

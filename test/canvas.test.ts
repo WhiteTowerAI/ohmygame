@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { canvasModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -895,17 +896,27 @@ function pngChunk(type: string, body: Buffer): Buffer {
   const header = Buffer.alloc(8);
   header.writeUInt32BE(body.length, 0);
   header.write(type, 4, "ascii");
-  return Buffer.concat([header, body, Buffer.alloc(4)]);
+  const typeAndBody = Buffer.concat([header.subarray(4, 8), body]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(typeAndBody) >>> 0, 0);
+  return Buffer.concat([header, body, crc]);
 }
 
-function makePng(width: number, height: number, exif?: Buffer): Buffer {
+function makePng(width: number, height: number, exif?: Buffer, options?: { idatChunks?: Buffer[]; trailingExif?: Buffer }): Buffer {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
   ihdr[9] = 6;
-  return Buffer.concat([sig, pngChunk("IHDR", ihdr), ...(exif ? [pngChunk("eXIf", exif)] : []), pngChunk("IEND", Buffer.alloc(0))]);
+  return Buffer.concat([
+    sig,
+    pngChunk("IHDR", ihdr),
+    ...(exif ? [pngChunk("eXIf", exif)] : []),
+    ...(options?.idatChunks ?? []).map((chunk) => pngChunk("IDAT", chunk)),
+    ...(options?.trailingExif ? [pngChunk("eXIf", options.trailingExif)] : []),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
 function makeExifTiff(orientation: number, littleEndian = true, extraPadding = 0): Buffer {
@@ -1009,9 +1020,20 @@ function makeMp4(width: number, height: number, options: { rotated?: boolean; vi
 test("readMediaDimensions probes PNG, JPEG, WebP, GIF, MP4/MOV, and SVG headers without decoding and rejects malformed files", async () => {
   const dir = path.join(temp, "media-dims");
   mkdirSync(dir, { recursive: true });
+  const firstIdat = Buffer.alloc(4096, 0x42);
+  const largeIdat = Buffer.alloc(180_000, 0x41);
+  // Put a bogus "eXIf" sequence inside the SECOND IDAT so `tailStart = Math.max(next, size - PNG_TAIL_BYTES)` actually scans it.
+  Buffer.from([0, 0, 0, 26, 0x65, 0x58, 0x49, 0x66]).copy(largeIdat, largeIdat.length - 1024);
+  makeExifTiff(6, false).copy(largeIdat, largeIdat.length - 1016);
+  const oversizedExif = makeExifTiff(6, false, 70_000);
+  const truncatedLargePng = makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat] });
   const cases: [string, Buffer | string, { width: number; height: number } | undefined][] = [
     ["plain.png", makePng(640, 480), { width: 640, height: 480 }],
     ["rotated.png", makePng(640, 480, makeExifTiff(6, false)), { width: 480, height: 640 }],
+    ["large-unrotated.png", makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat] }), { width: 2880, height: 1440 }],
+    ["large-trailing-exif.png", makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat], trailingExif: makeExifTiff(6, false) }), { width: 1440, height: 2880 }],
+    ["large-oversized-exif.png", makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat], trailingExif: oversizedExif }), { width: 1440, height: 2880 }],
+    ["truncated-large.png", truncatedLargePng.subarray(0, truncatedLargePng.length - 64), undefined],
     ["baseline.jpg", makeJpeg(1280, 720, { sof: 0xc0 }), { width: 1280, height: 720 }],
     ["progressive.jpg", makeJpeg(800, 600, { sof: 0xc2 }), { width: 800, height: 600 }],
     ["rotated-large-exif.jpg", makeJpeg(1600, 900, { orientation: 6, padding: 12_000 }), { width: 900, height: 1600 }],
@@ -1047,13 +1069,59 @@ test("readMediaDimensions probes PNG, JPEG, WebP, GIF, MP4/MOV, and SVG headers 
   writeFileSync(mutable, makePng(400, 300, makeExifTiff(1)));
   expect(await readMediaDimensions(mutable)).toEqual({ width: 400, height: 300 });
 
-  // Parse errors are never negatively cached, and clearDimensionsCache evicts cached entries for the folder.
+  // Parse errors are never negatively cached, while definitively recognized non-dimension containers (GLB/WAV/MP3/OGG/FLAC/M4A) are.
   const repairing = path.join(dir, "repairing.png");
   const validPng = makePng(320, 240);
   writeFileSync(repairing, Buffer.alloc(validPng.length));
-  expect(await readMediaDimensions(repairing)).toBeUndefined();
+  const repairingStat = statSync(repairing);
+  expect(await readMediaDimensions(repairing, repairingStat)).toBeUndefined();
   writeFileSync(repairing, validPng);
-  expect(await readMediaDimensions(repairing)).toEqual({ width: 320, height: 240 });
+  expect(await readMediaDimensions(repairing, repairingStat)).toEqual({ width: 320, height: 240 });
+
+  const glbHeader = Buffer.alloc(36);
+  glbHeader.write("glTF", 0, "ascii");
+  glbHeader.writeUInt32LE(2, 4);
+  glbHeader.writeUInt32LE(glbHeader.length, 8);
+  const hdlrBox = (handler: string) => {
+    const body = Buffer.alloc(12);
+    body.write(handler, 8, "ascii");
+    return mp4Box("hdlr", body);
+  };
+  const audioM4a = Buffer.concat([
+    mp4Box("ftyp", Buffer.from("M4A ")),
+    mp4Box("moov", mp4Box("mvhd", Buffer.alloc(100)), mp4Box("trak", mp4Box("tkhd", Buffer.alloc(84)), mp4Box("mdia", hdlrBox("soun")))),
+  ]);
+  const unknownVideoMp4 = Buffer.concat([
+    mp4Box("ftyp", Buffer.from("isom")),
+    mp4Box("moov", mp4Box("mvhd", Buffer.alloc(100)), mp4Box("trak", mp4Box("tkhd", Buffer.alloc(84)), mp4Box("mdia", hdlrBox("vide")))),
+  ]);
+  const unsupported: [string, Buffer][] = [
+    ["mesh.glb", glbHeader],
+    ["hit.wav", Buffer.concat([Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ", "latin1"), Buffer.alloc(24)])],
+    ["bgm.mp3", Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]), Buffer.alloc(24)])],
+    ["voice.ogg", Buffer.concat([Buffer.from("OggS\x00", "latin1"), Buffer.alloc(24)])],
+    ["loop.flac", Buffer.concat([Buffer.from("fLaC", "ascii"), Buffer.alloc(24)])],
+    ["audio-only.m4a", audioM4a],
+  ];
+  for (const [name, bytes] of unsupported) {
+    const full = path.join(dir, name);
+    writeFileSync(full, bytes);
+    const initialStat = statSync(full);
+    expect(await readMediaDimensions(full, initialStat), name).toBeUndefined();
+    // Overwrite with a valid PNG while passing the original stat: a cache hit must return undefined without re-opening.
+    writeFileSync(full, validPng);
+    expect(await readMediaDimensions(full, initialStat), `${name} cached`).toBeUndefined();
+    // Passing fresh stat (or clearing cache) invalidates the negative entry and reads the new file.
+    expect(await readMediaDimensions(full), `${name} invalidated`).toEqual({ width: 320, height: 240 });
+  }
+  // Unrecognized video tracks (hdlr = "vide" without known codec dimensions) are NOT negatively cached.
+  const unknownVideoPath = path.join(dir, "unknown-video.mp4");
+  writeFileSync(unknownVideoPath, unknownVideoMp4);
+  const unknownVideoStat = statSync(unknownVideoPath);
+  expect(await readMediaDimensions(unknownVideoPath, unknownVideoStat)).toBeUndefined();
+  writeFileSync(unknownVideoPath, validPng);
+  expect(await readMediaDimensions(unknownVideoPath, unknownVideoStat)).toEqual({ width: 320, height: 240 });
+
   clearDimensionsCache(dir);
   expect(await readMediaDimensions(repairing)).toEqual({ width: 320, height: 240 });
 });

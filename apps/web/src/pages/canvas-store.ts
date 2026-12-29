@@ -53,6 +53,41 @@ export interface ModelsClient {
   run(command: string, input?: unknown): Promise<{ data?: unknown }>;
 }
 
+/** Quantized canvas zoom tier for media LOD and overview cold-load gating. */
+export type CanvasZoomTier = "overview" | "medium" | "normal" | "detail";
+
+/** Viewport-derived media loading policy shared across canvas media stages without per-pixel zoom re-renders. */
+export interface CanvasMediaPolicy {
+  /** False until the board restores its saved viewport or completes initial fitView. */
+  ready: boolean;
+  /** True during active pan/zoom gestures and a short settle window afterwards. */
+  moving: boolean;
+  /** Quantized zoom tier (with hysteresis across tier boundaries). */
+  zoomTier: CanvasZoomTier;
+}
+
+/** Quantizes canvas zoom into four media LOD tiers with hysteresis so slight wheel jitter never thrashes thumbnails. */
+export function nextCanvasZoomTier(zoom: number, current?: CanvasZoomTier): CanvasZoomTier {
+  const safe = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  if (current === "overview") {
+    if (safe < 0.25) return "overview";
+  } else if (safe < 0.22) {
+    return "overview";
+  }
+  if (current === "detail") {
+    if (safe >= 1.25) return "detail";
+  } else if (safe >= 1.35) {
+    return "detail";
+  }
+  if (current === "medium") {
+    return safe < 0.58 ? "medium" : "normal";
+  }
+  if (current === "normal") {
+    return safe < 0.52 ? "medium" : "normal";
+  }
+  return safe < 0.55 ? "medium" : "normal";
+}
+
 /** Immutable snapshot read by `useSyncExternalStore` selectors; unchanged fields keep their references. */
 export interface CanvasUiSnapshot {
   renamingId: string | undefined;
@@ -60,7 +95,14 @@ export interface CanvasUiSnapshot {
   knownFiles: ReadonlySet<string> | undefined;
   tools: readonly CanvasTool[];
   mainDocument: string | undefined;
+  mediaPolicy: CanvasMediaPolicy;
 }
+
+const INITIAL_MEDIA_POLICY: CanvasMediaPolicy = Object.freeze({
+  ready: false,
+  moving: false,
+  zoomTier: "normal",
+});
 
 const INITIAL_STATE: CanvasUiSnapshot = {
   renamingId: undefined,
@@ -68,6 +110,7 @@ const INITIAL_STATE: CanvasUiSnapshot = {
   knownFiles: undefined,
   tools: NO_TOOLS,
   mainDocument: undefined,
+  mediaPolicy: INITIAL_MEDIA_POLICY,
 };
 
 /**
@@ -107,6 +150,33 @@ export class CanvasUiStore {
   /** Mirrors the Board-owned values nodes read (project files, media tools, main design document) in one update. */
   setBoard({ knownFiles, tools, mainDocument }: Pick<CanvasUiSnapshot, "knownFiles" | "tools" | "mainDocument">): void {
     this.update({ knownFiles, tools, mainDocument });
+  }
+
+  /** Marks whether the board's initial viewport restore / fitView has settled. */
+  setViewportReady(ready: boolean): void {
+    this.updateMediaPolicy({ ready });
+  }
+
+  /** Marks whether the viewport is actively panning/zooming (or within its brief settle window). */
+  setViewportMoving(moving: boolean): void {
+    this.updateMediaPolicy({ moving });
+  }
+
+  /** Updates the quantized zoom tier; continuous zoom changes within the same tier do not notify subscribers. */
+  setViewportZoom(zoom: number): void {
+    const zoomTier = nextCanvasZoomTier(zoom, this.state.mediaPolicy.zoomTier);
+    this.updateMediaPolicy({ zoomTier });
+  }
+
+  private updateMediaPolicy(patch: Partial<CanvasMediaPolicy>): void {
+    const current = this.state.mediaPolicy;
+    const next: CanvasMediaPolicy = {
+      ready: patch.ready ?? current.ready,
+      moving: patch.moving ?? current.moving,
+      zoomTier: patch.zoomTier ?? current.zoomTier,
+    };
+    if (next.ready === current.ready && next.moving === current.moving && next.zoomTier === current.zoomTier) return;
+    this.update({ mediaPolicy: next });
   }
 
   /** The models known for `media`: "loading" before the first answer, "failed", or the stable list object. */

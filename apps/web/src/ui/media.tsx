@@ -1,4 +1,4 @@
-import { type PointerEvent, type ReactNode, type Ref, useState } from "react";
+import { type MouseEvent, type PointerEvent, type ReactNode, type Ref, useState } from "react";
 import { CategoryMark } from "./chip.js";
 import type { Category } from "./display.js";
 import "./media.css";
@@ -22,6 +22,7 @@ export function MediaTile({
   actionReveal = false,
   ratio = "4 / 3",
   onPointerDown,
+  onContextMenu,
 }: {
   ref?: Ref<HTMLButtonElement>;
   src?: string;
@@ -40,6 +41,7 @@ export function MediaTile({
   actionReveal?: boolean;
   ratio?: string;
   onPointerDown?: (event: PointerEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (event: MouseEvent<HTMLElement>) => void;
 }) {
   const [pixelArtSrc, setPixelArtSrc] = useState<string>();
   const [failedSrc, setFailedSrc] = useState<string>();
@@ -54,6 +56,7 @@ export function MediaTile({
       aria-pressed={onClick ? selected : undefined}
       onClick={onClick}
       onPointerDown={onPointerDown}
+      onContextMenu={action ? undefined : onContextMenu}
     >
       <span className={`ui-media-preview${checker ? " is-checker" : ""}`} style={{ aspectRatio: ratio }}>
         {showImage ? (
@@ -93,7 +96,7 @@ export function MediaTile({
   );
   // Beside the tile, not in it: a button can't hold another.
   return action ? (
-    <div className="ui-media-holder">
+    <div className="ui-media-holder" onContextMenu={onContextMenu}>
       {tile}
       <span className={`ui-media-action${actionReveal ? " is-reveal" : ""}`}>{action}</span>
     </div>

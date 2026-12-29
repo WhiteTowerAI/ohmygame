@@ -27,11 +27,11 @@ import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import { isDedicatedAudioRelayModel, relayModelKind, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
-import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
+import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, prepareSnapContext, remapNodeRefs, SNAP_THRESHOLD, snapNodeWithContext, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, missingRequiredSettings, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { MAX_PLUGIN_OPEN_URL_CHARS, validatePluginOpenUrl } from "../apps/web/src/pages/plugin-url.ts";
-import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
+import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, nextCanvasZoomTier, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
@@ -3076,12 +3076,16 @@ test("canvas optimistic edits patch deterministic updates, connections, removals
     issues: [],
   };
 
-  // Version switch: cached asset applies optimistically; uncached asset bails out to server so MediaNode never blanks.
+  // Version switch: cached asset applies optimistically while untouched nodes keep structural identity; uncached asset bails out.
   const cached = new Map([["a2", { path: "hero-v2.png", name: "hero-v2.png" }]]);
   const hit = applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { assetId: "a2", params: { aspectRatio: "16:9", resolution: null } } }], cached)!;
   expect(hit.assets.a2).toEqual({ path: "hero-v2.png", name: "hero-v2.png" });
   expect(hit.board!.nodes.find((n) => n.id === "hero")?.data).toMatchObject({ assetId: "a2", params: { aspectRatio: "16:9" } });
   expect((hit.board!.nodes.find((n) => n.id === "hero")?.data.params as Record<string, unknown> | undefined)?.resolution).toBeUndefined();
+  expect(hit.board!.nodes.find((n) => n.id === "note")).toBe(base.board!.nodes.find((n) => n.id === "note"));
+  expect(hit.board!.nodes.find((n) => n.id === "tbl")).toBe(base.board!.nodes.find((n) => n.id === "tbl"));
+  expect(hit.board!.edges).toBe(base.board!.edges);
+  expect(hit.tables).toBe(base.tables);
   expect(applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { assetId: "a2" } }])).toBeUndefined();
 
   // Connect + disconnect update node references and drawn edges immediately.
@@ -3115,7 +3119,8 @@ test("canvas drag alignment snapping aligns edges/centers within threshold, merg
   const dragged: DragNode = { id: "c", type: "image", parentId: null, position: { x: 100 + SNAP_THRESHOLD - 1, y: 204 }, width: 240, height: 180 };
 
   // Within threshold on both axes: snaps left/top to sibling and merges coincident vertical guides across a and b.
-  const snapped = snapNodeAlignment(dragged, [sibling, sibling2, dragged]);
+  const snapOne = (active: DragNode, all: readonly DragNode[]) => snapNodeWithContext(active, prepareSnapContext(active.id, all));
+  const snapped = snapOne(dragged, [sibling, sibling2, dragged]);
   expect(snapped.position).toEqual({ x: 100, y: 200 });
   const verticals = snapped.guides.filter((g) => g.axis === "vertical");
   expect(verticals).toEqual([
@@ -3132,19 +3137,29 @@ test("canvas drag alignment snapping aligns edges/centers within threshold, merg
 
   // Outside threshold: no snap and no guides.
   const far: DragNode = { id: "c", type: "image", parentId: null, position: { x: 100 + SNAP_THRESHOLD + 2, y: 0 }, width: 100, height: 100 };
-  expect(snapNodeAlignment(far, [sibling, far])).toEqual({ position: { x: 100 + SNAP_THRESHOLD + 2, y: 0 }, guides: [] });
+  expect(snapOne(far, [sibling, far])).toEqual({ position: { x: 100 + SNAP_THRESHOLD + 2, y: 0 }, guides: [] });
 
   // Center-to-center snapping with different widths, plus relative coordinates inside a parent group (ancestor ignored).
   const group: DragNode = { id: "g", type: "group", parentId: null, position: { x: 50, y: 50 }, width: 500, height: 400 };
   const outside: DragNode = { id: "out", type: "image", parentId: null, position: { x: 200, y: 0 }, width: 200, height: 100 }; // centerX = 300
   const child: DragNode = { id: "in", type: "image", parentId: "g", position: { x: 203, y: 120 }, width: 100, height: 80 }; // abs left 253, centerX 303 (3px off 300)
-  const groupedSnap = snapNodeAlignment(child, [group, outside, child]);
+  const groupedContext = prepareSnapContext(child.id, [group, outside, child]);
+  const groupedSnap = snapNodeWithContext(child, groupedContext);
   expect(groupedSnap.position).toEqual({ x: 200, y: 120 });
   expect(groupedSnap.guides).toEqual([{ axis: "vertical", position: 300, from: 0, to: 250 }]);
+  // Reusing the same precomputed drag context across frames snaps both left edge (abs x=200 -> rel x=150) and center (abs x=250 -> rel x=200).
+  expect(snapNodeWithContext({ ...child, position: { x: 152, y: 120 } }, groupedContext)).toEqual({
+    position: { x: 150, y: 120 },
+    guides: [{ axis: "vertical", position: 200, from: 0, to: 250 }],
+  });
+  expect(snapNodeWithContext({ ...child, position: { x: 175, y: 120 } }, groupedContext)).toEqual({
+    position: { x: 175, y: 120 },
+    guides: [],
+  });
 
   // Dragging a parent group does not snap to its own descendant.
   const draggedGroup: DragNode = { id: "g", type: "group", parentId: null, position: { x: 52, y: 50 }, width: 500, height: 400 };
-  expect(snapNodeAlignment(draggedGroup, [draggedGroup, child])).toEqual({ position: { x: 52, y: 50 }, guides: [] });
+  expect(snapOne(draggedGroup, [draggedGroup, child])).toEqual({ position: { x: 52, y: 50 }, guides: [] });
 });
 
 test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU view persistence behave cleanly", () => {
@@ -3305,6 +3320,35 @@ test("canvas UI store isolates node slices, batches board fields, and guards ren
   offNotifications();
   store.setRenamingId("a");
   expect(titleA.updates).toEqual([true, false]);
+
+  // Viewport media policy quantizes zoom with hysteresis so smooth wheel/pan never triggers per-frame subscriber updates.
+  expect(nextCanvasZoomTier(0.1)).toBe("overview");
+  expect(nextCanvasZoomTier(0.24, "overview")).toBe("overview");
+  expect(nextCanvasZoomTier(0.25, "overview")).toBe("medium");
+  expect(nextCanvasZoomTier(0.57, "medium")).toBe("medium");
+  expect(nextCanvasZoomTier(0.58, "medium")).toBe("normal");
+  expect(nextCanvasZoomTier(0.53, "normal")).toBe("normal");
+  expect(nextCanvasZoomTier(0.51, "normal")).toBe("medium");
+  expect(nextCanvasZoomTier(1.35, "normal")).toBe("detail");
+  expect(nextCanvasZoomTier(1.26, "detail")).toBe("detail");
+  expect(nextCanvasZoomTier(1.24, "detail")).toBe("normal");
+
+  const policyObs = observeCanvasUi(store, (ui) => ui.mediaPolicy);
+  const policyListener = vi.fn();
+  const offPolicy = store.subscribe(policyListener);
+  store.setViewportZoom(0.9); // still "normal"
+  store.setViewportZoom(1.1); // still "normal"
+  expect(policyListener).not.toHaveBeenCalled();
+  store.setViewportZoom(0.15); // -> "overview"
+  store.setViewportZoom(0.24); // hysteresis stays "overview"
+  store.setViewportReady(true);
+  store.setViewportMoving(true);
+  store.setViewportMoving(true); // no-op
+  store.setViewportMoving(false);
+  expect(policyListener).toHaveBeenCalledTimes(4);
+  expect(policyObs.current()).toEqual({ ready: true, moving: false, zoomTier: "overview" });
+  policyObs.off();
+  offPolicy();
 });
 
 test("canvas UI store preserves model catalog loading, invalidation, stale answers, retries, and add lookups (#2090)", async () => {
@@ -4482,15 +4526,62 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     ]);
 
     // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
-    // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, and format durations cleanly.
-    const { beginForegroundVideo, classifyFramePixels, releaseVideo, videoPosterTimestamps, waitForegroundVideoIdle } = await loadTsx<{
+    // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, inspect image headers,
+    // compute resize options & distinct size cache keys, and format durations cleanly.
+    const {
+      beginForegroundVideo,
+      classifyFramePixels,
+      imageBitmapResizeOptions,
+      inspectImageHeader,
+      releaseVideo,
+      thumbCacheKey,
+      videoPosterTimestamps,
+      waitForegroundVideoIdle,
+    } = await loadTsx<{
       beginForegroundVideo: () => () => void;
       classifyFramePixels: (data: Uint8ClampedArray, width: number, height: number) => { kind: "transparent" | "uniform" | "content"; hasAlpha: boolean };
+      imageBitmapResizeOptions: (header: { width?: number; height?: number }, maxDim: number) => { resizeWidth?: number; resizeHeight?: number; resizeQuality?: string } | undefined;
+      inspectImageHeader: (blob: Blob) => Promise<{ width?: number; height?: number; animated?: boolean; hasAlpha?: boolean }>;
       releaseVideo: (video: HTMLVideoElement | null) => void;
+      thumbCacheKey: (absolute: string, maxDim: number) => string;
       videoPosterTimestamps: (duration: number) => number[];
       waitForegroundVideoIdle: (signal?: AbortSignal) => Promise<void>;
     }>("../apps/web/src/media-thumbnails.ts");
     const { formatDuration } = await import("../apps/web/src/format.ts");
+
+    // Image header alpha/dimension sniffing & aspect-preserving resize options.
+    const makeTestPngBlob = (width: number, height: number, colorType: number, extraChunk?: { type: string; bytes: number }): Blob => {
+      const chunks: Uint8Array[] = [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])];
+      const pushChunk = (type: string, body: Uint8Array) => {
+        const out = new Uint8Array(12 + body.length);
+        const view = new DataView(out.buffer);
+        view.setUint32(0, body.length);
+        for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+        out.set(body, 8);
+        chunks.push(out);
+      };
+      const ihdr = new Uint8Array(13);
+      const ihdrView = new DataView(ihdr.buffer);
+      ihdrView.setUint32(0, width);
+      ihdrView.setUint32(4, height);
+      ihdr[8] = 8;
+      ihdr[9] = colorType;
+      pushChunk("IHDR", ihdr);
+      if (extraChunk) pushChunk(extraChunk.type, new Uint8Array(extraChunk.bytes));
+      pushChunk("IDAT", new Uint8Array(4));
+      return new Blob([Buffer.concat(chunks)], { type: "image/png" });
+    };
+    expect(await inspectImageHeader(makeTestPngBlob(2048, 1024, 2))).toEqual({ width: 2048, height: 1024, animated: false, hasAlpha: false });
+    expect(await inspectImageHeader(makeTestPngBlob(1024, 2048, 6))).toEqual({ width: 1024, height: 2048, animated: false, hasAlpha: true });
+    expect(await inspectImageHeader(makeTestPngBlob(512, 512, 2, { type: "tRNS", bytes: 4 }))).toEqual({ width: 512, height: 512, animated: false, hasAlpha: true });
+    expect(await inspectImageHeader(makeTestPngBlob(512, 512, 6, { type: "acTL", bytes: 4 }))).toEqual({ width: 512, height: 512, animated: true, hasAlpha: true });
+    // Large pre-IDAT metadata exceeding the 64 KiB header slice must leave `hasAlpha` undefined (never falsely opaque).
+    expect(await inspectImageHeader(makeTestPngBlob(512, 512, 3, { type: "iCCP", bytes: 70_000 }))).toEqual({ width: 512, height: 512, animated: false });
+    expect(imageBitmapResizeOptions({ width: 2048, height: 1024 }, 640)).toEqual({ resizeWidth: 640, resizeQuality: "medium" });
+    expect(imageBitmapResizeOptions({ width: 1024, height: 2048 }, 640)).toEqual({ resizeHeight: 640, resizeQuality: "medium" });
+    expect(imageBitmapResizeOptions({ width: 512, height: 512 }, 640)).toBeUndefined();
+    expect(thumbCacheKey("http://127.0.0.1/v1/files?path=a.png&v=1", 320)).toBe("http://127.0.0.1/v1/files?path=a.png&v=1");
+    expect(thumbCacheKey("http://127.0.0.1/v1/files?path=a.png&v=1", 640)).toBe("http://127.0.0.1/v1/files?path=a.png&v=1&__omg_thumb=640");
 
     // Foreground video gate defers waiters until all foreground holders release, and honors AbortSignal immediately.
     await expect(waitForegroundVideoIdle()).resolves.toBeUndefined();
@@ -4715,13 +4806,14 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 
     // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
     // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
-    const { computeModelStats, createFrameScheduler, frameModel, parseModel } = await loadTsx<{
+    const { computeModelStats, createFrameScheduler, disposeModel, frameModel, parseModel } = await loadTsx<{
       createFrameScheduler: (options: {
         onFrame(deltaSeconds: number): boolean;
         requestFrame?: (cb: (now: number) => void) => number;
         cancelFrame?: (id: number) => void;
         now?: () => number;
       }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
+      disposeModel: (model: unknown) => void;
       parseModel: (bytes: ArrayBuffer, folder: string, resolve: (relative: string) => string) => Promise<{
         scene: {
           traverse(fn: (obj: { isMesh?: boolean; geometry?: { attributes?: { position?: { count: number } }; index?: { array: ArrayLike<number> } } }) => void): void;
@@ -4899,10 +4991,45 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(Number.isFinite(emptyFrame.position.y)).toBe(true);
     expect(Number.isFinite(emptyFrame.position.z)).toBe(true);
 
+    // disposeModel disposes geometries/materials/textures and closes each unique ImageBitmap once (avoiding GLTFLoader RAM leaks).
+    let bitmapACloses = 0;
+    let bitmapBCloses = 0;
+    let texDisposes = 0;
+    let matDisposes = 0;
+    let geoDisposes = 0;
+    const sharedBitmapA = { close: () => (bitmapACloses += 1) };
+    const uniqueBitmapB = { close: () => (bitmapBCloses += 1) };
+    const tex1 = { isTexture: true, image: sharedBitmapA, source: { data: sharedBitmapA }, dispose: () => (texDisposes += 1) };
+    const tex1Clone = { isTexture: true, image: sharedBitmapA, source: { data: sharedBitmapA }, dispose: () => (texDisposes += 1) };
+    const tex2 = { isTexture: true, source: { data: uniqueBitmapB }, dispose: () => (texDisposes += 1) };
+    const fakeModel = {
+      traverse(fn: (node: unknown) => void) {
+        fn({
+          geometry: { dispose: () => (geoDisposes += 1) },
+          material: [
+            { map: tex1, normalMap: tex2, dispose: () => (matDisposes += 1) },
+            { map: tex1Clone, dispose: () => (matDisposes += 1) },
+          ],
+        });
+      },
+    };
+    disposeModel(fakeModel);
+    expect({ geoDisposes, matDisposes, texDisposes, bitmapACloses, bitmapBCloses }).toEqual({
+      geoDisposes: 1,
+      matDisposes: 2,
+      texDisposes: 3,
+      bitmapACloses: 1,
+      bitmapBCloses: 1,
+    });
+
     // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers;
+    // transient still failures expire cleanly after backoff while permanent 404s stay suppressed for that version;
     // viewer shortcuts respect modifiers, IME, popovers, editable fields, native Space controls, and Dialog arrow nav.
-    const { classifyModelShortcut, formatCompactCount, stillCacheKey } = await loadTsx<{
+    const { classifyModelShortcut, clearStillFailure, formatCompactCount, isStillFailureSuppressed, recordStillFailure, stillCacheKey } = await loadTsx<{
       stillCacheKey: (url: string, version: string) => string;
+      recordStillFailure: (key: string, permanent: boolean, now?: number) => void;
+      isStillFailureSuppressed: (key: string, now?: number) => boolean;
+      clearStillFailure: (key?: string) => void;
       formatCompactCount: (count: number) => string;
       classifyModelShortcut: (
         event: {
@@ -4919,6 +5046,14 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         options: { hasClips: boolean; popoverOpen?: boolean },
       ) => string | undefined;
     }>("../apps/web/src/pages/model-view.tsx");
+    clearStillFailure();
+    recordStillFailure("still:transient", false, 1_000);
+    expect(isStillFailureSuppressed("still:transient", 10_000)).toBe(true);
+    expect(isStillFailureSuppressed("still:transient", 31_000)).toBe(false);
+    recordStillFailure("still:missing", true, 1_000);
+    expect(isStillFailureSuppressed("still:missing", 999_999_999)).toBe(true);
+    clearStillFailure("still:missing");
+    expect(isStillFailureSuppressed("still:missing", 999_999_999)).toBe(false);
     const versionedModelUrl = "/v1/files?root=%2Fproj&path=hero.glb&v=1700000000-4096";
     const keyFromAssets = stillCacheKey(versionedModelUrl, "1700000000-4096");
     const keyFromChat = stillCacheKey(versionedModelUrl, "2026-12-20T00:00:00.000Z");
