@@ -1045,9 +1045,19 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     expect(plans.text).toContain("EUR ");
     expect(plans.text).toContain("https://account-staging.ohmygame.ai/plans");
     expect(plans.data).toMatchObject({ plansUrl: "https://account-staging.ohmygame.ai/plans" });
+    // Second call with unchanged catalog revision hits ETag 304 and reuses cached plans.
+    const plans304Before = cloud.relay.plans304s;
+    const cachedPlans = await client().run("account_plans", {});
+    expect(cloud.relay.plans304s).toBe(plans304Before + 1);
+    expect(cachedPlans.data).toEqual(plans.data);
+    // Changing revision fetches updated plans instead of serving the cached 304 payload.
     cloud.plans[0]!.currency = "USD";
-    expect(plans.text).toContain("Plus");
-    expect(plans.data).toMatchObject({
+    cloud.relay.catalogRevision = `${cloud.relay.catalogRevision}-usd`;
+    const updatedPlans = await client().run("account_plans", {});
+    expect(cloud.relay.plans304s).toBe(plans304Before + 1);
+    expect(updatedPlans.text).toContain("Plus");
+    expect(updatedPlans.text).toContain("$");
+    expect(updatedPlans.data).toMatchObject({
       plans: [{ key: "plus" }, { key: "pro" }],
       freeTier: {
         cloud_3d_daily_credits: 0,
@@ -2378,6 +2388,33 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
       cloud.billing.catalog_revision = "rev-next-100";
       await state.getBilling({ fresh: true, notifyCatalogStale: false });
       expect(staleCalls).toBe(1);
+    } finally {
+      state.stopActivationPolling();
+    }
+  });
+
+  test("AccountState reactive billing and quota refreshes honor a 30s cooldown and reset on forget", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const cloudClient = new CloudClient({ config, account });
+    const billingSpy = vi.spyOn(cloudClient, "billing");
+    const quotasSpy = vi.spyOn(cloudClient, "quotas");
+    const state = new AccountState({ cloud: cloudClient });
+    try {
+      state.reactiveRefreshBilling();
+      state.reactiveRefreshBilling();
+      state.reactiveRefreshQuotas();
+      state.reactiveRefreshQuotas();
+      await Promise.resolve();
+      expect(billingSpy).toHaveBeenCalledTimes(1);
+      expect(quotasSpy).toHaveBeenCalledTimes(1);
+
+      state.forget();
+      state.reactiveRefreshBilling();
+      state.reactiveRefreshQuotas();
+      await Promise.resolve();
+      expect(billingSpy).toHaveBeenCalledTimes(2);
+      expect(quotasSpy).toHaveBeenCalledTimes(2);
     } finally {
       state.stopActivationPolling();
     }

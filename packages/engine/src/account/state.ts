@@ -8,6 +8,7 @@ import { withAbort } from "./module.ts";
 
 const BILLING_FRESH_MS = 60_000;
 const QUOTAS_FRESH_MS = 30_000;
+const REACTIVE_COOLDOWN_MS = 30_000;
 const ACTIVATION_POLL_DELAYS_MS = [2_000, 4_000, 8_000, 15_000] as const;
 const ACTIVATION_MAX_MS = 90_000;
 
@@ -33,6 +34,8 @@ export class AccountState {
   #readingQuotas: { key: string; generation: number; promise: Promise<AccountQuotas> } | undefined;
   #lastCatalogRevision: string | undefined;
   #lastPlanFingerprint: string | undefined;
+  #lastReactiveBillingAt = 0;
+  #lastReactiveQuotasAt = 0;
 
   #pollTimer: NodeJS.Timeout | undefined;
   #pollSessionId = 0;
@@ -184,6 +187,22 @@ export class AccountState {
     return withAbort(this.#readingQuotas.promise, options.signal);
   }
 
+  /** Cooled (30s) reactive billing refresh triggered by gateway suspension errors. */
+  reactiveRefreshBilling(): void {
+    const now = Date.now();
+    if (now - this.#lastReactiveBillingAt < REACTIVE_COOLDOWN_MS || !this.#scopeKey()) return;
+    this.#lastReactiveBillingAt = now;
+    void this.getBilling({ fresh: true, notifyCatalogStale: false }).catch(() => {});
+  }
+
+  /** Cooled (30s) reactive quota refresh triggered by gateway 402 / insufficient-quota errors. */
+  reactiveRefreshQuotas(): void {
+    const now = Date.now();
+    if (now - this.#lastReactiveQuotasAt < REACTIVE_COOLDOWN_MS || !this.#scopeKey()) return;
+    this.#lastReactiveQuotasAt = now;
+    void this.getQuotas({ fresh: true }).catch(() => {});
+  }
+
   /** Explicitly reconciles Stripe payment status and updates billing + quotas. */
   async reconcile(sessionId?: string, options: { signal?: AbortSignal; notifyCatalogStale?: boolean } = {}): Promise<AccountBilling> {
     const key = this.#scopeKey();
@@ -302,6 +321,8 @@ export class AccountState {
     this.#readingQuotas = undefined;
     this.#lastCatalogRevision = undefined;
     this.#lastPlanFingerprint = undefined;
+    this.#lastReactiveBillingAt = 0;
+    this.#lastReactiveQuotasAt = 0;
     this.#cloud.clearDashboardUrl();
     if (hadBilling) this.#publish?.("account.billing.changed", { billing: null });
     if (hadQuotas) this.#publish?.("account.quotas.changed", { quotas: null });
