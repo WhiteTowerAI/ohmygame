@@ -11938,25 +11938,40 @@ button.game-subpage-path:hover {
   flex-direction: column;
 }
 
-.project-body > .project-plugin-notice {
-  flex: none;
+@keyframes project-plugin-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .project-plugin-notice {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 35;
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0 var(--space-2) var(--space-2) 0;
-  padding: 7px var(--space-2) 7px var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--color-warning) 35%, var(--color-border));
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-warning) 9%, var(--color-surface));
+  flex-direction: column;
+  gap: 10px;
+  width: min(348px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
   color: var(--color-text);
   font-size: var(--text-sm);
+  animation: project-plugin-notice-in 180ms ease-out;
 }
 
-.project-frame.is-rail-hidden .project-plugin-notice {
-  margin-left: var(--space-2);
+.project-plugin-notice-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .project-plugin-notice-icon {
@@ -11964,43 +11979,49 @@ button.game-subpage-path:hover {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
-  color: var(--color-warning);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+  color: var(--color-text);
 }
 
-.project-plugin-notice-content {
+.project-plugin-notice-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text);
+  line-height: 1.35;
+}
+
+.project-plugin-notice-close {
+  flex: none;
+  margin-right: -4px;
+}
+
+.project-plugin-notice-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.project-plugin-notice-chips {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  flex: 1;
-  min-width: 0;
-}
-
-.project-plugin-notice-label {
-  font-weight: var(--weight-medium);
-  color: var(--color-text);
-  line-height: 1.4;
-}
-
-.project-plugin-notice-chips {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
 }
 
 .project-plugin-notice-chip {
   display: inline-flex;
   align-items: center;
-  padding: 1px 8px;
+  gap: 6px;
+  padding: 2px 9px;
   border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--color-warning) 34%, transparent);
-  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-text) 4%, var(--color-surface));
   color: var(--color-text);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -12008,12 +12029,20 @@ button.game-subpage-path:hover {
   line-height: 1.45;
 }
 
-.project-plugin-notice-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.project-plugin-notice-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning);
   flex: none;
-  margin-left: auto;
+}
+
+.project-plugin-notice-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .project-plugin-notice-cta {
@@ -12022,8 +12051,16 @@ button.game-subpage-path:hover {
 
 @media (max-width: 760px) {
   .project-plugin-notice {
-    flex-wrap: wrap;
-    margin-left: var(--space-2);
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-plugin-notice {
+    animation: none;
   }
 }
 

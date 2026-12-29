@@ -1684,22 +1684,49 @@ function Workspace({
                   : hasMissing
                     ? t("projectPlugins.noticeMissingLabel")
                     : t("projectPlugins.noticeDisabledLabel");
+              const noticeDesc =
+                hasMissing && hasDisabled
+                  ? t("projectPlugins.noticeBothDesc")
+                  : hasMissing
+                    ? t("projectPlugins.noticeMissingDesc")
+                    : t("projectPlugins.noticeDisabledDesc");
+              const dismissNotice = () => {
+                setPluginNoticeDismissed(noticeKey);
+                try {
+                  sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
+                } catch {
+                  // Ignore storage errors in restricted browsing modes.
+                }
+              };
               return (
-                <div className="project-plugin-notice" role="status">
-                  <span className="project-plugin-notice-icon" aria-hidden="true">
-                    <Plug size="sm" />
-                  </span>
-                  <div className="project-plugin-notice-content" title={noticeText}>
-                    <span className="project-plugin-notice-label">{noticeLabel}</span>
-                    <span className="project-plugin-notice-chips">
-                      {neededList.map((slug) => (
-                        <span key={slug} className="project-plugin-notice-chip">
-                          {slug}
-                        </span>
-                      ))}
+                <aside className="project-plugin-notice" role="status" aria-label={noticeText}>
+                  <div className="project-plugin-notice-header">
+                    <span className="project-plugin-notice-icon" aria-hidden="true">
+                      <Plug size="sm" />
                     </span>
+                    <span className="project-plugin-notice-title">{noticeLabel}</span>
+                    <IconButton
+                      size="sm"
+                      className="project-plugin-notice-close"
+                      label={t("common.close")}
+                      onClick={dismissNotice}
+                    >
+                      <X size="sm" />
+                    </IconButton>
+                  </div>
+                  <p className="project-plugin-notice-desc">{noticeDesc}</p>
+                  <div className="project-plugin-notice-chips">
+                    {neededList.map((slug) => (
+                      <span key={slug} className="project-plugin-notice-chip">
+                        <span className="project-plugin-notice-dot" aria-hidden="true" />
+                        {slug}
+                      </span>
+                    ))}
                   </div>
                   <div className="project-plugin-notice-actions">
+                    <Button size="sm" variant="ghost" onClick={dismissNotice}>
+                      {t("projectPlugins.later")}
+                    </Button>
                     <Button
                       size="sm"
                       variant="primary"
@@ -1708,23 +1735,8 @@ function Workspace({
                     >
                       {t("projectPlugins.review")}
                     </Button>
-                    <IconButton
-                      size="sm"
-                      className="project-plugin-notice-close"
-                      label={t("common.close")}
-                      onClick={() => {
-                        setPluginNoticeDismissed(noticeKey);
-                        try {
-                          sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
-                        } catch {
-                          // Ignore storage errors in restricted browsing modes.
-                        }
-                      }}
-                    >
-                      <X size="sm" />
-                    </IconButton>
                   </div>
-                </div>
+                </aside>
               );
             })()
           : null}

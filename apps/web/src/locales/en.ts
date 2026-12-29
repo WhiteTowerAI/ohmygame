@@ -1150,6 +1150,10 @@ export default {
     noticeMissingLabel: "Plugins not installed",
     noticeDisabledLabel: "Disabled plugins",
     noticeBothLabel: "Plugins required",
+    noticeMissingDesc: "Install them to unlock this project's panels and skills.",
+    noticeDisabledDesc: "Enable them to restore this project's panels and skills.",
+    noticeBothDesc: "Install or enable them to unlock this project's panels and skills.",
+    later: "Later",
     review: "Review plugins",
   },
   skillDiscover: {
