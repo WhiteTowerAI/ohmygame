@@ -32,6 +32,11 @@ if (broken.length) {
   process.exit(1);
 }
 if (args.includes("-runTests")) {
+  if (process.env.FAKE_UNITY_TEST_MODE === "runner-error") {
+    writeFileSync(after("-testResults"), '<?xml version="1.0" encoding="utf-8"?>\n<test-run id="2" testcasecount="0" result="Failed" total="0" passed="0" failed="0" inconclusive="0" skipped="0" />\n');
+    console.log("Test runner failed before executing test cases.");
+    process.exit(2);
+  }
   if (process.env.FAKE_UNITY_PLAIN_XML) {
     writeFileSync(
       after("-testResults"),
