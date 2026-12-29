@@ -19,6 +19,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
+import { PluginPanel } from "./plugin-panel.tsx";
 import {
   includedQuotaMeter,
   money,
@@ -1125,6 +1126,7 @@ interface PluginRow {
   icon?: string;
   builtIn?: true;
   disabled?: true;
+  pages?: { id: string; place: "sidebar" | "settings" | "project" | "home"; title?: Words }[];
   keys: Record<string, boolean>;
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
@@ -1203,6 +1205,7 @@ function ProviderFields({
   const name = nameOf(provider);
   const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
   const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
+  const hasSettingsPages = Boolean(from && (from.pages ?? []).some((page) => page.place === "settings"));
   const showOwnKeyRow = ownKey && (!isOAuth || switchingToKey) && (!provider.custom || provider.custom.auth !== "none" || provider.set);
   return (
     <>
@@ -1273,7 +1276,7 @@ function ProviderFields({
           />
         );
       })}
-      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom && !hasSettingsPages ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
     </>
   );
 }
@@ -1478,6 +1481,9 @@ function ProviderDetail({ id }: { id: string }) {
   const kinds = provider.custom
     ? (["language", "image", "video"] as const).filter((kind) => (customModelsByKind?.[kind].length ?? 0) > 0)
     : provider.kinds.filter((kind) => kind === "language" || media[kind]?.length || !provider.set);
+  const hasConnectionFields = Boolean(provider.custom || oauthMethod || isMultiStep || ownKey || pluginKeys.length || provider.canBaseUrl);
+  const pluginSettingsPages = from && !from.disabled ? (from.pages ?? []).filter((page) => page.place === "settings") : [];
+  const hasDeclaredSettingsPages = Boolean(from && (from.pages ?? []).some((page) => page.place === "settings"));
   return (
     <div className="settings-provider-detail">
       {editingCustom && provider.custom ? (
@@ -1564,94 +1570,107 @@ function ProviderDetail({ id }: { id: string }) {
         ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
-      <Group
-        title={t("settings.providerConnection")}
-        actions={
-          provider.custom && local ? (
-            <IconButton size="sm" label={t("settings.providerEdit")} onClick={() => setEditingCustom(true)}>
-              <Pencil size="sm" />
-            </IconButton>
-          ) : undefined
-        }
-        footer={providerKeyLink(provider)}
-      >
-        {provider.custom ? (
-          <>
-            <Row title={t("settings.providerBaseUrl")}>
-              <Tooltip content={provider.custom.url}>
-                <span className="settings-folder-path">{provider.custom.url}</span>
-              </Tooltip>
-            </Row>
-            <Row title={t("settings.providerDefaultProtocol")}>
-              <span className="settings-value">{ALL_CUSTOM_APIS.find((api) => api.value === provider.custom!.api)?.label ?? provider.custom.api}</span>
-            </Row>
-          </>
-        ) : null}
-        {oauthMethod ? (
-          <Row
-            title={t("settings.providerSignIn")}
-            description={isOAuth ? (provider.signedInLabel ?? t("settings.providerSignedIn")) : oauthMethod.label}
-          >
-            {local ? (
-              isOAuth ? (
-                <>
-                  <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("oauth")}>
-                    {t("settings.providerReconnect")}
-                  </Button>
-                  {ownKey && !switchingToKey ? (
-                    <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setSwitchingToKey(true)}>
-                      {t("settings.providerUseApiKey")}
+      {hasConnectionFields || !hasDeclaredSettingsPages ? (
+        <Group
+          title={t("settings.providerConnection")}
+          actions={
+            provider.custom && local ? (
+              <IconButton size="sm" label={t("settings.providerEdit")} onClick={() => setEditingCustom(true)}>
+                <Pencil size="sm" />
+              </IconButton>
+            ) : undefined
+          }
+          footer={providerKeyLink(provider)}
+        >
+          {provider.custom ? (
+            <>
+              <Row title={t("settings.providerBaseUrl")}>
+                <Tooltip content={provider.custom.url}>
+                  <span className="settings-folder-path">{provider.custom.url}</span>
+                </Tooltip>
+              </Row>
+              <Row title={t("settings.providerDefaultProtocol")}>
+                <span className="settings-value">{ALL_CUSTOM_APIS.find((api) => api.value === provider.custom!.api)?.label ?? provider.custom.api}</span>
+              </Row>
+            </>
+          ) : null}
+          {oauthMethod ? (
+            <Row
+              title={t("settings.providerSignIn")}
+              description={isOAuth ? (provider.signedInLabel ?? t("settings.providerSignedIn")) : oauthMethod.label}
+            >
+              {local ? (
+                isOAuth ? (
+                  <>
+                    <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("oauth")}>
+                      {t("settings.providerReconnect")}
                     </Button>
-                  ) : null}
-                  <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
-                    {t("settings.providerSignOut")}
+                    {ownKey && !switchingToKey ? (
+                      <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setSwitchingToKey(true)}>
+                        {t("settings.providerUseApiKey")}
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
+                      {t("settings.providerSignOut")}
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant={provider.oauthOnly || !configured ? "primary" : "ghost"} disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("oauth")}>
+                    {t("settings.providerSignIn")}
                   </Button>
-                </>
-              ) : (
-                <Button size="sm" variant={provider.oauthOnly || !configured ? "primary" : "ghost"} disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("oauth")}>
-                  {t("settings.providerSignIn")}
-                </Button>
-              )
-            ) : null}
-          </Row>
-        ) : null}
-        {isMultiStep ? (
-          <Row
-            title={t("settings.providerCredentials")}
-            description={provider.set ? t("settings.providerConnected") : t("settings.providerMultiStepHint")}
-          >
-            {local ? (
-              provider.set ? (
-                <>
-                  <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("api_key")}>
-                    {t("settings.providerReconfigure")}
+                )
+              ) : null}
+            </Row>
+          ) : null}
+          {isMultiStep ? (
+            <Row
+              title={t("settings.providerCredentials")}
+              description={provider.set ? t("settings.providerConnected") : t("settings.providerMultiStepHint")}
+            >
+              {local ? (
+                provider.set ? (
+                  <>
+                    <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("api_key")}>
+                      {t("settings.providerReconfigure")}
+                    </Button>
+                    <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
+                      {t("settings.providerSignOut")}
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="primary" disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("api_key")}>
+                    {t("settings.providerConnect")}
                   </Button>
-                  <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
-                    {t("settings.providerSignOut")}
-                  </Button>
-                </>
-              ) : (
-                <Button size="sm" variant="primary" disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("api_key")}>
-                  {t("settings.providerConnect")}
-                </Button>
-              )
-            ) : null}
-          </Row>
-        ) : null}
-        {activeAuth ? (
-          <ProviderAuthFlow
-            provider={provider}
-            method={activeAuth}
-            onClose={() => setActiveAuth(undefined)}
-            onCompleted={async () => {
-              setActiveAuth(undefined);
-              setSwitchingToKey(false);
-              await load();
-            }}
-          />
-        ) : null}
-        <ProviderFields provider={provider} from={from} switchingToKey={switchingToKey} onKeySaved={() => setSwitchingToKey(false)} load={load} />
-      </Group>
+                )
+              ) : null}
+            </Row>
+          ) : null}
+          {activeAuth ? (
+            <ProviderAuthFlow
+              provider={provider}
+              method={activeAuth}
+              onClose={() => setActiveAuth(undefined)}
+              onCompleted={async () => {
+                setActiveAuth(undefined);
+                setSwitchingToKey(false);
+                await load();
+              }}
+            />
+          ) : null}
+          <ProviderFields provider={provider} from={from} switchingToKey={switchingToKey} onKeySaved={() => setSwitchingToKey(false)} load={load} />
+        </Group>
+      ) : null}
+      {pluginSettingsPages.map((page) => (
+        <Group
+          key={page.id}
+          title={hasConnectionFields || pluginSettingsPages.length > 1 ? (page.title ? wordsIn(page.title) : t("plugins.settings")) : t("settings.providerConnection")}
+          bare
+        >
+          <div className="plugin-settings-page">
+            <PluginPanel client={engine} plugin={from!.name} page={page.id} />
+          </div>
+        </Group>
+      ))}
       <Group
         title={t("settings.providerModelsTitle")}
         bare={provider.enabled && (configured || hasPluginKey) && (kinds.length > 0 || Boolean(customModelsByKind?.unassigned.length))}

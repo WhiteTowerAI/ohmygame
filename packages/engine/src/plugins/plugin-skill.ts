@@ -368,6 +368,7 @@ All elements respect \`[hidden]\`. Built-in fallback labels localize automatical
 | \`omg.attach\` | \`await omg.attach({ name, imageUrl?, text? })\` | Project pages only. Requires \`imageUrl\` and/or non-blank \`text\`. \`imageUrl\` must be \`data:image/(png\\|jpeg\\|webp\\|gif);base64,...\` (**≤ 10 MB string**, ~7.5 MB raw; no \`blob:\` or SVG); \`text\` silently sliced to **2,000 chars**. |
 | \`omg.drag\` | \`const off = omg.drag(el, () => ({ name, imageUrl?, text? }) \\| null)\` | Cross-iframe pointer-capture drag into project chat/canvas (6 px threshold). Same item validation as \`omg.attach\`; add WebKit drag CSS (Gotcha #10). |
 | \`omg.copy\` | \`await omg.copy(text \\| { text?, imageUrl? })\` | Writes clipboard via host (\`imageUrl\` wins if both set). Same \`imageUrl\` cap (**≤ 10 MB string**); \`text\` **rejects** above **10,000 chars**. |
+| \`omg.openUrl\` | \`await omg.openUrl(url)\` | Prompts the user with a host confirmation dialog showing the full URL before opening in the browser (for OAuth sign-in or docs). Allows \`https://\` (plus local loopback \`http://\` on the host machine); rejects credentials, OhMyGame's own origin/port, and lengths above **4,096 chars**. |
 | \`omg.menu\` / \`omg.closeMenu\` | \`omg.menu(mouseEvent, items)\` or \`omg.menu(x, y, items)\` (\`items: [{ label, danger?, disabled?, onSelect }]\`) | Viewport-clamped context menu (calls \`mouseEvent.preventDefault()\` automatically); requires \`plugin-ui.css\` for \`.omg-menu\`. |
 `;
 

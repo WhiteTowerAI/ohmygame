@@ -71,6 +71,8 @@ export type PageRequest =
   | { omg: "attach"; id: string | number; item: PageDropItem }
   /** Copies text or an image data URL to the system clipboard. */
   | { omg: "copy"; id: string | number; text?: string; imageUrl?: string }
+  /** Asks the host to open an external `https://` (or local loopback `http://`) URL in the browser after user confirmation. */
+  | { omg: "open-url"; id: string | number; url: string }
   /** Says what the page shows now, for agents (`omg panels`); no answer. `summary` is a sentence, `state` up to 64 KB of JSON. */
   | { omg: "state"; summary?: string; state?: unknown }
   /** Hears these events from now on, as `event` messages; no answer. An empty list hears none. */
@@ -81,7 +83,7 @@ export type PageRequest =
   | { omg: "drag-end"; x?: number; y?: number; cancelled?: boolean };
 
 export type PageReply =
-  /** A call's CallResult, a file's ProjectFile, the store's StoreResult, or `{ ok: true }` for `attach`/`copy`. */
+  /** A call's CallResult, a file's ProjectFile, the store's StoreResult, or `{ ok: true }` for `attach`/`copy`/`open-url`. */
   | { omg: "result"; id: string | number; result: CallResult | ProjectFile | StoreResult | { ok: true } }
   | { omg: "progress"; id: string | number; progress: Progress }
   /** Also the answer to a request this OhMyGame doesn't know: a newer one may. */
@@ -104,6 +106,7 @@ export interface OmgBridge {
   subscribe(events: PageEvent["type"][], handler: (event: PageEvent) => void): () => void;
   attach(item: PageDropItem): Promise<{ ok: true }>;
   copy(payload: string | { text?: string; imageUrl?: string }): Promise<{ ok: true }>;
+  openUrl(url: string): Promise<{ ok: true }>;
   drag(element: HTMLElement, source: (() => PageDropItem | null | undefined) | PageDropItem): () => void;
   menu(event: MouseEvent, items: ContextMenuItem[]): void;
   menu(x: number, y: number, items: ContextMenuItem[]): void;

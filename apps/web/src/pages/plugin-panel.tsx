@@ -22,8 +22,9 @@ import { useEffect, useRef, useState } from "react";
 import { canManageHost, fileUrl, onNewEvents, onResync } from "../engine.ts";
 import { freshId } from "../fresh-id.ts";
 import { language, t } from "../i18n.ts";
-import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
+import { Button, Dialog, Empty, Loading, useConfirm } from "../ui/index.ts";
 import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
+import { validatePluginOpenUrl } from "./plugin-url.ts";
 import { createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
 import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 
@@ -141,6 +142,9 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   // The events the page asked for (`subscribe`).
   const heard = useRef(new Set<PluginEvent>());
   const [confirm, confirmDialog] = useConfirm();
+  const [openUrlRequest, setOpenUrlRequest] = useState<{ url: string; origin: string; settle: (opened: boolean) => void }>();
+  const openUrlRef = useRef(openUrlRequest);
+  openUrlRef.current = openUrlRequest;
   const [failed, setFailed] = useState<string>();
   const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
@@ -214,7 +218,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
       if (!window || event.source !== window) return;
-      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
+      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; url?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
       if (raw?.type === "omg:page-error") {
         if (!trackPresence || !canManageHost()) return;
         const msg = typeof raw.message === "string" ? raw.message.trim() : "";
@@ -271,6 +275,30 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         } catch (cause) {
           answer({ omg: "error", message: cause instanceof Error ? cause.message : String(cause) });
         }
+        return;
+      }
+      if (message.omg === "open-url") {
+        const checked = validatePluginOpenUrl(message.url, { allowLoopback: canManageHost(), appOrigin: location.origin });
+        if (!checked.ok) {
+          answer({ omg: "error", message: checked.error });
+          return;
+        }
+        if (openUrlRef.current) {
+          answer({ omg: "error", message: "Another external link confirmation is already open" });
+          return;
+        }
+        let settled = false;
+        const settle = (opened: boolean) => {
+          if (settled) return;
+          settled = true;
+          openUrlRef.current = undefined;
+          setOpenUrlRequest(undefined);
+          if (opened) answer({ omg: "result", result: { ok: true } });
+          else answer({ omg: "error", message: "The person said no" });
+        };
+        const pending = { url: checked.url, origin: checked.origin, settle };
+        openUrlRef.current = pending;
+        setOpenUrlRequest(pending);
         return;
       }
       if (message.omg === "file") {
@@ -334,6 +362,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     addEventListener("message", listen);
     return () => {
       removeEventListener("message", listen);
+      openUrlRef.current?.settle(false);
       endPointerDrag(instance, undefined, undefined, true);
     };
   }, [client, root, page, plugin, confirm, instance, trackPresence]);
@@ -392,6 +421,39 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     <>
       <iframe key={`${themeKey} ${page.load}`} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
       {confirmDialog}
+      <Dialog
+        open={Boolean(openUrlRequest)}
+        size="sm"
+        onClose={() => openUrlRequest?.settle(false)}
+        title={t("pluginPage.openUrlTitle", { plugin })}
+        description={openUrlRequest ? t("pluginPage.openUrlDescription", { origin: openUrlRequest.origin }) : undefined}
+        footer={
+          <>
+            {/* Keep Cancel focused so a background plugin message cannot hijack Enter/Space. */}
+            <Button autoFocus onClick={() => openUrlRequest?.settle(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                if (!openUrlRequest) return;
+                const { url, settle } = openUrlRequest;
+                // Open synchronously inside the user's click so browser popup blockers and the desktop shell honor it.
+                window.open(url, "_blank", "noopener,noreferrer");
+                settle(true);
+              }}
+            >
+              {t("pluginPage.openUrlConfirm")}
+            </Button>
+          </>
+        }
+      >
+        {openUrlRequest ? (
+          <div className="plugin-open-url-box">
+            <code>{openUrlRequest.url}</code>
+          </div>
+        ) : null}
+      </Dialog>
     </>
   );
 }

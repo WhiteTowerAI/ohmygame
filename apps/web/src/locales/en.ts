@@ -1386,6 +1386,9 @@ export default {
     allow: "Allow",
     aiTitle: "Let {{plugin}} use your AI?",
     aiDescription: "Your agent answers it and works in its panel's chats, from your subscription or credits. You can turn this off on its page in Plugins.",
+    openUrlTitle: "Open external link from {{plugin}}?",
+    openUrlDescription: "This opens {{origin}} in your browser. Verify the address before continuing.",
+    openUrlConfirm: "Open link",
     reload: "Reload",
   },
   plugins: {
@@ -1422,6 +1425,7 @@ export default {
     categories: { engine: "Engines & platforms", gateway: "Model gateways", art: "Art", "3d": "3D", audio: "Audio", video: "Video", design: "Game design", story: "Story & text", templates: "Templates", testing: "Testing", publishing: "Publishing", online: "Online & live ops", workflow: "Workflow", integration: "Services", agent: "Agents", theme: "Appearance", learning: "Learning" },
     about: "About",
     settings: "Settings",
+    settingsPageDisabled: "Turn this plugin on to open its settings page.",
     adds: "Adds",
     asksFor: "Asks for",
     addsCommand: "Commands",
