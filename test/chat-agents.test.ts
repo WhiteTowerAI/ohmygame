@@ -2148,6 +2148,8 @@ describe("ACP agent", () => {
     expect(freshPrompt.params.sessionId).not.toBe(session);
     expect(sessionOf(chat.id)).toBe(freshPrompt.params.sessionId);
     expect(texts(fallback.items)).toEqual(["user:again", `agent:You said: ${freshPrompt.params.prompt[0].text}`]);
+    const fallbackCommands = (await client.run("chat_commands", { chat: chat.id })).data as { commands: { name: string }[] };
+    expect(fallbackCommands.commands.map((each) => each.name)).toEqual(["init", "review"]);
 
     // A prior "model not specified" error already forced the binding in this process.
     process.env.FAKE_ACP_REQUIRE_MODEL_SET = "1";

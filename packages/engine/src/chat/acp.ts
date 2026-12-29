@@ -300,9 +300,17 @@ class AcpSession {
       this.#session = resume;
       this.#checkResumedModel = this.#spec.id === "antigravity";
     } else {
-      opened = await this.#request("session/new", params);
+      if (this.#session) {
+        this.#session = undefined;
+        this.#resetSessionState();
+      }
+      this.#loading = true;
+      try {
+        opened = await this.#request("session/new", params);
+      } finally {
+        this.#loading = false;
+      }
       if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error(`${this.#spec.title} made no session.`);
-      if (this.#session) this.#resetSessionState();
       this.#session = opened.sessionId;
       this.#fresh = true;
       this.#resumeLost = Boolean(this.#start.resume);
