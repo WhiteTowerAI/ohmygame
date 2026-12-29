@@ -25,7 +25,7 @@ import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, reset
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
+import type { CanvasBoardData, CanvasNode, ChatItem, ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
@@ -4771,6 +4771,134 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       syncEpoch,
     );
     expect((snapStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Reading code", steps: 4 });
+
+    // ChatPane view gating & shared chat SWR cache: cached/fetched transcripts render even before `chats` resolves,
+    // A → B → A switching reuses per-chat snapshots cleanly, SSE archive/delete evicts snapshots, and stale prefetches are dropped.
+    const { resolveChatPaneView } = await loadTsx<{
+      resolveChatPaneView: (input: {
+        chatsLoaded: boolean;
+        chatsCount: number;
+        agentsLoaded: boolean;
+        readyAgentsCount: number;
+        hasTranscript: boolean;
+        hasError: boolean;
+      }) => "error" | "loading" | "no-agent" | "pane";
+    }>("../apps/web/src/pages/chat.tsx");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: false, readyAgentsCount: 0, hasTranscript: true, hasError: false })).toBe("pane");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: false, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("loading");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 1, hasTranscript: false, hasError: false })).toBe("pane");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("loading");
+    expect(resolveChatPaneView({ chatsLoaded: false, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 1, hasTranscript: false, hasError: true })).toBe("error");
+    expect(resolveChatPaneView({ chatsLoaded: true, chatsCount: 0, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("no-agent");
+    expect(resolveChatPaneView({ chatsLoaded: true, chatsCount: 2, agentsLoaded: true, readyAgentsCount: 0, hasTranscript: false, hasError: false })).toBe("pane");
+
+    const chatCacheMod = await loadTsx<{
+      rememberChatList: (root: string, panel: string | undefined, chats: ChatSummary[], meta?: { agents?: { name: string; title: string; installed: boolean; default?: boolean }[]; defaultPermission?: "auto" }) => void;
+      cachedChatList: (root: string, panel?: string, maxAgeMs?: number) => { chats: ChatSummary[]; agents?: { name: string }[] } | undefined;
+      cachedLastAgents: () => { agents: { name: string; title: string; installed: boolean; default?: boolean }[] } | undefined;
+      loadProjectChatList: (root: string, panel?: string, options?: { client?: { run: (entry: string, input: unknown) => Promise<{ data: unknown }> }; ttlMs?: number; force?: boolean }) => Promise<{ chats: ChatSummary[]; agents?: { name: string }[] }>;
+      rememberLastChatId: (root: string, chatId: string, panel?: string) => void;
+      lastChatId: (root: string, panel?: string) => string | undefined;
+      rememberChatSnapshot: (root: string, chatId: string, snapshot: { chat?: ChatSummary; items: ChatItem[]; status: ChatSummary["status"]; queued: unknown[]; later: unknown[] }, panel?: string) => void;
+      cachedChatSnapshot: (root: string, chatId: string, panel?: string) => { chat?: ChatSummary; items: ChatItem[]; status: ChatSummary["status"]; queued: unknown[]; later: unknown[] } | undefined;
+      applyChatCacheEvent: (event: { type: string; data: unknown }) => void;
+      prefetchChatSnapshot: (root: string, chatId: string, panel?: string, fetchShow?: (chatId: string) => Promise<{ chat: ChatSummary; items: ChatItem[]; later?: unknown[] }>) => void;
+      resetChatCachesOnResync: () => void;
+      resetAllChatCachesForTest: () => void;
+    }>("../apps/web/src/chat-cache.ts");
+    chatCacheMod.resetAllChatCachesForTest();
+    const sumA: ChatSummary = { id: "c1", project: "/proj-a", agent: "codex", title: "Chat A", status: "idle", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:01Z" };
+    const sumB: ChatSummary = { id: "c2", project: "/proj-a", agent: "codex", title: "Chat B", status: "idle", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:02Z" };
+    const itemA: ChatItem = { id: "1", at: "2026-12-29T00:00:01Z", kind: "user", text: "Hello A" };
+    const itemB: ChatItem = { id: "1", at: "2026-12-29T00:00:02Z", kind: "user", text: "Hello B" };
+    chatCacheMod.rememberChatList("/proj-a", undefined, [sumB, sumA], {
+      agents: [{ name: "codex", title: "Codex", installed: true, default: true }],
+      defaultPermission: "auto",
+    });
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2", "c1"]);
+    expect(chatCacheMod.cachedLastAgents()?.agents[0]?.name).toBe("codex");
+    // plugin.changed clears both global lastAgents and per-scope cached agents while keeping chat summaries.
+    chatCacheMod.applyChatCacheEvent({ type: "plugin.changed", data: {} });
+    expect(chatCacheMod.cachedLastAgents()).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.agents).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2", "c1"]);
+    chatCacheMod.rememberLastChatId("/proj-a", "c1");
+    chatCacheMod.rememberChatSnapshot("/proj-a", "c1", { chat: sumA, items: [itemA], status: "idle", queued: [], later: [] });
+    chatCacheMod.rememberChatSnapshot("/proj-a", "c2", { chat: sumB, items: [itemB], status: "idle", queued: [], later: [] });
+    // Switching A -> B -> A keeps both snapshots hot simultaneously.
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.items[0]).toMatchObject({ text: "Hello A" });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.items[0]).toMatchObject({ text: "Hello B" });
+    // SSE status/queue/later updates keep cached list & snapshot coherent; background chat.item evicts stale snapshot; archiving evicts snapshot and lastChatId.
+    chatCacheMod.applyChatCacheEvent({ type: "chat.status", data: { project: "/proj-a", chat: "c1", status: "working" } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.status).toBe("working");
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")?.status).toBe("working");
+    chatCacheMod.applyChatCacheEvent({ type: "chat.queue", data: { project: "/proj-a", chat: "c2", queued: [{ id: "q1", text: "next", at: "2026-12-29T00:00:03Z" }] } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.queued).toHaveLength(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.later", data: { project: "/proj-a", chat: "c2", later: [{ id: "l1", text: "later", at: "2026-12-29T01:00:00Z" }] } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.later).toHaveLength(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c2", item: { id: "2", at: "2026-12-29T00:04:00Z", kind: "agent", text: "updated" } } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")).toBeUndefined();
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-a", chat: "c1", summary: { ...sumA, archivedAt: "2026-12-29T00:05:00Z" } } });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")).toBeUndefined();
+    expect(chatCacheMod.lastChatId("/proj-a")).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.map((c) => c.id)).toEqual(["c2"]);
+    // Late loadProjectChatList replays in-flight SSE archive/item mutations so archived chats are never resurrected.
+    let resolveList!: (result: { data: { chats: ChatSummary[]; agents: { name: string; title: string; installed: boolean }[] } }) => void;
+    let listCalls = 0;
+    const listClient = {
+      run: () => {
+        listCalls += 1;
+        return new Promise<{ data: { chats: ChatSummary[]; agents: { name: string; title: string; installed: boolean }[] } }>((resolve) => {
+          resolveList = resolve;
+        });
+      },
+    };
+    const p1 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
+    const p2 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
+    expect(listCalls).toBe(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-race", chat: "r1", summary: { ...sumA, id: "r1", project: "/proj-race", archivedAt: "2026-12-29T00:06:00Z" } } });
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-race", chat: "r2", item: { id: "1", at: "2026-12-29T00:07:00Z", kind: "user", text: "Fresh title" } } });
+    resolveList({
+      data: {
+        chats: [
+          { ...sumA, id: "r1", project: "/proj-race" },
+          { ...sumB, id: "r2", project: "/proj-race", title: "" },
+        ],
+        agents: [{ name: "codex", title: "Codex", installed: true }],
+      },
+    });
+    const [loaded1, loaded2] = await Promise.all([p1, p2]);
+    expect(loaded1).toBe(loaded2);
+    expect(loaded1.chats.map((c) => c.id)).toEqual(["r2"]);
+    expect(loaded1.chats[0]?.title).toBe("Fresh title");
+    expect(chatCacheMod.cachedChatList("/proj-race")?.chats.map((c) => c.id)).toEqual(["r2"]);
+    // Prefetch deduplicates in-flight calls and discards results invalidated by an SSE event mid-flight.
+    let resolvePrefetch!: (data: { chat: ChatSummary; items: ChatItem[]; later: [] }) => void;
+    let prefetchCalls = 0;
+    const fetchMock = () => {
+      prefetchCalls += 1;
+      return new Promise<{ chat: ChatSummary; items: ChatItem[]; later: [] }>((resolve) => {
+        resolvePrefetch = resolve;
+      });
+    };
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c3", undefined, fetchMock);
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c3", undefined, fetchMock);
+    expect(prefetchCalls).toBe(1);
+    chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c3", item: { id: "2", at: "2026-12-29T00:06:00Z", kind: "agent", text: "newer" } } });
+    resolvePrefetch({ chat: { ...sumB, id: "c3" }, items: [{ id: "1", at: "2026-12-29T00:05:00Z", kind: "user", text: "stale" }], later: [] });
+    await Promise.resolve();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c3")).toBeUndefined();
+    // Clean prefetch populates the cache and resync clears volatile snapshots while keeping `lastChatId`.
+    chatCacheMod.rememberLastChatId("/proj-a", "c2");
+    chatCacheMod.prefetchChatSnapshot("/proj-a", "c4", undefined, async () => ({ chat: { ...sumB, id: "c4" }, items: [itemB], later: [] }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c4")?.items[0]).toMatchObject({ text: "Hello B" });
+    chatCacheMod.resetChatCachesOnResync();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c4")).toBeUndefined();
+    expect(chatCacheMod.cachedLastAgents()).toBeUndefined();
+    expect(chatCacheMod.lastChatId("/proj-a")).toBe("c2");
+    chatCacheMod.resetAllChatCachesForTest();
     // Actual rendered HelperRow & HelperGroup: reserve checkmarks strictly for confirmed completed tracked helpers.
     const { HelperGroup, HelperRow } = await loadTsx<{
       HelperGroup: (props: { helpers: (ChatItem & { kind: "tool" })[]; live?: boolean; root: string }) => unknown;
