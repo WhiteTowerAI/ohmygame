@@ -1061,9 +1061,12 @@ const TOAST_ICONS = {
   info: InfoCircle,
 } as const;
 
-/** Holds the toast stack; `useToast()` returns the function that shows one. */
+const CornerNoticeHostContext = createContext<HTMLElement | null>(null);
+
+/** Holds the bottom-right notification stack (toasts + persistent corner notices); `useToast()` shows a toast. */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const next = useRef(0);
   const hovered = useRef(false);
   const focused = useRef(false);
@@ -1152,11 +1155,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   return (
     <ToastContext.Provider value={show}>
-      {children}
+      <CornerNoticeHostContext.Provider value={noticeHost}>
+        {children}
+      </CornerNoticeHostContext.Provider>
       {createPortal(
-        <ol
-          className="ui-toasts"
-          aria-live="polite"
+        <div className="ui-corner-stack">
+          <ol
+            className="ui-toasts"
+            aria-live="polite"
           onPointerEnter={() => {
             hovered.current = true;
             syncPause();
@@ -1217,11 +1223,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               </li>
             );
           })}
-        </ol>,
+          </ol>
+          <div className="ui-corner-notices" ref={setNoticeHost} />
+        </div>,
         document.body,
       )}
     </ToastContext.Provider>
   );
+}
+
+/** Portals a persistent notice card into the shared bottom-right stack so it stacks cleanly with toasts. */
+export function CornerNotice({ children }: { children: ReactNode }) {
+  const host = useContext(CornerNoticeHostContext);
+  return host ? createPortal(children, host) : null;
 }
 
 export function useToast() {

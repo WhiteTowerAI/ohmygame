@@ -337,8 +337,8 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   overscroll-behavior: contain;
 }
 
-/* toast */
-.ui-toasts {
+/* toast & bottom-right notice stack */
+.ui-corner-stack {
   position: fixed;
   z-index: var(--z-toast);
   right: var(--space-4);
@@ -347,10 +347,38 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   flex-direction: column;
   align-items: flex-end;
   gap: var(--space-2);
+  pointer-events: none;
+}
+
+.ui-toasts,
+.ui-corner-notices {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
   pointer-events: none;
+}
+
+.ui-toasts:empty,
+.ui-corner-notices:empty {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .ui-corner-stack {
+    left: var(--space-3);
+    right: var(--space-3);
+    bottom: var(--space-3);
+    align-items: stretch;
+  }
+
+  .ui-toasts,
+  .ui-corner-notices {
+    align-items: stretch;
+  }
 }
 
 .ui-toast {

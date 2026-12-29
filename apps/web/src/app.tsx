@@ -4,7 +4,6 @@
 import { lazy, type ReactNode, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { advanceVersionChoice, type ChoiceSyncState, followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
 import { CommandMenuHost } from "./command-menu.tsx";
-import { CommunityFaultsNotice } from "./community-faults.tsx";
 import { engine, onNewEvents, onResync, onUnauthorized, projectClient, useCanManageHost, useHostAccessScope } from "./engine.ts";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import { SignInHost } from "./pages/account.tsx";
@@ -318,7 +317,6 @@ export function App() {
       </ErrorBoundary>
       <SignInHost />
       <PlansDialogHost />
-      <CommunityFaultsNotice enabled={Boolean(signedIn && !authPage && !shotPage)} path={path} />
       <UpdateLetter ready={host && choicesSync === "synced" && onboardingDone} />
       <WhatsNew ready={host && choicesSync === "synced" && onboardingDone} />
       <CommandMenuHost />
