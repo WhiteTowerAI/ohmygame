@@ -4702,9 +4702,14 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const { scrollAffects } = await loadTsx<{
       scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
     }>("../apps/web/src/ui/overlay.tsx");
-    const { hasTurnErrorNote } = await loadTsx<{
+    const { hasTurnErrorNote, visiblePickerAgents } = await loadTsx<{
       hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
+      visiblePickerAgents: <T extends { name: string; installed: boolean; hidden?: boolean }>(agents: readonly T[], chatAgent?: string) => T[];
     }>("../apps/web/src/pages/chat.tsx");
+    const { removeStoredModels, retainStoredModels } = await loadTsx<{
+      removeStoredModels: (scope: string, agents: readonly string[]) => void;
+      retainStoredModels: (scope: string, allowed: ReadonlySet<string>) => void;
+    }>("../apps/web/src/pages/model-picker.tsx");
 
     // TurnError parser extracts structured gateway JSON errors cleanly and suppresses duplicate timeline `failed` banners.
     const parsed422 = parseTurnError({
@@ -4749,6 +4754,50 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         "old error",
       ),
     ).toBe(false);
+
+    // Model picker excludes hidden and uninstalled agents even when the active chat was started on one (#2134),
+    // while keeping an enabled active chat agent ordered first.
+    const sampleAgents = [
+      { name: "pi", installed: true, hidden: false },
+      { name: "opencode", installed: true, hidden: true },
+      { name: "codex", installed: true, hidden: false },
+      { name: "claude", installed: false, hidden: false },
+    ];
+    expect(visiblePickerAgents(sampleAgents, "opencode").map((a) => a.name)).toEqual(["pi", "codex"]);
+    expect(visiblePickerAgents(sampleAgents, "codex").map((a) => a.name)).toEqual(["codex", "pi"]);
+    expect(visiblePickerAgents(sampleAgents, "claude").map((a) => a.name)).toEqual(["pi", "codex"]);
+    expect(visiblePickerAgents(sampleAgents).map((a) => a.name)).toEqual(["pi", "codex"]);
+
+    // Evicting disabled/removed plugin agents removes their cached models without touching surviving agents.
+    const prevStorage = globalThis.localStorage;
+    const modelStore = new Map<string, string>([
+      [
+        "ohmygame:agent-models:anon",
+        JSON.stringify({
+          opencode: [{ id: "opencode/gpt-5", title: "GPT-5" }],
+          pi: [{ id: "openai/gpt-5", title: "GPT-5" }],
+        }),
+      ],
+    ]);
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => modelStore.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          modelStore.set(key, value);
+        },
+      },
+    });
+    try {
+      removeStoredModels("anon", ["opencode"]);
+      expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({
+        pi: [{ id: "openai/gpt-5", title: "GPT-5" }],
+      });
+      retainStoredModels("anon", new Set(["codex"]));
+      expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({});
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+    }
 
     const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
       id,
