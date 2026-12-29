@@ -13,6 +13,7 @@ import { t } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Terminal, Trash2 } from "./icons.ts";
 import { ForgetProjectDialog, openProjectTerminal, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { alertChatKey } from "./run-alert-state.ts";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "./project-order.ts";
@@ -783,6 +784,7 @@ function ProjectHoverPopover({
 
   const chats = isCurrent ? chatContext.chats : fetched?.root === project.root ? fetched.chats : undefined;
   const shown = chats?.slice(0, MAX_POPOVER_CHATS);
+  const alerts = useProjectAlerts();
 
   const display = projectDisplayName(project);
 
@@ -827,6 +829,7 @@ function ProjectHoverPopover({
             const active = isCurrent && chat.id === chatContext.currentChatId;
             const waitingChat = chat.status === "waiting";
             const running = chat.status === "working";
+            const unread = !active && alerts.unreadChats.has(alertChatKey(project.root, chat.id));
             return (
               <button
                 key={chat.id}
@@ -842,9 +845,9 @@ function ProjectHoverPopover({
                 }}
               >
                 <span className="conversation-option-title">{chat.title || t("chat.newConversation")}</span>
-                {waitingChat || running || active ? (
-                  <span className="rail-popover-chat-mark" title={waitingChat ? t("projectCard.waiting") : running ? t("projectCard.working") : undefined} aria-hidden="true">
-                    {waitingChat ? <span className="project-status-dot is-waiting" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
+                {waitingChat || running || unread || active ? (
+                  <span className="rail-popover-chat-mark" title={waitingChat ? t("projectCard.waiting") : running ? t("projectCard.working") : unread ? t("projectCard.unread") : undefined} aria-hidden="true">
+                    {waitingChat ? <span className="project-status-dot is-waiting" /> : running ? <Spinner size="xs" /> : unread ? <span className="project-status-dot is-unread" /> : <Check size="xs" />}
                   </span>
                 ) : null}
                 <span className="conversation-option-meta">{ago(chat.updatedAt)}</span>

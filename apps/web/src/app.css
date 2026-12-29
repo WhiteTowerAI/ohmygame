@@ -11980,6 +11980,232 @@ button.game-subpage-path:hover {
   margin-left: var(--space-2);
 }
 
+.project-workspace {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.project-workspace > .dock {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-frame.is-rail-hidden .project-workspace.has-sessions > .dock {
+  padding-left: 0;
+}
+
+.conversation-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  margin-bottom: var(--space-1);
+}
+
+.conversation-popover-head > .conversation-menu-label {
+  padding-block: 0;
+}
+
+.conversation-popover-head > .project-switcher-search {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+}
+
+.conversation-pin-sidebar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--color-text-tertiary);
+}
+
+/* Lightweight collapsible, resizable project conversation sidebar, sitting directly on the canvas beside the dock. */
+.project-sessions {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--drag-sessions-width, var(--sessions-width, 208px));
+  max-width: max(168px, calc(100% - 480px));
+  min-width: 168px;
+  min-height: 0;
+  padding: 0 var(--space-2) var(--space-2) var(--space-1);
+  background: transparent;
+  user-select: none;
+}
+
+.project-frame.is-rail-hidden .project-sessions {
+  padding-left: var(--space-2);
+}
+
+.project-sessions-resizer {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  right: 0;
+  bottom: var(--space-2);
+  width: var(--space-2);
+  outline: 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.project-sessions-resizer::after {
+  content: "";
+  position: absolute;
+  inset: var(--space-2) 0;
+  width: 1px;
+  margin: auto;
+  border-radius: 1px;
+  background: transparent;
+  transition: background var(--duration-base) var(--ease-out);
+}
+
+.project-sessions-resizer:hover::after,
+:where(:root[data-focus-modality="keyboard"]) .project-sessions-resizer:focus-visible::after {
+  background: var(--color-border-strong);
+  transition-delay: 150ms;
+}
+
+.is-resizing-sessions,
+.is-resizing-sessions * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.is-resizing-sessions .project-sessions-resizer::after {
+  width: 2px;
+  background: var(--color-border-strong);
+  transition-delay: 0s;
+}
+
+.project-sessions-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  height: 44px;
+  padding: 0 2px 0 var(--space-2);
+}
+
+.project-sessions-head-start {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  margin-left: -4px;
+}
+
+.project-sessions-head-start .ui-icon-button {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.project-sessions-title {
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-sessions-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.project-sessions-actions .ui-icon-button {
+  width: 24px;
+  height: 24px;
+}
+
+.project-sessions-actions .ui-icon-button:not(:hover, [aria-expanded="true"], [aria-pressed="true"]) {
+  color: color-mix(in srgb, var(--color-text-secondary) 55%, var(--color-text-tertiary));
+}
+
+.project-sessions .project-switcher-search {
+  flex: none;
+  height: 30px;
+  margin: 0 0 var(--space-1);
+  background: var(--color-surface);
+}
+
+.project-sessions .conversation-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  gap: 1px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.project-sessions .conversation-list::-webkit-scrollbar {
+  display: none;
+}
+
+.project-sessions .conversation-option {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+
+.project-sessions .conversation-row.is-active,
+.project-sessions .conversation-row.is-menu-open {
+  background: var(--color-selected);
+}
+
+.project-sessions .conversation-row.is-menu-open .conversation-row-actions {
+  opacity: 1;
+}
+
+.project-sessions .conversation-row.is-menu-open .conversation-option-meta {
+  opacity: 0;
+}
+
+.project-sessions .conversation-row.is-active .conversation-option-title {
+  font-weight: var(--weight-medium);
+}
+
+.project-sessions .conversation-row:not(.is-active):not(.is-menu-open):not(:hover) .conversation-option-title {
+  color: var(--color-text-secondary);
+}
+
+.project-sessions .conversation-row-actions {
+  background: color-mix(in srgb, var(--color-text) 5%, var(--color-canvas));
+}
+
+.project-sessions .conversation-row.is-active .conversation-row-actions,
+.project-sessions .conversation-row.is-menu-open .conversation-row-actions {
+  background: color-mix(in srgb, var(--color-text) 7%, var(--color-canvas));
+}
+
+.project-sessions .conversation-row-actions.is-visible {
+  background: none;
+}
+
+.project-sessions .conversation-row.is-archived .conversation-option {
+  padding-right: 78px;
+}
+
+.project-sessions .conversation-row.is-archived:has(.is-confirming) .conversation-row-actions {
+  background: var(--color-canvas);
+}
+
+.project-sessions-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: var(--space-2);
+}
+
 @media (max-width: 760px) {
   .project-plugin-notice {
     margin-left: var(--space-2);

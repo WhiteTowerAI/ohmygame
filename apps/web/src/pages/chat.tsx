@@ -30,7 +30,7 @@ import { AgentInstall, CopyCommand } from "./parts.tsx";
 import { Alert, Button, Empty, FLOATING_OVERLAY_SELECTOR, IconButton, Loading, Skeleton } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
-import { ChatHistory } from "./chat-history.tsx";
+import { ChatHistory, ChatMoreMenu } from "./chat-history.tsx";
 import { CHAT_SCROLL_REPIN_GAP, gapFromBottom, initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, type ChatScrollMetrics } from "./chat-scroll.ts";
 import { lastModel, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
 import { Event, isEditableTarget, Thread, Question, Questions, waitsForAnswer } from "./chat-thread.tsx";
@@ -1459,14 +1459,25 @@ export function chatTitle(state: ChatState): string {
 }
 
 /** The chat panel's toolbar, as OhMyGame's: the history and a new conversation. */
-export function ChatActions({ state }: { state: ChatState }) {
+export function ChatActions({
+  state,
+  sessionsSidebarOpen = false,
+  onPinSessionsSidebar,
+}: {
+  state: ChatState;
+  /** When true, the left sessions sidebar already lists conversations so the duplicate History popover stays hidden. */
+  sessionsSidebarOpen?: boolean;
+  /** Pins the conversation list into the left project sidebar on desktop. */
+  onPinSessionsSidebar?: () => void;
+}) {
   return (
     <div className="chat-header-actions">
-      {/* As OhMyGame's: history is always there, disabled while loading and empty while there is none. */}
-      <ChatHistory state={state} />
+      {/* As OhMyGame's: history is always there unless pinned open in the sidebar, disabled while loading and empty while there is none. */}
+      {sessionsSidebarOpen ? null : <ChatHistory state={state} onPinSidebar={onPinSessionsSidebar} />}
       <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
         <MessageSquarePlus size="sm" />
       </IconButton>
+      {sessionsSidebarOpen ? <ChatMoreMenu state={state} /> : null}
     </div>
   );
 }

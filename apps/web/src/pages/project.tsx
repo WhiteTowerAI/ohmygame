@@ -55,7 +55,7 @@ import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
-import { ChatExportDialog, type ChatExportTarget, currentExportTarget } from "./chat-history.tsx";
+import { ChatExportDialog, type ChatExportTarget, ChatSessionsSidebar, clampSessionsWidth, currentExportTarget, SESSIONS_DEFAULT_WIDTH } from "./chat-history.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -156,6 +156,8 @@ export interface ProjectFile {
 }
 
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
+const SESSIONS_OPEN_KEY = "ohmygame:project-sessions-open";
+const SESSIONS_WIDTH_KEY = "ohmygame:project-sessions-width";
 
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const { projects, error, retry } = useProjectsState();
@@ -1041,7 +1043,17 @@ function Workspace({
     [design, show],
   );
 
+  const chatArea = areaOf(layout, "chat");
+  const sessionsPreferred = useChoice(SESSIONS_OPEN_KEY) === "1";
+  const sessionsWidth = clampSessionsWidth(Number(useChoice(SESSIONS_WIDTH_KEY)) || SESSIONS_DEFAULT_WIDTH);
+  const setSessionsOpen = useCallback((open: boolean) => keepChoice(SESSIONS_OPEN_KEY, open ? "1" : null), []);
+  const setSessionsWidth = useCallback((width: number | null) => keepChoice(SESSIONS_WIDTH_KEY, width === null ? null : String(clampSessionsWidth(width))), []);
+  const toggleSessionsSidebar = useCallback(() => setSessionsOpen(!sessionsPreferred), [sessionsPreferred, setSessionsOpen]);
+  const showSessionsSidebar = !narrow && sessionsPreferred && (!maximized || maximized === chatArea);
+
   const chatVisible = narrow ? phoneActive === "chat" : visiblePanels(layout, maximized).includes("chat");
+  const chatVisibleRef = useRef(chatVisible);
+  chatVisibleRef.current = chatVisible;
   const alerts = useProjectAlerts();
   useEffect(() => {
     setActiveChatView({ project: project.root, chat: chatVisible && chat.current ? chat.current : null });
@@ -1221,7 +1233,13 @@ function Workspace({
     ),
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
-    chat: <ChatActions state={chat} />,
+    chat: (
+      <ChatActions
+        state={chat}
+        sessionsSidebarOpen={showSessionsSidebar}
+        onPinSessionsSidebar={narrow ? undefined : () => setSessionsOpen(true)}
+      />
+    ),
     canvas: <CanvasModelsButton project={project} />,
     design: design.toolbar,
     assets: (
@@ -1428,11 +1446,11 @@ function Workspace({
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   const onSelectRailChat = useCallback((id: string) => {
     chatNavRef.current.open(id);
-    chatNavRef.current.show("chat");
+    if (!chatVisibleRef.current) chatNavRef.current.show("chat");
   }, []);
   const onNewRailChat = useCallback(() => {
     chatNavRef.current.startNew();
-    chatNavRef.current.show("chat");
+    if (!chatVisibleRef.current) chatNavRef.current.show("chat");
   }, []);
   const canShare = !pluginProject && !skillProject && noPage !== "taptap-maker";
   const canExport = isGameProject(project);
@@ -1461,6 +1479,18 @@ function Workspace({
         icon: <MessageSquarePlus size={16} />,
         run: onNewRailChat,
       },
+      ...(!narrow
+        ? [
+            {
+              id: "project-toggle-sessions-sidebar",
+              group: t("commandMenu.chats"),
+              label: t(sessionsPreferred ? "chat.hideSidebarCommand" : "chat.showSidebarCommand"),
+              keywords: t("commandMenu.keywords.sessionsSidebar"),
+              icon: <PanelToggle size={16} />,
+              run: toggleSessionsSidebar,
+            },
+          ]
+        : []),
       ...(chat.current
         ? [
             {
@@ -1558,6 +1588,9 @@ function Workspace({
     projectMenu.openExport,
     onSelectRailChat,
     onNewRailChat,
+    narrow,
+    sessionsPreferred,
+    toggleSessionsSidebar,
   ]);
   useCommands(projectCommands);
   useEffect(() => {
@@ -1702,20 +1735,32 @@ function Workspace({
               );
             })()
           : null}
-        <Dock
-          project={project.root}
-          layout={layout}
-          panels={registry}
-          onChange={changeLayout}
-          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : skillProject ? "skill" : front, pluginProject ? ownPageIds : []))}
-          maximized={maximized}
-          onMaximize={setMaximized}
-          phone={narrow}
-          phoneActive={phoneActive}
-          onPhoneSelect={setPhoneActive}
-          starredPlugins={projectPlugins.starred}
-          onToggleStar={projectPlugins.toggleStar}
-        />
+        <div className={`project-workspace${showSessionsSidebar ? " has-sessions" : ""}`}>
+          {showSessionsSidebar ? (
+            <ChatSessionsSidebar
+              state={chat}
+              width={sessionsWidth}
+              onWidthChange={setSessionsWidth}
+              onSelectChat={onSelectRailChat}
+              onNewChat={onNewRailChat}
+              onClose={() => setSessionsOpen(false)}
+            />
+          ) : null}
+          <Dock
+            project={project.root}
+            layout={layout}
+            panels={registry}
+            onChange={changeLayout}
+            onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : skillProject ? "skill" : front, pluginProject ? ownPageIds : []))}
+            maximized={maximized}
+            onMaximize={setMaximized}
+            phone={narrow}
+            phoneActive={phoneActive}
+            onPhoneSelect={setPhoneActive}
+            starredPlugins={projectPlugins.starred}
+            onToggleStar={projectPlugins.toggleStar}
+          />
+        </div>
         {exportChatTarget ? (
           <ChatExportDialog
             target={exportChatTarget}
