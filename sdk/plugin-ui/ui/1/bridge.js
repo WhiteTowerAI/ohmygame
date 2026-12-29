@@ -235,6 +235,13 @@ export const omg = {
     return ask("copy", typeof payload === "string" ? { text: payload } : payload);
   },
   /**
+   * Asks OhMyGame to open an external `https://` (or local loopback `http://`) URL in the user's browser after host confirmation.
+   * @param {string} url
+   */
+  openUrl(url) {
+    return ask("open-url", { url });
+  },
+  /**
    * Binds pointer-capture dragging across the sandboxed iframe boundary into OhMyGame's chat or canvas.
    * @param {HTMLElement} element
    * @param {(() => { name: string; imageUrl?: string; text?: string } | null | undefined) | { name: string; imageUrl?: string; text?: string }} source

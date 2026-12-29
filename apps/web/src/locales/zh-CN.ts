@@ -1387,6 +1387,9 @@ const zhCN: typeof en = {
     publish: "{{plugin}} 想公开发布",
     allowTitle: "{{plugin}} 想做这件事",
     allow: "允许",
+    openUrlTitle: "打开 {{plugin}} 请求的外部链接？",
+    openUrlDescription: "将在浏览器中打开 {{origin}}，请确认地址无误后再继续。",
+    openUrlConfirm: "打开链接",
     reload: "重新加载",
   },
   plugins: {
@@ -1423,6 +1426,7 @@ const zhCN: typeof en = {
     categories: { engine: "引擎与平台", gateway: "模型网关", art: "美术", "3d": "3D", audio: "音频", video: "视频", design: "玩法与关卡", story: "剧情与文本", templates: "模板", testing: "测试", publishing: "发布", online: "联机和运营", workflow: "工作流", integration: "服务集成", agent: "Agent", theme: "外观", learning: "教学" },
     about: "简介",
     settings: "设置",
+    settingsPageDisabled: "启用此插件后可查看其设置页面。",
     adds: "提供的内容",
     asksFor: "请求的权限",
     addsCommand: "命令",

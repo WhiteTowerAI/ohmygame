@@ -30,6 +30,7 @@ import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanel
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, missingRequiredSettings, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { MAX_PLUGIN_OPEN_URL_CHARS, validatePluginOpenUrl } from "../apps/web/src/pages/plugin-url.ts";
 import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
@@ -7310,3 +7311,56 @@ void initLanguage("en").then(() => {
     rmSync(home, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("validatePluginOpenUrl accepts https and local loopback URLs while rejecting dangerous schemes, credentials, and OhMyGame's own origin", () => {
+  const local = { allowLoopback: true, appOrigin: "http://127.0.0.1:43123" };
+  const remote = { allowLoopback: false, appOrigin: "http://192.168.1.20:43123" };
+
+  expect(validatePluginOpenUrl("https://auth.example.com/oauth/authorize?client_id=demo", local)).toEqual({
+    ok: true,
+    url: "https://auth.example.com/oauth/authorize?client_id=demo",
+    origin: "https://auth.example.com",
+  });
+  expect(validatePluginOpenUrl("http://127.0.0.1:54321/start", local)).toEqual({
+    ok: true,
+    url: "http://127.0.0.1:54321/start",
+    origin: "http://127.0.0.1:54321",
+  });
+  expect(validatePluginOpenUrl("http://localhost:54321/start", local)).toEqual({
+    ok: true,
+    url: "http://localhost:54321/start",
+    origin: "http://localhost:54321",
+  });
+  expect(validatePluginOpenUrl("http://[::1]:54321/start", local)).toEqual({
+    ok: true,
+    url: "http://[::1]:54321/start",
+    origin: "http://[::1]:54321",
+  });
+
+  // Remote paired devices allow https:// but reject loopback http://.
+  expect(validatePluginOpenUrl("https://auth.example.com/login", remote)).toMatchObject({ ok: true });
+  expect(validatePluginOpenUrl("http://127.0.0.1:54321/start", remote)).toMatchObject({ ok: false });
+
+  // Reject non-loopback http://, non-http schemes, embedded credentials, control chars, and overly long URLs.
+  for (const bad of [
+    "",
+    "   ",
+    "http://example.com/login",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "data:text/html,hi",
+    "mailto:test@example.com",
+    "https://user:pass@auth.example.com/login",
+    "https://auth.example.com/a\nb",
+    "https://auth.example.com/a b",
+    `https://auth.example.com/${"a".repeat(MAX_PLUGIN_OPEN_URL_CHARS)}`,
+  ]) {
+    expect(validatePluginOpenUrl(bad, local), bad).toMatchObject({ ok: false });
+  }
+
+  // Reject OhMyGame's own origin and same-port loopback aliases so plugin pages cannot open authenticated app URLs.
+  expect(validatePluginOpenUrl("http://127.0.0.1:43123/settings", local)).toMatchObject({ ok: false });
+  expect(validatePluginOpenUrl("http://localhost:43123/settings", local)).toMatchObject({ ok: false });
+  expect(validatePluginOpenUrl("http://[::1]:43123/settings", local)).toMatchObject({ ok: false });
+  expect(validatePluginOpenUrl("http://192.168.1.20:43123/settings", remote)).toMatchObject({ ok: false });
+});

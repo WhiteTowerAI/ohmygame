@@ -46,6 +46,7 @@ import { PageHeader, projectPath, refreshProjects, useProjects } from "../shell.
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
+import { PluginPanel } from "./plugin-panel.tsx";
 import { AsksList, KeyField, keyNote, ModalPanel, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugin-shared.tsx";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ProviderCard } from "./providers.tsx";
@@ -1612,6 +1613,7 @@ function AddsList({
   name,
   onTemplate,
   templateBusy,
+  onPage,
   onSkill,
   openAgent = false,
 }: {
@@ -1623,6 +1625,7 @@ function AddsList({
   name: string;
   onTemplate?: (name: string) => void;
   templateBusy?: string;
+  onPage?: (page: PageFact) => void;
   onSkill?: (skill: string) => void;
   openAgent?: boolean;
 }) {
@@ -1653,12 +1656,21 @@ function AddsList({
           [
             t("plugins.addsPanel"),
             <div key="pages" className="plugin-adds-chips">
-              {pages.map((page) => (
-                <span key={page.id} className="plugin-adds-chip">
-                  {page.title ? wordsIn(page.title) : name}
-                  <span className="plugin-mark-quiet">{t(`plugins.place.${page.place}`)}</span>
-                </span>
-              ))}
+              {pages.map((page) => {
+                const clickable = Boolean(onPage && (page.place === "settings" || page.place === "sidebar"));
+                return clickable ? (
+                  <button key={page.id} type="button" className="plugin-skill-chip" onClick={() => onPage!(page)}>
+                    <span>{page.title ? wordsIn(page.title) : name}</span>
+                    <span className="plugin-mark-quiet">{t(`plugins.place.${page.place}`)}</span>
+                    <ChevronRight size="xs" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span key={page.id} className="plugin-adds-chip">
+                    {page.title ? wordsIn(page.title) : name}
+                    <span className="plugin-mark-quiet">{t(`plugins.place.${page.place}`)}</span>
+                  </span>
+                );
+              })}
             </div>,
           ] as [string, ReactNode],
         ]
@@ -1917,7 +1929,8 @@ function PluginPage({
   const keys = Object.keys(plugin.keys);
   const service = Boolean(plugin.provides?.length);
   const options = usesAi(plugin.uses) || Boolean(plugin.ai) || Boolean(plugin.programs?.length);
-  const settings = keys.length > 0 || service || options;
+  const settingsPages = (plugin.pages ?? []).filter((page) => page.place === "settings");
+  const settings = keys.length > 0 || service || options || settingsPages.length > 0;
   const [tab, setTab] = useState<"about" | "settings">(settings && initialTab === "settings" ? "settings" : "about");
   const [trying, setTrying] = useState<string>();
   const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
@@ -2203,6 +2216,14 @@ function PluginPage({
                 openAgent={!plugin.disabled}
                 onTemplate={local && !plugin.disabled ? (name) => void useTemplate(name) : undefined}
                 templateBusy={templateBusy}
+                onPage={
+                  !plugin.disabled && !plugin.problems.length
+                    ? (page) => {
+                        if (page.place === "settings") setTab("settings");
+                        else if (page.place === "sidebar") navigate(`/plugin/${encodeURIComponent(plugin.name)}/${encodeURIComponent(page.id)}`);
+                      }
+                    : undefined
+                }
                 onSkill={!plugin.disabled ? (skill) => setSkillPreview(skill) : undefined}
               />
             </div>
@@ -2233,6 +2254,22 @@ function PluginPage({
       ) : (
         <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")}>
           {service ? <ProviderCard plugin={plugin.name} fallback={keysSection} onChanged={onChanged} /> : keysSection}
+          {settingsPages.length > 0 ? (
+            !plugin.disabled && !plugin.problems.length ? (
+              settingsPages.map((page) => (
+                <section key={page.id} className="plugins-section">
+                  {settingsPages.length > 1 || service || keys.length > 0 || options ? (
+                    <h2>{page.title ? wordsIn(page.title) : titleOf(plugin)}</h2>
+                  ) : null}
+                  <div className="plugin-settings-page">
+                    <PluginPanel client={engine} plugin={plugin.name} page={page.id} />
+                  </div>
+                </section>
+              ))
+            ) : !service && !keys.length && !options ? (
+              <Empty title={t("plugins.disabled")} description={t("plugins.settingsPageDisabled")} />
+            ) : null
+          ) : null}
           {options ? <PluginOptions plugin={plugin} local={local} onChanged={onChanged} /> : null}
         </div>
       )}

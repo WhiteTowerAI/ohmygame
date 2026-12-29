@@ -1525,6 +1525,21 @@ input.canvas-node-rename.canvas-group-name {
   height: 240px;
 }
 
+.plugin-open-url-box {
+  max-height: 120px;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  word-break: break-all;
+  user-select: text;
+}
+
 /* Home (/): achromatic quick-create dock, 1-row playable templates, borderless 2-column
    Featured Skills & Engines/Plugins shelves, and slide-over Updates drawer. */
 .home-create {
