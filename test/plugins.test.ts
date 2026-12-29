@@ -1094,12 +1094,46 @@ describe("running", () => {
         { name: "fetch", summary: "Puts its tool in place and runs it", risk: "write", input: { type: "object", properties: {} },
           run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); const windows = process.platform === "win32"; writeFileSync(host.data + (windows ? "/bin/tool.cmd" : "/bin/tool"), windows ? "@echo tool ran\\r\\n" : "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
         { name: "away", summary: "Looks outside", risk: "read", input: { type: "object", properties: {} }, run: async (_, host) => String(await host.which("away")) },
+        { name: "long_progress", summary: "Emits long OAuth URLs and chunked CLI output as progress", risk: "read", input: { type: "object", properties: { url: { type: "string" }, huge: { type: "string" } }, required: ["url", "huge"] },
+          run: async (input, host) => {
+            host.progress("Open in your browser: " + input.url, { prompt: true, fraction: 0.25 });
+            host.progress(input.huge, 2);
+            const script = "const u = process.argv[1]; process.stdout.write('CLI: ' + u.slice(0, 220)); setTimeout(() => { process.stdout.write(u.slice(220) + String.fromCharCode(10)); }, 40);";
+            const ran = await host.run("self", ["-e", script, input.url]);
+            if (ran.exitCode !== 0) throw new Error(ran.stderr || "exit " + ran.exitCode);
+            return "ok";
+          } },
       ];`,
     );
     await client().run("plugin_add", { source: own }, { yes: true });
     expect(await client().run("own_split", {})).toMatchObject({ text: "out|err", data: expect.stringMatching(/^(outerr|errout)$/) });
     await expect(client().run("own_away", {})).resolves.toMatchObject({ text: "null" });
     expect((await client().run("own_fetch", {})).text).toBe("tool ran");
+    // Long OAuth URLs (>300 chars) stay intact across both `host.progress` (with `{ prompt: true }`) and chunked `host.run` stdout, while oversized messages clamp at 4096 chars.
+    const longUrl = `https://oauth.example.test/oauth2/auth?response_type=code&client_id=${"c".repeat(64)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&state=${"s".repeat(64)}&code_challenge=${"k".repeat(86)}&code_challenge_method=S256&resource=${encodeURIComponent("https://msapi.example.test/mcp")}&scope=${encodeURIComponent("openid offline_access asset:read asset:download asset:upload asset:create asset:edit task:read task:cancel billing:read")}&tail=intact`;
+    expect(longUrl.length).toBeGreaterThan(450);
+    const seenProgress: Array<{ message?: string; fraction?: number; prompt?: boolean }> = [];
+    const stopEvents = new AbortController();
+    const listening = (async () => {
+      for await (const event of client().events({ signal: stopEvents.signal })) {
+        if (event.type === "job.progress") {
+          const payload = event.data as { entry?: string; progress?: { message?: string; fraction?: number; prompt?: boolean } };
+          if (payload.entry === "own_long_progress" && payload.progress) seenProgress.push(payload.progress);
+        }
+      }
+    })().catch(() => {});
+    try {
+      expect((await client().run("own_long_progress", { url: longUrl, huge: "x".repeat(5000) })).text).toBe("ok");
+      for (let tries = 0; tries < 40 && !seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`); tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    } finally {
+      stopEvents.abort();
+      await listening;
+    }
+    expect(seenProgress).toContainEqual({ message: `Open in your browser: ${longUrl}`, fraction: 0.25, prompt: true });
+    expect(seenProgress).toContainEqual({ message: "x".repeat(4096), fraction: 1 });
+    expect(seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`)).toBe(true);
   });
 
   test("a run in a project reads and writes its folder with node:fs; nothing outside it, and not from outside the project", async () => {

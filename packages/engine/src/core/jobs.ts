@@ -9,6 +9,12 @@ import { samePath } from "./relative.ts";
 export type ProgressDetail = number | { fraction?: number; prompt?: true };
 export type ProgressReporter = (message: string, detail?: ProgressDetail) => void;
 
+/** Maximum length of a single progress message: generous enough for full OAuth/OIDC URLs while bounding EventLog memory. */
+export const MAX_PROGRESS_MESSAGE = 4096;
+
+/** Bounds a progress message cleanly to `MAX_PROGRESS_MESSAGE` characters. */
+export const clampProgressMessage = (text: string): string => (text.length > MAX_PROGRESS_MESSAGE ? text.slice(0, MAX_PROGRESS_MESSAGE) : text);
+
 /** Chat that owns a job (`OMG_CHAT` + canonical owning project root, when known). */
 export interface JobOwner {
   chat: string;
@@ -117,10 +123,11 @@ export class Jobs {
     const progress: ProgressReporter = (message, detail) => {
       if (state.status !== "running") return;
       const fraction = typeof detail === "number" ? detail : detail?.fraction;
-      const prompt = typeof detail === "object" && detail?.prompt ? true : undefined;
+      const safeFraction = typeof fraction === "number" && Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : undefined;
+      const prompt = typeof detail === "object" && detail?.prompt === true ? true : undefined;
       state.progress = {
-        message,
-        ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }),
+        message: clampProgressMessage(String(message)),
+        ...(safeFraction === undefined ? {} : { fraction: safeFraction }),
         ...(prompt ? { prompt: true } : {}),
       };
       this.events.publish("job.progress", { id: state.id, entry, progress: state.progress });
