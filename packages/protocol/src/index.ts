@@ -868,15 +868,15 @@ export type ChatItem = { id: string; at: string } & (
    * `generation`: the matched job whose lifecycle determines this step's status, even after the shell returns.
    */
   | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> }; helperProgress?: ChatHelperProgress }
-  /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
-  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
+  /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". `answeredAt`: when it was resolved. */
+  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; answeredAt?: string; step?: ChatStep }
   /**
    * The agent asks the person one or more questions with choices and waits; answer with `chat_answer` (`answers`, or
    * `skip`). Once answered it has `answers`, or `skipped` when the person skipped them or the turn ended first.
    * `answerAt`: when each question's recommended option is picked by itself (the chat.answerAfter setting); `auto`:
-   * it was.
+   * it was; `answeredAt`: when it was resolved; `async`: the agent keeps working while the prompt stays open.
    */
-  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true; answerAt?: string; auto?: true }
+  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true; answerAt?: string; answeredAt?: string; auto?: true; async?: true }
   /** The plan the agent proposed in plan mode (Markdown), for the person to read and then have it carried out. */
   | { kind: "plan"; text: string }
   /** The agent's to-do list for the turn, as it last updated it (one item a turn). */
@@ -921,8 +921,9 @@ export type ChatItem = { id: string; at: string } & (
    * What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none.
    * `agent`: which agent ran the turn (absent in older chats, which fall back to the chat's agent);
    * `model`: the model the chat had picked, by the agent's id; absent for the agent's default and in older chats.
+   * `inherited`: copied from a parent chat on `chat_branch`; kept for per-chat display, skipped by global `usage_stats`.
    */
-  | { kind: "usage"; usage: ChatUsage; agent?: string; model?: string }
+  | { kind: "usage"; usage: ChatUsage; agent?: string; model?: string; inherited?: true }
   /**
    * The chat went back to before user item `from` (`chat_edit`): the items from `from` up to this one are folded, kept
    * to read but no longer the conversation, and their file changes were undone. `edited`: the message was changed;

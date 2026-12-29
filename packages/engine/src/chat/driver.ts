@@ -117,6 +117,8 @@ export interface DriverSession {
   setPermission?(mode: ChatPermissionMode): void;
   /** Optional: `/` commands reported by this live session (waits briefly if the session just opened). */
   commands?(): Promise<ChatCommand[] | undefined>;
+  /** Optional: confirmed token spend accumulated during the active turn, for forced-stop or exit recovery without RPCs. */
+  pendingUsage?(): ChatUsage | undefined;
   /** Ends the process. */
   close(): Promise<void>;
 }

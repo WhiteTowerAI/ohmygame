@@ -226,8 +226,10 @@ class AcpSession {
   #planFile: string | undefined;
   /** The session's cost so far, as the agent last said it (usage_update), to tell a turn's. */
   #cost: { amount: number; currency: string } | undefined;
-  #costBefore = 0;
-  /** Latest context-window fullness reported by `usage_update` (`used` / `size`). */
+  #costBefore: number | undefined;
+  /** Whether the cumulative USD session cost baseline is known (fresh session or observed USD cost via replay/prior turn). */
+  #usdCostKnown = false;
+  /** Context-window fullness reported by `usage_update` during the current turn (`used` / `size`). */
   #context: ChatUsage["context"];
   /** Text items are split per turn and by tool calls, so no two turns or segments share an item id. */
   #segment = 0;
@@ -317,6 +319,7 @@ class AcpSession {
       if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error(`${this.#spec.title} made no session.`);
       this.#session = opened.sessionId;
       this.#fresh = true;
+      this.#usdCostKnown = true;
       this.#resumeLost = Boolean(this.#start.resume);
     }
     this.#setConfig(opened.configOptions);
@@ -333,6 +336,7 @@ class AcpSession {
     this.#modes = undefined;
     this.#models = undefined;
     this.#cost = undefined;
+    this.#usdCostKnown = false;
     this.#context = undefined;
     this.#commands = undefined;
     this.#resolveCommands?.();
@@ -568,9 +572,10 @@ class AcpSession {
     this.#planning = Boolean(message.plan);
     this.#planned = "";
     this.#planFile = undefined;
-    this.#costBefore = this.#cost?.amount ?? 0;
     const prompt = await this.#prompt(message, this.#planning && !ownPlan, control, pureControl);
     if (this.#stopped) return;
+    this.#context = undefined;
+    this.#costBefore = this.#cost?.currency === "USD" ? this.#cost.amount : !this.#cost && this.#usdCostKnown ? 0 : undefined;
     if (this.#checkResumedModel && !control) this.#agyWarning = "";
     try {
       const answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
@@ -626,7 +631,7 @@ class AcpSession {
         }
         this.#busy = false;
         const reason = answer.stopReason;
-        const usage = this.#usage(answer.usage);
+        const usage = this.#usage(answer.usage, pureControl);
         const withUsage = usage ? { usage } : {};
         if (reason === "cancelled" || this.#stopped) return this.#sink.ended({ stopped: true, ...withUsage });
         if (this.#planning) {
@@ -690,19 +695,39 @@ class AcpSession {
   }
 
   /** What a turn spent: its tokens, as the agent's answer says them (an ACP draft), and its share of the session's cost. */
-  #usage(raw: unknown): ChatUsage | undefined {
+  #usage(raw: unknown, pureControl = false): ChatUsage | undefined {
     const usage = (raw ?? {}) as Message;
     const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
-    const cost = this.#cost?.currency === "USD" ? Math.round((this.#cost.amount - this.#costBefore) * 1e6) / 1e6 : undefined;
-    if (typeof usage.inputTokens !== "number" && cost === undefined && !this.#context) return undefined;
+    const rawInput = count(usage.inputTokens);
     const cacheRead = count(usage.cachedReadTokens);
+    const cacheWrite = count(usage.cachedWriteTokens);
+    const output = count(usage.outputTokens);
+    const reportedTotal = typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 ? usage.totalTokens : undefined;
+    // ACP peers differ on whether `inputTokens` includes cached reads/writes (e.g. codex-acp prompt responses report
+    // fresh-only `inputTokens`, while others include `cachedReadTokens` or both). Reconcile via `totalTokens` when present.
+    let input: number;
+    if (reportedTotal !== undefined) {
+      if (rawInput + cacheRead + cacheWrite + output === reportedTotal) input = rawInput;
+      else if (rawInput + output === reportedTotal) input = Math.max(0, rawInput - cacheRead - cacheWrite);
+      else input = Math.max(0, rawInput - cacheRead);
+    } else {
+      input = Math.max(0, rawInput - cacheRead);
+    }
+    const tokens = input + cacheRead + cacheWrite + output;
+    const delta =
+      this.#cost?.currency === "USD" && this.#costBefore !== undefined
+        ? Math.round((this.#cost.amount - this.#costBefore) * 1e6) / 1e6
+        : undefined;
+    const cost = delta !== undefined && delta > 0 ? delta : undefined;
+    const context = !pureControl ? this.#context : undefined;
+    if (tokens === 0 && cost === undefined && !context) return undefined;
     return {
-      input: Math.max(0, count(usage.inputTokens) - cacheRead),
+      input,
       cacheRead,
-      cacheWrite: count(usage.cachedWriteTokens),
-      output: count(usage.outputTokens),
-      ...(cost !== undefined && cost > 0 ? { costUsd: cost } : {}),
-      ...(this.#context ? { context: this.#context } : {}),
+      cacheWrite,
+      output,
+      ...(cost !== undefined ? { costUsd: cost } : {}),
+      ...(context ? { context } : {}),
     };
   }
 
@@ -851,8 +876,11 @@ class AcpSession {
         if (this.#modes && typeof update.currentModeId === "string") this.#modes.currentModeId = update.currentModeId;
         return;
       case "usage_update":
-        if (typeof update.cost?.amount === "number" && typeof update.cost.currency === "string") this.#cost = { amount: update.cost.amount, currency: update.cost.currency };
-        if (typeof update.used === "number" && Number.isFinite(update.used) && typeof update.size === "number" && Number.isFinite(update.size) && update.size > 0) {
+        if (typeof update.cost?.amount === "number" && Number.isFinite(update.cost.amount) && typeof update.cost.currency === "string") {
+          this.#cost = { amount: update.cost.amount, currency: update.cost.currency };
+          if (update.cost.currency === "USD") this.#usdCostKnown = true;
+        }
+        if (!this.#loading && this.#busy && typeof update.used === "number" && Number.isFinite(update.used) && typeof update.size === "number" && Number.isFinite(update.size) && update.size > 0) {
           this.#context = { used: Math.max(0, update.used), window: update.size };
         }
         return;
