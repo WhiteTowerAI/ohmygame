@@ -2500,19 +2500,62 @@ describe("the Godot plugin", () => {
     await expect(exported).rejects.toThrow("offline");
     expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_export_templates.tpz");
 
-    // Godot 4.x headless omits the template path line and prints only the generic configuration errors message.
-    fetched.length = 0;
-    const headlessHost = {
-      ...host,
-      run: async (_program: string, args: string[]) =>
-        args.includes("--version")
-          ? { exitCode: 0, output: "4.8.stable.official.abc\n" }
-          : args.includes("--export-release")
-            ? { exitCode: 1, output: 'ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.' }
-            : { exitCode: 0, output: "" },
-    };
-    await expect(module.default.find((entry) => entry.name === "export")!.run({}, headlessHost)).rejects.toThrow("offline");
-    expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz");
+    // Godot 4.x headless omits the template path line and prints an empty configuration-errors block;
+    // download templates only when there is no non-template detail and system templates are absent.
+    const savedEnv = { HOME: process.env.HOME, APPDATA: process.env.APPDATA, XDG_DATA_HOME: process.env.XDG_DATA_HOME };
+    const fakeUserHome = path.join(home, "godot-user-home");
+    process.env.HOME = fakeUserHome;
+    process.env.APPDATA = path.join(fakeUserHome, "AppData", "Roaming");
+    process.env.XDG_DATA_HOME = path.join(fakeUserHome, ".local", "share");
+    try {
+      fetched.length = 0;
+      const makeHeadlessHost = (exportOutput: string) => ({
+        ...host,
+        run: async (_program: string, args: string[]) =>
+          args.includes("--version")
+            ? { exitCode: 0, output: "4.8.stable.official.abc\n" }
+            : args.includes("--export-release")
+              ? { exitCode: 1, output: exportOutput }
+              : { exitCode: 0, output: "" },
+      });
+      await expect(
+        module.default
+          .find((entry) => entry.name === "export")!
+          .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.')),
+      ).rejects.toThrow("offline");
+      expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz");
+
+      // Non-empty preset configuration error must not trigger a template download or mask the real error.
+      fetched.length = 0;
+      await expect(
+        module.default
+          .find((entry) => entry.name === "export")!
+          .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nInvalid icon path.\nERROR: Project export for preset "Web" failed.')),
+      ).rejects.toThrow(/Cannot export project with preset "Web" due to configuration errors/);
+      expect(fetched).toEqual([]);
+
+      // Empty configuration error when system templates already exist on disk must not re-download.
+      const sysDir =
+        process.platform === "darwin"
+          ? path.join(fakeUserHome, "Library", "Application Support", "Godot", "export_templates", "4.8.stable")
+          : process.platform === "win32"
+            ? path.join(fakeUserHome, "AppData", "Roaming", "Godot", "export_templates", "4.8.stable")
+            : path.join(fakeUserHome, ".local", "share", "godot", "export_templates", "4.8.stable");
+      mkdirSync(sysDir, { recursive: true });
+      writeFileSync(path.join(sysDir, "web_nothreads_release.zip"), "");
+      fetched.length = 0;
+      await expect(
+        module.default
+          .find((entry) => entry.name === "export")!
+          .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.')),
+      ).rejects.toThrow(/Cannot export project with preset "Web" due to configuration errors/);
+      expect(fetched).toEqual([]);
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   test("finds Godot executables on Windows across PATH, %LOCALAPPDATA%, WinGet, Scoop, %PROGRAMFILES%, and Steam", async () => {
