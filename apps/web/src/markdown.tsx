@@ -11,6 +11,7 @@ import { fileUrl } from "./engine.ts";
 import { type Block, blocks, type ListBlock } from "./markdown-blocks.ts";
 import { type InlineNode, parseInline, splitPlainTextUrls } from "./markdown-inline.ts";
 import { projectFile } from "./paths.ts";
+import { MermaidBlock } from "./mermaid.tsx";
 import { ContextMenu, useToast } from "./ui/index.ts";
 
 /** How a fenced block's language reads in its header; anything else shows as written. */
@@ -38,6 +39,7 @@ const CODE_LANGUAGE_NAMES: Record<string, string> = {
   lua: "Lua",
   markdown: "Markdown",
   md: "Markdown",
+  mermaid: "Mermaid",
   php: "PHP",
   py: "Python",
   python: "Python",
@@ -224,6 +226,7 @@ function inline(text: string, files: Files): ReactNode[] {
 }
 
 function CodeBlock({ text, lang }: { text: string; lang?: string }) {
+  if (lang?.toLowerCase() === "mermaid") return <MermaidBlock text={text} />;
   const { copied, copy } = useCopied();
   const toast = useToast();
   const copyCode = () => {

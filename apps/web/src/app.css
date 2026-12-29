@@ -12054,3 +12054,20 @@ textarea.skill-builder-textarea {
   pointer-events: none;
   backdrop-filter: blur(6px);
 }
+
+.markdown-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.markdown-mermaid {
+  padding: 12px;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.markdown-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
