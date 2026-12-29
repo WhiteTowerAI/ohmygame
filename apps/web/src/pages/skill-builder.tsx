@@ -3,7 +3,7 @@
 // into a game project, grow into a collection, or publish to GitHub Discover.
 import type { ProjectChangedEvent } from "@omg/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "../engine.ts";
+import { fileUrl, isGameProject, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useCanManageHost } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleCheck, CirclePlus, FileText, FolderOpen, MoreHorizontal, Play, Plus, RefreshCw, Skill as SkillMark, Sparkles, Spinner, Upload, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
@@ -316,7 +316,7 @@ export function SkillBuilder({
       : selected.descriptionChars > DESCRIPTION_RECOMMENDED || visibleWarnings.length > 0
         ? "is-warn"
         : "is-good";
-  const local = isLocal();
+  const local = useCanManageHost();
 
   const check = async () => {
     setBusy("check");

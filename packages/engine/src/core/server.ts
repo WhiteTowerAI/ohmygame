@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { ACCESS_SCOPE_HEADER, CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
@@ -200,6 +200,7 @@ export function createEngineServer(options: ServerOptions): Server {
       response.setHeader("set-cookie", options.lan.devices.cookie(token));
       return send(response, 200, { ok: true, device });
     }
+    response.setHeader(ACCESS_SCOPE_HEADER, options.lan ? "lan" : "local");
     if (!authorized(request))
       return fail(
         response,

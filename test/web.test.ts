@@ -5381,16 +5381,35 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   ).toEqual({ kind: "waiting", chatId: "a", title: "Main", count: 1, background: true });
 });
 
-test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
+test("projectClient caches per root, canManageHost follows x-omg-access, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
   vi.stubGlobal("document", { readyState: "complete" });
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("removeEventListener", () => {});
+  vi.stubGlobal("location", { hostname: "omg.example.com" });
+  let mockAccess = "local";
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ protocolVersion: 1, engineVersion: "0.0.0-test", entries: [] }), { status: 200, headers: { "content-type": "application/json", "x-omg-access": mockAccess } }));
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
-    const { projectClient } = await loadWeb<{ projectClient: (root: string) => unknown }>("../apps/web/src/engine.ts");
+    const { canManageHost, engine: webEngine, isLocal, projectClient } = await loadWeb<{
+      canManageHost: () => boolean;
+      engine: { catalog: () => Promise<unknown> };
+      isLocal: () => boolean;
+      projectClient: (root: string) => unknown;
+    }>("../apps/web/src/engine.ts");
     const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
     const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
+
+    // Remote domain (`isLocal() === false`) gains host-management access once the engine confirms `x-omg-access: local`,
+    // and loses it on `x-omg-access: lan` (paired phone) (#2134).
+    expect(isLocal()).toBe(false);
+    expect(canManageHost()).toBe(false);
+    await webEngine.catalog();
+    expect(isLocal()).toBe(false);
+    expect(canManageHost()).toBe(true);
+    mockAccess = "lan";
+    await webEngine.catalog();
+    expect(canManageHost()).toBe(false);
 
     const a1 = projectClient("/tmp/proj-a");
     const a2 = projectClient("/tmp/proj-a");

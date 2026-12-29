@@ -20,14 +20,15 @@ const start = () => startEngine({ home, modules: [projectModule(), previewModule
 const local = (cwd?: string) => new EngineClient({ url: engine.url, token: engine.token, ...(cwd ? { cwd } : {}) });
 
 /** An HTTP request with any Host header, which fetch won't send. */
-function send(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; body: string; cookie?: string }> {
+function send(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; body: string; cookie?: string; access?: string }> {
   return new Promise((resolve, reject) => {
     const request = httpRequest(url, { agent: false, method: options.method ?? "GET", headers: { "user-agent": IPHONE, ...options.headers } }, (response) => {
       let body = "";
       response.on("data", (chunk) => (body += chunk));
       response.on("end", () => {
         const cookie = response.headers["set-cookie"]?.[0];
-        resolve({ status: response.statusCode ?? 0, body, ...(cookie ? { cookie } : {}) });
+        const access = typeof response.headers["x-omg-access"] === "string" ? response.headers["x-omg-access"] : undefined;
+        resolve({ status: response.statusCode ?? 0, body, ...(cookie ? { cookie } : {}), ...(access ? { access } : {}) });
       });
     });
     request.on("error", reject);
@@ -89,7 +90,9 @@ describe("pairing", () => {
     const lan = new URL(url).origin;
     // The app is there, the API isn't without pairing, and the local token isn't taken.
     expect((await send(`${lan}/pair`)).body).toBe("<title>app</title>");
-    expect((await send(`${lan}/v1/catalog`)).status).toBe(401);
+    expect(await send(`${engine.url}/v1/catalog`)).toMatchObject({ status: 401, access: "local" });
+    expect(await send(`${engine.url}/v1/catalog`, { headers: { authorization: `Bearer ${engine.token}` } })).toMatchObject({ status: 200, access: "local" });
+    expect(await send(`${lan}/v1/catalog`)).toMatchObject({ status: 401, access: "lan" });
     expect((await send(`${lan}/v1/catalog`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(401);
     // Cross-origin pairing and requests missing X-OMG-Web are refused without burning the code.
     expect((await send(`${lan}/v1/pair`, { method: "POST", headers: { "x-omg-web": "1", origin: "https://evil.example" }, body: JSON.stringify({ code }) })).status).toBe(401);
@@ -100,7 +103,7 @@ describe("pairing", () => {
     expect(JSON.parse(paired.body).device).toMatchObject({ name: "iPhone" });
     expect((await send(`${lan}/v1/pair`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) })).status).toBe(401);
     const cookie = paired.cookie!.split(";")[0]!;
-    expect((await send(`${lan}/v1/catalog`, { headers: { cookie } })).status).toBe(200);
+    expect(await send(`${lan}/v1/catalog`, { headers: { cookie } })).toMatchObject({ status: 200, access: "lan" });
     const call = (headers: Record<string, string>) => send(`${lan}/v1/call/project_list`, { method: "POST", headers: { cookie, ...headers }, body: "{}" });
     expect((await call({ "x-omg-web": "1" })).status).toBe(200);
     expect((await call({})).status).toBe(401);
