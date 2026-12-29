@@ -509,8 +509,18 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
               throw cause;
             }
-            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) await writeFile(path.join(root, PROJECT_FILE), projectFileText({ title: example.name }));
-            else if (example.name) await changeSettings(root, (settings) => { if (!settings.title) settings.title = example.name; }).catch(() => {});
+            const examplePlugins = example.plugins?.length ? [...new Set(example.plugins)] : undefined;
+            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) {
+              await writeFile(path.join(root, PROJECT_FILE), projectFileText({ title: example.name, ...(examplePlugins ? { plugins: examplePlugins } : {}) }));
+            } else if (example.name || examplePlugins) {
+              await changeSettings(root, (settings) => {
+                if (example.name && !settings.title) settings.title = example.name;
+                if (examplePlugins) {
+                  const existing = Array.isArray(settings.plugins) ? settings.plugins.filter((each): each is string => typeof each === "string" && each.length > 0) : [];
+                  settings.plugins = [...new Set([...existing, ...examplePlugins])];
+                }
+              }).catch(() => {});
+            }
             await settleExample(example, root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);
