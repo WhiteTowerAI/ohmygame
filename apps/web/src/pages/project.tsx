@@ -11,6 +11,7 @@ import { gameLink, useGameWindow } from "../native-game.tsx";
 import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useCanManageHost, useGenerating } from "../engine.ts";
 import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import {
   ArrowLeft,
   Check,
@@ -871,7 +872,9 @@ function Workspace({
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
-    const escape = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setPicking(false);
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) setPicking(false);
+    };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [picking]);
@@ -1139,6 +1142,7 @@ function Workspace({
         root={project.root}
         cover={project.cover}
         icon={project.icon}
+        canSetProjectMedia={isGameProject(project)}
         assets={assets}
         jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))}
         actions={fileActions}
@@ -1256,7 +1260,12 @@ function Workspace({
   const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files"]);
   const SKILL_PANELS = new Set<PanelId>(["chat", "skill", "lab", "game", "playtest", "design", "canvas", "assets", "files"]);
   const ownPluginTitle = validOwnPlugin ? pluginTitle(validOwnPlugin) : projectDisplayName(project);
-  const ownSkillTitle = ownSkillState.studio?.skills[0]?.name ?? projectDisplayName(project);
+  const ownSkillPrimary = ownSkillState.studio?.skills[0];
+  const ownSkillTitle =
+    (ownSkillState.studio && ownSkillState.studio.skills.length > 1 && ownSkillState.studio.collection?.title) ||
+    (ownSkillPrimary?.displayName ? wordsIn(ownSkillPrimary.displayName) : "") ||
+    ownSkillPrimary?.name ||
+    projectDisplayName(project);
   const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
   const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
   const ownErrorCount = validOwnPlugin?.errorCount ?? 0;

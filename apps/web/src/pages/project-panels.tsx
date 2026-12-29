@@ -635,6 +635,8 @@ type AssetsProps = {
   root: string;
   cover: string | undefined;
   icon: string | undefined;
+  /** False in Plugin and Skill Studios, which own their visual mark outside ohmygame.json. */
+  canSetProjectMedia?: boolean;
   assets: Asset[] | undefined;
   jobs: { id: string; subject: string; startedAt: string }[];
   /** The project's file actions: rename and delete. */
@@ -933,7 +935,7 @@ function releaseAudio(audio: HTMLAudioElement | null): void {
   }
 }
 
-export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
+export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const assetVersions = useMemo(() => {
     const map = new Map<string, string>();
     for (const asset of assets ?? []) {
@@ -1075,9 +1077,9 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
         </h3>
         <div className="asset-grid">
           {shownItems.map((asset) => {
-            const isCover = !!cover && within(root, cover) === asset.path;
-            const isIcon = !!icon && within(root, icon) === asset.path;
-            const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            const isCover = canSetProjectMedia && !!cover && within(root, cover) === asset.path;
+            const isIcon = canSetProjectMedia && !!icon && within(root, icon) === asset.path;
+            const canCover = canSetProjectMedia && asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
             const version = fileVersion(asset);
             const url = fileUrl(root, asset.path, version);
             const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };

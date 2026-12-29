@@ -15,6 +15,7 @@ import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
+import { SkillTile } from "../skill-tile.tsx";
 import { DropdownMenu, FLOATING_OVERLAY_SELECTOR, Kbd, scrollAffects } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
@@ -1011,10 +1012,8 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
     icon:
       mention.kind === "plugin" ? (
         <PluginTile size="xs" slug={mention.name} name={mention.title ?? mention.name} icon={mention.icon} />
-      ) : mention.icon ? (
-        <img src={mention.icon} alt="" />
       ) : (
-        <SkillMark size="sm" />
+        <SkillTile size="xs" slug={mention.name} name={mention.title ?? mention.name} categories={mention.categories} plugin={mention.plugin} />
       ),
     label: mention.title ?? mention.name,
     ...(mention.description ? { description: mention.description } : {}),

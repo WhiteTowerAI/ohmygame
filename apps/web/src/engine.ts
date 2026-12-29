@@ -125,7 +125,13 @@ export interface ProjectPluginInfo {
 
 export interface ProjectSkillInfo {
   name: string;
+  slug?: string;
+  displayName?: Record<string, string>;
   description?: string;
+  summary?: Record<string, string>;
+  categories?: string[];
+  cover?: string;
+  coverVersion?: string;
   skills: string[];
   collection?: { repository?: string; title?: string; description?: string };
 }
@@ -177,7 +183,9 @@ export const pluginSecretTitle = (plugin: { keyTitles?: Record<string, Words> } 
 /** Human-facing label for a project: plugin manifest displayName, Skill Studio primary name, ohmygame.json `title`, else folder name. */
 export const projectDisplayName = (project: Pick<Project, "name" | "title" | "kind" | "plugin" | "pluginInfo" | "skill" | "skillInfo">): string => {
   if (projectKind(project) === "plugin" && project.pluginInfo) return pluginTitle(project.pluginInfo);
-  if (projectKind(project) === "skill" && project.skillInfo) return project.skillInfo.collection?.title || project.skillInfo.name;
+  if (projectKind(project) === "skill" && project.skillInfo) {
+    return project.skillInfo.collection?.title || (project.skillInfo.displayName ? wordsIn(project.skillInfo.displayName) : "") || project.skillInfo.name;
+  }
   if (project.title) return project.title === UNTITLED_PROJECT ? t("projects.untitled") : project.title;
   return project.name;
 };

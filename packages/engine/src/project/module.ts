@@ -21,13 +21,14 @@ import { gitEntries, gitIgnored } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
 import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, SHARE_STATE_FILE, startFrom, streamTempArchive } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
+import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot, readProjectSettings } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
 import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
 import { scaffold } from "../plugins/scaffold.ts";
 import { listSkills, SKILL_NAME, SKILL_NAME_MAX } from "../skills/library.ts";
-import { initSkillStudioBase, SKILL_STUDIO_NOTES } from "../skills/module.ts";
+import { SKILL_STUDIO_NOTES } from "../skills/authoring-skill.ts";
+import { initSkillStudioBase } from "../skills/module.ts";
 import { scaffoldSkillFiles } from "../skills/scaffold.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { ensurePlayable } from "./web.ts";
@@ -838,10 +839,20 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
           const root = await projectRoot(cwd);
+          const settings = await readProjectSettings(root);
+          const studioKind = (await chosenPlugin(root, settings)) ? "plugin" : (await chosenSkill(root, settings)) ? "skill" : undefined;
+          if (studioKind) {
+            const guidance =
+              studioKind === "plugin"
+                ? 'Plugin Studios do not use project cover in ohmygame.json; set "icon" in plugin/omg-plugin.json instead.'
+                : "Skill Studios do not use project cover in ohmygame.json; place an optional cover.webp, cover.png, or cover.jpg inside skills/<name>/ instead.";
+            if (input.image || input.auto) throw new EngineError("invalid_input", guidance);
+            return { text: guidance, data: { root, kind: studioKind, from: "none" } };
+          }
           const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
           if (input.image && input.auto) throw new EngineError("invalid_input", "Give a picture or --auto, not both.");
           if (!input.image && !input.auto) {
-            const chosen = await chosenCover(root);
+            const chosen = await chosenCover(root, settings);
             const shown = (await registry.list()).find((project) => samePath(project.root, root))?.cover;
             const cover = chosen ?? shown;
             const text = chosen ? `The cover is ${relative(chosen)}.` : cover ? `The cover is the latest playtest's last screenshot: ${cover}` : "No cover yet: play the game (`omg play`) or choose a picture with `omg project cover <image>`.";
@@ -855,8 +866,8 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
       defineEntry({
         name: "project_icon",
         command: ["project", "icon"],
-        summary: "Choose what marks the project in the sidebar and on its card",
-        description: `Names a picture in the project (png, jpg, webp or gif, best square) as its icon, written as \`icon\` in ${PROJECT_FILE}; the sidebar shows it before the cover. Or picks one of the default icons (--symbol) and its background (--tone 0-${PROJECT_TONES - 1}), written as \`symbol\`; a project without a picture or cover shows it on its card too. A picture and a symbol replace each other. --clear goes back to the default. With none of these, says what the icon is now.`,
+        summary: "Choose what marks a game project in the sidebar and on its card",
+        description: `For game/asset projects: names a picture in the project (png, jpg, webp or gif, best square) as its icon, written as \`icon\` in ${PROJECT_FILE}; the sidebar shows it before the cover. Or picks one of the default icons (--symbol) and its background (--tone 0-${PROJECT_TONES - 1}), written as \`symbol\`; a project without a picture or cover shows it on its card too. A picture and a symbol replace each other. --clear goes back to the default. Plugin Studios set \`icon\` in \`plugin/omg-plugin.json\`; Skill Studios derive their mark from the Skill (optional \`cover.*\` and \`metadata.ohmygame-categories\`).`,
         risk: "write",
         scope: "project",
         positional: ["image"],
@@ -869,7 +880,17 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
           const root = await projectRoot(cwd);
+          const settings = await readProjectSettings(root);
           const symbolGiven = input.symbol !== undefined || input.tone !== undefined;
+          const studioKind = (await chosenPlugin(root, settings)) ? "plugin" : (await chosenSkill(root, settings)) ? "skill" : undefined;
+          if (studioKind) {
+            const guidance =
+              studioKind === "plugin"
+                ? 'Plugin Studios do not use project icon in ohmygame.json; set "icon" in plugin/omg-plugin.json instead.'
+                : "Skill Studios do not use project icon or built-in symbols. Skills have no separate icon field; OhMyGame renders a deterministic monogram, an optional cover image (skills/<name>/cover.webp/png/jpg), and metadata.ohmygame-categories.";
+            if (input.image || symbolGiven || input.clear) throw new EngineError("invalid_input", guidance);
+            return { text: guidance, data: { root, kind: studioKind } };
+          }
           if ([input.image, symbolGiven || undefined, input.clear || undefined].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Give a picture, a symbol and tone, or --clear: one of them.");
           const describe = async () => {
             const chosen = await chosenIcon(root);

@@ -8,7 +8,7 @@ const HUES = ["doc", "image", "video", "audio", "model", "code", "data"] as cons
 export type PluginTileSize = "xs" | "sm" | "rail" | "md" | "lg";
 export type PluginIconFit = "full" | "inset" | "mark";
 
-const IMAGE_PIXELS: Record<PluginTileSize, number> = {
+export const TILE_IMAGE_PIXELS: Record<PluginTileSize, number> = {
   xs: 16,
   sm: 20,
   rail: 22,
@@ -16,13 +16,48 @@ const IMAGE_PIXELS: Record<PluginTileSize, number> = {
   lg: 40,
 };
 
-const FONT_PIXELS: Record<PluginTileSize, number> = {
+export const TILE_FONT_PIXELS: Record<PluginTileSize, number> = {
   xs: 10,
   sm: 12,
   rail: 14,
   md: 15,
   lg: 25,
 };
+
+export const tileSizeClass = (size: PluginTileSize): string =>
+  size === "lg" ? " plugin-tile-large" : size === "md" ? "" : ` plugin-tile-${size}`;
+
+/** Deterministic colored initial monogram shared by PluginTile and SkillTile, keyed by canonical slug. */
+export function MonogramFace({
+  slug,
+  name,
+  size = "md",
+  fallback = "P",
+}: {
+  slug?: string;
+  name: string;
+  size?: PluginTileSize;
+  fallback?: string;
+}) {
+  const key = (slug ?? name).trim().toLowerCase() || fallback.toLowerCase();
+  let hash = 0;
+  for (const character of key) hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
+  const trimmed = name.trim();
+  const initial = (trimmed ? [...trimmed][0] : slug?.trim()?.[0] ?? fallback)!.toUpperCase();
+  return (
+    <span
+      className="plugin-monogram"
+      style={
+        {
+          "--monogram-hue": `var(--hue-${HUES[hash % HUES.length]})`,
+          fontSize: TILE_FONT_PIXELS[size],
+        } as CSSProperties
+      }
+    >
+      {initial}
+    </span>
+  );
+}
 
 const iconFitCache = new Map<string, PluginIconFit>();
 
@@ -68,31 +103,16 @@ export function PluginTile({
     setFailed(undefined);
   }, [icon]);
 
-  const key = (slug ?? name).trim().toLowerCase() || "plugin";
-  let hash = 0;
-  for (const character of key) hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
-  const initial = (name.trim()[0] ?? slug?.trim()[0] ?? "P").toUpperCase();
   const showImage = Boolean(icon && failed !== icon);
   const fit = showImage ? classifyPluginIcon(icon) : undefined;
-  const pixels = IMAGE_PIXELS[size];
-  const sizeClass = size === "lg" ? " plugin-tile-large" : size === "md" ? "" : ` plugin-tile-${size}`;
+  const pixels = TILE_IMAGE_PIXELS[size];
 
   return (
-    <span className={`plugin-tile${sizeClass}${showImage ? " has-icon" : ""}`} data-icon-fit={fit} aria-hidden="true">
+    <span className={`plugin-tile${tileSizeClass(size)}${showImage ? " has-icon" : ""}`} data-icon-fit={fit} aria-hidden="true">
       {showImage ? (
         <img className="plugin-icon-image" src={icon} width={pixels} height={pixels} alt="" draggable={false} onError={() => setFailed(icon)} />
       ) : (
-        <span
-          className="plugin-monogram"
-          style={
-            {
-              "--monogram-hue": `var(--hue-${HUES[hash % HUES.length]})`,
-              fontSize: FONT_PIXELS[size],
-            } as CSSProperties
-          }
-        >
-          {initial}
-        </span>
+        <MonogramFace slug={slug} name={name} size={size} fallback="P" />
       )}
     </span>
   );
