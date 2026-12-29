@@ -34,7 +34,7 @@ import { ImageFileView } from "../image-viewer.tsx";
 import { ModelFileView, viewable } from "./model-view.tsx";
 import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
-import type { ProjectFile } from "./project.tsx";
+import type { OpenFile, ProjectFile } from "./project.tsx";
 import { affectedLazyDirs, fileChangeTouchesPath, hasPathPrefix, reconcileSelectedPath } from "./project-refresh.ts";
 
 export interface HiddenEntry {
@@ -62,7 +62,10 @@ const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 export const extensionOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
 
-export const MEDIA: Record<string, "image" | "audio" | "video"> = { png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image", mp3: "audio", ogg: "audio", wav: "audio", m4a: "audio", mp4: "video", webm: "video", mov: "video" };
+export const MEDIA: Record<string, "image" | "audio" | "video"> = { png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image", avif: "image", ico: "image", mp3: "audio", ogg: "audio", wav: "audio", m4a: "audio", mp4: "video", webm: "video", mov: "video" };
+
+/** Whether a project file opens in a media viewer modal (image, audio, video, or 3D model). */
+export const isPreviewableMedia = (path: string) => Boolean(viewable(path) || MEDIA[extensionOf(path)]);
 
 /** What the viewer reads at most; more shows "(truncated)". */
 const TEXT_LIMIT = 512 * 1024;
@@ -115,6 +118,7 @@ export function CodePanel({
   selected,
   openTick = 0,
   onSelect,
+  onOpenFile,
   onRefresh,
   narrow,
   visible = true,
@@ -135,6 +139,7 @@ export function CodePanel({
   selected: string | undefined;
   openTick?: number;
   onSelect: (path: string | undefined) => void;
+  onOpenFile?: OpenFile;
   onRefresh: () => void;
   narrow: boolean;
   visible?: boolean;
@@ -378,6 +383,16 @@ export function CodePanel({
   const matchedFile = selected ? (files?.find((each) => each.path === selected) ?? loadedFileMap.get(selected)) : undefined;
   const directOpen = Boolean(selected && !matchedFile);
   const file = matchedFile ?? (selected ? { path: selected, size: 0 } : undefined);
+  const openMarkdownFile = useCallback<OpenFile>(
+    (path, details, gallery) => {
+      if (onOpenFile && isPreviewableMedia(path)) {
+        onOpenFile(path, details, gallery);
+        return;
+      }
+      onSelect(path);
+    },
+    [onOpenFile, onSelect],
+  );
   const toggle = (path: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -744,6 +759,7 @@ export function CodePanel({
               visible={visible}
               refreshTick={manualRefresh + openTick}
               onOpen={(path) => onSelect(path)}
+              onOpenFile={openMarkdownFile}
               referenced={referenced}
               onReference={onReference}
               onQuote={onQuote}
@@ -816,6 +832,7 @@ function FileView({
   visible = true,
   refreshTick = 0,
   onOpen,
+  onOpenFile,
   referenced,
   onReference,
   onQuote,
@@ -827,6 +844,7 @@ function FileView({
   visible?: boolean;
   refreshTick?: number;
   onOpen: (path: string) => void;
+  onOpenFile?: OpenFile;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
   onQuote?: (text: string) => void;
@@ -906,7 +924,7 @@ function FileView({
         referenced={referenced}
         onReference={onReference}
         onQuote={onQuote}
-        onOpenFile={onOpen}
+        onOpenFile={onOpenFile ?? onOpen}
         onOpenInDesign={onOpenInDesign}
         onFailed={(message) => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" })}
       />
