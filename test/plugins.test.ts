@@ -1123,7 +1123,7 @@ describe("running", () => {
       }
     })().catch(() => {});
     try {
-      expect((await client().run("own_long_progress", { url: longUrl, huge: "x".repeat(5000) })).text).toBe("ok");
+      expect((await client().run("own_long_progress", { url: longUrl, huge: `${"x".repeat(4095)}🎮tail` })).text).toBe("ok");
       for (let tries = 0; tries < 40 && !seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`); tries++) {
         await new Promise((resolve) => setTimeout(resolve, 15));
       }
@@ -1132,7 +1132,7 @@ describe("running", () => {
       await listening;
     }
     expect(seenProgress).toContainEqual({ message: `Open in your browser: ${longUrl}`, fraction: 0.25, prompt: true });
-    expect(seenProgress).toContainEqual({ message: "x".repeat(4096), fraction: 1 });
+    expect(seenProgress).toContainEqual({ message: "x".repeat(4095), fraction: 1 });
     expect(seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`)).toBe(true);
   });
 

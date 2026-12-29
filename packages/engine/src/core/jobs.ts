@@ -12,8 +12,14 @@ export type ProgressReporter = (message: string, detail?: ProgressDetail) => voi
 /** Maximum length of a single progress message: generous enough for full OAuth/OIDC URLs while bounding EventLog memory. */
 export const MAX_PROGRESS_MESSAGE = 4096;
 
-/** Bounds a progress message cleanly to `MAX_PROGRESS_MESSAGE` characters. */
-export const clampProgressMessage = (text: string): string => (text.length > MAX_PROGRESS_MESSAGE ? text.slice(0, MAX_PROGRESS_MESSAGE) : text);
+/** Bounds a progress message cleanly to `MAX_PROGRESS_MESSAGE` UTF-16 code units without splitting a surrogate pair. */
+export function clampProgressMessage(text: string): string {
+  if (text.length <= MAX_PROGRESS_MESSAGE) return text;
+  let end = MAX_PROGRESS_MESSAGE;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
 
 /** Chat that owns a job (`OMG_CHAT` + canonical owning project root, when known). */
 export interface JobOwner {
