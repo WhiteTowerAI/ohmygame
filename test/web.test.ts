@@ -4094,6 +4094,20 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
       SkillThumb: (props: { cover?: string; motion?: string; categories?: readonly string[]; variant?: "wide" | "square" }) => unknown;
     }>("../apps/web/src/pages/skill-discover.tsx");
+    const { resolvePublishCategories, togglePublishCategory } = await loadTsx<{
+      resolvePublishCategories: (args: {
+        chosen: readonly string[];
+        categoriesBySkill?: Record<string, readonly string[] | undefined>;
+        marketCategories?: readonly { id: string; name: Record<string, string> }[];
+        customCategories?: readonly string[];
+      }) => {
+        options: { id: string; name: Record<string, string> }[];
+        selected: string[];
+        override?: string[];
+        valid: boolean;
+      };
+      togglePublishCategory: (selected: readonly string[], id: string, max?: number) => string[];
+    }>("../apps/web/src/pages/skill-publish.tsx");
     const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
       withOfficialAlternatives: (installed: Record<string, unknown>[], market: Record<string, unknown>[]) => Record<string, unknown>[];
@@ -4177,6 +4191,71 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
     expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
     expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+
+    // SkillPublish falls back to canonical Discover categories when offline, preserves per-skill collection tags unless edited, and requires >= 1 valid category.
+    const uncategorized = resolvePublishCategories({ chosen: ["solo"], categoriesBySkill: { solo: ["audio"] } });
+    expect(uncategorized.options.map((each) => each.id)).toEqual(["genres", "art-style", "assets", "engines", "feel", "levels", "story", "testing", "publishing"]);
+    expect(uncategorized.selected).toEqual([]);
+    expect(uncategorized.valid).toBe(false);
+    expect(uncategorized.override).toBeUndefined();
+
+    const picked = resolvePublishCategories({ chosen: ["solo"], categoriesBySkill: { solo: ["audio"] }, customCategories: ["assets", "feel"] });
+    expect(picked.selected).toEqual(["assets", "feel"]);
+    expect(picked.valid).toBe(true);
+    expect(picked.override).toEqual(["assets", "feel"]);
+
+    // Partial market lists never drop canonical categories, and toggling against reconciled selections never deadlocks when options change.
+    const partialMarket = [
+      { id: "feel", name: { en: "Feel Custom" } },
+      { id: "audio", name: { en: "Audio Future" } },
+    ];
+    const mergedMarket = resolvePublishCategories({
+      chosen: ["solo"],
+      marketCategories: partialMarket,
+      customCategories: ["genres", "assets", "feel"],
+    });
+    expect(mergedMarket.options.map((each) => each.id)).toContain("feel");
+    expect(mergedMarket.options.map((each) => each.id)).toContain("audio");
+    expect(mergedMarket.options.find((each) => each.id === "feel")?.name.en).toBe("Feel Custom");
+    expect(mergedMarket.selected).toEqual(["genres", "assets", "feel"]);
+    expect(togglePublishCategory(mergedMarket.selected, "audio")).toEqual(["genres", "assets", "feel"]);
+    expect(togglePublishCategory(mergedMarket.selected, "feel")).toEqual(["genres", "assets"]);
+    const afterMarketDrop = resolvePublishCategories({ chosen: ["solo"], customCategories: ["removed-a", "removed-b", "removed-c"] });
+    expect(afterMarketDrop.selected).toEqual([]);
+    expect(togglePublishCategory(afterMarketDrop.selected, "feel")).toEqual(["feel"]);
+
+    // Four inherited categories stay visible without silent truncation until explicitly edited.
+    const fourInherited = resolvePublishCategories({
+      chosen: ["solo"],
+      categoriesBySkill: { solo: ["feel", "levels", "story", "testing"] },
+    });
+    expect(fourInherited.selected).toEqual(["feel", "levels", "story", "testing"]);
+    expect(fourInherited.valid).toBe(true);
+    expect(fourInherited.override).toBeUndefined();
+    expect(togglePublishCategory(fourInherited.selected, "testing")).toEqual(["feel", "levels", "story"]);
+
+    const collectionInherited = resolvePublishCategories({
+      chosen: ["a", "b"],
+      categoriesBySkill: { a: ["art-style"], b: ["feel"] },
+    });
+    expect(collectionInherited.selected).toEqual(["art-style", "feel"]);
+    expect(collectionInherited.valid).toBe(true);
+    expect(collectionInherited.override).toBeUndefined();
+
+    // Mixed collection with one categorized member is valid without overwriting individual members.
+    const collectionMixed = resolvePublishCategories({
+      chosen: ["a", "b"],
+      categoriesBySkill: { a: ["engines"], b: [] },
+    });
+    expect(collectionMixed.selected).toEqual(["engines"]);
+    expect(collectionMixed.valid).toBe(true);
+    expect(collectionMixed.override).toBeUndefined();
+
+    const collectionUncategorized = resolvePublishCategories({
+      chosen: ["a", "b"],
+      categoriesBySkill: { a: [], b: undefined },
+    });
+    expect(collectionUncategorized.valid).toBe(false);
 
     // Skill cover/motion helpers classify query-string video URLs and keep static cover mounted under motion overlay.
     expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.mp4?v=2")).toBe(true);

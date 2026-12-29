@@ -5,6 +5,7 @@ import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realp
 import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
+import { SKILL_CATEGORY_IDS } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
 import type { EngineModule } from "../core/module.ts";
 import { openFolder } from "../core/process.ts";
@@ -19,7 +20,7 @@ import { imageMime, pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, loadRecords, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
-import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, readSkillText, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { cachedMarket, type MarketIndex, marketUrl, pickMarketReadme, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap } from "./market.ts";
 import { type Collection, prepare, publish, type PublishCover, type PublishOptions, slug } from "./publish.ts";
 import { SKILL_STUDIO_NOTES, syncSkillAuthoringSkill } from "./authoring-skill.ts";
@@ -476,8 +477,19 @@ export function skillsModule(): EngineModule {
           const repository = `github.com/${login}/${collection?.repository ?? skills[0]!.name}`;
           const id = `${login.toLowerCase()}/${collection ? slug(collection.repository) : skills[0]!.name}`;
           const what = collection ? `the collection "${collection.title.trim()}" (${skills.map((skill) => skill.name).join(", ")})` : skills[0]!.name;
+          const marketKnown = cachedMarket(home, marketUrl(config.get("skills.url").value))?.categories.map((each) => each.id) ?? [];
+          const knownCategories = new Set([...SKILL_CATEGORY_IDS, ...marketKnown]);
+          const hasDiscoverCategory = skills.some((skill) => {
+            const targetPath = collection ? `skills/${skill.name}/SKILL.md` : "SKILL.md";
+            const file = files.find((each) => each.path === targetPath);
+            const parsed = file ? readSkillText(file.bytes.toString("utf8")) : undefined;
+            return Boolean(parsed?.categories?.some((cat) => knownCategories.has(cat)));
+          });
+          const categoryNote = hasDiscoverCategory
+            ? ""
+            : ` Note: no Discover categories are set; add metadata.ohmygame-categories or pass --categories (${[...knownCategories].join(", ")}) so it isn't listed under "More".`;
           return {
-            text: `Publish ${what} to the public repository ${repository} (${files.length} file${files.length === 1 ? "" : "s"}) with a release; the Skills market lists it as ${id} in about half an hour.`,
+            text: `Publish ${what} to the public repository ${repository} (${files.length} file${files.length === 1 ? "" : "s"}) with a release; the Skills market lists it as ${id} in about half an hour.${categoryNote}`,
             data: { login, repository: `https://${repository}`, id, names: skills.map((skill) => skill.name), files: files.length },
           };
         },

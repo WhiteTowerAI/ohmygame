@@ -1192,7 +1192,7 @@ export default {
     collectionTitlePlaceholder: "Shown on Discover",
     description: "Description",
     categories: "Categories",
-    categoriesHint: "Optional, up to 3",
+    categoriesHint: "Pick 1–3",
     cover: "Cover",
     chooseCover: "Choose image",
     noCover: "Optional",

@@ -1,6 +1,7 @@
 // "Publish to Discover" on a Skill's page, as OhMyGame's: the person's own Skills go to a public repository of their
 // GitHub account (`skill_publish`), one as itself or several as a collection. Signing in is `github_login`.
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { SKILL_CATEGORIES } from "@omg/protocol";
 import { copyText } from "../clipboard.ts";
 import type { projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -31,6 +32,57 @@ const readPicture = (file: File) =>
     reader.readAsDataURL(file);
   });
 
+/** Toggles a Discover category chip against the reconciled current selection (max 3 when adding). */
+export function togglePublishCategory(selected: readonly string[], id: string, max = 3): string[] {
+  if (selected.includes(id)) return selected.filter((each) => each !== id);
+  return selected.length < max ? [...selected, id] : [...selected];
+}
+
+/** Resolves Discover category options and effective publish categories for one or more chosen Skills. */
+export function resolvePublishCategories({
+  chosen,
+  categoriesBySkill,
+  marketCategories,
+  customCategories,
+}: {
+  chosen: readonly string[];
+  categoriesBySkill?: Record<string, readonly string[] | undefined>;
+  marketCategories?: readonly { id: string; name: Record<string, string> }[];
+  /** Explicit user selection after clicking category chips; undefined inherits from chosen Skills' SKILL.md. */
+  customCategories?: readonly string[];
+}): {
+  options: { id: string; name: Record<string, string> }[];
+  selected: string[];
+  /** Categories to pass to `skill_publish` (omitted when untouched so collection members keep their own tags). */
+  override?: string[];
+  /** True when at least one valid Discover category covers the published Skill or collection. */
+  valid: boolean;
+} {
+  // Always keep canonical SKILL_CATEGORIES available (with localized market names when loaded) plus any newer market categories.
+  const marketById = new Map((marketCategories ?? []).map((each) => [each.id, each]));
+  const options: { id: string; name: Record<string, string> }[] = SKILL_CATEGORIES.map((each) => marketById.get(each.id) ?? each);
+  const known = new Set(options.map((each) => each.id));
+  for (const each of marketCategories ?? []) {
+    if (!known.has(each.id)) {
+      known.add(each.id);
+      options.push(each);
+    }
+  }
+  const inherited: string[] = [];
+  const seen = new Set<string>();
+  for (const skillName of chosen) {
+    for (const id of categoriesBySkill?.[skillName] ?? []) {
+      if (!known.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      inherited.push(id);
+    }
+  }
+  const selected = customCategories ? customCategories.filter((id) => known.has(id)).slice(0, 3) : inherited;
+  const valid = selected.length > 0;
+  const override = customCategories && selected.length > 0 ? selected : undefined;
+  return { options, selected, override, valid };
+}
+
 /** `client` is the Skill's project's, for a project's own; `choices` are the person's own Skills beside it. */
 export function SkillPublish({
   name,
@@ -39,7 +91,7 @@ export function SkillPublish({
   initialCollection,
   choices,
   categories,
-  initialCategories,
+  categoriesBySkill,
   client,
   onClose,
 }: {
@@ -49,7 +101,7 @@ export function SkillPublish({
   initialCollection?: { repository?: string; title?: string; description?: string };
   choices: string[];
   categories?: { id: string; name: Record<string, string> }[];
-  initialCategories?: string[];
+  categoriesBySkill?: Record<string, readonly string[] | undefined>;
   client: ReturnType<typeof projectClient>;
   onClose: () => void;
 }): ReactNode {
@@ -58,7 +110,7 @@ export function SkillPublish({
   const [failed, setFailed] = useState<string>();
   const [published, setPublished] = useState<Published>();
   const [chosen, setChosen] = useState<string[]>(() => (choices.length > 1 && initialCollection?.repository ? choices : [name]));
-  const [selectedCategories, setSelectedCategories] = useState<string[]>(() => (initialCategories ?? []).slice(0, 3));
+  const [customCategories, setCustomCategories] = useState<string[]>();
   const [repository, setRepository] = useState(initialCollection?.repository || "skills");
   const [title, setTitle] = useState(initialCollection?.title || "");
   const [description, setDescription] = useState(initialCollection?.description || "");
@@ -68,10 +120,16 @@ export function SkillPublish({
   const waiting = Boolean(account?.signIn);
   const many = chosen.length > 1;
   const target = many ? repository.trim() : chosen[0]!;
-  const ready = chosen.length > 0 && (!many || (/^[A-Za-z0-9._-]+$/.test(target) && title.trim().length > 0));
+  const resolvedCategories = resolvePublishCategories({
+    chosen,
+    categoriesBySkill,
+    marketCategories: categories,
+    customCategories,
+  });
+  const selectedCategories = resolvedCategories.selected;
+  const ready = chosen.length > 0 && resolvedCategories.valid && (!many || (/^[A-Za-z0-9._-]+$/.test(target) && title.trim().length > 0));
   const categoryName = (each: { id: string; name: Record<string, string> }) => localizedText(each.name, each.id);
-  const toggleCategory = (id: string) =>
-    setSelectedCategories((now) => (now.includes(id) ? now.filter((each) => each !== id) : now.length < 3 ? [...now, id] : now));
+  const toggleCategory = (id: string) => setCustomCategories(togglePublishCategory(selectedCategories, id));
 
   const read = () =>
     client.run("github_status", {}).then((result) => {
@@ -121,7 +179,7 @@ export function SkillPublish({
     run(async () => {
       const common = {
         ...(cover ? { cover: await readPicture(cover) } : {}),
-        ...(selectedCategories.length ? { categories: selectedCategories } : {}),
+        ...(resolvedCategories.override?.length ? { categories: resolvedCategories.override } : {}),
       };
       const input = many
         ? { names: chosen, repository: target, title: title.trim(), description: description.trim(), ...common }
@@ -219,27 +277,25 @@ export function SkillPublish({
                 </div>
               </dl>
             )}
-            {categories?.length ? (
-              <fieldset className="skill-publish-skills">
-                <legend>
-                  {t("skillPublish.categories")} · {t("skillPublish.categoriesHint")}
-                </legend>
-                <div className="skills-chips" role="group" aria-label={t("skillPublish.categories")}>
-                  {categories.map((each) => (
-                    <button
-                      key={each.id}
-                      type="button"
-                      className="skills-chip"
-                      aria-pressed={selectedCategories.includes(each.id)}
-                      disabled={busy || (!selectedCategories.includes(each.id) && selectedCategories.length >= 3)}
-                      onClick={() => toggleCategory(each.id)}
-                    >
-                      {categoryName(each)}
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
-            ) : null}
+            <fieldset className="skill-publish-skills">
+              <legend>
+                {t("skillPublish.categories")} · {t("skillPublish.categoriesHint")}
+              </legend>
+              <div className="skills-chips" role="group" aria-label={t("skillPublish.categories")}>
+                {resolvedCategories.options.map((each) => (
+                  <button
+                    key={each.id}
+                    type="button"
+                    className="skills-chip"
+                    aria-pressed={selectedCategories.includes(each.id)}
+                    disabled={busy || (!selectedCategories.includes(each.id) && selectedCategories.length >= 3)}
+                    onClick={() => toggleCategory(each.id)}
+                  >
+                    {categoryName(each)}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
             <div className="plugin-file-picker">
               <span className="plugin-file-picker-label">{t("skillPublish.cover")}</span>
               <div className="plugin-file-picker-control">

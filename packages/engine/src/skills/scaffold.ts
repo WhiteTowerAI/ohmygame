@@ -2,6 +2,7 @@
 // Skill Studio workspaces `omg new --kind skill`). Follows agentskills.io and OhMyGame's Skills guide (docs/skills.md).
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { SKILL_CATEGORY_IDS } from "@omg/protocol";
 import { isInsidePath, isWithinPath, relativePath } from "../core/relative.ts";
 import {
   findLocalCover,
@@ -148,17 +149,25 @@ function checkFrontMatterYamlHazards(raw: string, warnings: string[]): void {
   }
 }
 
+const KNOWN_SKILL_CATEGORIES = new Set(SKILL_CATEGORY_IDS);
+
 /** Validates optional OhMyGame UI metadata entries in SKILL.md frontmatter. */
 function checkOhMyGameMetadata(metadata: Record<string, string>, warnings: string[]): void {
   const rawCats = metadata["ohmygame-categories"]?.trim();
-  if (rawCats !== undefined && rawCats !== "") {
+  if (!rawCats) {
+    warnings.push(`metadata.ohmygame-categories is missing; set 1–3 space-separated Discover categories (${SKILL_CATEGORY_IDS.join(", ")}) so this Skill isn't listed under "More".`);
+  } else {
     const tokens = rawCats.split(/\s+/);
     const invalid = tokens.filter((token) => !SKILL_NAME.test(token) || token.length > SKILL_NAME_MAX);
     if (invalid.length) {
       warnings.push(`metadata.ohmygame-categories has invalid category slug(s): ${invalid.join(", ")} (use space-separated lowercase slugs).`);
     }
-    if (tokens.length > 5) {
-      warnings.push(`metadata.ohmygame-categories lists ${tokens.length} categories (at most 5 are read; Discover uses up to 3).`);
+    const unknown = tokens.filter((token) => SKILL_NAME.test(token) && token.length <= SKILL_NAME_MAX && !KNOWN_SKILL_CATEGORIES.has(token));
+    if (unknown.length) {
+      warnings.push(`metadata.ohmygame-categories uses unrecognized category slug(s): ${unknown.join(", ")} (known Discover categories: ${SKILL_CATEGORY_IDS.join(", ")}).`);
+    }
+    if (tokens.length > 3) {
+      warnings.push(`metadata.ohmygame-categories lists ${tokens.length} categories (recommended 1–3 for Discover; at most 5 are read).`);
     }
   }
   for (const [key, rawValue] of Object.entries(metadata)) {

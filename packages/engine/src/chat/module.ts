@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
-import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
+import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -187,8 +187,10 @@ const MAX_ELEMENTS = 6;
  * What the agent is told when the person asks for a chat to be saved as a Skill (OhMyGame's skill request). The agent
  * writes it in the project; the Skills page or `omg skill move` makes it every project's.
  */
+const SKILL_CATEGORY_LIST_MD = SKILL_CATEGORY_IDS.map((id) => `\`${id}\``).join(", ");
+
 const saveSkillNote = (usesMcp: boolean) =>
-  `\n\n(Create or update a reusable project Skill under .agents/skills/<name>/ (lowercase alphanumeric words separated by single hyphens, at most 64 characters). Start SKILL.md with YAML front matter between --- lines containing \`name: <name>\` and a one- or two-sentence \`description\` under 300 characters on what it does and when to use it. Write concise, concrete steps, rules, exceptions, and verification checks in Markdown. Put supporting files beside SKILL.md using relative paths; omit secrets and machine-specific absolute paths. Update an existing project Skill if one covers the same topic. Validate with ${usesMcp ? "`skill_check`" : "`omg skill check .agents/skills/<name>`"} and report the Skill's name.)`;
+  `\n\n(Create or update a reusable project Skill under .agents/skills/<name>/ (lowercase alphanumeric words separated by single hyphens, at most 64 characters). Start SKILL.md with YAML front matter between --- lines containing \`name: <name>\`, a one- or two-sentence \`description\` under 300 characters on what it does and when to use it, and \`metadata:\` with 1–3 space-separated \`ohmygame-categories\` from ${SKILL_CATEGORY_LIST_MD}. Write concise, concrete steps, rules, exceptions, and verification checks in Markdown. Put supporting files beside SKILL.md using relative paths; omit secrets and machine-specific absolute paths. Update an existing project Skill if one covers the same topic. Validate with ${usesMcp ? "`skill_check`" : "`omg skill check .agents/skills/<name>`"} and report the Skill's name.)`;
 
 /** With saveSkillNote when the Skill captures the art style of selected canvas pictures. */
 const saveStyleNote = (usesMcp: boolean) =>

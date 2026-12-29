@@ -563,7 +563,7 @@ export function SkillBuilder({
           initialCollection={studio.collection}
           choices={studio.skills.map((skill) => skill.name)}
           categories={marketCategories}
-          initialCategories={selected.categories}
+          categoriesBySkill={Object.fromEntries(studio.skills.map((skill) => [skill.name, skill.categories]))}
           client={client}
           onClose={() => {
             setPublishing(false);
