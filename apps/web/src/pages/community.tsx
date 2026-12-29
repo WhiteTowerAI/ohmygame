@@ -79,10 +79,8 @@ const COMMENT_MAX = 500;
 const RELATED_GAMES_LIMIT = 10;
 /** Initial bounded fetch size for the Community feed; expands to the full list only when needed (scrolling past it or filtering/sorting). */
 const COMMUNITY_INITIAL_LIMIT = 50;
-/** How old a cached community read may get before remounting reloads it. */
+/** How old a cached community read may get before remounting or returning to the window reloads it. */
 const REFRESH_AFTER_MS = 5 * 60_000;
-/** Minimum interval between silent refreshes when returning to the window via focus or visibility. */
-const FOCUS_REFRESH_MS = 30_000;
 /** When each kept community key was last fetched, and any in-flight request for it, so remounts and concurrent callers reuse it. */
 const keptAt = communityKeptAt;
 const inFlight = communityInFlight;
@@ -190,7 +188,7 @@ function useFocusRefresh(key: string | undefined, loading: boolean, onRefresh: (
       const fetchedAt = keptAt.get(key);
       if (fetchedAt === undefined) return;
       const last = Math.max(fetchedAt, lastAttemptRef.current);
-      if (Date.now() - last < FOCUS_REFRESH_MS) return;
+      if (Date.now() - last < REFRESH_AFTER_MS) return;
       lastAttemptRef.current = Date.now();
       refreshRef.current();
     };
