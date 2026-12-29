@@ -4638,8 +4638,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
       visiblePickerAgents: <T extends { name: string; installed: boolean; hidden?: boolean }>(agents: readonly T[], chatAgent?: string) => T[];
     }>("../apps/web/src/pages/chat.tsx");
-    const { removeStoredModels } = await loadTsx<{
+    const { removeStoredModels, retainStoredModels } = await loadTsx<{
       removeStoredModels: (scope: string, agents: readonly string[]) => void;
+      retainStoredModels: (scope: string, allowed: ReadonlySet<string>) => void;
     }>("../apps/web/src/pages/model-picker.tsx");
 
     // TurnError parser extracts structured gateway JSON errors cleanly and suppresses duplicate timeline `failed` banners.
@@ -4724,6 +4725,8 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({
         pi: [{ id: "openai/gpt-5", title: "GPT-5" }],
       });
+      retainStoredModels("anon", new Set(["codex"]));
+      expect(JSON.parse(modelStore.get("ohmygame:agent-models:anon")!)).toEqual({});
     } finally {
       Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
     }

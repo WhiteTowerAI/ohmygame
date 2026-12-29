@@ -173,8 +173,9 @@ function storedModels(scope: string): Record<string, ChatModel[]> {
   }
 }
 
-/** Drops cached model lists for removed or disabled plugin agents from localStorage. */
+/** Drops cached model lists for removed, disabled, or hidden agents from localStorage. */
 export function removeStoredModels(scope: string, agents: readonly string[]): void {
+  if (!agents.length) return;
   try {
     const cached = storedModels(scope);
     let changed = false;
@@ -190,14 +191,28 @@ export function removeStoredModels(scope: string, agents: readonly string[]): vo
   }
 }
 
+/** Retains only cached model lists belonging to `allowed` agents in localStorage. */
+export function retainStoredModels(scope: string, allowed: ReadonlySet<string>): void {
+  try {
+    const cached = storedModels(scope);
+    const stale = Object.keys(cached).filter((agent) => !allowed.has(agent));
+    if (stale.length) removeStoredModels(scope, stale);
+  } catch {
+    // Best-effort cache cleanup.
+  }
+}
+
 /**
  * Each agent's models, scoped in localStorage by signed-in account ID so switching accounts never flashes
- * another account's models.
+ * another account's models. When `visibleAgents` is supplied (once the engine's agent list loads), any
+ * hidden, disabled, or removed agent is untracked, aborted, and evicted from memory and localStorage.
  */
-export function useAgentModels(client: Pick<EngineClient, "run">) {
+export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?: readonly string[]) {
   const user = useUser();
   const scope = user?.id ?? "anon";
   const scopeRef = useRef(scope);
+  const visibleRef = useRef<ReadonlySet<string> | undefined>(undefined);
+  visibleRef.current = visibleAgents ? new Set(visibleAgents) : undefined;
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(() => storedModels(scope));
   const asked = useRef(new Set<string>());
   const tracked = useRef(new Set<string>());
@@ -205,6 +220,27 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
   const dirtyAgents = useRef(new Set<string>());
   const seq = useRef(new Map<string, number>());
   const controllers = useRef(new Map<string, AbortController>());
+
+  const evict = useCallback((agents: readonly string[]) => {
+    if (!agents.length) return;
+    for (const agent of agents) {
+      tracked.current.delete(agent);
+      asked.current.delete(agent);
+      failedAgents.current.delete(agent);
+      dirtyAgents.current.delete(agent);
+      seq.current.set(agent, (seq.current.get(agent) ?? 0) + 1);
+      controllers.current.get(agent)?.abort();
+      controllers.current.delete(agent);
+    }
+    setModels((known) => {
+      const stale = agents.filter((agent) => agent in known);
+      if (!stale.length) return known;
+      const next = { ...known };
+      for (const agent of stale) delete next[agent];
+      return next;
+    });
+    removeStoredModels(scopeRef.current, agents);
+  }, []);
 
   useEffect(() => {
     if (scopeRef.current === scope) return;
@@ -214,12 +250,41 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
     asked.current.clear();
     dirtyAgents.current.clear();
     seq.current.clear();
-    setModels(storedModels(scope));
+    const initial = storedModels(scope);
+    const allowed = visibleRef.current;
+    if (allowed) {
+      retainStoredModels(scope, allowed);
+      for (const agent of Object.keys(initial)) if (!allowed.has(agent)) delete initial[agent];
+    }
+    setModels(initial);
   }, [scope]);
+
+  // Authoritative reconciliation: evict hidden, disabled, or removed agents even when toggled on another page.
+  const visibleKey = visibleAgents ? visibleAgents.join("\0") : undefined;
+  useEffect(() => {
+    if (visibleKey === undefined) return;
+    const allowed = new Set(visibleKey ? visibleKey.split("\0") : []);
+    const stale = new Set<string>();
+    for (const agent of tracked.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of asked.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of failedAgents.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of dirtyAgents.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of controllers.current.keys()) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of Object.keys(storedModels(scopeRef.current))) if (!allowed.has(agent)) stale.add(agent);
+    evict([...stale]);
+    setModels((known) => {
+      const extra = Object.keys(known).filter((agent) => !allowed.has(agent));
+      if (!extra.length) return known;
+      const next = { ...known };
+      for (const agent of extra) delete next[agent];
+      return next;
+    });
+  }, [visibleKey, evict]);
   const load = useCallback(
     (agents: readonly string[]) => {
       const currentScope = scopeRef.current;
       for (const agent of agents) {
+        if (visibleRef.current && !visibleRef.current.has(agent)) continue;
         tracked.current.add(agent);
         if (asked.current.has(agent) || controllers.current.has(agent)) continue;
         asked.current.add(agent);
@@ -301,25 +366,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
       }
       if (event.type === "plugin.changed" && !(event.data as { startup?: boolean })?.startup) {
         const data = event.data as { removed?: boolean; enabled?: boolean; agents?: string[] } | undefined;
-        if ((data?.removed || data?.enabled === false) && data.agents?.length) {
-          for (const agent of data.agents) {
-            tracked.current.delete(agent);
-            asked.current.delete(agent);
-            failedAgents.current.delete(agent);
-            dirtyAgents.current.delete(agent);
-            seq.current.set(agent, (seq.current.get(agent) ?? 0) + 1);
-            controllers.current.get(agent)?.abort();
-            controllers.current.delete(agent);
-          }
-          setModels((known) => {
-            const stale = data.agents!.filter((agent) => agent in known);
-            if (!stale.length) return known;
-            const next = { ...known };
-            for (const agent of stale) delete next[agent];
-            return next;
-          });
-          removeStoredModels(scopeRef.current, data.agents);
-        }
+        if ((data?.removed || data?.enabled === false) && data.agents?.length) evict(data.agents);
         schedule();
       }
     });
@@ -333,7 +380,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
       }
       controllers.current.clear();
     };
-  }, [load]);
+  }, [load, evict]);
   return { models, load };
 }
 
@@ -369,6 +416,7 @@ export function ModelPicker({
   models,
   failed = false,
   value,
+  valueAgentListed = true,
   effort,
   speed,
   placement = "above",
@@ -382,6 +430,8 @@ export function ModelPicker({
   models: PickerModel[] | undefined;
   failed?: boolean;
   value: PickerModel | undefined;
+  /** False when `value` belongs to a hidden/unlisted agent so its omitted models aren't misread as an unentitled OhMyGame model. */
+  valueAgentListed?: boolean;
   effort: string | undefined;
   speed?: string;
   placement?: "above" | "below";
@@ -426,9 +476,10 @@ export function ModelPicker({
   })();
   const status = failed ? "error" : models ? "ready" : "loading";
   const canSelect = all.length > 0;
-  // Distinguish genuinely removed/unentitled OhMyGame models from temporarily unavailable upstream routes.
+  // Distinguish genuinely removed/unentitled OhMyGame models from temporarily unavailable upstream routes or hidden agents.
   const isRemovedOhMyGame = Boolean(
     status === "ready" &&
+      valueAgentListed &&
       value &&
       value.id &&
       value.id.startsWith("ohmygame/") &&

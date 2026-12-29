@@ -402,7 +402,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
    */
   /** A model chosen in the menu for the next message; `agent`: another agent's, which the chat moves to with it. */
   const [picked, setPicked] = useState<{ chat?: string; agent?: string; model?: string; effort?: string; speed?: string }>();
-  const { models, load: loadLists } = useAgentModels(client);
+  const visibleAgentNames = useMemo(
+    () => (agents.length ? visiblePickerAgents(agents).map((candidate) => candidate.name) : undefined),
+    [agents],
+  );
+  const visibleAgentSet = useMemo(() => (visibleAgentNames ? new Set(visibleAgentNames) : undefined), [visibleAgentNames]);
+  const { models, load: loadLists } = useAgentModels(client, visibleAgentNames);
   const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
   /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
@@ -877,17 +882,26 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     };
   }, [root, panel, loadList, resyncChat, reportJobFailure, itemsStore, clearStarting]);
 
+  // Clear staged agent/model selections if that agent was hidden, disabled, or removed.
+  useEffect(() => {
+    if (!visibleAgentSet) return;
+    if (newAgent && !visibleAgentSet.has(newAgent)) setNewAgent(undefined);
+    if (picked?.agent && !visibleAgentSet.has(picked.agent)) setPicked(undefined);
+  }, [visibleAgentSet, newAgent, picked]);
+
   const chat = chats?.find((candidate) => candidate.id === current);
   // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
   const usual = ready.find((candidate) => candidate.default)?.name ?? ready.find((candidate) => !candidate.hidden)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const activeNewAgent = newAgent && (!visibleAgentSet || visibleAgentSet.has(newAgent)) ? newAgent : undefined;
+  const activePicked = picked && (!picked.agent || !visibleAgentSet || visibleAgentSet.has(picked.agent)) ? picked : undefined;
   const last = useMemo(
-    () => (current || newAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
-    [current, newAgent, ready, models, picked],
+    () => (current || activeNewAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
+    [current, activeNewAgent, ready, models, activePicked],
   );
-  const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
+  const mine = activePicked && activePicked.chat === current ? activePicked : last && { agent: last.agent, model: last.id, effort: last.effort, speed: last.speed };
   // Another agent's model chosen in a chat: the chat moves to it with the next message.
   const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
-  const agent = moving ?? chat?.agent ?? newAgent ?? last?.agent ?? usual;
+  const agent = moving ?? chat?.agent ?? activeNewAgent ?? last?.agent ?? usual;
   const activeAgent = agents.find((candidate) => candidate.name === agent);
   const agentTitle = activeAgent?.title ?? agent ?? "the agent";
   const model = mine?.model ?? (moving ? undefined : chat?.model);
@@ -923,6 +937,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const ownList = Array.isArray(ownModels) ? ownModels : [];
   const shownModel = ownList.find((option) => option.id === model) ?? (model ? undefined : ownList.find((option) => option.default));
   const shownSpeed = validSpeed(shownModel, speed);
+  const valueAgentListed = !agent || !agents.length || listedAgents.some((candidate) => candidate.name === agent);
   // Until the list is asked for (the menu opens), the chat's model by its id, or its agent on its default, as the
   // new-game dialog shows it: nothing is loading yet.
   const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? pickerFallback(agent, agentTitle, model) : undefined);
@@ -1172,7 +1187,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     model,
     models: ownModels,
     /** The models the picker lists, its choice, and whether none could be listed. */
-    picker: { ...picker, value: pickerValue },
+    picker: { ...picker, value: pickerValue, valueAgentListed },
     loadModels,
     /** The agent's subscription windows, once the model menu asked for them. */
     limits: agent ? (limits[agent] ?? []) : [],
