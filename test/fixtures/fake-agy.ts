@@ -27,6 +27,10 @@ if (args[0] === "login" && args.includes("--status")) {
     process.stderr.write("Not signed in. Run `agy login` to authenticate.\n");
     process.exit(1);
   }
+  if (authMode === "signed-out-zero") {
+    process.stdout.write("Not signed in.\n");
+    process.exit(0);
+  }
   process.stderr.write("unknown command: login\n");
   process.exit(2);
 }

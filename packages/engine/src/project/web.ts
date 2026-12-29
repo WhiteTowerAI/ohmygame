@@ -231,11 +231,16 @@ function sameBuiltStamp(left: BuiltFileStamp, right: BuiltFileStamp): boolean {
 /** Normalized project-relative path of `buildFolder` when it lies strictly inside `root`, else undefined. */
 export async function relativeBuildFolder(root: string, buildFolder: string | undefined): Promise<string | undefined> {
   if (!buildFolder) return undefined;
+  const resolvedRoot = path.resolve(root);
+  const resolvedBuild = path.resolve(buildFolder);
   const [realRoot, realBuild] = await Promise.all([
-    realpath(root).catch(() => path.resolve(root)),
-    realpath(buildFolder).catch(() => path.resolve(buildFolder)),
+    realpath(root).catch(() => resolvedRoot),
+    realpath(buildFolder).catch(() => undefined),
   ]);
-  return isInsidePath(realRoot, realBuild) ? normalizeProjectRelative(relativePath(realRoot, realBuild)) : undefined;
+  if (realBuild !== undefined) {
+    return isInsidePath(realRoot, realBuild) ? normalizeProjectRelative(relativePath(realRoot, realBuild)) : undefined;
+  }
+  return isInsidePath(resolvedRoot, resolvedBuild) ? normalizeProjectRelative(relativePath(resolvedRoot, resolvedBuild)) : undefined;
 }
 
 async function scanPreviewSources(root: string, buildFolderRelative: string | undefined): Promise<Map<string, FileStamp>> {

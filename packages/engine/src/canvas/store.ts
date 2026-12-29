@@ -370,8 +370,9 @@ const FOREIGN_PID_MAX_AGE_MS = 12 * 60 * 60_000;
 
 /** Validates that a raw parsed `.ohmygame/jobs/*.json` object matches this version's record shape before rewriting it. */
 function isKnownJobRecord(record: Record<string, unknown>): boolean {
-  if (typeof record.version === "number" && record.version > 1) return false;
+  if (record.version !== undefined && record.version !== 1) return false;
   if (typeof record.id !== "string" || !record.id) return false;
+  if (typeof record.createdAt !== "string" || !record.createdAt) return false;
   const ctx = record.context;
   if (typeof ctx !== "object" || ctx === null || Array.isArray(ctx)) return false;
   const { boardId, nodeId } = ctx as Record<string, unknown>;

@@ -19,7 +19,7 @@
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { canManageHost, fileUrl, onNewEvents, onResync } from "../engine.ts";
+import { canManageHost, fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { freshId } from "../fresh-id.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Dialog, Empty, Loading, useConfirm } from "../ui/index.ts";
@@ -278,7 +278,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         return;
       }
       if (message.omg === "open-url") {
-        const checked = validatePluginOpenUrl(message.url, { allowLoopback: canManageHost(), appOrigin: location.origin });
+        const checked = validatePluginOpenUrl(message.url, { allowLoopback: isLocal(), appOrigin: location.origin });
         if (!checked.ok) {
           answer({ omg: "error", message: checked.error });
           return;

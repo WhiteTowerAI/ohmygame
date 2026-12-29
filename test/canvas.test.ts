@@ -873,7 +873,7 @@ test("canvas reconciles orphaned running jobs (dead PIDs, same-home PID reuse, l
       error: "Generation was interrupted before it finished.",
     });
 
-    // 4. Newer-version record (`version: 2`) is never overwritten on disk (docs/compatibility.md).
+    // 4. Newer-version (`version: 2`) or malformed (`version: "2"`) records are never overwritten on disk (docs/compatibility.md).
     const futureFile = path.join(project, ".ohmygame/jobs/future-ver.json");
     const futurePayload = {
       version: 2,
@@ -884,9 +884,21 @@ test("canvas reconciles orphaned running jobs (dead PIDs, same-home PID reuse, l
       createdAt: "2099-01-01T00:00:00.000Z",
       context: { boardId: BOARD, nodeId: "ship" },
     };
+    const malformedFile = path.join(project, ".ohmygame/jobs/malformed-ver.json");
+    const malformedPayload = {
+      version: "2",
+      id: "malformed-ver",
+      jobId: "malformed-job",
+      pid: deadPid,
+      status: "running",
+      createdAt: "2099-01-01T00:00:00.000Z",
+      context: { boardId: BOARD, nodeId: "ship" },
+    };
     write(".ohmygame/jobs/future-ver.json", futurePayload);
+    write(".ohmygame/jobs/malformed-ver.json", malformedPayload);
     await board();
     expect(JSON.parse(readFileSync(futureFile, "utf8"))).toEqual(futurePayload);
+    expect(JSON.parse(readFileSync(malformedFile, "utf8"))).toEqual(malformedPayload);
   } finally {
     live.kill("SIGKILL");
   }

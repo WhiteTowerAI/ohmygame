@@ -113,6 +113,7 @@
           copyLink: "Copy link",
           copied: "Copied",
           completeSignIn: "Complete sign-in",
+          restartSignIn: "New link",
           authStepHint: "Approve in your browser, then click Complete sign-in (or wait while verification finishes).",
           footPrefix: "Advanced: point to a local native binary with ",
           footCmd: "omg plugin program taptap taptap-cli <path>",
@@ -143,6 +144,7 @@
           copyLink: "复制链接",
           copied: "已复制",
           completeSignIn: "完成登录确认",
+          restartSignIn: "重新获取链接",
           authStepHint: "在浏览器里完成授权后，点击「完成登录确认」即可同步状态。",
           footPrefix: "进阶：可通过 ",
           footCmd: "omg plugin program taptap taptap-cli <原生二进制路径>",
@@ -163,15 +165,14 @@
         copied: false,
       };
 
-      async function refresh() {
+      async function refresh({ preserveError = false } = {}) {
         try {
           const res = await omg.call("taptap_status");
           state.status = res.data;
-          state.pendingAuth = res.data?.authPending ?? state.pendingAuth;
-          if (res.data?.auth?.signedIn) state.pendingAuth = null;
-          state.error = "";
+          state.pendingAuth = res.data?.auth?.signedIn ? null : (res.data?.authPending ?? null);
+          if (!preserveError) state.error = "";
         } catch (err) {
-          state.error = err.message;
+          if (!preserveError) state.error = err.message;
         }
         draw();
       }
@@ -197,6 +198,9 @@
           await refresh();
         } catch (err) {
           state.error = err.message;
+          if (entry === "taptap_login_finish") {
+            await refresh({ preserveError: true });
+          }
         } finally {
           state.busy = "";
           state.progress = "";
@@ -247,6 +251,7 @@
                    <omg-stack direction="row" gap="2" wrap>
                      ${btn("open-auth", t.openAuth, "primary")}
                      ${btn("finish-login", t.completeSignIn)}
+                     ${btn("login", t.restartSignIn, "ghost")}
                      ${btn("copy-auth", state.copied ? t.copied : t.copyLink, "ghost")}
                    </omg-stack>
                  </div>`

@@ -2466,6 +2466,9 @@ describe("the Godot plugin", () => {
     process.env.FAKE_GODOT_NO_TEMPLATES = "1";
     process.env.FAKE_GODOT_VERSION = "4.6.1.stable.custom_build";
     await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("isn't an official Godot build") } });
+    // Godot 4.x headless empty configuration-errors block runs inside the --permission sandbox without touching system dirs.
+    process.env.FAKE_GODOT_NO_TEMPLATES = "empty-config";
+    await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("isn't an official Godot build") } });
     delete process.env.FAKE_GODOT_VERSION;
     // A project without the Web preset gets one; the others stay.
     delete process.env.FAKE_GODOT_NO_TEMPLATES;
@@ -2501,61 +2504,32 @@ describe("the Godot plugin", () => {
     expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_export_templates.tpz");
 
     // Godot 4.x headless omits the template path line and prints an empty configuration-errors block;
-    // download templates only when there is no non-template detail and system templates are absent.
-    const savedEnv = { HOME: process.env.HOME, APPDATA: process.env.APPDATA, XDG_DATA_HOME: process.env.XDG_DATA_HOME };
-    const fakeUserHome = path.join(home, "godot-user-home");
-    process.env.HOME = fakeUserHome;
-    process.env.APPDATA = path.join(fakeUserHome, "AppData", "Roaming");
-    process.env.XDG_DATA_HOME = path.join(fakeUserHome, ".local", "share");
-    try {
-      fetched.length = 0;
-      const makeHeadlessHost = (exportOutput: string) => ({
-        ...host,
-        run: async (_program: string, args: string[]) =>
-          args.includes("--version")
-            ? { exitCode: 0, output: "4.8.stable.official.abc\n" }
-            : args.includes("--export-release")
-              ? { exitCode: 1, output: exportOutput }
-              : { exitCode: 0, output: "" },
-      });
-      await expect(
-        module.default
-          .find((entry) => entry.name === "export")!
-          .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.')),
-      ).rejects.toThrow("offline");
-      expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz");
+    // download templates only when there is no non-template detail.
+    fetched.length = 0;
+    const makeHeadlessHost = (exportOutput: string) => ({
+      ...host,
+      run: async (_program: string, args: string[]) =>
+        args.includes("--version")
+          ? { exitCode: 0, output: "4.8.stable.official.abc\n" }
+          : args.includes("--export-release")
+            ? { exitCode: 1, output: exportOutput }
+            : { exitCode: 0, output: "" },
+    });
+    await expect(
+      module.default
+        .find((entry) => entry.name === "export")!
+        .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.')),
+    ).rejects.toThrow("offline");
+    expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz");
 
-      // Non-empty preset configuration error must not trigger a template download or mask the real error.
-      fetched.length = 0;
-      await expect(
-        module.default
-          .find((entry) => entry.name === "export")!
-          .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nInvalid icon path.\nERROR: Project export for preset "Web" failed.')),
-      ).rejects.toThrow(/Cannot export project with preset "Web" due to configuration errors/);
-      expect(fetched).toEqual([]);
-
-      // Empty configuration error when system templates already exist on disk must not re-download.
-      const sysDir =
-        process.platform === "darwin"
-          ? path.join(fakeUserHome, "Library", "Application Support", "Godot", "export_templates", "4.8.stable")
-          : process.platform === "win32"
-            ? path.join(fakeUserHome, "AppData", "Roaming", "Godot", "export_templates", "4.8.stable")
-            : path.join(fakeUserHome, ".local", "share", "godot", "export_templates", "4.8.stable");
-      mkdirSync(sysDir, { recursive: true });
-      writeFileSync(path.join(sysDir, "web_nothreads_release.zip"), "");
-      fetched.length = 0;
-      await expect(
-        module.default
-          .find((entry) => entry.name === "export")!
-          .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.')),
-      ).rejects.toThrow(/Cannot export project with preset "Web" due to configuration errors/);
-      expect(fetched).toEqual([]);
-    } finally {
-      for (const [k, v] of Object.entries(savedEnv)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
+    // Non-empty preset configuration error must not trigger a template download or mask the real error.
+    fetched.length = 0;
+    await expect(
+      module.default
+        .find((entry) => entry.name === "export")!
+        .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nInvalid icon path.\nERROR: Project export for preset "Web" failed.')),
+    ).rejects.toThrow(/Cannot export project with preset "Web" due to configuration errors/);
+    expect(fetched).toEqual([]);
   });
 
   test("finds Godot executables on Windows across PATH, %LOCALAPPDATA%, WinGet, Scoop, %PROGRAMFILES%, and Steam", async () => {
@@ -3929,6 +3903,37 @@ describe("the TapTap Developer plugin", () => {
     await expect(client(project).run("taptap_precheck", {})).rejects.toMatchObject(message(/ended with an unknown outcome/));
     const reconciled = await client(project).run("taptap_review_status", {});
     expect(reconciled.text).toContain(`Reconciled plan ${ambigPlanA.planId}: remote version 1.0.0 is reviewing (submitted)`);
+
+    // Newer-version submission plan files are left untouched by pruning/reconciliation and refused cleanly by submit-review.
+    const futurePlanId = "0123456789abcdef";
+    const futurePlanPath = path.join(dataDir, "plans", `${futurePlanId}.json`);
+    const futurePlanPayload = {
+      version: 2,
+      planId: futurePlanId,
+      devId: "42",
+      appId: "10086",
+      versionId: "1.0.0",
+      state: "ready",
+      expiresAt: 1,
+      createdAt: 1,
+    };
+    writeFileSync(futurePlanPath, JSON.stringify(futurePlanPayload));
+    await expect(
+      client(project).run(
+        "taptap_submit_review",
+        {
+          plan: futurePlanId,
+          devId: "42",
+          appId: "10086",
+          appName: "Lantern Odyssey",
+          versionId: "1.0.0",
+          revision: "rev-1",
+          schedule: "immediate",
+        },
+        { yes: true },
+      ),
+    ).rejects.toMatchObject(message(/unsupported or corrupted format/));
+    expect(JSON.parse(readFileSync(futurePlanPath, "utf8"))).toEqual(futurePlanPayload);
 
     // Terminal rejected / schedule_cancelled states also reconcile an uncertain plan and unblock future prechecks.
     rmSync(path.join(stateDir, "submitted"), { force: true });

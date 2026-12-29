@@ -143,6 +143,7 @@
           signIn: "Sign in",
           openAuth: "Open authorization page",
           completeSignIn: "Complete sign-in",
+          restartSignIn: "New link",
           stepLink: "Link TapTap app",
           stepLinkHint: "Pick your developer account and store game to bind this project (.taptap/project.json).",
           developer: "Developer account",
@@ -211,6 +212,7 @@
           signIn: "开始授权登录",
           openAuth: "打开授权页面",
           completeSignIn: "完成登录确认",
+          restartSignIn: "重新获取链接",
           stepLink: "关联 TapTap 游戏",
           stepLinkHint: "选择厂商和目标游戏，把关联写入当前项目的 .taptap/project.json。",
           developer: "开发者厂商",
@@ -350,15 +352,14 @@
         }
       }
 
-      async function refresh({ loadConnectedData = true } = {}) {
+      async function refresh({ loadConnectedData = true, preserveError = false } = {}) {
         const seq = ++refreshSeq;
         try {
           const res = await omg.call("taptap_status");
           if (seq !== refreshSeq) return;
           state.status = res.data;
-          state.pendingAuth = res.data?.authPending ?? state.pendingAuth;
-          if (res.data?.auth?.signedIn) state.pendingAuth = null;
-          state.error = "";
+          state.pendingAuth = res.data?.auth?.signedIn ? null : (res.data?.authPending ?? null);
+          if (!preserveError) state.error = "";
           const ready = Boolean(state.status?.cli && state.status?.auth?.signedIn);
           const binding = state.status?.project?.binding;
           const linked = Boolean(binding?.appId && binding?.devId);
@@ -378,7 +379,7 @@
               state.allowWarnings = false;
               state.forceBlockers = false;
             }
-          } else if (state.plan && (!linked || state.plan.devId !== binding?.devId || state.plan.appId !== binding?.appId)) {
+          } else if (state.plan) {
             state.plan = null;
           }
 
@@ -469,6 +470,7 @@
                <omg-stack direction="row" gap="2" wrap>
                  ${btn("open-auth", t.openAuth, "primary")}
                  ${btn("finish-login", t.completeSignIn)}
+                 ${btn("login", t.restartSignIn, "ghost")}
                </omg-stack>
              </omg-stack>`
           : `<omg-stack direction="column" gap="2"><p class="meta">${esc(t.stepAuthHint)}</p>${btn("login", t.signIn, "primary")}</omg-stack>`;
@@ -731,9 +733,15 @@
           return void omg.openUrl(state.pendingAuth.verificationUrl).catch((err) => { state.error = err.message; draw(); });
         }
         if (key === "finish-login") return void act(key, async (onP) => {
-          await omg.call("taptap_login_finish", state.pendingAuth?.attemptId ? { attempt: state.pendingAuth.attemptId } : {}, onP);
-          state.pendingAuth = null;
-          await refresh();
+          try {
+            await omg.call("taptap_login_finish", state.pendingAuth?.attemptId ? { attempt: state.pendingAuth.attemptId } : {}, onP);
+            state.pendingAuth = null;
+            await refresh();
+          } catch (err) {
+            state.error = err.message;
+            await refresh({ loadConnectedData: false, preserveError: true });
+            throw err;
+          }
         });
         if (key === "connect") {
           const devId = app.querySelector("#dev-select")?.value || state.selectedDev;
