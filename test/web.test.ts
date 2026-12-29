@@ -5509,16 +5509,72 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   ).toEqual({ kind: "waiting", chatId: "a", title: "Main", count: 1, background: true });
 });
 
-test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
+test("projectClient caches per root, canManageHost follows x-omg-access, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
   vi.stubGlobal("document", { readyState: "complete" });
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("removeEventListener", () => {});
+  vi.stubGlobal("location", { hostname: "omg.example.com" });
+  let mockAccess = "local";
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ protocolVersion: 1, engineVersion: "0.0.0-test", entries: [] }), { status: 200, headers: { "content-type": "application/json", "x-omg-access": mockAccess } }));
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
-    const { projectClient } = await loadWeb<{ projectClient: (root: string) => unknown }>("../apps/web/src/engine.ts");
+    const { canManageHost, engine: webEngine, hostAccessScope, isLocal, projectClient } = await loadWeb<{
+      canManageHost: () => boolean;
+      engine: { catalog: () => Promise<unknown> };
+      hostAccessScope: () => "local" | "lan" | undefined;
+      isLocal: () => boolean;
+      projectClient: (root: string) => unknown;
+    }>("../apps/web/src/engine.ts");
+    const { followChoices, keepChoice, keepChoicesHere } = await loadWeb<{
+      followChoices: (onEvents: (listener: (event: unknown) => void) => () => void, onSettled?: (state: string) => void) => () => void;
+      keepChoice: (key: string, value: string | null) => void;
+      keepChoicesHere: () => void;
+    }>("../apps/web/src/choices.ts");
     const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
     const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
+
+    // Remote domain (`isLocal() === false`) starts with unknown scope (`undefined`), gains host-management access
+    // once the engine confirms `x-omg-access: local`, and loses it on `x-omg-access: lan` (paired phone) (#2134).
+    expect(isLocal()).toBe(false);
+    expect(hostAccessScope()).toBeUndefined();
+    expect(canManageHost()).toBe(false);
+    await webEngine.catalog();
+    expect(isLocal()).toBe(false);
+    expect(hostAccessScope()).toBe("local");
+    expect(canManageHost()).toBe(true);
+    mockAccess = "lan";
+    await webEngine.catalog();
+    expect(hostAccessScope()).toBe("lan");
+    expect(canManageHost()).toBe(false);
+
+    // Entering followChoices() after keepChoicesHere() must re-enable outgoing PUT /v1/ui writes.
+    const uiPuts: Record<string, string | null>[] = [];
+    const uiStore = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      get length() { return uiStore.size; },
+      key: (i: number) => [...uiStore.keys()][i] ?? null,
+      getItem: (k: string) => uiStore.get(k) ?? null,
+      setItem: (k: string, v: string) => { uiStore.set(k, v); },
+      removeItem: (k: string) => { uiStore.delete(k); },
+    });
+    vi.stubGlobal("dispatchEvent", () => true);
+    vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
+      if (String(url) === "/v1/ui" && init?.method === "PUT") {
+        uiPuts.push((JSON.parse(String(init.body)) as { values: Record<string, string | null> }).values);
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ values: { "omg.choicesMoved": "1" }, event: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    keepChoicesHere();
+    let settled = "";
+    const stopFollow = followChoices(() => () => {}, (state) => { settled = state; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe("synced");
+    keepChoice("omg.onboarding", "done");
+    await new Promise((r) => setTimeout(r, 250));
+    stopFollow();
+    expect(uiPuts).toContainEqual({ "omg.onboarding": "done" });
 
     const a1 = projectClient("/tmp/proj-a");
     const a2 = projectClient("/tmp/proj-a");

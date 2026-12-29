@@ -5,7 +5,7 @@ import type { ReleaseNoteEntry, ReleaseNotesResult, TelemetryStatus } from "@omg
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, GripVertical, MessageCircle } from "../icons.ts";
-import { engine, isLocal } from "../engine.ts";
+import { engine, isLocal, useCanManageHost } from "../engine.ts";
 import {
   APP_ICONS,
   appIconChoice,
@@ -109,7 +109,7 @@ export function General() {
   ];
   const folder = config.value("projects.folder");
   const currentFolder = folder ?? config.fallback("projects.folder");
-  const local = isLocal();
+  const local = useCanManageHost();
   const [pickingFolder, setPickingFolder] = useState(false);
   const [pickerUnavailable, setPickerUnavailable] = useState(false);
   const pickFolder = async () => {
@@ -380,7 +380,7 @@ function SidebarOrder() {
   const [dragged, setDragged] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const shown = draft ?? entries;
-  const local = isLocal();
+  const local = useCanManageHost();
   const keep = (next: SidebarEntry[] | undefined) => {
     setFailed(undefined);
     save(next).then(
@@ -535,7 +535,7 @@ export function Network() {
   const config = useConfig();
   const proxy = config.value("network.proxy");
   const bypass = config.value("network.bypass") ?? "";
-  const local = isLocal();
+  const local = useCanManageHost();
   const [mode, setMode] = useState<"direct" | "proxy">();
   const shownMode = mode ?? (proxy ? "proxy" : "direct");
   // The address as typed; a saved one with a password comes back hidden, so it starts empty.
@@ -671,7 +671,7 @@ export function About() {
   const changelogRef = useRef<HTMLDivElement>(null);
   const update = useUpdate();
   const updateCheck = useUpdateCheck();
-  const local = isLocal();
+  const local = useCanManageHost();
   const [checking, setChecking] = useState<"checking" | { failed: string }>();
   useEffect(() => {
     void engine.run("status", {}).then(
@@ -846,7 +846,7 @@ export function About() {
 /** Usage data & redacted crash report opt-out backed by the engine's `telemetry.enabled` setting. */
 function UsageDataSettings({ envDisabled }: { envDisabled: boolean }) {
   const config = useConfig();
-  const local = isLocal();
+  const local = useCanManageHost();
   const [saving, setSaving] = useState(false);
   const enabled = !envDisabled && config.value("telemetry.enabled") !== "off";
   const label = t("settings.usageData.toggle");

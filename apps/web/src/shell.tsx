@@ -10,7 +10,7 @@ import { useFaultyGamesCount } from "./community-faults.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
-import { fileUrl, isGameProject, isLocal, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind } from "./engine.ts";
+import { fileUrl, isGameProject, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind, useCanManageHost } from "./engine.ts";
 import { PluginTile } from "./plugin-tile.tsx";
 import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
@@ -476,6 +476,7 @@ export function PageFrame({
 
 /** The pages' entries, as kept in Settings › Appearance; right-click one to hide it or to arrange them all. */
 function SidebarEntries({ active }: { active: string }) {
+  const local = useCanManageHost();
   const { entries, save } = useSidebarEntries();
   const faultyGamesCount = useFaultyGamesCount();
   const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
@@ -484,7 +485,7 @@ function SidebarEntries({ active }: { active: string }) {
     {
       label: t("sidebar.hideEntry"),
       // Changing the setting is for this computer; a paired phone only looks.
-      disabled: !isLocal(),
+      disabled: !local,
       onSelect: () => {
         const next = entries.map((entry) => (entry.id === menu?.id ? { ...entry, hidden: true } : entry));
         save(next).catch((cause: unknown) =>

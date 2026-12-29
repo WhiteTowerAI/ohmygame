@@ -7,7 +7,7 @@ import { ConfirmRequired } from "@omg/client";
 import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
-import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
+import { engine, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
@@ -228,7 +228,7 @@ export function Skills() {
     return () => removeEventListener("popstate", syncFromLocation);
   }, []);
   const [adding, setAdding] = useState<"github" | "computer">();
-  const local = isLocal();
+  const local = useCanManageHost();
   const projectsId = useId();
   const bundledId = useId();
   const { narrow } = useSidebarLayout();
@@ -1048,7 +1048,7 @@ function InstalledCollectionPage({
   const [descExpanded, setDescExpanded] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
   const readme = useMarketReadme({ kind: "collection", id: pack.collection.id, readme: pack.collection.readme, readmes: pack.collection.readmes });
-  const local = isLocal();
+  const local = useCanManageHost();
   const client = useMemo(() => (pack.root ? projectClient(pack.root) : engine), [pack.root]);
   const outdated = pack.skills.filter((skill) => skill.update);
   const usedIn = projectName ?? t("skills.everyProject");
@@ -1319,7 +1319,7 @@ function SkillPage({
   const [promoting, setPromoting] = useState(false);
   const [modeBusy, setModeBusy] = useState(false);
   const client = useMemo(() => (root ? projectClient(root) : engine), [root]);
-  const local = isLocal();
+  const local = useCanManageHost();
   const claudeOnly = isClaudeOnly(skill);
   const manageable = local && (skill.scope === "global" || skill.scope === "project");
   const removable = manageable && !claudeOnly;

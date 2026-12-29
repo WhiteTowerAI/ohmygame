@@ -2,7 +2,7 @@
 // custom MCP server), asking the other when one fails, and the keys, which are optional. The settings are `search.*`
 // (`omg config`); keys go through `omg search-key` and are never shown. Keys and addresses change on this computer only.
 import { useCallback, useEffect, useState } from "react";
-import { engine, isLocal } from "../engine.ts";
+import { engine, useCanManageHost } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Alert, RadioGroup, Switch } from "../ui/index.ts";
 import { EditableRow, Group, Row, useConfig } from "./settings-shared.tsx";
@@ -12,7 +12,7 @@ type Provider = "auto" | Service;
 
 export function WebSearch() {
   const config = useConfig();
-  const local = isLocal();
+  const local = useCanManageHost();
   const [keys, setKeys] = useState<Record<Service, boolean>>();
   const [failed, setFailed] = useState<string>();
   const loadKeys = useCallback(async () => {

@@ -2,7 +2,7 @@
 // on or off in ohmygame.json (`omg skill enable <name> --enabled/--no-enabled`).
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
-import { isLocal, onNewEvents, type Project, projectClient } from "../engine.ts";
+import { onNewEvents, type Project, projectClient, useCanManageHost } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { Skill as SkillMark, Sparkles, Spinner } from "../icons.ts";
 import { projectPath, refreshProjects } from "../shell.tsx";
@@ -79,6 +79,7 @@ const skillSummary = (skill: Pick<ProjectSkill, "description" | "summary">) => (
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
 export function useProjectSkillsPanel(project: Project, onClose: () => void, active = true) {
+  const local = useCanManageHost();
   const [skills, setSkills] = useState<ProjectSkill[]>();
   const [pending, setPending] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -233,7 +234,7 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
                     <small>{skillSummary(skill) || t("skills.noDescription")}</small>
                   </span>
                 </button>
-                {isLocal() ? (
+                {local ? (
                   <Button
                     size="sm"
                     variant="ghost"

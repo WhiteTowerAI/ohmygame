@@ -3,7 +3,7 @@
 // headers and variables are secrets: they're never shown again, and a name alone keeps the saved value. The
 // commands run on this computer, so a paired phone sees the list, but doesn't add, change, or toggle them.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { engine, isLocal } from "../engine.ts";
+import { engine, useCanManageHost } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ExternalLink, Pencil, Trash2 } from "../icons.ts";
 import { Alert, Badge, Button, Dialog, Field, IconButton, Input, SegmentedControl, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
@@ -47,7 +47,7 @@ export function McpConnections() {
   const [auths, setAuths] = useState<Record<string, AuthState>>({});
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
-  const local = isLocal();
+  const local = useCanManageHost();
   const load = useCallback(async () => {
     try {
       setServers(((await engine.run("mcp_list", {})).data as { servers: McpServer[] }).servers);
