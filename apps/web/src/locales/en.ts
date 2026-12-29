@@ -1542,6 +1542,7 @@ export default {
     networkSettings: "Network settings",
     homepage: "Website",
     stars: "Stars",
+    starOnGithub: "Star on GitHub",
     disabled: "Disabled",
     disabledNotice: "This plugin is disabled. Its files, keys, and data are kept until you re-enable it.",
     reEnable: "Re-enable",

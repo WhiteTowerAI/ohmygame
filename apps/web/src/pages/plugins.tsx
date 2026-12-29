@@ -1808,6 +1808,14 @@ function InformationRail({
   const sections = sectionsOf(facts, group);
   const shown = [groupLabel(group), ...sections.map((section) => sectionLabel(group, section))];
   const link = homepageLink(homepage, repository);
+  const repoHref = repository ? `https://github.com/${repository}` : undefined;
+  const starCount =
+    typeof stars === "number" ? (
+      <>
+        <Star size="sm" aria-hidden="true" />
+        <span>{stars.toLocaleString()}</span>
+      </>
+    ) : undefined;
   const displaySource = source.replace(/^market:/, "");
   const shortSource = shortenSourcePath(displaySource);
   return (
@@ -1821,8 +1829,8 @@ function InformationRail({
           <dd>
             {source === name ? (
               t("plugins.bundled")
-            ) : repository ? (
-              <a href={`https://github.com/${repository}`} title={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
+            ) : repoHref ? (
+              <a href={repoHref} title={repoHref} target="_blank" rel="noreferrer">
                 {displaySource}
               </a>
             ) : (
@@ -1845,12 +1853,17 @@ function InformationRail({
               <dd>{shown.join("\u00a0· ")}</dd>
             </>
           ) : null}
-          {typeof stars === "number" ? (
+          {starCount ? (
             <>
               <dt>{t("plugins.stars")}</dt>
               <dd className="plugin-stars">
-                <Star size="sm" aria-hidden="true" />
-                <span>{stars.toLocaleString()}</span>
+                {repoHref ? (
+                  <a href={repoHref} title={t("plugins.starOnGithub")} target="_blank" rel="noreferrer">
+                    {starCount}
+                  </a>
+                ) : (
+                  starCount
+                )}
               </dd>
             </>
           ) : null}
