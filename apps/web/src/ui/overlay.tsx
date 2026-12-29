@@ -418,6 +418,8 @@ function MenuList({
 export function DropdownMenu({
   trigger,
   items,
+  header,
+  onOpenChange,
   placement = "bottom-start",
 }: {
   trigger: (props: {
@@ -427,16 +429,29 @@ export function DropdownMenu({
     "aria-haspopup": "menu";
   }) => ReactNode;
   items: readonly MenuEntry[];
+  /** Optional content rendered above the menu items (e.g. a compact summary card). */
+  header?: (close: () => void) => ReactNode;
+  onOpenChange?: (open: boolean) => void;
   placement?: Placement;
 }) {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
   const anchor = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => setOpen(false), []);
+  const setNext = useCallback(
+    (next: boolean) => {
+      if (openRef.current === next) return;
+      openRef.current = next;
+      setOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
+  const close = useCallback(() => setNext(false), [setNext]);
   return (
     <>
       {trigger({
         ref: anchor,
-        onClick: () => setOpen((value) => !value),
+        onClick: () => setNext(!open),
         "aria-expanded": open,
         "aria-haspopup": "menu",
       })}
@@ -447,6 +462,7 @@ export function DropdownMenu({
         placement={placement}
         className="ui-popover-menu"
       >
+        {header ? header(() => { close(); anchor.current?.focus(); }) : null}
         <MenuList
           items={items}
           onClose={() => {

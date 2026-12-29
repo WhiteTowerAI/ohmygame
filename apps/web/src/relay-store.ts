@@ -8,6 +8,7 @@ import type {
   AccountQuotas,
   CatalogWarning,
   ChatErrorDiagnostics,
+  FreeTierInfo,
   PlanChangePreview,
   RelayModel,
   RelayStateSnapshot,
@@ -24,6 +25,7 @@ const GATEWAY_STALE_MS = 60_000;
 
 interface PublicPlansSnapshot {
   plans: AccountPlan[];
+  freeTier?: FreeTierInfo;
   catalogRevision?: string;
   catalogWarnings?: CatalogWarning[];
   dashboardUrl: string;
@@ -115,6 +117,30 @@ export const wholeMoney = (amount: number, currency?: string): string => money(a
 /** The meter tracks only the included allowance, never funds that survive a reset. */
 export function includedUsagePercent({ totalUsd, usedUsd, reservedUsd }: { totalUsd: number; usedUsd: number; reservedUsd: number }): number {
   return totalUsd > 0 ? Math.max(0, Math.min(100, ((usedUsd + reservedUsd) / totalUsd) * 100)) : 0;
+}
+
+export interface IncludedQuotaMeter {
+  usedPct: number;
+  settledPct: number;
+  reservedPct: number;
+  exhausted: boolean;
+  tone: "" | " is-warning" | " is-danger";
+}
+
+/** Shared settled/reserved meter breakdown and alert tone for the included USD allowance. */
+export function includedQuotaMeter(
+  included: { totalUsd: number; usedUsd: number; reservedUsd: number; remainingUsd: number } | undefined,
+  hasIssue = false,
+): IncludedQuotaMeter {
+  if (!included || included.totalUsd <= 0) {
+    return { usedPct: 0, settledPct: 0, reservedPct: 0, exhausted: false, tone: hasIssue ? " is-danger" : "" };
+  }
+  const usedPct = includedUsagePercent(included);
+  const settledPct = Math.max(0, Math.min(100, (included.usedUsd / included.totalUsd) * 100));
+  const reservedPct = Math.max(0, Math.min(100 - settledPct, (included.reservedUsd / included.totalUsd) * 100));
+  const exhausted = included.remainingUsd <= 0;
+  const tone = hasIssue || exhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : "";
+  return { usedPct, settledPct, reservedPct, exhausted, tone };
 }
 
 function clearStripeReturn(): void {
@@ -465,6 +491,7 @@ export function loadPublicPlans(force = false): Promise<void> {
       if (seq !== plansSeq) return;
       const data = result.data as {
         plans: AccountPlan[];
+        freeTier?: FreeTierInfo;
         catalogRevision?: string;
         catalogWarnings?: CatalogWarning[];
         dashboardUrl?: string;
@@ -477,6 +504,7 @@ export function loadPublicPlans(force = false): Promise<void> {
         plansUrl,
         plans: {
           plans: data.plans ?? [],
+          freeTier: data.freeTier,
           catalogRevision: data.catalogRevision,
           catalogWarnings: data.catalogWarnings,
           dashboardUrl,

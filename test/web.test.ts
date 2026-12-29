@@ -1720,6 +1720,7 @@ void initLanguage().then(() => {
     const cloud = await fakeCloud();
     await cloud.close();
     const pro = cloud.plans[1]!;
+    pro.cloud_3d_daily_credits = 10; // Paid-tier 3D credits must not leak onto Free or Plus cards.
     cloud.plans[0]!.price = 80; // Higher than Pro on the public list, but the subscriber pays $20.
     cloud.plans.push(
       { ...pro, key: "annual", name: "Annual", interval: "year" },
@@ -1727,16 +1728,19 @@ void initLanguage().then(() => {
       { ...pro, key: "eur", name: "Euro", currency: "EUR" },
     );
     writeFileSync(entry, `
-import { createElement } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
+import { createElement, StrictMode } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
 import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
 import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { DropdownMenu } from ${JSON.stringify(path.join(web, "src/ui/overlay.tsx"))};
 import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
 import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
 import * as store from ${JSON.stringify(path.join(web, "src/relay-store.ts"))};
 
 const billing = ${JSON.stringify(cloud.billing)};
 const plans = ${JSON.stringify(cloud.plans)};
+const freeTier = ${JSON.stringify(cloud.freeTier)};
 const calls = [];
+const menuChanges = [];
 const held = new Map();
 function hold(entry) {
   let resume;
@@ -1747,7 +1751,7 @@ function hold(entry) {
 let now = Date.now();
 Date.now = () => now;
 window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
-Object.assign(window, { store, calls, hold, billing, userId: "A", decline: true });
+Object.assign(window, { store, calls, menuChanges, hold, billing, userId: "A", decline: true });
 engine.run = async (entry, input) => {
   calls.push([entry, input]);
   if (held.has(entry)) {
@@ -1756,7 +1760,7 @@ engine.run = async (entry, input) => {
     await wait;
   }
   if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
-  if (entry === "account_plans") return { data: { plans } };
+  if (entry === "account_plans") return { data: { plans, freeTier } };
   if (entry === "account_plan_change_preview") return { data: {
     kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
     immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
@@ -1768,7 +1772,16 @@ engine.run = async (entry, input) => {
 };
 function App() {
   window.snapshot = store.useRelayStore();
-  return createElement(PlansDialogHost);
+  return createElement(
+    StrictMode,
+    null,
+    createElement(DropdownMenu, {
+      items: [{ label: "Item", onSelect: () => {} }],
+      onOpenChange: (open) => menuChanges.push(open),
+      trigger: (props) => createElement("button", { ...props, type: "button", "data-testid": "menu-probe" }, "Menu"),
+    }),
+    createElement(PlansDialogHost),
+  );
 }
 await initLanguage();
 createRoot(document.getElementById("root")).render(createElement(App));
@@ -1790,11 +1803,27 @@ store.openPlansDialog();
       const confirm = button("Pay $60 and upgrade");
       await upgrade.waitFor();
       expect(await page.locator(".settings-plan-card.is-current .settings-plan-amount").textContent()).toBe("$20");
+      expect(await page.locator(".settings-plan-card.is-free").textContent()).not.toContain("Daily free 3D model generation");
+      expect(await page.locator(".settings-plan-card.is-current").textContent()).toContain("$30 monthly usage");
+      expect(await page.locator(".settings-plan-card.is-current").textContent()).not.toContain("Daily free 3D model generation");
+      const proCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Pro$/ }) });
+      expect(await proCard.textContent()).toContain("$100 monthly usage");
+      expect(await proCard.textContent()).toContain("Daily free 3D model generation");
+      expect(await page.evaluate('store.includedQuotaMeter({ totalUsd: 100, usedUsd: 80, reservedUsd: 10, remainingUsd: 10 })')).toEqual({
+        usedPct: 90,
+        settledPct: 80,
+        reservedPct: 10,
+        exhausted: false,
+        tone: " is-warning",
+      });
       expect(await page.getByRole("button", { name: /^(Upgrade|Downgrade) to /, disabled: false }).count()).toBe(1);
       await page.evaluate('window.resume = hold("account_plan_change_preview"); void 0');
       await upgrade.click();
       await page.keyboard.press("Escape");
       await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.getByTestId("menu-probe").click();
+      await page.getByTestId("menu-probe").click();
+      expect(await page.evaluate("menuChanges")).toEqual([true, false]);
       await page.evaluate("resume(); store.openPlansDialog()");
       await upgrade.click();
       await confirm.click();
