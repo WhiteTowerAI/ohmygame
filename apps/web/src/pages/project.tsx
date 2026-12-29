@@ -389,31 +389,40 @@ function Workspace({
   const designRename = useRef<(from: string, to: string) => void>(() => {});
   const openPreviewHtmlRef = useRef<(file: string) => (() => void) | undefined>(() => undefined);
   const stablePreviewHtml = useCallback((file: string) => openPreviewHtmlRef.current(file), []);
+  const syncRenamedFile = useCallback((from: string, to: string, syncCode = false) => {
+    if (syncCode) {
+      setCodeFile((current) => {
+        if (!current) return current;
+        if (current === from || current.startsWith(`${from}/`)) return to + current.slice(from.length);
+        return current;
+      });
+    }
+    designRename.current(from, to);
+    setDesignReference((current) => {
+      if (!current) return current;
+      if (current.path === from || current.path.startsWith(`${from}/`)) {
+        const nextPath = to + current.path.slice(from.length);
+        return { path: nextPath, title: documentTitle(nextPath) };
+      }
+      return current;
+    });
+    setPreviewPage((current) => {
+      if (!current) return current;
+      if (current.file === from || current.file.startsWith(`${from}/`)) {
+        const nextFile = to + current.file.slice(from.length);
+        const nextSub = previewPagePath(nextFile, previewServedRef.current);
+        return nextSub ? { file: nextFile, subPath: nextSub } : undefined;
+      }
+      return current;
+    });
+  }, []);
+  const onCanvasRenamed = useCallback((from: string, to: string) => syncRenamedFile(from, to, true), [syncRenamedFile]);
   const fileActions = useFileActions(project.root, {
     selected: codeFile,
     onSelect: setCodeFile,
     onChanged: loadContents,
     previewHtml: stablePreviewHtml,
-    onRenamed: (from, to) => {
-      designRename.current(from, to);
-      setDesignReference((current) => {
-        if (!current) return current;
-        if (current.path === from || current.path.startsWith(`${from}/`)) {
-          const nextPath = to + current.path.slice(from.length);
-          return { path: nextPath, title: documentTitle(nextPath) };
-        }
-        return current;
-      });
-      setPreviewPage((current) => {
-        if (!current) return current;
-        if (current.file === from || current.file.startsWith(`${from}/`)) {
-          const nextFile = to + current.file.slice(from.length);
-          const nextSub = previewPagePath(nextFile, previewServedRef.current);
-          return nextSub ? { file: nextFile, subPath: nextSub } : undefined;
-        }
-        return current;
-      });
-    },
+    onRenamed: syncRenamedFile,
     onDeleted: (deleted) => {
       setPreviewPage((current) => (current && (current.file === deleted || current.file.startsWith(`${deleted}/`)) ? undefined : current));
     },
@@ -1128,6 +1137,7 @@ function Workspace({
           onOpenProjectModels={projectMenu.openModels}
           onOpenDesign={openInDesign}
           onChanged={loadContents}
+          onRenamed={onCanvasRenamed}
           onSaveStyle={() => {
             setStyleAsked((count) => count + 1);
             if (!chatVisible) show("chat");

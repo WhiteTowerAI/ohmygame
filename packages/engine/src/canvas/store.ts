@@ -283,6 +283,7 @@ export async function moveAssets(root: string, from: string, to: string): Promis
         const current = typeof node.data?.path === "string" ? node.data.path : undefined;
         if (!current || (current !== from && !current.startsWith(`${from}/`))) continue;
         node.data = { ...node.data, path: to + current.slice(from.length) };
+        if (node.type === "document" && current === from && node.title !== undefined) delete node.title;
         boardMoved = true;
       }
       if (boardMoved) {

@@ -1,5 +1,5 @@
 // Pure audio waveform peak sampling, formatting, bounded Web Audio decode cache, and single-active playback coordination.
-// Zero React dependencies so unit tests and non-UI callers can use these helpers directly.
+import { createSemaphore } from "./media-thumbnails.ts";
 
 export interface AudioWaveformData {
   peaks: number[];
@@ -18,7 +18,7 @@ const CANONICAL_WAVEFORM_BARS = 144;
 const MIN_BAR_HEIGHT = 0.12;
 const MAX_WAVEFORM_ENTRIES = 120;
 const MAX_WAVEFORM_BYTES = 20 * 1024 * 1024;
-const DECODE_CONCURRENCY = 2;
+const DECODE_CONCURRENCY = 1;
 
 interface InFlightWaveform {
   promise: Promise<AudioWaveformData | null>;
@@ -28,39 +28,8 @@ interface InFlightWaveform {
 
 const waveformCache = new Map<string, AudioWaveformData | null>();
 const inFlightWaveforms = new Map<string, InFlightWaveform>();
-
-let activeDecodes = 0;
-const decodeWaiters: Array<() => void> = [];
-
-function runDecodeSlot<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
-  const acquire =
-    activeDecodes < DECODE_CONCURRENCY
-      ? ((activeDecodes += 1), Promise.resolve())
-      : new Promise<void>((resolve, reject) => {
-          const onAbort = () => {
-            const index = decodeWaiters.indexOf(wake);
-            if (index >= 0) decodeWaiters.splice(index, 1);
-            reject(new DOMException("Aborted", "AbortError"));
-          };
-          const wake = () => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-          };
-          signal?.addEventListener("abort", onAbort, { once: true });
-          decodeWaiters.push(wake);
-        });
-  return acquire.then(async () => {
-    try {
-      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-      return await task();
-    } finally {
-      const next = decodeWaiters.shift();
-      if (next) next();
-      else activeDecodes = Math.max(0, activeDecodes - 1);
-    }
-  });
-}
+const decodeSemaphore = createSemaphore(DECODE_CONCURRENCY);
+let sharedOfflineContext: OfflineAudioContext | undefined;
 
 function cacheWaveform(url: string, value: AudioWaveformData | null): AudioWaveformData | null {
   waveformCache.delete(url);
@@ -209,8 +178,13 @@ async function readBoundedArrayBuffer(response: Response, maxBytes: number): Pro
 
 async function decodeBuffer(buffer: ArrayBuffer): Promise<AudioBuffer> {
   if (typeof OfflineAudioContext !== "undefined") {
-    const ctx = new OfflineAudioContext(1, 1, 44100);
-    return await ctx.decodeAudioData(buffer);
+    sharedOfflineContext ??= new OfflineAudioContext(1, 1, 44100);
+    try {
+      return await sharedOfflineContext.decodeAudioData(buffer);
+    } catch (cause) {
+      sharedOfflineContext = undefined;
+      throw cause;
+    }
   }
   if (typeof AudioContext !== "undefined") {
     const ctx = new AudioContext();
@@ -255,7 +229,7 @@ export function loadAudioWaveform(
     const created: InFlightWaveform = {
       controller,
       refs: 0,
-      promise: runDecodeSlot(async () => {
+      promise: decodeSemaphore.run(async () => {
         const response = await fetch(url, { signal: controller.signal });
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
@@ -387,5 +361,6 @@ export function resetAudioWaveformStateForTest(): void {
   for (const entry of inFlightWaveforms.values()) entry.controller.abort();
   waveformCache.clear();
   inFlightWaveforms.clear();
+  sharedOfflineContext = undefined;
   activePlayback = undefined;
 }

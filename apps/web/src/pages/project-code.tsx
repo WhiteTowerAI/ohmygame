@@ -900,7 +900,7 @@ function FileView({
           <ImageFileView key={url} root={root} path={file.path} url={url} refreshTick={refreshTick} />
         ) : media === "audio" ? (
           <div className="workspace-audio-preview">
-            <AudioPlayer variant="viewer" src={url} fileName={file.path} fileBytes={file.size} />
+            <AudioPlayer key={url} variant="viewer" src={url} fileName={file.path} fileBytes={file.size} />
           </div>
         ) : (
           <VideoFileView key={url} root={root} path={file.path} url={url} visible={visible} onSaved={onOpen} />

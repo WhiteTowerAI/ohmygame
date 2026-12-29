@@ -29,7 +29,7 @@ import type { CanvasBoardData, CanvasNode, ChatItem, ChatSummary } from "../pack
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
@@ -3425,6 +3425,23 @@ test("newDocumentPath names a canvas document as typed, and keeps the default na
   expect(newDocumentPath("", true)).toBe("docs/design.md");
 });
 
+test("renamedDocumentName gives a renamed document node's file the new title in its own folder and extension", () => {
+  expect(renamedDocumentName("六边形棋盘与螺旋落位", "docs/features/hex-board/design.md")).toEqual({ kind: "rename", name: "六边形棋盘与螺旋落位.md" });
+  expect(renamedDocumentName("Combat Design.md", "docs/combat.md")).toEqual({ kind: "rename", name: "Combat Design.md" });
+  expect(renamedDocumentName("Notes.markdown", "docs/plan.md")).toEqual({ kind: "rename", name: "Notes.md" });
+  expect(renamedDocumentName("Notes.md", "docs/plan.markdown")).toEqual({ kind: "rename", name: "Notes.markdown" });
+  expect(renamedDocumentName("Notes", "docs/old.txt")).toEqual({ kind: "rename", name: "Notes.txt" });
+  expect(renamedDocumentName('Plan: "v2" draft?', "docs/plan.md")).toEqual({ kind: "rename", name: "Plan v2 draft.md" });
+  expect(renamedDocumentName("CON", "docs/plan.md")).toEqual({ kind: "rename", name: "_CON.md" });
+  expect(renamedDocumentName("Design", "docs/design.md")).toEqual({ kind: "rename", name: "Design.md" });
+  // Same filename clears any legacy title without renaming; invalid or slash-containing input is ignored without wiping title.
+  expect(renamedDocumentName("design", "docs/design.md")).toEqual({ kind: "same" });
+  expect(renamedDocumentName("  ", "docs/design.md")).toEqual({ kind: "invalid" });
+  expect(renamedDocumentName("???", "docs/design.md")).toEqual({ kind: "invalid" });
+  expect(renamedDocumentName("???", "docs/my:doc.md")).toEqual({ kind: "invalid" });
+  expect(renamedDocumentName("a/b", "docs/plan.md")).toEqual({ kind: "invalid" });
+});
+
 test("canvas remembered generation settings keep per-kind choices and filter incompatible models/params (#51)", () => {
   const memory = new GenerationMemory();
   const imageModels: ModelSchemaLike[] = [
@@ -5584,8 +5601,12 @@ test("audio waveform sampling, bounded decoding, cancellation, and single-active
   let transientAttempts = 0;
   let releaseShared!: () => void;
   const sharedGate = new Promise<void>((resolve) => { releaseShared = resolve; });
+  let offlineContexts = 0;
   try {
     (globalThis as Record<string, unknown>).OfflineAudioContext = class FakeOfflineAudioContext {
+      constructor() {
+        offlineContexts += 1;
+      }
       async decodeAudioData() {
         decodeCalls += 1;
         const channel = new Float32Array(256);
@@ -5659,6 +5680,7 @@ test("audio waveform sampling, bounded decoding, cancellation, and single-active
     expect(cancelledOversize).toBe(1);
     expect(audioWaveMod.cachedAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
     expect(fetchCalls).toBeGreaterThanOrEqual(5);
+    expect(offlineContexts).toBe(1);
   } finally {
     globalThis.fetch = origFetch;
     if (origOffline === undefined) delete (globalThis as Record<string, unknown>).OfflineAudioContext;

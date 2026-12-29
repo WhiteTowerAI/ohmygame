@@ -162,14 +162,17 @@ test("a board's document nodes read project Markdown files directly, follow rena
   expect(long.truncated).toBe(true);
   expect(long.markdown!.length).toBeLessThan(250_000);
 
-  // Main design document lives in ohmygame.json (`project_design`), and file_rename keeps both ohmygame.json and canvas nodes in sync.
+  // Main design document lives in ohmygame.json (`project_design`), and file_rename keeps ohmygame.json and canvas document nodes (including clearing stale titles) in sync.
   expect((await board()).data.mainDocument).toBeUndefined();
+  await edit([{ op: "update", id: "d4", title: "Old plan title" }]);
   await client.run("project_design", { path: "docs/plan.md" });
   expect(file("ohmygame.json").design).toBe("docs/plan.md");
   expect((await board()).data.mainDocument).toBe("docs/plan.md");
   await client.run("file_rename", { path: "docs/plan.md", name: "game-design.md" });
   expect(file("ohmygame.json").design).toBe("docs/game-design.md");
-  expect(file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.path).toBe("docs/game-design.md");
+  const renamedNode = file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4");
+  expect(renamedNode.data.path).toBe("docs/game-design.md");
+  expect(renamedNode.title).toBeUndefined();
   expect((await board()).data.mainDocument).toBe("docs/game-design.md");
   await client.run("project_design", { clear: true });
   expect(file("ohmygame.json").design).toBeUndefined();
