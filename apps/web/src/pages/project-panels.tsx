@@ -1,6 +1,7 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
 import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, releaseAudioElement, releaseAudioPlayback } from "../audio-waveform.ts";
 import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
@@ -925,16 +926,6 @@ export function useAssetImport(root: string, onImported: () => void) {
   };
 }
 
-/** Pauses an audio element and drops its src/decoder so Chromium/WebKit/Windows release open file handles immediately. */
-function releaseAudio(audio: HTMLAudioElement | null): void {
-  if (!audio) return;
-  audio.pause();
-  if (audio.hasAttribute("src") || audio.currentSrc) {
-    audio.removeAttribute("src");
-    audio.load();
-  }
-}
-
 export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const assetVersions = useMemo(() => {
     const map = new Map<string, string>();
@@ -971,7 +962,7 @@ export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, asse
   const player = useRef<HTMLAudioElement | null>(null);
   const setPlayer = useCallback((node: HTMLAudioElement | null) => {
     if (player.current && player.current !== node) {
-      releaseAudio(player.current);
+      releaseAudioElement(player.current);
     }
     player.current = node;
   }, []);
@@ -993,7 +984,7 @@ export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, asse
     }
   };
   const stop = useCallback(() => {
-    releaseAudio(player.current);
+    releaseAudioElement(player.current);
     setPlaying(undefined);
   }, []);
   useEffect(() => {
@@ -1008,13 +999,14 @@ export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, asse
     const audio = player.current;
     if (!audio) return;
     if (playing === path) return stop();
-    releaseAudio(audio);
+    releaseAudioElement(audio);
     const nextUrl = fileUrl(root, path, assetVersions.get(path));
     audio.src = nextUrl;
+    claimAudioPlayback(audio);
     setPlaying(path);
     // A sound picked before this one started is stopped by this one, not the other way round.
     audio.play().catch(() => {
-      if (audio.getAttribute("src") === nextUrl) releaseAudio(audio);
+      if (audio.getAttribute("src") === nextUrl) releaseAudioElement(audio);
       setPlaying((current) => (current === path ? undefined : current));
     });
   };
@@ -1221,7 +1213,19 @@ export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, asse
           )}
         </div>
       )}
-      <audio ref={setPlayer} hidden onEnded={stop} />
+      <audio
+        ref={setPlayer}
+        hidden
+        onPlay={(event) => {
+          if (!confirmAudioPlayback(event.currentTarget)) setPlaying(undefined);
+        }}
+        onPause={(event) => {
+          if (!event.currentTarget.paused) return;
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(undefined);
+        }}
+        onEnded={stop}
+      />
       {dialog}
     </div>
   );

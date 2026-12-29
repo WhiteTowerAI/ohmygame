@@ -2134,6 +2134,14 @@ const zhCN: typeof en = {
     limitReached: "每次最多导入 {{max}} 个文件",
     importFailed: "无法导入素材",
   },
+  audio: {
+    play: "播放音频",
+    pause: "暂停音频",
+    loop: "循环播放",
+    mute: "静音",
+    unmute: "取消静音",
+    seek: "音频进度",
+  },
   gameRecording: {
     start: "录制游戏",
     stop: "停止录制",

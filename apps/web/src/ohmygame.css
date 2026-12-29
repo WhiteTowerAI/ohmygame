@@ -5506,9 +5506,13 @@ button {
   object-fit: contain;
 }
 
-.canvas-media-audio {
-  width: calc(100% - 24px);
-  height: auto;
+.canvas-media-stage.is-audio > .audio-player {
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-media-stage.is-audio > .canvas-media-generation {
+  padding: 12px 16px;
 }
 
 .canvas-media-empty {
@@ -9257,9 +9261,6 @@ summary.work-summary:hover {
   place-items: center;
   overflow: auto;
   background: var(--color-stage);
-}
-.workspace-media-preview > audio {
-  width: min(520px, calc(100% - 48px));
 }
 .file-content .workspace-code {
   flex: 1;
