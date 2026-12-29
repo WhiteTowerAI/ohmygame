@@ -40,7 +40,7 @@ if (args.includes("-runTests")) {
   <test-suite type="Assembly" name="Tests.dll">
     <test-case id="1004" name="Throws" fullname="Tests.PlayerTests.Throws" result="Failed(Error)" duration="0.01">
       <output><![CDATA[<message>not the failure</message>]]></output>
-      <failure><message>Expected &lt;1&gt; &amp; &quot;ok&quot;</message></failure>
+      <failure><message xml:space="preserve">Expected &lt;1&gt; &amp; &quot;ok&quot;&#10;<![CDATA[got ]]]]><![CDATA[> &raw]]></message></failure>
     </test-case>
   </test-suite>
 </test-run>

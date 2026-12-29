@@ -2468,7 +2468,7 @@ describe("the Unity plugin", () => {
 
     process.env.FAKE_UNITY_PLAIN_XML = "1";
     const plainXml = await client(project).run("unity_test", {});
-    expect(plainXml.text).toBe('EditMode: 0 passed, 1 failed of 1.\n✗ Tests.PlayerTests.Throws\n  Expected <1> & "ok"');
+    expect(plainXml.text).toBe('EditMode: 0 passed, 1 failed of 1.\n✗ Tests.PlayerTests.Throws\n  Expected <1> & "ok"\n  got ]]> &raw');
     delete process.env.FAKE_UNITY_PLAIN_XML;
 
     process.env.FAKE_UNITY_OPEN = "1";

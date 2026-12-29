@@ -64,7 +64,13 @@ const PACKAGE_FILES = {
 };
 
 const text = (bytes) => new TextDecoder().decode(bytes);
-const unescape = (value) => value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+const ENTITIES = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+const unescape = (value) =>
+  value.replace(/&(?:(lt|gt|quot|apos|amp)|#(\d+)|#x([0-9a-fA-F]+));/g, (raw, named, dec, hex) => {
+    if (named) return ENTITIES[named];
+    const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16);
+    return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+  });
 
 /** The version the project was made with, and the Hub link that installs it. */
 async function projectVersion(host) {
@@ -138,12 +144,16 @@ async function ensurePackage(host) {
   }
 }
 
-/** The message inside `<failure>`, whether wrapped in CDATA or XML-escaped text. */
+/** The message inside `<failure>`, whether wrapped in CDATA (including split blocks) or XML-escaped text. */
 function failureMessage(body) {
   const failure = /<failure\b[^>]*>([\s\S]*?)<\/failure>/.exec(body ?? "")?.[1];
-  const raw = failure && /<message>([\s\S]*?)<\/message>/.exec(failure)?.[1];
+  const raw = failure && /<message\b[^>]*>([\s\S]*?)<\/message>/.exec(failure)?.[1];
   if (!raw) return "";
-  return (raw.includes("<![CDATA[") ? raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1") : unescape(raw)).trim();
+  return raw
+    .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/g)
+    .map((part) => (part.startsWith("<![CDATA[") ? part.slice(9, -3) : unescape(part)))
+    .join("")
+    .trim();
 }
 
 /** NUnit's results: the counts and each failed test with its message. */
