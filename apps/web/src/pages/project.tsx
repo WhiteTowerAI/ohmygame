@@ -3,7 +3,7 @@
 // the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
 // the game first.
 import { forgetProject, rememberProject } from "../preferences.ts";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
@@ -66,10 +66,7 @@ import { addPanel, type AreaId, areaOf, defaultLayout, isOwnPagePanel, isPluginP
 import { BUILT_INS, builtInPanel, Dock, hasOwnLayout, loadLayout, ownPagePanel, type PanelDef, pluginPanel, saveLayout } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, openNewGame, startProject } from "./new-game.tsx";
-import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
-import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
-import { SkillLab } from "./skill-lab.tsx";
-import { VideoDialog } from "../video-trimmer.tsx";
+import { useProjectPlugin, useProjectSkill } from "./studio-hooks.ts";
 import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon, isPreviewableMedia } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
@@ -90,6 +87,35 @@ const LazyQr = lazy(async () => ({ default: (await import("./share.tsx")).Qr }))
 const LazyPublishDialog = lazy(async () => ({ default: (await import("./share.tsx")).PublishDialog }));
 // React Flow and the canvas load when the canvas is first opened.
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
+// Plugin/Skill studio panels and video trimmer stay out of regular game project bundles until opened.
+const PluginBuilder = lazy(async () => ({ default: (await import("./plugin-builder.tsx")).PluginBuilder }));
+const SkillBuilder = lazy(async () => ({ default: (await import("./skill-builder.tsx")).SkillBuilder }));
+const SkillLab = lazy(async () => ({ default: (await import("./skill-lab.tsx")).SkillLab }));
+const VideoDialog = lazy(async () => ({ default: (await import("../video-trimmer.tsx")).VideoDialog }));
+
+/** Ref-backed single-value store so high-frequency updates (canvas selection) only re-render subscribers. */
+interface ExternalStore<T> {
+  get: () => T;
+  set: (value: T) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createExternalStore<T>(initial: T): ExternalStore<T> {
+  let current = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set: (value) => {
+      if (Object.is(current, value)) return;
+      current = value;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
 
 const EMPTY_VISIBLE_CHATS = 4;
 
@@ -729,8 +755,9 @@ function Workspace({
   const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false, fileVersions });
 
   // The canvas board open and what is selected on it, which the chat sends with a message while the canvas is in
-  // sight (as OhMyGame's). On a phone the chat takes the place of what was shown: the canvas just left still counts.
-  const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
+  // sight (as OhMyGame's). Kept in an external store so clicking canvas nodes only re-renders ChatInput, not Workspace.
+  // On a phone the chat takes the place of what was shown: the canvas just left still counts.
+  const canvasFocusStore = useMemo(() => createExternalStore<CanvasFocus | undefined>(undefined), []);
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
   const [docVisible, setDocVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
@@ -1060,10 +1087,11 @@ function Workspace({
           : t("chat.workingNotice")
     : undefined;
   const chatInputNode = (
-    <ChatInput
+    <WorkspaceChatInput
       state={chat}
       autoFocus={focusChatOnOpen}
-      focus={canvasShown ? canvasFocus : undefined}
+      canvasShown={canvasShown}
+      canvasFocusStore={canvasFocusStore}
       picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
       asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
     />
@@ -1071,33 +1099,39 @@ function Workspace({
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     plugin: () => (
-      <PluginBuilder
-        client={client}
-        state={ownPluginState}
-        onOpenPage={(pageId) => show(`page:${pageId}`)}
-        onPrompt={prefillChat}
-      />
+      <Suspense fallback={<Loading />}>
+        <PluginBuilder
+          client={client}
+          state={ownPluginState}
+          onOpenPage={(pageId) => show(`page:${pageId}`)}
+          onPrompt={prefillChat}
+        />
+      </Suspense>
     ),
     skill: () => (
-      <SkillBuilder
-        client={client}
-        root={project.root}
-        state={ownSkillState}
-        onOpenLab={() => show("lab")}
-        onPrompt={prefillChat}
-        onOpenFile={openFile}
-      />
+      <Suspense fallback={<Loading />}>
+        <SkillBuilder
+          client={client}
+          root={project.root}
+          state={ownSkillState}
+          onOpenLab={() => show("lab")}
+          onPrompt={prefillChat}
+          onOpenFile={openFile}
+        />
+      </Suspense>
     ),
     lab: () => (
-      <SkillLab
-        client={client}
-        root={project.root}
-        studio={ownSkillState.studio}
-        onSendFeedback={prefillChat}
-        onOpenFile={openFile}
-        onOpenGame={() => show("game")}
-        onStudioChanged={() => void ownSkillState.reload()}
-      />
+      <Suspense fallback={<Loading />}>
+        <SkillLab
+          client={client}
+          root={project.root}
+          studio={ownSkillState.studio}
+          onSendFeedback={prefillChat}
+          onOpenFile={openFile}
+          onOpenGame={() => show("game")}
+          onStudioChanged={() => void ownSkillState.reload()}
+        />
+      </Suspense>
     ),
     chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} previewHtml={previewHtmlAction} fileVersions={fileVersions} />,
     game: () => (
@@ -1133,7 +1167,7 @@ function Workspace({
           phone={narrow}
           files={files}
           knownFiles={knownFiles}
-          onFocus={setCanvasFocus}
+          onFocus={canvasFocusStore.set}
           onOpenProjectModels={projectMenu.openModels}
           onOpenDesign={openInDesign}
           onChanged={loadContents}
@@ -1694,6 +1728,19 @@ function Workspace({
   );
 }
 
+/** Isolates canvas focus updates to ChatInput so selecting nodes on the canvas never re-renders Workspace. */
+function WorkspaceChatInput({
+  canvasShown,
+  canvasFocusStore,
+  ...props
+}: Omit<Parameters<typeof ChatInput>[0], "focus"> & {
+  canvasShown: boolean;
+  canvasFocusStore: ExternalStore<CanvasFocus | undefined>;
+}) {
+  const canvasFocus = useSyncExternalStore(canvasFocusStore.subscribe, () => (canvasShown ? canvasFocusStore.get() : undefined));
+  return <ChatInput {...props} focus={canvasFocus} />;
+}
+
 /** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
 function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext?: ProjectNavChatContext }) {
   const [creating, setCreating] = useState(false);
@@ -1853,11 +1900,13 @@ export function useOpenFile(
       <ModelDialog url={fileUrl(root, path, version)} name={name} root={root} path={path} editable={false} details={details} nav={nav} onClose={close} />
     )
   ) : kind === "video" ? (
-    editable ? (
-      <VideoWithToolsDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
-    ) : (
-      <VideoDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
-    )
+    <Suspense fallback={null}>
+      {editable ? (
+        <VideoWithToolsDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
+      ) : (
+        <VideoDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
+      )}
+    </Suspense>
   ) : kind === "image" ? (
     editable ? (
       <PictureDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={made} />
