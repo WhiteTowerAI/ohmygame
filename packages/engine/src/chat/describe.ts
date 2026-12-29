@@ -2,6 +2,7 @@
 import type { ChatItem, ChatLater, ChatUsage } from "@omg/protocol";
 import type { AgentLimit } from "./driver.ts";
 import { formatBytes } from "../share/pack.ts";
+import { hasSpend } from "./usage.ts";
 
 export const TITLE_LENGTH = 60;
 /** The ids of the items a later `rewound` item folds: kept to read, no longer the conversation. */
@@ -117,7 +118,7 @@ export function describeUsage(usage: ChatUsage): string {
 export function chatUsage(items: Iterable<ChatItem>): (ChatUsage & { turns: number }) | undefined {
   let total: (ChatUsage & { turns: number }) | undefined;
   for (const item of items) {
-    if (item.kind !== "usage") continue;
+    if (item.kind !== "usage" || !hasSpend(item.usage)) continue;
     total ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 };
     total.input += item.usage.input;
     total.output += item.usage.output;

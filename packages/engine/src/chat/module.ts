@@ -29,7 +29,7 @@ import type { Board } from "../canvas/edit.ts";
 import { CANVAS_FOLDER, readBoard, readIndex, readJobs, type CanvasIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
-import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
+import { dayIn, describeUsageRows, type TokenCounts, type UsageRow, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
@@ -579,17 +579,19 @@ export function chatModule(options: ChatOptions): EngineModule {
             throw new EngineError("invalid_input", `${input.timeZone} isn't a time zone.`);
           }
           const projects = (await ProjectRegistry.for(context.home).list()).filter((project) => !project.missing);
+          const unpriced = new Map<UsageRow, TokenCounts>();
           const rows = usageRows(
             projects.map((project) => project.root),
             input.timeZone,
+            unpriced,
           );
-          const needCost = [...new Set(rows.filter((row) => row.costUsd === 0 && totalTokens(row) > 0 && row.model).map((row) => row.model))];
+          const needCost = [...new Set([...unpriced.keys()].filter((row) => row.model).map((row) => row.model))];
           if (needCost.length) {
             const rates: Record<string, ModelCost> = await lookupModelsDevCosts(needCost, call.signal).catch(() => ({}));
-            for (const row of rows) {
+            for (const [row, tokens] of unpriced) {
               const rate = row.model ? rates[row.model] : undefined;
-              if (row.costUsd === 0 && rate) {
-                row.costUsd = estimateTokenCost(row, rate);
+              if (rate) {
+                row.costUsd = Math.round((row.costUsd + estimateTokenCost(tokens, rate)) * 1e9) / 1e9;
               }
             }
           }
