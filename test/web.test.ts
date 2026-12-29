@@ -5844,3 +5844,209 @@ createRoot(document.getElementById("root")!).render(h(Harness));
     rmSync(home, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("ImageFileView, ImageDialog context menu, LAN copy fallback, and Dialog nav/overlay isolation", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-image-viewer-"));
+  mkdirSync(path.join(home, "app"), { recursive: true });
+  const webRoot = path.join(import.meta.dirname, "../apps/web");
+  const entry = path.join(home, "image-viewer-entry.ts");
+  const reactPath = path.join(webRoot, "node_modules/react/index.js");
+  const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+  const viewerPath = path.join(webRoot, "src/image-viewer.tsx");
+  const uiPath = path.join(webRoot, "src/ui/index.ts");
+  const i18nPath = path.join(webRoot, "src/i18n.ts");
+  const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+  const appCssPath = path.join(webRoot, "src/app.css");
+  writeFileSync(
+    entry,
+    `
+import { createElement as h, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { ImageDialog, ImageFileView } from ${JSON.stringify(viewerPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function Harness() {
+  const [mode, setMode] = useState("dialog");
+  const [index, setIndex] = useState(0);
+  const [version, setVersion] = useState("v1");
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [parentMenus, setParentMenus] = useState(0);
+  const [dialogOpen, setDialogOpen] = useState(true);
+  const files = ["sprites/hero.png", "sprites/boss.png"];
+  window.__ctrl = { setMode, setVersion, bumpRefresh: () => setRefreshTick((n) => n + 1), setDialogOpen };
+
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      {
+        id: "canvas-node-sim",
+        "data-parent-menus": String(parentMenus),
+        "data-index": String(index),
+        "data-open": String(dialogOpen),
+        onContextMenu: () => setParentMenus((n) => n + 1),
+      },
+      mode === "dialog" && dialogOpen
+        ? h(ImageDialog, {
+            root: "/tmp/demo",
+            path: files[index],
+            version,
+            editable: true,
+            nav: {
+              index,
+              total: files.length,
+              onPrev: index > 0 ? () => setIndex((n) => n - 1) : undefined,
+              onNext: index < files.length - 1 ? () => setIndex((n) => n + 1) : undefined,
+            },
+            onClose: () => setDialogOpen(false),
+            onSaved: () => {},
+          })
+        : null,
+      mode === "inline"
+        ? h(
+            "div",
+            { id: "inline-host", className: "workspace-media-preview", style: { width: "480px", height: "320px", display: "grid", overflow: "auto" } },
+            h(ImageFileView, {
+              root: "/tmp/demo",
+              path: "sprites/strip.png",
+              url: "/img/strip.png",
+              refreshTick,
+            }),
+          )
+        : null,
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+  );
+  execFileSync(
+    "bun",
+    ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app")],
+    { cwd: webRoot, stdio: "pipe" },
+  );
+  writeFileSync(
+    path.join(home, "app/index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script><link rel="stylesheet" href="/image-viewer-entry.css"></head><body style="margin:0"><div id="root"></div><script type="module" src="/image-viewer-entry.js"></script></body></html>`,
+  );
+  // Minimal valid 16x4 RGBA PNG (non-square pixel art) for verifying aspect-ratio sizing and load recovery.
+  const png16x4 = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAECAYAAACHtL/sAAAAE0lEQVR4nGP4z8DwnxLMMPQNAADDxH+BwX0thgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  let failStrip = true;
+  const server = createHttpServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (pathname === "/v1/files" || pathname === "/img/strip.png") {
+      if (pathname === "/img/strip.png" && failStrip) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+      res.end(png16x4);
+      return;
+    }
+    const file = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const target = path.join(home, "app", file);
+    if (!existsSync(target)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const type = file.endsWith(".js")
+      ? "text/javascript; charset=utf-8"
+      : file.endsWith(".css")
+        ? "text/css; charset=utf-8"
+        : "text/html; charset=utf-8";
+    res.writeHead(200, { "content-type": type });
+    res.end(readFileSync(target));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const browser = await launchBrowser();
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 900, height: 640 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".image-viewer-dialog img", { timeout: 10_000 });
+    expect(errors).toEqual([]);
+
+    // 1. Right-click inside ImageDialog opens Copy image / Save image without bubbling to the Canvas-like ancestor.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    expect(await page.locator(".ui-popover-menu [role='menuitem']").allTextContents()).toEqual(["Copy image", "Save image"]);
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-parent-menus")).toBe("0");
+
+    // 2. ArrowRight is blocked while the context menu is open; Escape closes only the menu, restores focus into the dialog, and resumes ArrowRight nav.
+    await page.keyboard.press("ArrowRight");
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-index")).toBe("0");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.ui-popover-menu')");
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-open")).toBe("true");
+    expect(await page.evaluate("Boolean(document.querySelector('.image-viewer-dialog')?.contains(document.activeElement))")).toBe(true);
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction("document.getElementById('canvas-node-sim')?.dataset.index === '1'");
+
+    // 3. Updating the image version dismisses an open context menu so it never acts on a stale target.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    await page.evaluate("window.__ctrl.setVersion('v2')");
+    await page.waitForFunction("!document.querySelector('.ui-popover-menu')");
+
+    // 4. Entering Crop mode disables the menu and right-clicking still stays isolated from parent context menus.
+    await page.locator(".image-viewer-dialog img").click({ button: "right" });
+    await page.waitForSelector(".ui-popover-menu [role='menuitem']");
+    await page.keyboard.press("Escape");
+    await page.locator(".image-viewer-dialog button[aria-label='Image tools']").click();
+    await page.locator(".ui-popover-menu [role='menuitem']", { hasText: "Crop" }).click();
+    await page.waitForSelector(".image-crop");
+    await page.locator(".image-crop").click({ button: "right" });
+    expect(await page.locator(".ui-popover-menu").count()).toBe(0);
+    expect(await page.locator("#canvas-node-sim").getAttribute("data-parent-menus")).toBe("0");
+
+    // 5. ImageFileView shows a broken-image message with Retry, disables Copy, keeps Download enabled, and recovers on refreshTick / Retry with exact pixel-art aspect ratio.
+    await page.evaluate("window.__ctrl.setMode('inline')");
+    await page.waitForSelector(".image-viewer-broken");
+    expect(await page.locator(".image-file-viewer button[aria-label='Copy image']").isDisabled()).toBe(true);
+    expect(await page.locator(".image-file-viewer button[aria-label='Download']").isDisabled()).toBe(false);
+    failStrip = false;
+    await page.evaluate("window.__ctrl.bumpRefresh()");
+    await page.waitForSelector(".image-file-viewer img.is-pixelated");
+    expect(await page.locator(".image-file-viewer .image-viewer-size").textContent()).toBe("16 × 4");
+    const box = await page.locator(".image-file-viewer img.is-pixelated").boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width / box!.height).toBeCloseTo(4, 1);
+
+    // 5b. Short dock (116px content height) keeps the image stage usable rather than shrinking the image to slivers.
+    await page.evaluate("document.getElementById('inline-host').style.height = '116px'");
+    const shortStage = await page.locator(".image-file-viewer .image-viewer-stage").boundingBox();
+    const shortImg = await page.locator(".image-file-viewer img.is-pixelated").boundingBox();
+    expect(shortStage).not.toBeNull();
+    expect(shortImg).not.toBeNull();
+    expect(shortStage!.height).toBeGreaterThanOrEqual(80);
+    expect(shortImg!.height).toBeGreaterThanOrEqual(48);
+
+    // 6. Non-secure LAN context (no ClipboardItem) preserves the Copy link fallback in the right-click menu.
+    const lanPage = await context.newPage();
+    await lanPage.addInitScript("delete window.ClipboardItem;");
+    await lanPage.goto(`http://127.0.0.1:${port}/`);
+    await lanPage.waitForSelector(".image-viewer-dialog img");
+    await lanPage.locator(".image-viewer-dialog img").click({ button: "right" });
+    await lanPage.waitForSelector(".ui-popover-menu [role='menuitem']");
+    expect(await lanPage.locator(".ui-popover-menu [role='menuitem']").allTextContents()).toEqual(["Copy link", "Save image"]);
+  } finally {
+    await browser.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
