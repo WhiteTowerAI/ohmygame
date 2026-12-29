@@ -43,6 +43,17 @@ export function hasTurnErrorNote(items: readonly ChatItem[], message?: string): 
   return false;
 }
 
+/** Ready, non-hidden agents offered by the model picker, putting the current chat's agent first when still visible. */
+export function visiblePickerAgents<T extends { name: string; installed: boolean; hidden?: boolean }>(
+  agents: readonly T[],
+  chatAgent?: string,
+): T[] {
+  const visible = agents.filter((candidate) => candidate.installed && !candidate.hidden);
+  if (!chatAgent) return visible;
+  const active = visible.find((candidate) => candidate.name === chatAgent);
+  return active ? [active, ...visible.filter((candidate) => candidate.name !== chatAgent)] : visible;
+}
+
 interface Agent {
   name: string;
   title: string;
@@ -739,6 +750,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         }
         return;
       }
+      if (event.type === "config.changed") {
+        if ((event.data as { key?: string } | undefined)?.key === "chat.hidden") void loadList().catch(() => {});
+        return;
+      }
       if (!event.type.startsWith("chat.")) return;
       const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatHelperEvent | ChatQueueEvent | ChatLaterEvent;
       if (data.project !== root) return;
@@ -864,7 +879,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
 
   const chat = chats?.find((candidate) => candidate.id === current);
   // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
-  const usual = ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const usual = ready.find((candidate) => candidate.default)?.name ?? ready.find((candidate) => !candidate.hidden)?.name ?? ready[0]?.name ?? agents[0]?.name;
   const last = useMemo(
     () => (current || newAgent ? undefined : lastModel(ready.filter((candidate) => !candidate.hidden && !candidate.needs).map(({ name }) => name), models)),
     [current, newAgent, ready, models, picked],
@@ -873,31 +888,30 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   // Another agent's model chosen in a chat: the chat moves to it with the next message.
   const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
   const agent = moving ?? chat?.agent ?? newAgent ?? last?.agent ?? usual;
-  const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
+  const activeAgent = agents.find((candidate) => candidate.name === agent);
+  const agentTitle = activeAgent?.title ?? agent ?? "the agent";
   const model = mine?.model ?? (moving ? undefined : chat?.model);
   // Another model starts at its own effort and speed, as the engine does it.
   const effort = mine?.effort !== undefined ? (mine.effort === "default" ? undefined : mine.effort) : mine?.model && mine.model !== chat?.model ? undefined : chat?.effort;
   const speed = mine?.speed !== undefined ? (mine.speed === "default" ? undefined : mine.speed) : mine?.model && mine.model !== chat?.model ? undefined : chat?.speed;
 
-  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Every
-  // ready agent's models are offered, so choosing one chooses its agent; in a chat, its own agent's come first.
+  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Only
+  // ready, visible agents are offered in the picker; a chat already on a hidden agent keeps its button label via fallback.
   const chatAgent = chat?.agent;
-  const listedAgents = useMemo(
-    () => (chatAgent ? [...agents.filter((candidate) => candidate.name === chatAgent), ...ready.filter((candidate) => candidate.name !== chatAgent && !candidate.hidden)] : ready.filter((candidate) => !candidate.hidden)),
-    [chatAgent, agents, ready],
-  );
+  const listedAgents = useMemo(() => visiblePickerAgents(agents, chatAgent), [agents, chatAgent]);
   const loadModels = useCallback(() => {
-    if (!agent) return;
-    client.run("chat_limits", { agent }).then(
-      (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
-      () => {},
-    );
+    if (agent && activeAgent?.installed && !activeAgent.hidden) {
+      client.run("chat_limits", { agent }).then(
+        (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
+        () => {},
+      );
+    }
     loadLists(listedAgents.map(({ name }) => name));
-  }, [client, agent, listedAgents, loadLists]);
-  // The button names the model: an agent whose models were never listed here has them asked now.
+  }, [client, agent, activeAgent?.installed, activeAgent?.hidden, listedAgents, loadLists]);
+  // The button names the model: an active visible agent whose models were never listed here has them asked now.
   useEffect(() => {
-    if (agent && !models[agent]) loadLists([agent]);
-  }, [agent, models, loadLists]);
+    if (agent && activeAgent?.installed && !activeAgent.hidden && !models[agent]) loadLists([agent]);
+  }, [agent, activeAgent?.installed, activeAgent?.hidden, models, loadLists]);
   /** What the picker lists: undefined while none has answered yet. */
   const picker = useMemo(() => {
     const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));

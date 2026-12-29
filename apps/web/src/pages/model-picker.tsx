@@ -173,6 +173,23 @@ function storedModels(scope: string): Record<string, ChatModel[]> {
   }
 }
 
+/** Drops cached model lists for removed or disabled plugin agents from localStorage. */
+export function removeStoredModels(scope: string, agents: readonly string[]): void {
+  try {
+    const cached = storedModels(scope);
+    let changed = false;
+    for (const agent of agents) {
+      if (agent in cached) {
+        delete cached[agent];
+        changed = true;
+      }
+    }
+    if (changed) localStorage.setItem(modelsCacheKey(scope), JSON.stringify(cached));
+  } catch {
+    // Best-effort cache cleanup.
+  }
+}
+
 /**
  * Each agent's models, scoped in localStorage by signed-in account ID so switching accounts never flashes
  * another account's models.
@@ -289,9 +306,19 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
             tracked.current.delete(agent);
             asked.current.delete(agent);
             failedAgents.current.delete(agent);
+            dirtyAgents.current.delete(agent);
+            seq.current.set(agent, (seq.current.get(agent) ?? 0) + 1);
             controllers.current.get(agent)?.abort();
             controllers.current.delete(agent);
           }
+          setModels((known) => {
+            const stale = data.agents!.filter((agent) => agent in known);
+            if (!stale.length) return known;
+            const next = { ...known };
+            for (const agent of stale) delete next[agent];
+            return next;
+          });
+          removeStoredModels(scopeRef.current, data.agents);
         }
         schedule();
       }
