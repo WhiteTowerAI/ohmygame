@@ -199,6 +199,10 @@ class AcpSession {
   #fresh = false;
   /** Whether a prompt has succeeded or `model` was explicitly set in this process (for reactive default-model confirm). */
   #modelConfirmed = false;
+  // compat: since 0.0.0-beta.6.4, remove from 0.2.0 and 2027-06-01. agy 1.6.4 reports
+  // retired model failures as a successful turn. Hold only a possible standalone diagnostic.
+  #checkResumedModel = false;
+  #agyWarning: string | undefined;
   /** A loaded session replays its conversation as updates, which the chat already has. */
   #loading = false;
   #config: ConfigOption[] = [];
@@ -211,7 +215,7 @@ class AcpSession {
   #models: { currentModelId?: string; availableModels: { id: string; name: string; description?: string }[] } | undefined;
   #commands: ChatCommand[] | undefined;
   #resolveCommands: (() => void) | undefined;
-  readonly #commandsReady: Promise<void>;
+  #commandsReady: Promise<void> | undefined;
   #busy = false;
   #stopped = false;
   #permission: ChatPermissionMode;
@@ -246,9 +250,6 @@ class AcpSession {
     this.#start = start;
     this.#sink = sink;
     this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
-    this.#commandsReady = new Promise((resolve) => {
-      this.#resolveCommands = resolve;
-    });
     this.#process = new AgentProcess(child, {
       title: spec.title,
       notRun: (cause) => couldNotRun(spec.title, program, cause, spec.install, agentSetting(spec.id)),
@@ -272,10 +273,13 @@ class AcpSession {
       clientInfo: { name: "ohmygame", title: "OhMyGame", version: "1" },
     });
     this.#capabilities = init.agentCapabilities ?? {};
+    await this.#openSession(listing, this.#start.resume);
+  }
+
+  async #openSession(listing: boolean, resume?: string): Promise<void> {
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
     const skillsDir = sessions.additionalDirectories && this.#stageSkillsOnce().length ? this.#start.skills!.staging : undefined;
     const params = { cwd: this.#start.cwd, mcpServers: listing ? [] : this.#mcpServers(), ...(skillsDir ? { additionalDirectories: [skillsDir] } : {}) };
-    const resume = this.#start.resume;
     let opened: Message | undefined;
     if (resume && sessions.resume) {
       opened = await this.#request("session/resume", { sessionId: resume, ...params }).catch((cause) => {
@@ -289,25 +293,31 @@ class AcpSession {
         opened = await this.#request("session/load", { sessionId: resume, ...params }).catch((cause) => {
           if (!isRecoverableSessionError(cause)) throw cause;
           // Drop any partial state emitted during a failed replay before falling back to a fresh session.
-          this.#config = [];
-          this.#modes = undefined;
-          this.#models = undefined;
-          this.#cost = undefined;
-          this.#context = undefined;
-          this.#commands = undefined;
+          this.#resetSessionState();
           return undefined;
         });
       } finally {
         this.#loading = false;
       }
     }
-    if (opened) this.#session = resume;
-    else {
-      opened = await this.#request("session/new", params);
+    if (opened) {
+      this.#session = resume;
+      this.#checkResumedModel = this.#spec.id === "antigravity";
+    } else {
+      if (this.#session) {
+        this.#session = undefined;
+        this.#resetSessionState();
+      }
+      this.#loading = true;
+      try {
+        opened = await this.#request("session/new", params);
+      } finally {
+        this.#loading = false;
+      }
       if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error(`${this.#spec.title} made no session.`);
       this.#session = opened.sessionId;
       this.#fresh = true;
-      this.#resumeLost = Boolean(resume);
+      this.#resumeLost = Boolean(this.#start.resume);
     }
     this.#setConfig(opened.configOptions);
     this.#syncThought();
@@ -316,6 +326,21 @@ class AcpSession {
     // Defer reporting a brand-new session until its first substantive prompt so a pure control turn (`/usage`)
     // followed by process close or restart never resumes an uninstructed session and drops OhMyGame instructions.
     if (!listing && !this.#fresh) this.#sink.session(this.#session!);
+  }
+
+  #resetSessionState(): void {
+    this.#config = [];
+    this.#modes = undefined;
+    this.#models = undefined;
+    this.#cost = undefined;
+    this.#context = undefined;
+    this.#commands = undefined;
+    this.#resolveCommands?.();
+    this.#commandsReady = undefined;
+    this.#resolveCommands = undefined;
+    this.#checkResumedModel = false;
+    this.#modelConfirmed = false;
+    this.#effort = undefined;
   }
 
   /** OhMyGame's MCP server, then the person's, as ACP passes them: values as the server's own variables or headers. */
@@ -385,6 +410,9 @@ class AcpSession {
     await this.ready.catch(() => {});
     if (!this.#commands && !this.#gone && this.#session) {
       let timer: NodeJS.Timeout | undefined;
+      this.#commandsReady ??= new Promise<void>((resolve) => {
+        this.#resolveCommands = resolve;
+      });
       await Promise.race([
         this.#commandsReady,
         new Promise<void>((resolve) => {
@@ -521,6 +549,47 @@ class AcpSession {
     return true;
   }
 
+  /** An absent answer means cancellation or a resumed agy executor that never started. */
+  async #attempt(message: UserMessage, control: boolean, pureControl: boolean, retry?: "retired" | { cause: unknown }): Promise<Message | undefined> {
+    if (this.#stopped) return;
+    if (await this.#choose("model", message.model, Boolean(retry))) {
+      this.#modelConfirmed = true;
+      this.#syncThought();
+    } else if (retry) {
+      if (retry === "retired") return;
+      throw retry.cause;
+    }
+    const thought = this.#option("thought_level");
+    const validEffort = message.effort && thought?.options.some((each) => each.value === message.effort) ? message.effort : undefined;
+    const targetThought = validEffort ?? (retry || this.#effort !== undefined ? this.#ownThought : undefined);
+    if (targetThought !== undefined) await this.#choose("thought_level", targetThought);
+    this.#effort = validEffort;
+    const ownPlan = message.plan ? await this.#applyMode("plan") : (await this.#applyMode(this.#permission), false);
+    this.#planning = Boolean(message.plan);
+    this.#planned = "";
+    this.#planFile = undefined;
+    this.#costBefore = this.#cost?.amount ?? 0;
+    const prompt = await this.#prompt(message, this.#planning && !ownPlan, control, pureControl);
+    if (this.#stopped) return;
+    if (this.#checkResumedModel && !control) this.#agyWarning = "";
+    try {
+      const answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
+      if (this.#agyWarning && answer.stopReason === "end_turn" && /^\s*(?:⚠️?\s*)?failed to construct executor: unknown model key MODEL_PLACEHOLDER_\w+: model not found\s*$/.test(this.#agyWarning)) {
+        this.#agyWarning = undefined;
+        return;
+      }
+      return answer;
+    } catch (cause) {
+      // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-10. Some ACP servers (e.g. agy 1.5.28)
+      // advertise a default model in configOptions without binding it until session/set_config_option runs.
+      if (retry || this.#modelConfirmed || this.#stopped || !/model not specified/i.test(cause instanceof Error ? cause.message : String(cause))) throw cause;
+      return this.#attempt(message, control, pureControl, { cause });
+    } finally {
+      if (this.#stopped) this.#agyWarning = undefined;
+      else this.#flushWarning();
+    }
+  }
+
   send(message: UserMessage): void {
     this.#busy = true;
     this.#stopped = false;
@@ -533,56 +602,28 @@ class AcpSession {
     void (async () => {
       try {
         await this.ready;
-        if (await this.#choose("model", message.model)) {
-          this.#modelConfirmed = true;
-          this.#syncThought();
-        }
-        const thought = this.#option("thought_level");
-        const validEffort = message.effort && thought?.options.some((each) => each.value === message.effort) ? message.effort : undefined;
-        const targetThought = validEffort ?? (this.#effort !== undefined ? this.#ownThought : undefined);
-        if (targetThought !== undefined) await this.#choose("thought_level", targetThought);
-        this.#effort = validEffort;
-        const ownPlan = message.plan ? await this.#applyMode("plan") : (await this.#applyMode(this.#permission), false);
-        this.#planning = Boolean(message.plan);
-        this.#planned = "";
-        this.#planFile = undefined;
-        this.#costBefore = this.#cost?.amount ?? 0;
         const raw = message.rawText ?? message.text;
         const control = isSlashControlCommand(raw, this.#spec.id);
         const pureControl = isPureControlCommand(raw);
-        const prompt = await this.#prompt(message, this.#planning && !ownPlan, control, pureControl);
-        // Stopped while the agent was starting or taking the settings: the message never goes.
-        if (this.#stopped) {
+        let answer = await this.#attempt(message, control, pureControl);
+        if (!answer && !this.#stopped && !this.#modelConfirmed) answer = await this.#attempt(message, control, pureControl, "retired");
+        if (!answer && !this.#stopped) {
+          await this.#openSession(false);
+          answer = await this.#attempt(message, control, pureControl);
+        }
+        if (!answer) {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
-        }
-        let answer: Message;
-        try {
-          answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
-        } catch (cause) {
-          // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-10. Some ACP servers (e.g. agy 1.5.28)
-          // advertise a default model in configOptions without binding it until session/set_config_option runs.
-          if (this.#modelConfirmed || this.#stopped || !/model not specified/i.test(cause instanceof Error ? cause.message : String(cause)) || !(await this.#choose("model", message.model, true))) throw cause;
-          this.#modelConfirmed = true;
-          this.#syncThought();
-          const retryOption = this.#option("thought_level");
-          const retryValid = message.effort && retryOption?.options.some((each) => each.value === message.effort) ? message.effort : undefined;
-          const retryThought = retryValid ?? this.#ownThought;
-          if (retryThought !== undefined) await this.#choose("thought_level", retryThought);
-          this.#effort = retryValid;
-          await this.#applyMode(message.plan ? "plan" : this.#permission);
-          if (this.#stopped) {
-            this.#busy = false;
-            return this.#sink.ended({ stopped: true });
-          }
-          answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
         }
         if (!pureControl) {
           if (this.#fresh && this.#session) this.#sink.session(this.#session);
           this.#fresh = false;
         }
         if (!control) this.#resumeLost = false;
-        this.#modelConfirmed = true;
+        if (!control && !this.#stopped && answer.stopReason !== "cancelled") {
+          this.#checkResumedModel = false;
+          this.#modelConfirmed = true;
+        }
         this.#busy = false;
         const reason = answer.stopReason;
         const usage = this.#usage(answer.usage);
@@ -730,6 +771,8 @@ class AcpSession {
 
   /** The agent asks: permission requests (`session/request_permission`) or structured form questions (`elicitation/create`). */
   async #answer(record: Message): Promise<void> {
+    // A turn that requested user input or permission has already started work.
+    this.#flushWarning();
     const reply = (result: Message) => this.#process.write({ jsonrpc: "2.0", id: record.id, result });
     if (record.method === "elicitation/create") {
       if (!this.#busy || this.#stopped) return reply({ action: "cancel" });
@@ -784,6 +827,16 @@ class AcpSession {
     select(answer === "always" ? allowAlways : allowOnce);
   }
 
+  #flushWarning(): void {
+    if (this.#agyWarning) this.#reply(this.#agyWarning);
+    this.#agyWarning = undefined;
+  }
+
+  #reply(text: string): void {
+    if (this.#planning) this.#planned += text;
+    else this.#sink.text(`${this.#prefix}-${this.#segment}`, text);
+  }
+
   #update(params: Message): void {
     const update: Message = params.update ?? {};
     if (params.sessionId !== this.#session && this.#session) return;
@@ -811,12 +864,23 @@ class AcpSession {
         return;
     }
     if (this.#loading || !this.#busy) return;
+    if (this.#agyWarning !== undefined) {
+      const text = update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && update.content.text;
+      if (typeof text === "string" && this.#agyWarning.length + text.length <= 256) {
+        const combined = this.#agyWarning + text;
+        const body = combined.replace(/^\s*(?:⚠️?\s*)?/, "");
+        const prefix = "failed to construct executor: unknown model key MODEL_PLACEHOLDER_";
+        if (prefix.startsWith(body) || body.startsWith(prefix)) {
+          this.#agyWarning = combined;
+          return;
+        }
+      }
+      this.#flushWarning();
+    }
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (update.content?.type !== "text" || typeof update.content.text !== "string") return;
-        // In plan mode the reply is the plan, shown once whole.
-        if (this.#planning) this.#planned += update.content.text;
-        else this.#sink.text(`${this.#prefix}-${this.#segment}`, update.content.text);
+        this.#reply(update.content.text);
         return;
       case "plan":
         return this.#sink.todos?.(`${this.#prefix}-todos-${this.#sends}`, todoList(update.entries, "content"));
