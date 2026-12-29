@@ -309,6 +309,18 @@ export function AudioPlayer({
     }
   };
 
+  const cancelScrub = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!scrubbingRef.current) return;
+    event.stopPropagation();
+    scrubbingRef.current = false;
+    setScrubRatio(undefined);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // Already released.
+    }
+  };
+
   const onTrackKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const total = duration ?? 0;
     if (event.key === " " || event.key === "Enter") {
@@ -317,17 +329,34 @@ export function AudioPlayer({
       togglePlay();
       return;
     }
+    const isSeekKey =
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowDown" ||
+      event.key === "Home" ||
+      event.key === "End";
+    if (!isSeekKey) return;
+    event.preventDefault();
+    event.stopPropagation();
     if (!total) return;
     const step = Math.min(total < 10 ? 0.5 : 5, Math.max(0.05, total / 10));
-    let next: number | undefined;
+    let next = currentTime;
     if (event.key === "ArrowRight" || event.key === "ArrowUp") next = Math.min(total, currentTime + step);
     else if (event.key === "ArrowLeft" || event.key === "ArrowDown") next = Math.max(0, currentTime - step);
     else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = total;
-    if (next === undefined) return;
-    event.preventDefault();
-    event.stopPropagation();
     seekToRatio(next / total);
+  };
+
+  const syncDuration = (el: HTMLAudioElement) => {
+    if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+    setMetaDuration(el.duration);
+    if (pendingSeekRef.current !== undefined) {
+      el.currentTime = pendingSeekRef.current * el.duration;
+      setCurrentTime(el.currentTime);
+      pendingSeekRef.current = undefined;
+    }
   };
 
   const progress = scrubRatio ?? (duration && duration > 0 ? clamp01(currentTime / duration) : 0);
@@ -353,17 +382,8 @@ export function AudioPlayer({
         ref={setAudioNode}
         loop={loop}
         muted={muted}
-        onLoadedMetadata={(event) => {
-          const el = event.currentTarget;
-          if (Number.isFinite(el.duration) && el.duration > 0) {
-            setMetaDuration(el.duration);
-            if (pendingSeekRef.current !== undefined) {
-              el.currentTime = pendingSeekRef.current * el.duration;
-              setCurrentTime(el.currentTime);
-              pendingSeekRef.current = undefined;
-            }
-          }
-        }}
+        onLoadedMetadata={(event) => syncDuration(event.currentTarget)}
+        onDurationChange={(event) => syncDuration(event.currentTarget)}
         onPlay={(event) => {
           setPlaying(confirmAudioPlayback(event.currentTarget));
         }}
@@ -373,9 +393,13 @@ export function AudioPlayer({
           setPlaying(false);
         }}
         onEnded={(event) => {
-          releaseAudioPlayback(event.currentTarget);
+          const el = event.currentTarget;
+          releaseAudioPlayback(el);
           setPlaying(false);
-          if (!event.currentTarget.loop) setCurrentTime(0);
+          if (!el.loop) {
+            el.currentTime = 0;
+            setCurrentTime(0);
+          }
         }}
         onTimeUpdate={(event) => {
           if (!scrubbingRef.current) setCurrentTime(event.currentTarget.currentTime);
@@ -394,7 +418,7 @@ export function AudioPlayer({
         onPointerDown={onTrackPointerDown}
         onPointerMove={onTrackPointerMove}
         onPointerUp={finishScrub}
-        onPointerCancel={finishScrub}
+        onPointerCancel={cancelScrub}
         onPointerLeave={() => setHoverRatio(undefined)}
         onKeyDown={onTrackKeyDown}
       >

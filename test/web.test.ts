@@ -5376,8 +5376,12 @@ test("audio waveform sampling, bounded decoding, cancellation, and single-active
   let transientAttempts = 0;
   let releaseShared!: () => void;
   const sharedGate = new Promise<void>((resolve) => { releaseShared = resolve; });
+  let offlineContexts = 0;
   try {
     (globalThis as Record<string, unknown>).OfflineAudioContext = class FakeOfflineAudioContext {
+      constructor() {
+        offlineContexts += 1;
+      }
       async decodeAudioData() {
         decodeCalls += 1;
         const channel = new Float32Array(256);
@@ -5451,6 +5455,7 @@ test("audio waveform sampling, bounded decoding, cancellation, and single-active
     expect(cancelledOversize).toBe(1);
     expect(audioWaveMod.cachedAudioWaveform("http://local/huge-stream.wav", audioWaveMod.CARD_WAVEFORM_BARS)).toBeNull();
     expect(fetchCalls).toBeGreaterThanOrEqual(5);
+    expect(offlineContexts).toBe(1);
   } finally {
     globalThis.fetch = origFetch;
     if (origOffline === undefined) delete (globalThis as Record<string, unknown>).OfflineAudioContext;
