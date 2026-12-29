@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
-import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
+import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useCanManageHost, useGenerating } from "../engine.ts";
 import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
@@ -424,6 +424,7 @@ function Workspace({
 
   // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
   // wrong shows in the game panel, where the game would be.
+  const host = useCanManageHost();
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
   const activePreview = useMemo(
@@ -1236,7 +1237,7 @@ function Workspace({
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && hasActivePreview && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
             ...(activePreview ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(activePreview, "_blank", "noreferrer") }] : []),
-            ...(hasActivePreview && (activePreviewLan || isLocal()) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
+            ...(hasActivePreview && (activePreviewLan || host) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
             ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
@@ -1881,7 +1882,7 @@ interface PairingOffer {
 
 /** Local network QR code, phone pairing, and paired-device management for playing the current preview on a phone. */
 function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string | undefined; onRefreshPreview: () => Promise<void>; onClose: () => void }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const { copied, copy } = useCopied();
   const { copied: codeCopied, copy: copyCode } = useCopied();
   const [devices, setDevices] = useState<PairedDevice[] | undefined>(local ? undefined : []);

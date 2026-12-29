@@ -280,6 +280,7 @@ export function SkillBuilder({
     };
   }, [fileKey, loadContent, root, skillFilePath]);
 
+  const local = useCanManageHost();
   const failed = actionFailed ?? loadFailed;
   const working = Boolean(busy) || linking;
 
@@ -316,7 +317,6 @@ export function SkillBuilder({
       : selected.descriptionChars > DESCRIPTION_RECOMMENDED || visibleWarnings.length > 0
         ? "is-warn"
         : "is-good";
-  const local = useCanManageHost();
 
   const check = async () => {
     setBusy("check");

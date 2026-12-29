@@ -171,6 +171,7 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
+    response.setHeader(ACCESS_SCOPE_HEADER, options.lan ? "lan" : "local");
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2) {
       options.onActivity?.();
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
@@ -200,7 +201,6 @@ export function createEngineServer(options: ServerOptions): Server {
       response.setHeader("set-cookie", options.lan.devices.cookie(token));
       return send(response, 200, { ok: true, device });
     }
-    response.setHeader(ACCESS_SCOPE_HEADER, options.lan ? "lan" : "local");
     if (!authorized(request))
       return fail(
         response,

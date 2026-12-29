@@ -90,6 +90,8 @@ describe("pairing", () => {
     const lan = new URL(url).origin;
     // The app is there, the API isn't without pairing, and the local token isn't taken.
     expect((await send(`${lan}/pair`)).body).toBe("<title>app</title>");
+    expect(await send(`${engine.url}/v1/health`)).toMatchObject({ status: 200, access: "local" });
+    expect(await send(`${lan}/v1/health`)).toMatchObject({ status: 200, access: "lan" });
     expect(await send(`${engine.url}/v1/catalog`)).toMatchObject({ status: 401, access: "local" });
     expect(await send(`${engine.url}/v1/catalog`, { headers: { authorization: `Bearer ${engine.token}` } })).toMatchObject({ status: 200, access: "local" });
     expect(await send(`${lan}/v1/catalog`)).toMatchObject({ status: 401, access: "lan" });

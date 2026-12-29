@@ -51,7 +51,7 @@ function subscribeAccess(listener: () => void): () => void {
   return () => accessListeners.delete(listener);
 }
 
-const trackedFetch: typeof fetch = async (input, init) => {
+export const trackedFetch: typeof fetch = async (input, init) => {
   const startedBeforeStream = !streamOpened;
   const response = await fetch(input, init);
   noteAccessScope(response.headers.get(ACCESS_SCOPE_HEADER));
@@ -68,6 +68,16 @@ export const engine = new EngineClient({ url: "", fetch: trackedFetch });
 /** Opened directly on loopback (`127.0.0.1`, `localhost`, `[::1]`): same physical machine as the engine. */
 export function isLocal(): boolean {
   return typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost" || location.hostname === "[::1]");
+}
+
+/** Tri-state host access reported by `x-omg-access`, or `undefined` before the first engine response. */
+export function hostAccessScope(): "local" | "lan" | undefined {
+  return hostAccess;
+}
+
+/** Reactive `hostAccessScope()` hook so startup effects can distinguish unknown from confirmed `"lan"`. */
+export function useHostAccessScope(): "local" | "lan" | undefined {
+  return useSyncExternalStore(subscribeAccess, hostAccessScope, hostAccessScope);
 }
 
 /**

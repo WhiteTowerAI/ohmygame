@@ -6,7 +6,7 @@ import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatDelegateRef, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { fileUrl, projectClient, useCanManageHost, useNow } from "../engine.ts";
 import { type ClassifiedRelayError, classifyRelayError, money, openPlansDialog } from "../relay-store.ts";
 import { openSignIn } from "./account.tsx";
 import { projectPath, refreshProjects } from "../shell.tsx";
@@ -1017,6 +1017,7 @@ export function Event({ icon: Icon, text, muted = false, error = false, wrap = f
 
 /** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, Studio polishes it independently, and it can go to every project. */
 function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: string }) {
+  const local = useCanManageHost();
   const [moved, setMoved] = useState(false);
   const [working, setWorking] = useState<"share" | "studio">();
   const [error, setError] = useState<string>();
@@ -1059,7 +1060,7 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         </div>
       </div>
       <div className="chat-skill-actions">
-        {isLocal() ? (
+        {local ? (
           <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void openStudio()}>
             {t("chat.skillPolish")}
           </Button>
@@ -1067,7 +1068,7 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         <Button size="sm" variant="ghost" onClick={view}>
           {t("chat.skillView")}
         </Button>
-        {!moved && isLocal() ? (
+        {!moved && local ? (
           <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void share()}>
             {t("chat.skillShare")}
           </Button>

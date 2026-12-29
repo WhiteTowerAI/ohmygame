@@ -5,7 +5,7 @@ import { lazy, type ReactNode, Suspense, useEffect, useState, useSyncExternalSto
 import { advanceVersionChoice, type ChoiceSyncState, followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { CommunityFaultsNotice } from "./community-faults.tsx";
-import { canManageHost, engine, onNewEvents, onResync, onUnauthorized, projectClient, useCanManageHost } from "./engine.ts";
+import { engine, onNewEvents, onResync, onUnauthorized, projectClient, useCanManageHost, useHostAccessScope } from "./engine.ts";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import { SignInHost } from "./pages/account.tsx";
 import { Home } from "./pages/home.tsx";
@@ -68,9 +68,10 @@ export function App() {
   const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
   // Paid entries are the generators: their jobs show as "generating".
   const [paid, setPaid] = useState(new Set<string>());
+  const access = useHostAccessScope();
   const host = useCanManageHost();
   const [onboardingDone, setOnboardingDone] = useState(readOnboardingDone);
-  const [choicesReady, setChoicesReady] = useState(() => !canManageHost() || readOnboardingDone());
+  const [choicesReady, setChoicesReady] = useState(() => readOnboardingDone());
   // The engine's choices sync state: only `"synced"` proves `/v1/ui` answered with readable values.
   const [choicesSync, setChoicesSync] = useState<ChoiceSyncState>("loading");
 
@@ -161,19 +162,19 @@ export function App() {
   // This computer's choices, kept by the engine for all its pages; a phone keeps its own.
   // Headless `omg plugin shot` pages skip synced user choices so Playwright's colorScheme and locale stay authoritative.
   useEffect(() => {
-    if (shotPage || !host) {
+    if (shotPage || access === "lan") {
       keepChoicesHere();
       setChoicesReady(true);
       return;
     }
-    if (!signedIn) return;
+    if (!host || !signedIn) return;
     if (!readOnboardingDone()) setChoicesReady(false);
     return followChoices(onNewEvents, (syncState) => {
       setOnboardingDone(readOnboardingDone());
       setChoicesReady(true);
       setChoicesSync(syncState);
     });
-  }, [signedIn, shotPage, host]);
+  }, [signedIn, shotPage, host, access]);
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -250,8 +251,8 @@ export function App() {
   const settingsSection = settings?.[1] && decodeURIComponent(settings[1]);
   rememberOutsideSettings(path);
   const replayingWelcome = path === "/welcome" && new URLSearchParams(location.search).get("replay") === "1";
-  // Wait for auth and engine UI choices before painting Home on a first host visit so Home doesn't flash before Onboarding.
-  if (host && path === "/" && !onboardingDone && (signedIn !== true || !choicesReady)) return <EngineConnectionBanner />;
+  // Wait for auth, access scope, and engine UI choices before painting Home on a first host visit so Home doesn't flash before Onboarding.
+  if ((host || access === undefined) && path === "/" && !onboardingDone && (signedIn !== true || !choicesReady)) return <EngineConnectionBanner />;
   const showOnboarding = host && (path === "/welcome" || (signedIn === true && choicesReady && path === "/" && !onboardingDone));
   if (showOnboarding) {
     return (

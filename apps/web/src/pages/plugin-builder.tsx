@@ -188,6 +188,7 @@ export function PluginBuilder({
   onPrompt?: (prompt: string) => void;
 }) {
   const { plugin, commands, linking, failed: loadFailed, reload: load, link } = state;
+  const local = useCanManageHost();
   const [busy, setBusy] = useState<"check" | "stop">();
   const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
   const [actionFailed, setFailed] = useState<string>();
@@ -253,7 +254,6 @@ export function PluginBuilder({
     setBusy(undefined);
   };
   const errorCount = plugin.errorCount ?? 0;
-  const local = useCanManageHost();
   const keys = Object.keys(plugin.keys ?? plugin.keyNotes);
   const hasOptions = usesAi(plugin.uses) || Boolean(plugin.ai) || plugin.programs.length > 0;
   const refreshState = async () => {
