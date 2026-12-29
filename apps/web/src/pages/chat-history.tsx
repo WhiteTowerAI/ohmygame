@@ -239,7 +239,7 @@ function ActiveChatList({
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string>();
   const [ownError, setOwnError] = useState<string>();
-  const [rowMenu, setRowMenu] = useState<{ chat: ChatSummary; x: number; y: number }>();
+  const [rowMenu, setRowMenu] = useState<{ chatId: string; x: number; y: number }>();
   const error = ownError ?? externalError;
   const setError = (message: string | undefined) => {
     setOwnError(message);
@@ -287,37 +287,42 @@ function ActiveChatList({
     });
   };
 
-  const needle = query.trim().toLowerCase();
+  const showSearch = chats.length >= SEARCH_FROM;
+  useEffect(() => {
+    if (!showSearch && query) setQuery("");
+  }, [showSearch, query]);
+
+  const needle = showSearch ? query.trim().toLowerCase() : "";
   const shown = chats.filter((chat) => !needle || titleOf(chat).toLowerCase().includes(needle));
-  const rowMenuItems: MenuEntry[] = rowMenu
+  const menuChat = rowMenu ? chats.find((chat) => chat.id === rowMenu.chatId) : undefined;
+  const rowMenuItems: MenuEntry[] = menuChat
     ? [
         {
           label: t("chat.rename"),
           icon: <Pencil size="sm" />,
-          onSelect: () => startRename(rowMenu.chat),
+          onSelect: () => startRename(menuChat),
         },
         {
           label: t("chat.export"),
           icon: <Download size="sm" />,
-          onSelect: () => onExport(exportTargetFor(state, rowMenu.chat)),
+          onSelect: () => onExport(exportTargetFor(state, menuChat)),
         },
         "separator",
         {
           label: t("chat.archive"),
           icon: <Archive size="sm" />,
-          disabled: !!busy || rowMenu.chat.status === "working" || rowMenu.chat.status === "waiting",
-          onSelect: () => void act(rowMenu.chat.id, () => state.archive(rowMenu.chat.id)),
+          disabled: !!busy || menuChat.status === "working" || menuChat.status === "waiting",
+          onSelect: () => void act(menuChat.id, () => state.archive(menuChat.id)),
         },
       ]
     : [];
 
-  const searchBox =
-    chats.length >= SEARCH_FROM ? (
-      <label className="project-switcher-search">
-        <Search size="sm" />
-        <input ref={searchInput} aria-label={t("chat.historySearch")} value={query} placeholder={t("chat.historySearch")} onChange={(event) => setQuery(event.target.value)} />
-      </label>
-    ) : null;
+  const searchBox = showSearch ? (
+    <label className="project-switcher-search">
+      <Search size="sm" />
+      <input ref={searchInput} aria-label={t("chat.historySearch")} value={query} placeholder={t("chat.historySearch")} onChange={(event) => setQuery(event.target.value)} />
+    </label>
+  ) : null;
 
   return (
     <>
@@ -373,7 +378,7 @@ function ActiveChatList({
                 const active = chat.id === state.current;
                 const unread = alerts.unreadChats.has(alertChatKey(state.root, chat.id));
                 const live = chat.status === "working" || chat.status === "waiting";
-                const menuOpen = sidebar && rowMenu?.chat.id === chat.id;
+                const menuOpen = sidebar && menuChat?.id === chat.id;
                 const delegated = chat.parent ? t("chat.delegatedFrom", { project: chat.parent.projectName || pathName(chat.parent.project) }) : undefined;
                 const titleTip = delegated ? `${titleOf(chat)} · ${delegated}` : titleOf(chat);
                 return (
@@ -384,7 +389,7 @@ function ActiveChatList({
                       sidebar
                         ? (event) => {
                             event.preventDefault();
-                            setRowMenu({ chat, x: event.clientX, y: event.clientY });
+                            setRowMenu({ chatId: chat.id, x: event.clientX, y: event.clientY });
                           }
                         : undefined
                     }
@@ -459,7 +464,7 @@ function ActiveChatList({
                           title={t("chat.more")}
                           onClick={(event) => {
                             const rect = event.currentTarget.getBoundingClientRect();
-                            setRowMenu({ chat, x: rect.right, y: rect.bottom + 4 });
+                            setRowMenu({ chatId: chat.id, x: rect.right, y: rect.bottom + 4 });
                           }}
                         >
                           {busy === chat.id ? <Spinner size="sm" /> : <MoreHorizontal size="sm" />}
@@ -524,7 +529,7 @@ function ActiveChatList({
           {error}
         </p>
       ) : null}
-      {sidebar ? <MenuAtPoint point={rowMenu ? { x: rowMenu.x, y: rowMenu.y } : undefined} onClose={() => setRowMenu(undefined)} items={rowMenuItems} /> : null}
+      {sidebar ? <MenuAtPoint point={menuChat && rowMenu ? { x: rowMenu.x, y: rowMenu.y } : undefined} onClose={() => setRowMenu(undefined)} items={rowMenuItems} /> : null}
     </>
   );
 }

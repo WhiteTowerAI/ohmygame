@@ -7,7 +7,6 @@
 // with its data folder there.
 import { existsSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
 
@@ -54,15 +53,6 @@ const godotHome = (host) => path.join(host.data, "godot-home");
 const DATA_FOLDER = { darwin: ["Library", "Application Support", "Godot"], win32: ["AppData", "Roaming", "Godot"] }[process.platform] ?? [".local", "share", "godot"];
 const templatesFolder = (host, build) => path.join(godotHome(host), ...DATA_FOLDER, "export_templates", build.version);
 const ownTemplates = (host, build) => existsSync(path.join(templatesFolder(host, build), TEMPLATE_FILES[0]));
-const systemTemplates = (build) => {
-  const base =
-    process.platform === "win32" && process.env.APPDATA
-      ? path.join(process.env.APPDATA, "Godot")
-      : process.platform !== "darwin" && process.platform !== "win32" && process.env.XDG_DATA_HOME
-        ? path.join(process.env.XDG_DATA_HOME, "godot")
-        : path.join(process.env.HOME || os.homedir(), ...DATA_FOLDER);
-  return existsSync(path.join(base, "export_templates", build.version, TEMPLATE_FILES[0]));
-};
 const homeEnvironment = (host) => {
   const home = godotHome(host);
   return {
@@ -227,7 +217,7 @@ async function exportWeb(host) {
   const own = ownTemplates(host, build);
   let result = await run(own);
   // Godot has no web templates of its own: get them (once, about 18 MB) instead of sending the person to a terminal.
-  if (!own && result.exitCode !== 0 && (MISSING_TEMPLATES.test(result.output) || (EMPTY_CONFIG_ERROR.test(result.output) && !systemTemplates(build)))) {
+  if (!own && result.exitCode !== 0 && (MISSING_TEMPLATES.test(result.output) || EMPTY_CONFIG_ERROR.test(result.output))) {
     await downloadTemplates(host, build);
     result = await run(true);
   }

@@ -639,7 +639,7 @@ async function generate(
         });
       }
       if (startupOnly && useNoServer && NO_SERVER_UNKNOWN_FLAG.test(startupError)) {
-        // compat: since 0.0.0-beta.6.4, remove from 0.2.0 and 2027-06-01. Antigravity CLI < 1.6.0 rejects --no-server.
+        // compat: since 0.0.0-beta.6.5, remove from 0.2.0 and 2027-06-01. Antigravity CLI < 1.6.0 rejects --no-server.
         useNoServer = false;
         continue;
       }

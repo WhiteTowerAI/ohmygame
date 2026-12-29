@@ -5250,6 +5250,8 @@ rl.on("line", (line) => {
       expect(await driver.auth?.()).toEqual({ signedIn: true, account: "tester@example.com", detail: "Google OAuth" });
       process.env.FAKE_AGY_AUTH = "signed-out";
       expect(await driver.auth?.()).toEqual({ signedIn: false });
+      process.env.FAKE_AGY_AUTH = "signed-out-zero";
+      expect(await driver.auth?.()).toEqual({ signedIn: false });
       process.env.FAKE_AGY_AUTH = "old";
       expect(await driver.auth?.()).toBeUndefined();
     } finally {

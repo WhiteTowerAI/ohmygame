@@ -415,6 +415,7 @@ export class PluginProcess {
       });
     } finally {
       this.#admitting--;
+      if (this.#tainted && !this.activeRuns() && this.#child) this.stop();
     }
     if (this.#retired) throw new EngineError("conflict", `Plugin ${this.#name} is being updated or unloaded; try again.`);
     if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");

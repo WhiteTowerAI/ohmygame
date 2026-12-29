@@ -2267,7 +2267,11 @@ function PluginPage({
                 </section>
               ))
             ) : !service && !keys.length && !options ? (
-              <Empty title={t("plugins.disabled")} description={t("plugins.settingsPageDisabled")} />
+              plugin.disabled ? (
+                <Empty title={t("plugins.disabled")} description={t("plugins.settingsPageDisabled")} />
+              ) : (
+                <Empty title={t("plugins.problems")} description={plugin.problems[0]} />
+              )
             ) : null
           ) : null}
           {options ? <PluginOptions plugin={plugin} local={local} onChanged={onChanged} /> : null}

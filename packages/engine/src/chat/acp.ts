@@ -84,15 +84,15 @@ export function acpDriver(
           async auth() {
             const said = await programOutput(program(), ["login", "--status"]);
             if (!said) return undefined;
+            if (/\b(?:not signed in|not logged in|signed out|logged out|unauthenticated)\b/i.test(said.text)) {
+              return { signedIn: false };
+            }
             if (said.ok) {
               const match = /signed in(?:\s+as\s+([^\s(]+))?(?:\s*\(([^)]+)\))?/i.exec(said.text);
               if (!match) return undefined;
               const account = match[1]?.trim();
               const detail = match[2]?.trim();
               return { signedIn: true, ...(account ? { account } : {}), ...(detail ? { detail } : {}) };
-            }
-            if (/\b(?:not signed in|not logged in|signed out|logged out|unauthenticated)\b/i.test(said.text)) {
-              return { signedIn: false };
             }
             return undefined;
           },
@@ -199,7 +199,7 @@ class AcpSession {
   #fresh = false;
   /** Whether a prompt has succeeded or `model` was explicitly set in this process (for reactive default-model confirm). */
   #modelConfirmed = false;
-  // compat: since 0.0.0-beta.6.4, remove from 0.2.0 and 2027-06-01. agy 1.6.4 reports
+  // compat: since 0.0.0-beta.6.5, remove from 0.2.0 and 2027-06-01. agy 1.6.4 reports
   // retired model failures as a successful turn. Hold only a possible standalone diagnostic.
   #checkResumedModel = false;
   #agyWarning: string | undefined;

@@ -846,22 +846,35 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatHelperEvent | ChatQueueEvent | ChatLaterEvent;
       if (data.project !== root) return;
       if (event.type === "chat.changed") {
-        flushDeltas();
         const { summary } = data as ChatChangedEvent;
         // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
         // Scope strictly to this panel (or non-panel project chats when `panel` is undefined).
         if (summary && (summary.panel ?? undefined) !== panel) return;
         if (summary && !summary.archivedAt) {
+          flushDeltas();
           const applyUpsert = (list: ChatSummary[]) =>
             list.some((chat) => chat.id === summary.id)
               ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto, permission: summary.permission, ...(summary.parent ? { parent: summary.parent } : {}) } : chat))
               : [summary, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           setChats((list) => (list ? applyUpsert(list) : list));
         } else {
+          // Drop queued streaming deltas for a deleted/archived chat before clearing `currentRef` so `persistSnapshot`
+          // cannot resurrect it in `snapshotCache` or `lastChatByScope` right after `applyChatCacheEvent` evicted it.
+          if (deltaQueue.length) {
+            deltaQueue = deltaQueue.filter((delta) => delta.chat !== data.chat);
+            if (!deltaQueue.length && deltaTimer !== null) {
+              clearTimeout(deltaTimer);
+              deltaTimer = null;
+            }
+          }
           const applyRemove = (list: ChatSummary[]) => list.filter((chat) => chat.id !== data.chat);
           deleteChatDraft(chatDraftKey(root, data.chat, panel));
           setChats((list) => (list ? applyRemove(list) : list));
-          if (data.chat === currentRef.current) setCurrent(undefined);
+          if (data.chat === currentRef.current) {
+            currentRef.current = undefined;
+            read.current = undefined;
+            setCurrent(undefined);
+          }
         }
         return;
       }

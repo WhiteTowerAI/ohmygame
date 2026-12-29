@@ -1070,7 +1070,7 @@ textarea.prompt-editor::placeholder {
   right: 8px;
   bottom: 8px;
   padding: 2px 6px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: rgba(15, 23, 42, 0.74);
   color: #fff;
   font-family: var(--font-mono);
@@ -1156,7 +1156,7 @@ textarea.prompt-editor::placeholder {
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: #fff;
   cursor: pointer;

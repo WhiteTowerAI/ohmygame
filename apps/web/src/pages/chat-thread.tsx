@@ -2814,9 +2814,8 @@ export function Questions({ draftKey, item, onAnswer, onHold }: { draftKey: stri
     }
     setDraft(next);
   };
-  if (!item.questions.length) return null;
-  const index = Math.max(0, Math.min(draft.index, item.questions.length - 1));
-  const question = item.questions[index]!;
+  const index = item.questions.length ? Math.max(0, Math.min(draft.index, item.questions.length - 1)) : 0;
+  const question = item.questions[index];
   const writing = (id: string) => draft.writing[id] || !item.questions.find((each) => each.id === id)!.options.length;
   const answerOf = (id: string): string[] => {
     const multiple = item.questions.find((each) => each.id === id)!.multiple;
@@ -2833,25 +2832,15 @@ export function Questions({ draftKey, item, onAnswer, onHold }: { draftKey: stri
     if (ok) drafts.delete(draftKey);
     else setSending(false);
   };
-  const picked = draft.picked[question.id] ?? [];
-  const own = writing(question.id);
-  const eyebrow = [question.header, question.multiple ? t("questionnaire.multiple") : undefined].filter(Boolean).join(" · ");
-  const onManualKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (isComposing(event) || event.key !== "Enter" || event.shiftKey) return;
-    event.preventDefault();
-    if (last) {
-      if (!item.questions.some((each) => !answered(each.id))) void send(false);
-    } else if (answered(question.id)) {
-      update({ ...draft, index: index + 1 });
-    }
-  };
+  const picked = question ? (draft.picked[question.id] ?? []) : [];
   const keysRef = useRef({ draft, index, last, question, picked, sending, answered, update, send });
   keysRef.current = { draft, index, last, question, picked, sending, answered, update, send };
   useEffect(() => {
+    if (!item.questions.length) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!shouldHandleCardShortcut(event, cardRef.current)) return;
       const state = keysRef.current;
-      if (state.sending) return;
+      if (state.sending || !state.question) return;
       if (event.key >= "1" && event.key <= "9") {
         const option = state.question.options[Number(event.key) - 1];
         if (!option) return;
@@ -2887,6 +2876,18 @@ export function Questions({ draftKey, item, onAnswer, onHold }: { draftKey: stri
     addEventListener("keydown", onKeyDown);
     return () => removeEventListener("keydown", onKeyDown);
   }, [item.questions]);
+  if (!question) return null;
+  const own = writing(question.id);
+  const eyebrow = [question.header, question.multiple ? t("questionnaire.multiple") : undefined].filter(Boolean).join(" · ");
+  const onManualKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(event) || event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    if (last) {
+      if (!item.questions.some((each) => !answered(each.id))) void send(false);
+    } else if (answered(question.id)) {
+      update({ ...draft, index: index + 1 });
+    }
+  };
   return (
     <section ref={cardRef} className="questionnaire-card" aria-label={t("questionnaire.label")}>
       <header>

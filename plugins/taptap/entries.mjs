@@ -277,7 +277,12 @@ async function tryAcquireLock(lockDir, staleMs) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await mkdir(lockDir);
-      await writeFile(lockOwnerFile(lockDir), JSON.stringify({ owner, pid: process.pid, createdAt: Date.now() }), { encoding: "utf8", mode: 0o600 });
+      try {
+        await writeFile(lockOwnerFile(lockDir), JSON.stringify({ owner, pid: process.pid, createdAt: Date.now() }), { encoding: "utf8", mode: 0o600 });
+      } catch (writeCause) {
+        await rm(lockDir, { recursive: true, force: true }).catch(() => {});
+        throw writeCause;
+      }
       return owner;
     } catch (cause) {
       if (cause?.code !== "EEXIST") throw cause;
@@ -296,7 +301,7 @@ async function tryAcquireLock(lockDir, staleMs) {
 
 async function releaseLock(lockDir, owner) {
   const current = await readJsonFile(lockOwnerFile(lockDir)).catch(() => null);
-  if (current && current.owner !== owner) return;
+  if (!current || current.owner !== owner) return;
   await rm(lockDir, { recursive: true, force: true }).catch(() => {});
 }
 
@@ -764,14 +769,53 @@ async function readAuthSummary(host, cli) {
 
 // ── Immutable Submission Plans in host.data ─────────────────────────────────────────────────────────────────────
 
-async function loadPlans(data) {
+const PLAN_ID_RE = /^[a-f0-9]{16}$/;
+
+function isKnownPlanRecord(parsed, expectedId) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  if (parsed.version !== 1) return false;
+  if (typeof parsed.planId !== "string" || !PLAN_ID_RE.test(parsed.planId)) return false;
+  if (expectedId && parsed.planId !== expectedId) return false;
+  return (
+    typeof parsed.devId === "string" &&
+    parsed.devId.length > 0 &&
+    typeof parsed.appId === "string" &&
+    parsed.appId.length > 0 &&
+    typeof parsed.versionId === "string" &&
+    parsed.versionId.length > 0 &&
+    typeof parsed.state === "string" &&
+    parsed.state.length > 0 &&
+    typeof parsed.expiresAt === "number" &&
+    Number.isFinite(parsed.expiresAt)
+  );
+}
+
+async function loadPlans(data, { includeFutureUnresolved = false } = {}) {
   const dir = plansDirOf(data);
   const names = await readdir(dir).catch(() => []);
   const plans = [];
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
+    const expectedId = name.slice(0, -5);
+    if (!PLAN_ID_RE.test(expectedId)) continue;
     const parsed = await readJsonFile(path.join(dir, name)).catch(() => null);
-    if (parsed && typeof parsed.planId === "string") plans.push(parsed);
+    if (isKnownPlanRecord(parsed, expectedId)) {
+      plans.push(parsed);
+    } else if (
+      includeFutureUnresolved &&
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof parsed.version === "number" &&
+      parsed.version > 1 &&
+      typeof parsed.planId === "string" &&
+      parsed.planId === expectedId &&
+      typeof parsed.devId === "string" &&
+      typeof parsed.appId === "string" &&
+      isUnresolved(parsed)
+    ) {
+      plans.push(parsed);
+    }
   }
   return plans.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
@@ -796,8 +840,8 @@ async function prunePlans(data) {
 
 const isUnresolved = (plan) => plan.state === "unknown" || plan.state === "submitting";
 
-async function findUnresolvedAppPlans(data, devId, appId, excludePlanId) {
-  const plans = await loadPlans(data);
+async function findUnresolvedAppPlans(data, devId, appId, excludePlanId, { includeFuture = false } = {}) {
+  const plans = await loadPlans(data, { includeFutureUnresolved: includeFuture });
   return plans.filter((plan) => plan.devId === devId && plan.appId === appId && plan.planId !== excludePlanId && isUnresolved(plan));
 }
 
@@ -861,7 +905,11 @@ export default [
       const local = await readLocalProjectBindings(host.project);
       const pendingAuth = await readJsonFile(authAttemptFileOf(host.data)).catch(() => null);
       const authPending =
-        pendingAuth && typeof pendingAuth.expiresAt === "number" && pendingAuth.expiresAt * 1000 > Date.now()
+        pendingAuth &&
+        typeof pendingAuth.deviceCode === "string" &&
+        pendingAuth.deviceCode &&
+        typeof pendingAuth.expiresAt === "number" &&
+        pendingAuth.expiresAt * 1000 > Date.now()
           ? { attemptId: pendingAuth.attemptId, verificationUrl: pendingAuth.verificationUrl, expiresAt: pendingAuth.expiresAt }
           : null;
 
@@ -1109,8 +1157,11 @@ export default [
             throw cause;
           }
           // Check whether a newer login attempt or logout superseded this polling attempt while it was running.
+          // Because `auth-poll.lock` serializes `login-finish`, no newer poll could have succeeded in parallel;
+          // revoke whatever credentials this superseded poll just committed before reporting supersession.
           const afterAttempt = await readJsonFile(attemptFile).catch(() => null);
-          if (!afterAttempt || afterAttempt.attemptId !== pending.attemptId) {
+          if (!afterAttempt || afterAttempt.loggedOut || afterAttempt.attemptId !== pending.attemptId) {
+            await execCliAt(host, cli.path, ["auth", "logout", "--json"], { timeoutMs: 20_000 }).catch(() => {});
             throw new Error("This login attempt was superseded by a newer login or logout while waiting. Check `omg taptap status` and finish the latest login link if needed.");
           }
           await clearIfSameAttempt();
@@ -1134,7 +1185,7 @@ export default [
     scope: "global",
     input: { type: "object", properties: {} },
     async run(_input, host) {
-      await rm(authAttemptFileOf(host.data), { force: true }).catch(() => {});
+      await writePrivateJson(authAttemptFileOf(host.data), { version: 1, loggedOut: true, at: Date.now() }).catch(() => {});
       const cli = await requireCli(host);
       await execCliAt(host, cli.path, ["auth", "logout", "--json"], { timeoutMs: 20_000 });
       return { text: "Signed out of TapTap Developer Center.", data: { signedIn: false } };
@@ -1361,7 +1412,7 @@ export default [
       }
 
       const realRoot = await realpath(host.project);
-      const pendingUnknown = (await findUnresolvedAppPlans(host.data, devId, appId))[0];
+      const pendingUnknown = (await findUnresolvedAppPlans(host.data, devId, appId, undefined, { includeFuture: true }))[0];
       if (pendingUnknown) {
         throw new Error(
           `Previous submission plan ${pendingUnknown.planId} (version ${pendingUnknown.versionId}) ended with an unknown outcome. Run \`omg taptap review-status\` to reconcile before starting a new precheck.`,
@@ -1509,14 +1560,19 @@ export default [
         async () => {
           const planPath = planFileOf(host.data, input.plan);
           const plan = await readJsonFile(planPath);
-          if (!plan || plan.planId !== input.plan) {
+          if (!plan) {
             throw new Error(`Submission plan ${input.plan} was not found. Run \`omg taptap precheck\` first.`);
+          }
+          if (!isKnownPlanRecord(plan, input.plan)) {
+            throw new Error(
+              `Submission plan ${input.plan} uses an unsupported or corrupted format (version ${String(plan.version ?? "unknown")}) and cannot be submitted by this plugin version.`,
+            );
           }
           if (plan.projectRealpath !== realRoot) {
             throw new Error(`Submission plan ${input.plan} belongs to a different project folder.`);
           }
-          // Block sibling ready plans whenever any earlier plan for this dev/app is still unresolved.
-          const unresolvedSiblings = await findUnresolvedAppPlans(host.data, plan.devId, plan.appId, plan.planId);
+          // Block sibling ready plans whenever any earlier plan for this dev/app is still unresolved (including newer-version records).
+          const unresolvedSiblings = await findUnresolvedAppPlans(host.data, plan.devId, plan.appId, plan.planId, { includeFuture: true });
           if (unresolvedSiblings.length) {
             const sib = unresolvedSiblings[0];
             throw new Error(
