@@ -5,7 +5,7 @@
 import type { EntryDescriptor } from "@omg/protocol";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { isLocal, onNewEvents, onResync, pluginTitle, type projectClient } from "../engine.ts";
+import { onNewEvents, onResync, pluginTitle, type projectClient, useCanManageHost } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { CircleCheck, ExternalLink, MoreHorizontal, Play, Spinner, Terminal, Upload, X } from "../icons.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
@@ -188,6 +188,7 @@ export function PluginBuilder({
   onPrompt?: (prompt: string) => void;
 }) {
   const { plugin, commands, linking, failed: loadFailed, reload: load, link } = state;
+  const local = useCanManageHost();
   const [busy, setBusy] = useState<"check" | "stop">();
   const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
   const [actionFailed, setFailed] = useState<string>();
@@ -253,7 +254,6 @@ export function PluginBuilder({
     setBusy(undefined);
   };
   const errorCount = plugin.errorCount ?? 0;
-  const local = isLocal();
   const keys = Object.keys(plugin.keys ?? plugin.keyNotes);
   const hasOptions = usesAi(plugin.uses) || Boolean(plugin.ai) || plugin.programs.length > 0;
   const refreshState = async () => {

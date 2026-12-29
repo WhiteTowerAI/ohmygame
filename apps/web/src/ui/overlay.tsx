@@ -463,23 +463,31 @@ export function DropdownMenu({
  * A right-click menu for an element of the caller's own: spread
  * `onContextMenu` on it and render `menu` beside it.
  */
-export function useContextMenu(items: readonly MenuEntry[], { disabled = false, contained = false, menuClassName = "" }: {
+export function useContextMenu(items: readonly MenuEntry[], { disabled = false, contained = false, menuClassName = "", resetKey }: {
   /** Right-click does nothing, and the browser's own menu stays away. */
   disabled?: boolean;
   /** Keeps the right-click from an enclosing area's menu. */
   contained?: boolean;
   /** Added to the menu's popover, so a menu opened over a high overlay can stack above it. */
   menuClassName?: string;
+  /** Dismisses an open menu when the target it represents changes (e.g. a refreshed media URL). */
+  resetKey?: unknown;
 } = {}): { onContextMenu: (event: React.MouseEvent) => void; menu: ReactNode } {
   const [point, setPoint] = useState<{ x: number; y: number }>();
   const close = useCallback(() => setPoint(undefined), []);
+  useEffect(() => {
+    if (disabled) setPoint(undefined);
+  }, [disabled]);
+  useEffect(() => {
+    setPoint(undefined);
+  }, [resetKey]);
   return {
     onContextMenu: (event) => {
       event.preventDefault();
       if (contained && !disabled) event.stopPropagation();
       if (!disabled) setPoint({ x: event.clientX, y: event.clientY });
     },
-    menu: <MenuAtPoint point={point} items={items} onClose={close} className={menuClassName} />,
+    menu: <MenuAtPoint point={disabled ? undefined : point} items={items} onClose={close} className={menuClassName} />,
   };
 }
 
@@ -491,6 +499,25 @@ export function MenuAtPoint({ point, items, onClose, className = "" }: {
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
+  const open = Boolean(point);
+  const wasOpen = useRef(false);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) {
+      returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (!open && wasOpen.current) {
+      const active = document.activeElement;
+      // Only restore focus when closing the unfocusable-anchor menu dropped focus to body (Escape, selection, or reset).
+      if (!active || active === document.body) {
+        const previous = returnFocus.current;
+        const top = openModals.at(-1)?.current;
+        if (previous?.isConnected && (!top || top.contains(previous))) previous.focus({ preventScroll: true });
+        else top?.focus({ preventScroll: true });
+      }
+      returnFocus.current = null;
+    }
+    wasOpen.current = open;
+  }, [open]);
   return <>
     {point
       ? createPortal(
@@ -504,7 +531,7 @@ export function MenuAtPoint({ point, items, onClose, className = "" }: {
       : null}
     <Popover
       key={point ? `${point.x}:${point.y}` : undefined}
-      open={!!point}
+      open={open}
       onClose={onClose}
       anchor={anchor}
       placement="bottom-start"
@@ -664,7 +691,10 @@ export function Dialog({
   useEffect(() => {
     if (!open || !hasNav) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isComposing(event)) return;
+      if (modalFor(event.target) !== panel) return;
+      if (document.querySelector(FLOATING_OVERLAY_SELECTOR)) return;
       const target = event.target as HTMLElement | null;
       if (target && (["INPUT", "TEXTAREA", "SELECT", "AUDIO", "VIDEO"].includes(target.tagName) || target.isContentEditable)) return;
       if (event.key === "ArrowLeft" && onPrev) {
@@ -677,11 +707,12 @@ export function Dialog({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, hasNav, onPrev, onNext]);
+  }, [open, hasNav, onPrev, onNext, panel]);
   if (!open) return null;
   return createPortal(
     <div
       className={`ui-backdrop${backdropClassName ? ` ${backdropClassName}` : ""}`}
+      onContextMenu={(event) => event.stopPropagation()}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

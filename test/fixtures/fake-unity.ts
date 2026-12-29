@@ -37,6 +37,22 @@ if (args.includes("-runTests")) {
     console.log("Test runner failed before executing test cases.");
     process.exit(2);
   }
+  if (process.env.FAKE_UNITY_PLAIN_XML) {
+    writeFileSync(
+      after("-testResults"),
+      `<?xml version="1.0" encoding="utf-8"?>
+<test-run id="2" testcasecount="1" result="Failed(Child)" total="1" passed="0" failed="1" inconclusive="0" skipped="0">
+  <test-suite type="Assembly" name="Tests.dll">
+    <test-case id="1004" name="Throws" fullname="Tests.PlayerTests.Throws" result="Failed(Error)" duration="0.01">
+      <output><![CDATA[<message>not the failure</message>]]></output>
+      <failure><message xml:space="preserve">Expected &lt;1&gt; &amp; &quot;ok&quot;&#10;<![CDATA[got ]]]]><![CDATA[> &raw]]></message></failure>
+    </test-case>
+  </test-suite>
+</test-run>
+`,
+    );
+    process.exit(2);
+  }
   writeFileSync(
     after("-testResults"),
     `<?xml version="1.0" encoding="utf-8"?>

@@ -19,7 +19,7 @@
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
+import { canManageHost, fileUrl, onNewEvents, onResync } from "../engine.ts";
 import { freshId } from "../fresh-id.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
@@ -216,7 +216,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       if (!window || event.source !== window) return;
       const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
       if (raw?.type === "omg:page-error") {
-        if (!trackPresence || !isLocal()) return;
+        if (!trackPresence || !canManageHost()) return;
         const msg = typeof raw.message === "string" ? raw.message.trim() : "";
         const stack = typeof raw.stack === "string" ? raw.stack.trim() : "";
         const detail = stack && msg && stack.includes(msg) ? stack : [msg, stack].filter(Boolean).join("\n");

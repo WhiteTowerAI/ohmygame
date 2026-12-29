@@ -9,7 +9,7 @@ import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { engine, isGameProject, isLocal, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind } from "../engine.ts";
+import { engine, isGameProject, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import {
@@ -517,7 +517,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [confirm, confirmDialog] = useConfirm();
-  const local = isLocal();
+  const local = useCanManageHost();
 
   const saveDirWidth = useCallback((width: number) => {
     const clamped = clampDirWidth(width);
@@ -2451,7 +2451,7 @@ export function PluginOptions({ plugin, local, onChanged }: { plugin: Pick<Insta
               value={program.set ?? undefined}
               defaultValue={program.found ?? undefined}
               emptyLabel={!program.found ? t("plugins.programNotFound") : undefined}
-              editable={local && isLocal()}
+              editable={local}
               placeholder={`/usr/local/bin/${program.name}`}
               onSave={(next) => change(async () => (await engine.run("plugin_program", next ? { plugin: plugin.name, program: program.name, path: next } : { plugin: plugin.name, program: program.name }), await load()))}
             />

@@ -3,6 +3,7 @@
 // agent is told (conversation-instructions-dialog.tsx).
 import type { ChatSummary } from "@omg/protocol";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { cancelChatPrefetch, scheduleChatPrefetch } from "../chat-cache.ts";
 import { useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
 import { ago } from "../engine.ts";
@@ -53,6 +54,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const editInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => cancelChatPrefetch, []);
 
   useEffect(() => {
     if (open) requestAnimationFrame(() => (searchInput.current ?? document.querySelector<HTMLElement>("#chat-history-popover .conversation-option"))?.focus());
@@ -64,6 +66,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
   }, [editing]);
 
   const close = () => {
+    cancelChatPrefetch();
     setOpen(false);
     setEditing(undefined);
     setError(undefined);
@@ -248,6 +251,10 @@ export function ChatHistory({ state }: { state: ChatState }) {
                         type="button"
                         className="conversation-option"
                         aria-current={chat.id === state.current ? "true" : undefined}
+                        onPointerEnter={chat.id !== state.current && chat.status !== "working" ? () => scheduleChatPrefetch(state.root, chat.id, state.panel) : undefined}
+                        onPointerLeave={cancelChatPrefetch}
+                        onFocus={chat.id !== state.current && chat.status !== "working" ? () => scheduleChatPrefetch(state.root, chat.id, state.panel) : undefined}
+                        onBlur={cancelChatPrefetch}
                         onClick={() => {
                           close();
                           state.open(chat.id);

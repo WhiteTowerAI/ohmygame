@@ -9258,13 +9258,6 @@ summary.work-summary:hover {
   overflow: auto;
   background: var(--color-stage);
 }
-.workspace-media-preview > img,
-.workspace-media-preview > video {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
 .workspace-media-preview > audio {
   width: min(520px, calc(100% - 48px));
 }

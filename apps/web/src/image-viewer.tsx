@@ -3,7 +3,7 @@
 // a grid, or run a plugin's tool on it. A crop or grid is done by the engine (`omg image
 // crop|grid`), as new PNGs beside the picture; the caller gets their paths, a tool's files too. Only PNG and JPEG can be
 // cut, as the engine reads those.
-import { type PointerEvent, type ReactNode, useState } from "react";
+import { type PointerEvent, type ReactNode, type SyntheticEvent, useCallback, useMemo, useState } from "react";
 import { canCopyImage, copyImageUrl } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, isLocal, projectClient } from "./engine.ts";
@@ -11,9 +11,9 @@ import { formatDuration } from "./format.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Copy, Download, FolderOpen, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { within } from "./paths.ts";
+import { pathName, within } from "./paths.ts";
 import { IS_MAC } from "./preferences.ts";
-import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
+import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useContextMenu, useToast } from "./ui/index.ts";
 
 type Area = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -40,6 +40,9 @@ const MAX_PIECES = 50;
 /** Whether the engine can crop the file: it reads PNG and JPEG. */
 export const croppable = (path: string) => /\.(png|jpe?g)$/i.test(path);
 
+/** Raster images up to PIXEL_ART on their longer side render with crisp pixels; SVGs stay vector-smooth. */
+const isPixelArt = (path: string, width: number, height: number) => !/\.svg$/i.test(path) && width > 0 && Math.max(width, height) <= PIXEL_ART;
+
 /** Shows a project file in Finder or File Explorer on this computer; omitted on remote clients. */
 export function RevealFileButton({ root, path }: { root: string; path: string }) {
   const toast = useToast();
@@ -63,16 +66,149 @@ export function RevealFileButton({ root, path }: { root: string; path: string })
   );
 }
 
+/** Shared copy/save image actions and right-click context menu for chat image tiles, Code panel images, and ImageDialog. */
+export function useImageContextMenu(
+  url: string,
+  name: string,
+  { disabled = false, contained = false, copyDisabled = false }: { disabled?: boolean; contained?: boolean; copyDisabled?: boolean } = {},
+) {
+  const toast = useToast();
+  const canCopy = canCopyImage();
+  const copy = useCallback(async () => {
+    const copied = await copyImageUrl(url);
+    if (copied === "image") toast({ title: t("imageViewer.copied"), tone: "success" });
+    else if (copied === "url") toast({ title: t("common.copied") });
+    else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
+  }, [toast, url]);
+  const items = useMemo<MenuEntry[]>(
+    () => [
+      {
+        label: canCopy ? t("chat.copyImage") : t("common.copyLink"),
+        icon: <Copy size="sm" />,
+        disabled: canCopy && copyDisabled,
+        onSelect: () => void copy(),
+      },
+      {
+        label: t("chat.saveImage"),
+        icon: <Download size="sm" />,
+        onSelect: () => download(url, name),
+      },
+    ],
+    [canCopy, copy, copyDisabled, name, url],
+  );
+  const contextMenu = useContextMenu(items, { disabled, contained, resetKey: url });
+  return { ...contextMenu, copy, canCopy };
+}
+
+function ImageBroken({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="image-viewer-broken" role="status">
+      <CategoryMark category="image" size={28} />
+      <span>{t("files.failed")}</span>
+      <Button size="sm" onClick={onRetry}>
+        {t("common.retry")}
+      </Button>
+    </div>
+  );
+}
+
+function ImageViewerActions({
+  root,
+  path,
+  url,
+  name,
+  canCopy,
+  copyDisabled = false,
+  onCopy,
+}: {
+  root: string;
+  path: string;
+  url: string;
+  name: string;
+  canCopy: boolean;
+  copyDisabled?: boolean;
+  onCopy: () => void;
+}) {
+  return (
+    <>
+      {canCopy && (
+        <IconButton label={t("imageViewer.copy")} disabled={copyDisabled} onClick={onCopy}>
+          <Copy size="md" />
+        </IconButton>
+      )}
+      <RevealFileButton root={root} path={path} />
+      <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
+        <Download size="md" />
+      </IconButton>
+    </>
+  );
+}
+
+function useImageState(path: string, url: string, refreshTick = 0) {
+  const [retryCount, setRetryCount] = useState(0);
+  const loadKey = `${url}\0${refreshTick}\0${retryCount}`;
+  const [loaded, setLoaded] = useState({ key: "", width: 0, height: 0 });
+  const [failedKey, setFailedKey] = useState<string>();
+  const broken = failedKey === loadKey;
+  const size = loaded.key === loadKey ? loaded : { width: 0, height: 0 };
+  const pixelated = isPixelArt(path, size.width, size.height);
+  return {
+    loadKey,
+    broken,
+    size,
+    pixelated,
+    retry: () => setRetryCount((count) => count + 1),
+    onLoad: (event: SyntheticEvent<HTMLImageElement>) =>
+      setLoaded({ key: loadKey, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }),
+    onError: () => setFailedKey(loadKey),
+  };
+}
+
+/** Inline image viewer for the Code panel: matches VideoFileView and ModelFileView with stage, dimensions, and actions. */
+export function ImageFileView({ root, path, url, refreshTick = 0 }: { root: string; path: string; url: string; refreshTick?: number }) {
+  const name = pathName(path);
+  const { loadKey, broken, size, pixelated, retry, onLoad, onError } = useImageState(path, url, refreshTick);
+  const pixelStyle = pixelated
+    ? size.width >= size.height
+      ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, ${PIXEL_ART}px)` }
+      : { aspectRatio: `${size.width} / ${size.height}`, height: `min(100%, ${PIXEL_ART}px)` }
+    : undefined;
+  const { onContextMenu, menu, copy, canCopy } = useImageContextMenu(url, name, { copyDisabled: broken });
+
+  return (
+    <div className="image-file-viewer">
+      <div className="image-viewer-stage">
+        {broken ? (
+          <ImageBroken onRetry={retry} />
+        ) : (
+          <img
+            key={loadKey}
+            className={pixelated ? "is-pixelated" : undefined}
+            style={pixelStyle}
+            src={url}
+            alt={name}
+            draggable={false}
+            onContextMenu={onContextMenu}
+            onLoad={onLoad}
+            onError={onError}
+          />
+        )}
+      </div>
+      <div className="image-viewer-footer">
+        <span className="image-viewer-size">{size.width > 0 && `${size.width} × ${size.height}`}</span>
+        <ImageViewerActions root={root} path={path} url={url} name={name} canCopy={canCopy} copyDisabled={broken} onCopy={() => void copy()} />
+      </div>
+      {menu}
+    </div>
+  );
+}
+
 /** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). `details` go under it. */
 export function ImageDialog({ root, path, version, editable = true, tools = [], details, nav, onClose, onSaved }: { root: string; path: string; version?: string; editable?: boolean; tools?: MediaTool[]; details?: ReactNode; nav?: DialogNav; onClose: () => void; onSaved?: (paths: string[]) => void }) {
   const url = fileUrl(root, path, version);
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const toast = useToast();
+  const name = pathName(path);
   const [mode, setMode] = useState<Mode>("view");
-  const [loaded, setLoaded] = useState({ url: "", width: 0, height: 0 });
-  const [failedUrl, setFailedUrl] = useState<string>();
-  const broken = failedUrl === url;
-  const size = loaded.url === url ? loaded : { width: 0, height: 0 };
+  const { loadKey, broken, size, pixelated, retry, onLoad, onError } = useImageState(path, url);
   const [area, setArea] = useState<Area>({ left: 0, top: 0, width: 0, height: 0 });
   const [aspect, setAspect] = useState("free");
   const [grid, setGrid] = useState({ columns: 2, rows: 2 });
@@ -83,14 +219,7 @@ export function ImageDialog({ root, path, version, editable = true, tools = [], 
   const error = errorState?.path === path ? errorState.text : undefined;
   const setError = (text?: string) => setErrorState(text ? { path, text } : undefined);
   const [drag, setDrag] = useState<{ start: Point; area: Area; handle: string }>();
-  const canCopy = canCopyImage();
-
-  const copy = async () => {
-    const copied = await copyImageUrl(url);
-    if (copied === "image") toast({ title: t("imageViewer.copied"), tone: "success" });
-    else if (copied === "url") toast({ title: t("common.copied") });
-    else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
-  };
+  const { onContextMenu, menu, copy, canCopy } = useImageContextMenu(url, name, { disabled: mode !== "view" || busy, copyDisabled: broken, contained: true });
 
   const ratio = aspect === "original" ? size.width / size.height : aspect === "free" ? undefined : Number(aspect);
   const chooseAspect = (value: string) => {
@@ -193,23 +322,23 @@ export function ImageDialog({ root, path, version, editable = true, tools = [], 
     <Dialog open size="lg" title={name} nav={mode === "view" && !busy ? nav : undefined} onClose={() => !busy && onClose()} className="image-viewer-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
         <div className="image-viewer-stage">
-          <div
-            className={`image-viewer-picture${size.width && Math.max(size.width, size.height) <= PIXEL_ART ? " is-pixelated" : ""}`}
-            // As large as the stage allows, a small picture too, once its size is known; the crop box is drawn over it in its own pixels.
-            style={size.width ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, calc(var(--image-viewer-height) * ${size.width / size.height}))` } : undefined}
-          >
-            {broken ? (
-              <CategoryMark category="image" size={32} />
-            ) : (
+          {broken ? (
+            <ImageBroken onRetry={retry} />
+          ) : (
+            <div
+              className={`image-viewer-picture${pixelated ? " is-pixelated" : ""}`}
+              // As large as the stage allows, a small picture too, once its size is known; the crop box is drawn over it in its own pixels.
+              style={size.width ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100%, calc(var(--image-viewer-height) * ${size.width / size.height}))` } : undefined}
+            >
               <img
-                key={url}
+                key={loadKey}
                 src={url}
                 alt={name}
                 draggable={false}
-                onLoad={(event) => setLoaded({ url, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
-                onError={() => setFailedUrl(url)}
+                onContextMenu={onContextMenu}
+                onLoad={onLoad}
+                onError={onError}
               />
-            )}
             {mode === "crop" && size.width > 0 && (
               <svg
                 className="image-crop"
@@ -255,7 +384,8 @@ export function ImageDialog({ root, path, version, editable = true, tools = [], 
                 })}
               </svg>
             )}
-          </div>
+            </div>
+          )}
         </div>
         {error && (
           <p className="image-viewer-error" role="alert">
@@ -266,15 +396,7 @@ export function ImageDialog({ root, path, version, editable = true, tools = [], 
           {mode === "view" && (
             <>
               <span className="image-viewer-size">{size.width > 0 && `${size.width} × ${size.height}`}</span>
-              {canCopy && (
-                <IconButton label={t("imageViewer.copy")} onClick={() => void copy()}>
-                  <Copy size="md" />
-                </IconButton>
-              )}
-              <RevealFileButton root={root} path={path} />
-              <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
-                <Download size="md" />
-              </IconButton>
+              <ImageViewerActions root={root} path={path} url={url} name={name} canCopy={canCopy} copyDisabled={broken} onCopy={() => void copy()} />
               {toolItems.length > 0 && (
                 <DropdownMenu
                   placement="bottom-end"
@@ -344,6 +466,7 @@ export function ImageDialog({ root, path, version, editable = true, tools = [], 
           )}
         </div>
         {mode === "view" && details}
+        {menu}
       </div>
     </Dialog>
   );
@@ -352,7 +475,7 @@ export function ImageDialog({ root, path, version, editable = true, tools = [], 
 /** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
 export function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
   const url = fileUrl(root, path, version);
-  const name = path.slice(path.lastIndexOf("/") + 1);
+  const name = pathName(path);
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toUpperCase() : "";
   const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
