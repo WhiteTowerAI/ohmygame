@@ -1314,6 +1314,7 @@ function SkillPage({
   const detailed = shown?.skill ?? skill;
   const devStudio = skill.scope === "global" && skill.dev && skill.source ? studios.find((each) => within(each.root, skill.source!) !== undefined) : undefined;
   const canEditOwnGlobal = local && skill.scope === "global" && isOwn(skill);
+  const ownBeside = beside.filter((each) => isOwn(each) && each.scope === skill.scope);
   // Drive update availability from the refreshed `skill_list` entry rather than a cached `skill_show` snapshot.
   const availableUpdate = skill.update;
   const tryPrompt = `@${skill.name} `;
@@ -1657,9 +1658,9 @@ function SkillPage({
         <SkillPublish
           name={skill.name}
           project={skill.scope === "project"}
-          choices={beside.filter((each) => isOwn(each) && each.scope === skill.scope).map((each) => each.name)}
+          choices={ownBeside.map((each) => each.name)}
           categories={marketCategories}
-          initialCategories={skill.categories}
+          categoriesBySkill={Object.fromEntries(ownBeside.map((each) => [each.name, each.categories]))}
           client={client}
           onClose={() => setPublishing(false)}
         />

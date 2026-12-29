@@ -104,7 +104,7 @@ OhMyGame reads the Skills marketplace (`skills.ohmygame.ai`, configured via `ski
 
 - The pointer file resolves a content-addressed index verified by SHA-256;
 - Every Skill Release is signature-verified against the marketplace public key, tarballs must come from the index's own host without redirects, and downloads verify both byte size and SHA-256;
-- The verified index is cached in `<home>/skills-market.json` for 30 minutes and reused with a notice when offline.
+- The verified index is cached in `<home>/skills-market.json` for 5 minutes (with ETag/SHA-256 revalidation) and reused with a notice when offline.
 
 ## Publishing
 
@@ -113,7 +113,7 @@ Matching the legacy app's **Publish to Discover**: Skills you authored (created 
 - **Sign-in**: `omg github login` uses GitHub's device flow (sharing the legacy Plugin Publisher OAuth App and requesting only `public_repo`): enter the displayed code on GitHub. The token and login are stored in the engine's secret store (system keychain or owner-only file) and never appear in output. If GitHub rejects the token later, the engine signs out automatically.
 - **Single Skill**: publishes to `<login>/<name>` with files at the repository root and marketplace id `<lowercase-login>/<name>`, optionally attaching a root cover image (`--cover`, PNG/JPEG/WebP up to 5 MB).
 - **Collection (multiple Skills)**: publishes to a user-named repository (`--repository`), placing each Skill under `skills/<name>/`, generating a root `README.md` (title, summary, and one line per Skill), and optionally attaching a root cover image (`--cover`).
-- **Categories (`--categories`)**: optionally sets `metadata.ohmygame-categories` in the published `SKILL.md` copy without mutating local files on disk (in the web UI, selectable from the marketplace's category list, up to 3).
+- **Categories (`--categories`)**: sets `metadata.ohmygame-categories` in the published `SKILL.md` copy without mutating local files on disk (1–3 standard Discover category slugs from `genres`, `levels`, `story`, `art-style`, `assets`, `engines`, `feel`, `testing`, `publishing`; the web UI requires at least 1 valid Discover category across the published Skill or collection so published Skills do not fall into "More").
 - Adds the `ohmygame-skill` repository topic and creates a Release tagged by content hash: re-publishing unchanged content is a no-op; removed Skill files are deleted from the repository while unrelated files added by the author (such as `LICENSE` or GitHub workflows) are left intact.
 - Validates marketplace rules before pushing: `SKILL.md`'s `name` must match its folder name, `description` is required (up to 1,024 characters), each Skill is at most 20 MB and 5,000 files, and any relative links pointing into a sibling Skill require publishing that sibling in the same collection. An existing repository with the same name that does not belong to this Skill is left untouched.
 - Publishing is a `public` action: without `--yes` it previews what will be published and where; when invoked by an agent inside a chat, the chat prompts for confirmation first.

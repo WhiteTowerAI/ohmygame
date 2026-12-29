@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { SKILL_CATEGORY_IDS } from "../packages/protocol/src/index.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { chatModule, fakeDriver, githubModule, previewModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
@@ -582,7 +583,17 @@ describe("publishing", () => {
     expect(readFileSync(path.join(home, "github.json"), "utf8")).toContain("gho_valid");
 
     const preview = await client().call("skill_publish", { names: ["hit-feel"] });
-    expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("to the public repository github.com/Octo/hit-feel (2 files)"), data: { id: "octo/hit-feel" } } });
+    expect(preview).toMatchObject({
+      confirm: {
+        text: expect.stringMatching(/to the public repository github\.com\/Octo\/hit-feel \(2 files\)[\s\S]*no Discover categories are set/),
+        data: { id: "octo/hit-feel" },
+      },
+    });
+    const previewCategorized = await client().call("skill_publish", { names: ["hit-feel"], categories: ["feel"] });
+    expect(previewCategorized).toMatchObject({ confirm: { text: expect.not.stringContaining("no Discover categories are set") } });
+    // Unknown-only categories still warn in preview, while valid inherited SKILL.md categories suppress the warning.
+    const previewUnknown = await client().call("skill_publish", { names: ["hit-feel"], categories: ["audio"] });
+    expect(previewUnknown).toMatchObject({ confirm: { text: expect.stringContaining("no Discover categories are set") } });
     const first = await publish({ names: ["hit-feel"] });
     expect(first.data).toEqual({ id: "octo/hit-feel", repository: "https://github.com/Octo/hit-feel", release: expect.stringMatching(/^https:\/\/github.com\/Octo\/hit-feel\/releases\/tag\/[0-9a-f]{12}$/) });
     const repo = fake.repos.get("octo/hit-feel")!;
@@ -605,6 +616,8 @@ describe("publishing", () => {
 
     // Re-publishing without a new cover preserves cover.png on GitHub, and new categories replace existing ones cleanly even when metadata has comments.
     writeFileSync(path.join(global, "hit-feel", "SKILL.md"), "---\nname: hit-feel\ndescription: Make hits feel heavier\nmetadata: # keep existing block\n  # comment inside metadata\n  ohmygame-categories: feel\n---\nShake just right.\n");
+    const previewInherited = await client().call("skill_publish", { names: ["hit-feel"] });
+    expect(previewInherited).toMatchObject({ confirm: { text: expect.not.stringContaining("no Discover categories are set") } });
     expect((await publish({ names: ["hit-feel"], categories: ["testing"] })).data).toHaveProperty("release");
     expect([...repo.files.keys()].sort()).toEqual(["SKILL.md", "cover.png"]);
     const updatedSkillMd = repo.files.get("SKILL.md")!.toString("utf8");
@@ -636,8 +649,12 @@ describe("publishing", () => {
     const own = path.join(game, ".agents", "skills");
     skill(own, "boss-patterns", "name: boss-patterns\ndescription: How the boss fires");
     skill(own, "level-tips", "name: level-tips\ndescription: How levels get harder");
-    writeFileSync(path.join(own, "level-tips", "SKILL.md"), "---\nname: level-tips\ndescription: How levels get harder\n---\nSee ../boss-patterns/SKILL.md.\n");
+    writeFileSync(path.join(own, "level-tips", "SKILL.md"), "---\nname: level-tips\ndescription: How levels get harder\nmetadata:\n  ohmygame-categories: levels\n---\nSee ../boss-patterns/SKILL.md.\n");
     skill(own, "wrong-name", "name: something-else\ndescription: Misnamed");
+
+    // Mixed collection preview (one categorized member + one uncategorized member) is considered categorized for Discover.
+    const mixedPreview = await client(game).call("skill_publish", { names: ["level-tips", "boss-patterns"], project: true, repository: "Game-Skills", title: "Meteor Run" });
+    expect(mixedPreview).toMatchObject({ confirm: { text: expect.not.stringContaining("no Discover categories are set") } });
 
     await expect(publish({ names: ["level-tips"], project: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "level-tips uses files of boss-patterns. Publish it with it." } });
     await expect(publish({ names: ["wrong-name"], project: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("it must name it wrong-name") } });
@@ -802,14 +819,17 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     // Descriptions with `: ` are quoted safely so strict YAML parsers accept the generated frontmatter.
     expect(readFileSync(path.join(draftDir, "SKILL.md"), "utf8")).toContain('description: "Combat feel: hitstop, screen shake, and crisp audio feedback."');
 
-    // Fresh scaffold passes check with a single advisory warning about starter body boilerplate; replacing the body clears it.
+    // Fresh scaffold passes check with advisory warnings about starter boilerplate and missing Discover categories; replacing both clears them.
     const scaffoldCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as {
       ok: boolean;
       skills: { name: string; descriptionChars: number; estimatedTokens: number; warnings: string[]; errors: string[] }[];
     };
     expect(scaffoldCheck.ok).toBe(true);
     expect(scaffoldCheck.skills[0]).toMatchObject({ name: "combat-feel", errors: [] });
-    expect(scaffoldCheck.skills[0]!.warnings).toEqual(["SKILL.md body still contains the starter template placeholder."]);
+    expect(scaffoldCheck.skills[0]!.warnings).toEqual([
+      expect.stringContaining("metadata.ohmygame-categories is missing"),
+      "SKILL.md body still contains the starter template placeholder.",
+    ]);
 
     writeFileSync(
       path.join(draftDir, "SKILL.md"),
@@ -829,7 +849,7 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     writeFileSync(path.join(draftDir, "scripts", "helper.sh"), "#!/bin/sh\necho /Users/alice/ref.png sk-1234567890abcdefghijklmno\n");
     writeFileSync(
       path.join(draftDir, "SKILL.md"),
-      `---\nname: combat-feel\ndescription: Unquoted colon: ${"a".repeat(310)}\nmetadata:\n  ohmygame-categories: BAD_CAT\n  ohmygame-icon: icon.svg\n---\nSee [readme](README.md) and apply concrete rules.\n`,
+      `---\nname: combat-feel\ndescription: Unquoted colon: ${"a".repeat(310)}\nmetadata:\n  ohmygame-categories: BAD_CAT audio genres feel levels testing\n  ohmygame-icon: icon.svg\n---\nSee [readme](README.md) and apply concrete rules.\n`,
     );
     const warnCheck = (await client(temp).run("skill_check", { folder: draftDir })).data as { ok: boolean; warnings: string[] };
     expect(warnCheck.ok).toBe(true);
@@ -838,7 +858,9 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     expect(warnCheck.warnings.some((w) => w.includes("stripped from agent sessions"))).toBe(true);
     expect(warnCheck.warnings.some((w) => w.includes("scripts/helper.sh") && w.includes("API key"))).toBe(true);
     expect(warnCheck.warnings.some((w) => w.includes("scripts/helper.sh") && w.includes("absolute path"))).toBe(true);
-    expect(warnCheck.warnings.some((w) => w.includes("ohmygame-categories"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("invalid category slug") && w.includes("BAD_CAT"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("unrecognized category slug") && w.includes("audio"))).toBe(true);
+    expect(warnCheck.warnings.some((w) => w.includes("recommended 1–3"))).toBe(true);
     expect(warnCheck.warnings.some((w) => w.includes("ohmygame-icon"))).toBe(true);
     rmSync(path.join(draftDir, "scripts"), { recursive: true, force: true });
     rmSync(path.join(draftDir, "README.md"), { force: true });
@@ -919,6 +941,16 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "authoring-guide.md"))).toBe(true);
     expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "metadata-and-packaging.md"))).toBe(true);
     expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "sandbox-lab.md"))).toBe(true);
+    // Built-in authoring guide lists all canonical Discover categories directly in SKILL.md and never teaches the invalid `audio` category slug.
+    const studioMetaSkill = readFileSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "SKILL.md"), "utf8");
+    const studioMetaRef = readFileSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "metadata-and-packaging.md"), "utf8");
+    expect(studioMetaSkill).toContain("ohmygame-categories");
+    for (const id of SKILL_CATEGORY_IDS) {
+      expect(studioMetaSkill).toContain(`\`${id}\``);
+      expect(studioMetaRef).toContain(`\`${id}\``);
+    }
+    expect(studioMetaSkill).not.toContain("`audio`");
+    expect(studioMetaRef).not.toContain("`audio`");
     expect(existsSync(path.join(made.root, "sandbox", "ohmygame.json"))).toBe(true);
 
     // Skill Studios reject `project_icon` and `project_cover` writes with clear ownership guidance.

@@ -1260,6 +1260,20 @@ export function compareVersion(a: string, b: string): number {
   return mine.length === theirs.length ? 0 : mine.length > theirs.length ? 1 : -1;
 }
 
+/** Standard Skills marketplace categories (matching `skills.ohmygame.ai` v2 and Discover's 4 discipline groups). */
+export const SKILL_CATEGORIES: readonly { id: string; name: LocalizedText }[] = [
+  { id: "genres", name: { en: "Genres", "zh-CN": "玩法类型" } },
+  { id: "art-style", name: { en: "Art style", "zh-CN": "美术风格" } },
+  { id: "assets", name: { en: "Assets", "zh-CN": "资产制作" } },
+  { id: "engines", name: { en: "Engines & frameworks", "zh-CN": "引擎与框架" } },
+  { id: "feel", name: { en: "Feel & systems", "zh-CN": "手感与系统" } },
+  { id: "levels", name: { en: "Levels & balance", "zh-CN": "关卡与数值" } },
+  { id: "story", name: { en: "Story & worlds", "zh-CN": "剧情与世界观" } },
+  { id: "testing", name: { en: "Testing", "zh-CN": "测试" } },
+  { id: "publishing", name: { en: "Publishing", "zh-CN": "发布" } },
+];
+export const SKILL_CATEGORY_IDS: readonly string[] = SKILL_CATEGORIES.map((category) => category.id);
+
 /** How big a canvas table can be. */
 export const TABLE_LIMITS = { rows: 1000, columns: 100, cell: 10_000 } as const;
 

@@ -4,11 +4,14 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { SKILL_CATEGORY_IDS } from "@omg/protocol";
 import { PROJECT_SKILLS } from "./library.ts";
+
+const CATEGORY_LIST_MD = SKILL_CATEGORY_IDS.map((id) => `\`${id}\``).join(", ");
 
 /** Workspace instructions written to `AGENTS.md` at the root of every Skill Studio project. */
 export const SKILL_STUDIO_NOTES =
-  'This project authors one or more standard Agent Skills inside `skills/<name>/SKILL.md`. Replace the starter `skills/my-skill/` folder with a fitting slug matching frontmatter `name`, keep `description` under 300 characters (stating what it does, when to trigger, and what to skip), put deep references/scripts beside `SKILL.md`, and keep human-facing docs (`README.md`, `cover.*`, `metadata.ohmygame-*`) separate from agent instructions. Follow `.agents/skills/ohmygame-skill/SKILL.md` and its `references/`, run `omg skill check skills` after edits, test in `sandbox/` / Sandbox Lab, and only link globally (`omg skill dev skills --mode on-demand --yes`) or publish (`omg skill publish <name>`) when the user explicitly asks. Keep all scratch experiments in `sandbox/`.';
+  `This project authors one or more standard Agent Skills inside \`skills/<name>/SKILL.md\`. Replace the starter \`skills/my-skill/\` folder with a fitting slug matching frontmatter \`name\`, keep \`description\` under 300 characters (stating what it does, when to trigger, and what to skip), set 1–3 standard \`metadata.ohmygame-categories\` slugs (${CATEGORY_LIST_MD}), put deep references/scripts beside \`SKILL.md\`, and keep human-facing docs (\`README.md\`, \`cover.*\`, \`metadata.ohmygame-*\`) separate from agent instructions. Follow \`.agents/skills/ohmygame-skill/SKILL.md\` and its \`references/\`, run \`omg skill check skills\` after edits, test in \`sandbox/\` / Sandbox Lab, and only link globally (\`omg skill dev skills --mode on-demand --yes\`) or publish (\`omg skill publish <name>\`) when the user explicitly asks. Keep all scratch experiments in \`sandbox/\`.`;
 
 /** The folder path inside a Skill Studio project where the meta-skill lives. */
 export const SKILL_AUTHORING_DIR = path.join(PROJECT_SKILLS, "ohmygame-skill");
@@ -26,7 +29,7 @@ Build every Skill inside \`skills/<name>/\` as a **focused, portable [Agent Skil
 
 1. **Crisp trigger contract**: Write \`description\` in 1–2 sentences (**under 300 characters**, hard max 1,024) covering **what it does**, **when agents should trigger it without being named**, and—when confusion is likely—**what to skip**.
 2. **Progressive disclosure**: Keep \`SKILL.md\` scannable and procedural (~100–300 lines). Move reference tables, long examples, style guides, and helper scripts into \`references/\`, \`assets/\`, and \`scripts/\`, linked by relative path with explicit "Read when…" routing.
-3. **Human vs agent separation**: Write \`SKILL.md\` strictly for coding agents. Put human storefront copy in \`README.md\` (plus optional \`README.zh-CN.md\`), optional 3:2 artwork in \`cover.webp\`/\`cover.png\`, and UI titles/categories under \`metadata:\` in \`SKILL.md\`.
+3. **Human vs agent separation**: Write \`SKILL.md\` strictly for coding agents. Always tag 1–3 standard \`metadata.ohmygame-categories\` slugs so Discover categorizes the Skill properly instead of listing it under "More". Put human storefront copy in \`README.md\` (plus optional \`README.zh-CN.md\`), optional 3:2 artwork in \`cover.webp\`/\`cover.png\`, and localized titles/summaries under \`metadata:\`.
 4. **Verified behavior**: Pass \`omg skill check skills\` (MCP: \`skill_check\`) cleanly and validate natural triggering, non-triggering near-misses, and baseline delta in the Sandbox Lab.
 
 ## Reference Guides (Load On Demand)
@@ -53,6 +56,7 @@ Then rename \`skills/my-skill/\` to a descriptive lowercase slug (\`[a-z0-9-]\`,
 - Quote YAML strings whenever they contain \`: \`, \`#\`, quotes, or special characters so strict YAML parsers accept \`SKILL.md\`.
 - Never embed API keys, tokens, or machine-specific absolute paths (\`/Users/...\`, \`C:\\Users\\...\`) in Markdown or scripts.
 - Keep all scratch prototypes, playtest files, and generated experiments in \`sandbox/\`—never inside \`skills/\`.
+- **Discover categories**: Always include \`metadata.ohmygame-categories\` with 1–3 space-separated slugs from ${CATEGORY_LIST_MD} (never comma-separated or YAML lists; audio/SFX skills use \`assets\` / \`feel\`).
 - **Visual identity**: Skills intentionally have **no \`icon\` field** (unlike plugins). Do **not** invent \`icon.svg\` or call \`omg project icon\` / \`omg project cover\` in a Skill Studio. Use \`metadata.ohmygame-categories\` and an optional root \`cover.webp\`/\`cover.png\` instead (see [references/metadata-and-packaging.md](references/metadata-and-packaging.md)).
 
 ### 3. Validate After Every Edit
@@ -132,11 +136,10 @@ metadata:
 
 - \`ohmygame-title\` / \`ohmygame-title-<locale>\`: localized title (≤ 120 chars; e.g. \`zh-CN\`, \`ja\`, \`ko\`).
 - \`ohmygame-description\` / \`ohmygame-description-<locale>\`: localized human summary (≤ 500 chars).
-- \`ohmygame-categories\`: space-separated category slugs (up to 5; Discover publish UI picks up to 3). Standard marketplace category IDs:
+- \`ohmygame-categories\`: **recommended on every Skill** (required for Discover grouping so the Skill does not fall into "More") — 1–3 space-separated slugs (up to 5 read; never commas or YAML lists). Standard marketplace category IDs:
   - **Design**: \`genres\`, \`levels\`, \`story\`
-  - **Art & Assets**: \`art-style\`, \`assets\`
+  - **Art & Assets**: \`art-style\`, \`assets\` (audio/SFX/music asset workflows also use \`assets\` and/or \`feel\`)
   - **Engineering**: \`engines\`, \`feel\`
-  - **Audio**: \`audio\`
   - **QA & Launch**: \`testing\`, \`publishing\`
 
 ## 2. Human-Facing Showcase Files (Stripped from Agent Sessions)
