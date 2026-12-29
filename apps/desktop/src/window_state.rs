@@ -361,17 +361,51 @@ pub fn initial_app_icon() -> u8 {
 fn system_prefers_dark() -> bool {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("defaults")
-            .args(["read", "-g", "AppleInterfaceStyle"])
-            .output()
-            .is_ok_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).trim().eq_ignore_ascii_case("dark"))
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use std::ffi::{c_char, CStr};
+        autoreleasepool(|_| unsafe {
+            let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+            if defaults.is_null() {
+                return false;
+            }
+            let key: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"AppleInterfaceStyle".as_ptr()];
+            let value: *mut AnyObject = msg_send![defaults, stringForKey: key];
+            if value.is_null() {
+                return false;
+            }
+            let utf8: *const c_char = msg_send![value, UTF8String];
+            !utf8.is_null() && CStr::from_ptr(utf8).to_str().is_ok_and(|style| style.eq_ignore_ascii_case("dark"))
+        })
     }
     #[cfg(windows)]
     {
-        crate::quiet("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
-            .output()
-            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("0x0"))
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegGetValueW(
+                hkey: isize,
+                sub_key: *const u16,
+                value: *const u16,
+                flags: u32,
+                out_type: *mut u32,
+                data: *mut u32,
+                data_len: *mut u32,
+            ) -> i32;
+        }
+        const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+        const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+        let wide = |text: &str| std::ffi::OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let sub_key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        let value = wide("AppsUseLightTheme");
+        let mut dword: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: `sub_key` and `value` are NUL-terminated UTF-16 buffers valid for the call, and `dword`/`size` match RRF_RT_REG_DWORD.
+        let status = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, sub_key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut dword, &mut size)
+        };
+        status == 0 && dword == 0
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
