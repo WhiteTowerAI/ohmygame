@@ -10,29 +10,22 @@ import { engine, isGameProject, type Project, projectClient, projectDisplayName,
 import { formatBytes } from "../format.ts";
 import { language, t, wordsIn } from "../i18n.ts";
 import {
-  Bolt,
-  Book,
-  Box,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code2,
-  Compass,
   ExternalLink,
   FolderOpen,
-  Gamepad2,
   Image as ImageIcon,
   LayoutGrid,
-  Music2,
   Pencil,
   Rocket,
   Search,
-  ShieldCheck,
-  Skill as SkillMark,
   Spinner,
 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
+import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ModalPanel } from "./plugins.tsx";
@@ -152,22 +145,6 @@ function SkillGroupIcon({ id, size = "sm" }: { id: string; size?: "xs" | "sm" | 
   if (id === "engineering") return <Code2 size={size} />;
   if (id === "launch") return <Rocket size={size} />;
   return <SkillCategoryIcon categories={[id]} size={size} />;
-}
-
-/** Semantic linear icon for a Skill category id so coverless Skills keep distinct visual cues. */
-export function SkillCategoryIcon({ categories, size = "md" }: { categories?: readonly string[]; size?: "xs" | "sm" | "md" | "lg" }) {
-  const first = categories?.[0]?.toLowerCase() ?? "";
-  if (first.includes("art") || first.includes("style") || first.includes("visual")) return <Pencil size={size} />;
-  if (first.includes("asset") || first.includes("ui") || first.includes("sprite")) return <ImageIcon size={size} />;
-  if (first.includes("engine") || first.includes("3d")) return <Box size={size} />;
-  if (first.includes("feel") || first.includes("juice") || first.includes("polish")) return <Bolt size={size} />;
-  if (first.includes("genre") || first.includes("gameplay") || first.includes("combat")) return <Gamepad2 size={size} />;
-  if (first.includes("level") || first.includes("world") || first.includes("map")) return <Compass size={size} />;
-  if (first.includes("story") || first.includes("narrative") || first.includes("dialog")) return <Book size={size} />;
-  if (first.includes("audio") || first.includes("music") || first.includes("sound")) return <Music2 size={size} />;
-  if (first.includes("test") || first.includes("qa") || first.includes("debug")) return <ShieldCheck size={size} />;
-  if (first.includes("publish") || first.includes("release") || first.includes("store")) return <Rocket size={size} />;
-  return <SkillMark size={size} />;
 }
 
 /** Where Install puts it: for every project, or one project's own. */
@@ -1063,7 +1040,7 @@ function SkillView({
           </div>
         </header>
 
-        {coverInMain ? <MarketCover cover={skill.cover} motion={skill.motion} large /> : null}
+        {coverInMain ? <MarketCover cover={skill.cover} motion={skill.motion} categories={skill.categories} large /> : null}
 
         {readme.text ? (
           <div className="skill-markdown skills-m2-markdown">
@@ -1087,7 +1064,7 @@ function SkillView({
       </div>
 
       <aside className="skills-m2-rail" aria-label={t("skills.information")}>
-        {coverInRail ? <MarketCover cover={skill.cover} motion={skill.motion} large /> : null}
+        {coverInRail ? <MarketCover cover={skill.cover} motion={skill.motion} categories={skill.categories} large /> : null}
         <section className="skills-rail-section">
           <h3>{t("skills.information")}</h3>
           <dl className="plugin-props">
@@ -1338,13 +1315,13 @@ export function SkillThumb({
 }
 
 /** A 3:2 market cover/motion preview used in the MD3 right rail and Installed reader when a Skill has media. */
-export function MarketCover({ cover, motion, large = false }: { cover?: string; motion?: string; large?: boolean }) {
+export function MarketCover({ cover, motion, categories, large = false }: { cover?: string; motion?: string; categories?: readonly string[]; large?: boolean }) {
   const { renderLayers } = useSkillMedia(cover, motion);
   return (
     <span className={`skills-market-cover${large ? " skills-market-cover-large" : ""}`} aria-hidden="true">
       {renderLayers(
         <span className="skills-cover-icon">
-          <SkillMark size="lg" />
+          <SkillCategoryIcon categories={categories} size="lg" />
         </span>,
       )}
     </span>
@@ -1452,9 +1429,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             {preview.skills.map((skill) => {
               const row = (
                 <span className="skills-open-row">
-                  <span className="skills-open-row-mark" aria-hidden="true">
-                    <SkillMark size="md" />
-                  </span>
+                  <SkillTile size="sm" slug={skill.name} name={skill.name} preferMonogram />
                   <span className="skills-open-row-text">
                     <strong>{skill.name}</strong>
                     <small>{skill.description || t("skills.noDescription")}</small>

@@ -121,6 +121,8 @@ export interface Mention {
   title?: string;
   description?: string;
   icon?: string;
+  categories?: string[];
+  plugin?: { slug: string; name: string; icon?: string };
   starred?: boolean;
 }
 
@@ -145,6 +147,7 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
       }[];
     }
   ).plugins;
+  const pluginByName = new Map(pluginRows.map((plugin) => [plugin.name, plugin]));
   return [
     ...pluginRows.flatMap((plugin): Mention[] => {
       if (plugin.disabled) return [];
@@ -163,15 +166,36 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
         },
       ];
     }),
-    ...(skills.data as { skills: { name: string; description: string; displayName?: Record<string, string>; summary?: Record<string, string>; on: boolean; off?: string }[] }).skills
+    ...(
+      skills.data as {
+        skills: {
+          name: string;
+          description: string;
+          displayName?: Record<string, string>;
+          summary?: Record<string, string>;
+          categories?: string[];
+          scope?: string;
+          plugin?: string;
+          on: boolean;
+          off?: string;
+        }[];
+      }
+    ).skills
       .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
-      .map((skill): Mention => ({
-        kind: "skill",
-        name: skill.name,
-        ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
-        description: skill.summary ? wordsIn(skill.summary) : skill.description,
-        ...(skill.on ? { starred: true } : {}),
-      })),
+      .map((skill): Mention => {
+        const owner = skill.scope === "plugin" && skill.plugin ? pluginByName.get(skill.plugin) : undefined;
+        return {
+          kind: "skill",
+          name: skill.name,
+          ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
+          description: skill.summary ? wordsIn(skill.summary) : skill.description,
+          ...(skill.categories?.length ? { categories: skill.categories } : {}),
+          ...(skill.scope === "plugin" && skill.plugin
+            ? { plugin: { slug: skill.plugin, name: owner?.displayName ? wordsIn(owner.displayName) : skill.plugin, ...(owner?.icon ? { icon: owner.icon } : {}) } }
+            : {}),
+          ...(skill.on ? { starred: true } : {}),
+        };
+      }),
   ];
 }
 

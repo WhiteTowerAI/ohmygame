@@ -17,7 +17,6 @@ export const TOPIC = "ohmygame-skill";
 const SKILL_MAX_BYTES = 20 * 1024 * 1024;
 const SKILL_MAX_FILES = 5_000;
 const DESCRIPTION_MAX = 1024;
-export const COVER_MAX_BYTES = 5 * 1024 * 1024;
 /** Folders an install leaves out, as hidden files are. */
 const LEFT_OUT = new Set(["__MACOSX", "node_modules"]);
 

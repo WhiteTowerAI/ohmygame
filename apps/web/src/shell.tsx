@@ -12,7 +12,7 @@ import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
 import { fileUrl, isGameProject, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind, useCanManageHost } from "./engine.ts";
 import { PluginTile } from "./plugin-tile.tsx";
-import { Skill as SkillMark } from "./icons.ts";
+import { SkillTile } from "./skill-tile.tsx";
 import { t } from "./i18n.ts";
 import { pathName, samePath, within } from "./paths.ts";
 import {
@@ -647,11 +647,16 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
     );
   }
   if (projectKind(project) === "skill") {
-    const tileClass = iconSize >= 32 ? "plugin-tile plugin-tile-large skill-icon" : iconSize >= 18 ? "plugin-tile plugin-tile-rail skill-icon" : "plugin-tile plugin-tile-xs skill-icon";
+    const info = project.skillInfo;
+    const cover = info?.cover ? fileUrl(project.root, info.cover, info.coverVersion) : undefined;
     return (
-      <span className={tileClass} aria-hidden="true">
-        <SkillMark size={iconSize >= 32 ? "lg" : iconSize >= 18 ? "md" : "xs"} />
-      </span>
+      <SkillTile
+        size={iconSize >= 32 ? "lg" : iconSize >= 18 ? "rail" : "xs"}
+        slug={info?.slug ?? project.name}
+        name={projectDisplayName(project)}
+        cover={cover}
+        preferMonogram
+      />
     );
   }
   const usingIcon = mark && Boolean(project.icon);

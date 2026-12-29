@@ -16,6 +16,7 @@ import { keep, keepLocal, kept, keptLocal } from "../kept.ts";
 import { pathName } from "../paths.ts";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
+import { SkillCategoryIcon } from "../skill-tile.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
 import { projectPath, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, Loading, Skeleton, useModal } from "../ui/index.ts";
@@ -396,7 +397,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
 interface HomeSkillMarket {
   off?: true;
   collections?: { id: string; title: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; cover?: string; skills: string[] }[];
-  skills?: { id: string; name: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; cover?: string; scripts?: boolean }[];
+  skills?: { id: string; name: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; categories?: string[]; cover?: string; scripts?: boolean }[];
   installed?: string[];
 }
 
@@ -408,6 +409,7 @@ interface HomeSkillEntry {
   displayName?: Record<string, string>;
   description: string;
   summary?: Record<string, string>;
+  categories?: string[];
   cover?: string;
   count?: number;
   sources: string[];
@@ -435,6 +437,7 @@ function selectFeaturedSkills(market: HomeSkillMarket): HomeSkillEntry[] {
       displayName: each.displayName,
       description: each.description,
       summary: each.summary,
+      categories: [...new Set(each.skills.flatMap((id) => skillsById.get(id)?.categories ?? []))],
       cover: each.cover,
       count: each.skills.length,
       sources: each.skills,
@@ -449,6 +452,7 @@ function selectFeaturedSkills(market: HomeSkillMarket): HomeSkillEntry[] {
       displayName: each.displayName,
       description: each.description,
       summary: each.summary,
+      categories: each.categories,
       cover: each.cover,
       sources: [each.id],
       hasScripts: Boolean(each.scripts),
@@ -507,6 +511,7 @@ function FeaturedSkills() {
     key: `${each.kind}:${each.id}`,
     title: localizedMap(each.displayName, each.title),
     description: localizedMap(each.summary, each.description),
+    categories: each.categories,
     cover: each.cover,
     count: each.count,
     sources: each.sources,
@@ -568,7 +573,7 @@ function FeaturedSkills() {
                       onError={() => item.cover && setBrokenCovers((current) => new Set([...current, item.cover!]))}
                     />
                   ) : (
-                    <SkillMark size="md" />
+                    <SkillCategoryIcon categories={item.categories} size="md" />
                   )}
                 </span>
                 <span className="home-store-body">
