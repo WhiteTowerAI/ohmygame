@@ -29,7 +29,10 @@ namespace OhMyGame.WebBuild
             var args = Environment.GetCommandLineArgs();
             var at = Array.IndexOf(args, "-ohmygameOutput");
             var output = at >= 0 && at + 1 < args.Length ? args[at + 1] : "${WEB_FOLDER}";
-            var scenes = EditorBuildSettings.scenes.Where(scene => scene.enabled).Select(scene => scene.path).ToArray();
+            var scenes = EditorBuildSettings.scenes
+                .Where(scene => scene.enabled && !string.IsNullOrEmpty(scene.path) && AssetDatabase.LoadAssetAtPath<SceneAsset>(scene.path) != null)
+                .Select(scene => scene.path)
+                .ToArray();
             if (scenes.Length == 0)
                 scenes = AssetDatabase.FindAssets("t:Scene", new[] { "Assets" }).Select(AssetDatabase.GUIDToAssetPath).Take(1).ToArray();
             if (scenes.Length == 0)
