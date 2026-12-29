@@ -8557,6 +8557,18 @@ summary.work-summary:hover {
   background: var(--color-selected);
   color: var(--color-text);
 }
+.composer-mode-button[data-mode="bypass"] {
+  color: var(--color-danger);
+}
+.composer-mode-button[data-mode="bypass"]:hover:not(:disabled),
+.composer-mode-button[data-mode="bypass"][aria-expanded="true"] {
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  color: var(--color-danger);
+}
+.composer-mode-button[data-mode="bypass"]:active:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 18%, transparent);
+  color: var(--color-danger);
+}
 .composer-images {
   display: flex;
   min-width: 0;

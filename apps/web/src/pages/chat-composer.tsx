@@ -883,7 +883,7 @@ function ModeSelector({ state }: { state: ChatState }) {
           {...props}
           type="button"
           className="icon-button composer-mode-button"
-          // Intentionally monochrome neutral across all modes; do not add per-mode color tints.
+          // Neutral across standard modes; bypass ("Full access") uses a danger tint to match its menu item.
           data-mode={activeMode}
           aria-label={`${t("permissionMode.label")}: ${active.label}`}
           title={`${active.label} — ${active.title}`}
