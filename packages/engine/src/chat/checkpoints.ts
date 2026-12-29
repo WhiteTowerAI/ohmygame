@@ -8,11 +8,12 @@
 // store of about 4,000 lines for this; this is the part people use.
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
+import type { BigIntStats } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { hashFile, mapConcurrent } from "../core/files.ts";
-import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
+import { countDiffLines, countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
 import { keyedLock, parseStored, replaceFile } from "../core/stored.ts";
 import { filesUnder, MEDIA_FOLDER, type ProjectFile, projectFiles } from "../project/contents.ts";
 import { gitIgnored } from "../project/git.ts";
@@ -291,9 +292,10 @@ async function hashWithStat(
   root: string,
   relative: string,
   maxBytes?: number,
+  preStat?: BigIntStats,
 ): Promise<{ sha: string; size: number; settled?: HashEntry; unsettled?: { mtimeNs: bigint; ctimeNs: bigint } } | undefined> {
   const file = path.join(projectKey(root), relative);
-  const info = await lstat(file, { bigint: true }).catch(() => undefined);
+  const info = preStat ?? (await lstat(file, { bigint: true }).catch(() => undefined));
   if (!info?.isFile() || (maxBytes !== undefined && info.size > BigInt(maxBytes))) {
     known.delete(file);
     return undefined;
@@ -371,16 +373,19 @@ async function keep(file: string, source: string, size: number): Promise<boolean
 }
 
 /** The pictures and files sent with chats' messages (`.ohmygame/chats/<id>/files/`), not the chats' records. */
-async function chatFiles(root: string): Promise<ProjectFile[]> {
+async function chatFiles(root: string, stats?: Map<string, BigIntStats>): Promise<ProjectFile[]> {
   const chats = await readdir(path.join(root, CHATS_FOLDER), { withFileTypes: true }).catch(() => []);
-  const lists = await Promise.all(chats.filter((entry) => entry.isDirectory()).map((entry) => filesUnder(root, [...CHATS_FOLDER.split(path.sep), entry.name, "files"].join("/"))));
+  const lists = await Promise.all(chats.filter((entry) => entry.isDirectory()).map((entry) => filesUnder(root, [...CHATS_FOLDER.split(path.sep), entry.name, "files"].join("/"), stats)));
   return lists.flat();
 }
 
 /** The asset registry, when the project has one. */
-async function assetsRecord(root: string): Promise<ProjectFile[]> {
-  const info = await lstat(path.join(root, ASSETS_FILE)).catch(() => undefined);
-  return info?.isFile() ? [{ path: ASSETS_FILE.split(path.sep).join("/"), size: info.size, modifiedAt: info.mtime.toISOString() }] : [];
+async function assetsRecord(root: string, stats?: Map<string, BigIntStats>): Promise<ProjectFile[]> {
+  const info = await lstat(path.join(root, ASSETS_FILE), { bigint: true }).catch(() => undefined);
+  if (!info?.isFile()) return [];
+  const relative = ASSETS_FILE.split(path.sep).join("/");
+  stats?.set(relative, info);
+  return [{ path: relative, size: Number(info.size), modifiedAt: new Date(Number(info.mtimeMs)).toISOString() }];
 }
 
 /**
@@ -391,14 +396,15 @@ async function assetsRecord(root: string): Promise<ProjectFile[]> {
 export async function snapshot(root: string, ignore?: ReadonlySet<string>): Promise<SnapshotResult> {
   const resolved = projectKey(root);
   const skipped = await gitIgnored(resolved);
+  const stats = new Map<string, BigIntStats>();
   // Every file, not the first MAX_FILES a list shows: a change past them would have no undo.
   const [, project, canvas, media, assets, chats] = await Promise.all([
     ensureHashIndexLoaded(resolved),
-    projectFiles(resolved, Infinity, skipped ? { skipPaths: skipped } : undefined),
-    filesUnder(resolved, CANVAS_FOLDER.split(path.sep).join("/")),
-    filesUnder(resolved, MEDIA_FOLDER),
-    assetsRecord(resolved),
-    chatFiles(resolved),
+    projectFiles(resolved, Infinity, { ...(skipped ? { skipPaths: skipped } : {}), stats }),
+    filesUnder(resolved, CANVAS_FOLDER.split(path.sep).join("/"), stats),
+    filesUnder(resolved, MEDIA_FOLDER, stats),
+    assetsRecord(resolved, stats),
+    chatFiles(resolved, stats),
   ]);
   const baseRevision = persistedIndexes.get(resolved)?.revision ?? 0;
   const files = [...project.files, ...canvas, ...media, ...assets, ...chats];
@@ -420,7 +426,7 @@ export async function snapshot(root: string, ignore?: ReadonlySet<string>): Prom
     return check;
   };
   await mapConcurrent(eligible, SCANNING_AT_ONCE, async (file) => {
-    const hashed = await hashWithStat(resolved, file.path, MAX_FILE_BYTES).catch(() => undefined);
+    const hashed = await hashWithStat(resolved, file.path, MAX_FILE_BYTES, stats.get(file.path)).catch(() => undefined);
     if (!hashed) return;
     result[file.path] = hashed.sha;
     if (hashed.settled) settled.set(file.path, hashed.settled);
@@ -550,17 +556,28 @@ async function sizeOf(file: string): Promise<number> {
   return (await lstat(file).catch(() => undefined))?.size ?? 0;
 }
 
-/** Every content kept, with its size. */
-async function keptObjects(root: string): Promise<Map<string, number>> {
+/** Every content kept, with its size (or `0` when `includeSizes` is false). */
+async function keptObjects(root: string, includeSizes = true): Promise<Map<string, number>> {
   const objects = path.join(folder(root), "objects");
   const sizes = new Map<string, number>();
-  for (const prefix of await readdir(objects).catch(() => [] as string[]))
-    for (const rest of await readdir(path.join(objects, prefix)).catch(() => [] as string[])) sizes.set(prefix + rest, await sizeOf(path.join(objects, prefix, rest)));
+  const prefixes = await readdir(objects).catch(() => [] as string[]);
+  const listed = await mapConcurrent(prefixes, SCANNING_AT_ONCE, async (prefix) => {
+    const names = await readdir(path.join(objects, prefix)).catch(() => [] as string[]);
+    return names.map((rest) => ({ sha: prefix + rest, file: path.join(objects, prefix, rest) }));
+  });
+  const entries = listed.flat();
+  if (!includeSizes) {
+    for (const entry of entries) sizes.set(entry.sha, 0);
+    return sizes;
+  }
+  await mapConcurrent(entries, SCANNING_AT_ONCE, async ({ sha, file }) => {
+    sizes.set(sha, await sizeOf(file));
+  });
   return sizes;
 }
 
 /** What clearing the turns from before `before` would take: those turns, and the contents only they refer to. */
-async function plan(root: string, before: number) {
+async function plan(root: string, before: number, includeSizes = true) {
   const names = (await readdir(folder(root)).catch(() => [] as string[])).filter((name) => /^[a-z0-9]+\.json$/.test(name)).sort();
   // Stream through manifests with bounded concurrency and aggregate reachable object hashes directly into one Set,
   // avoiding loading every manifest and per-turn hash Set into memory simultaneously.
@@ -571,7 +588,7 @@ async function plan(root: string, before: number) {
     const file = path.join(folder(root), name);
     const [stored, bytes] = await Promise.all([
       readFile(file, "utf8").then((text) => JSON.parse(text) as Stored, () => undefined),
-      sizeOf(file),
+      includeSizes ? sizeOf(file) : Promise.resolve(0),
     ]);
     const made = Date.parse(stored?.createdAt ?? "") || parseInt(id.slice(0, -6), 36);
     const current = stored?.version === VERSION;
@@ -583,7 +600,7 @@ async function plan(root: string, before: number) {
     }
     return { id, createdAt: made, bytes, current };
   });
-  const objects = await keptObjects(root);
+  const objects = await keptObjects(root, includeSizes);
   // A turn kept by another version, whose contents can't be told, keeps them all: nothing it may need goes.
   const going = turns.filter((turn) => turn.current && turn.createdAt < before);
   const freed = unreadable ? [] : [...objects.keys()].filter((sha) => !used.has(sha));
@@ -600,21 +617,24 @@ export async function history(root: string, before?: number): Promise<History> {
 
 /** Deletes object files for `shas` and removes any two-hex prefix buckets left empty. */
 async function removeObjects(root: string, shas: Iterable<string>): Promise<void> {
+  const list = [...shas];
   const prefixes = new Set<string>();
-  for (const sha of shas) {
+  await mapConcurrent(list, KEEPING_AT_ONCE, async (sha) => {
     await rm(objectFile(root, sha), { force: true });
     prefixes.add(sha.slice(0, 2));
-  }
+  });
   const objects = path.join(folder(root), "objects");
-  for (const prefix of prefixes) await rmdir(path.join(objects, prefix)).catch(() => {});
+  await mapConcurrent([...prefixes], KEEPING_AT_ONCE, async (prefix) => {
+    await rmdir(path.join(objects, prefix)).catch(() => {});
+  });
 }
 
 /**
  * Removes objects in `.ohmygame/checkpoints/objects/` that no saved checkpoint (or active turn snapshot in
- * `keepShas`) references. Honors unreadable checkpoints from other versions through `plan(root, 0)`.
+ * `keepShas`) references. Honors unreadable checkpoints from other versions through `plan(root, 0, false)`.
  */
 export async function pruneUnreferencedObjects(root: string, keepShas?: ReadonlySet<string>): Promise<{ removed: number; keptInFlight: number }> {
-  const { freed } = await plan(root, 0);
+  const { freed } = await plan(root, 0, false);
   const removable: string[] = [];
   let keptInFlight = 0;
   for (const sha of freed) {
@@ -725,10 +745,38 @@ function asText(bytes: Buffer): string | undefined {
   }
 }
 
+/** Line count of valid UTF-8 text bytes (matching `splitLines().length` without splitting or diffing), or undefined for binary/non-UTF-8 bytes. */
+export function countTextLines(bytes: Buffer): number | undefined {
+  if (bytes.subarray(0, 8000).includes(0)) return undefined;
+  let text: string;
+  try {
+    text = decoder.decode(bytes);
+  } catch {
+    return undefined;
+  }
+  if (text.length === 0) return 0;
+  let newlines = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0x0a) newlines++;
+  }
+  return bytes[bytes.length - 1] === 0x0a ? newlines : newlines + 1;
+}
+
 /** A file's change line by line, from its bytes before and after (none on a side it wasn't on): sizes only when large or not text. */
-export function compareBytes(change: FileChange, before: Buffer | undefined, after: Buffer | undefined): FileDiff {
+export function compareBytes(change: FileChange, before: Buffer | undefined, after: Buffer | undefined, options?: { countsOnly?: boolean }): FileDiff {
   const bytes = { ...(before ? { before: before.length } : {}), ...(after ? { after: after.length } : {}) };
   if ((before?.length ?? 0) > MAX_DIFF_BYTES || (after?.length ?? 0) > MAX_DIFF_BYTES) return { ...change, added: 0, removed: 0, large: true, bytes };
+  if (options?.countsOnly) {
+    if (!before || !after) {
+      const single = after ?? before;
+      const lines = single ? countTextLines(single) : 0;
+      if (lines === undefined) return { ...change, added: 0, removed: 0, binary: true, bytes };
+      return { ...change, added: after ? lines : 0, removed: before ? lines : 0, bytes };
+    }
+    const [beforeText, afterText] = [asText(before), asText(after)];
+    if (beforeText === undefined || afterText === undefined) return { ...change, added: 0, removed: 0, binary: true, bytes };
+    return { ...change, ...countDiffLines(beforeText, afterText), bytes };
+  }
   const [beforeText, afterText] = [before ? asText(before) : "", after ? asText(after) : ""];
   if (beforeText === undefined || afterText === undefined) return { ...change, added: 0, removed: 0, binary: true, bytes };
   const all = lineDiff(beforeText, afterText);
@@ -744,7 +792,12 @@ export function compareBytes(change: FileChange, before: Buffer | undefined, aft
 }
 
 /** What a turn did to each file it changed (or to `only`), line by line for text, from the contents kept for it. */
-export async function checkpointDiff(root: string, id: string, only?: { path: string; recordedChange?: ChangeKind }): Promise<FileDiff[]> {
+export async function checkpointDiff(
+  root: string,
+  id: string,
+  only?: { path: string; recordedChange?: ChangeKind },
+  options?: { countsOnly?: boolean },
+): Promise<FileDiff[]> {
   const stored = await readCheckpoint(root, id);
   let changes: FileChange[];
   // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-10. Older chat rows show each side of a rename separately.
@@ -756,26 +809,22 @@ export async function checkpointDiff(root: string, id: string, only?: { path: st
     changes = diff(stored.before, stored.after).filter((change) => !only || change.path === only.path);
   }
   if (only && !changes.length) throw new EngineError("not_found", `This turn didn't change ${only.path}.`);
-  const sizeOf = async (sha: string | undefined) => (sha ? (await lstat(objectFile(root, sha)).catch(() => undefined))?.size : undefined);
+  const statSize = async (sha: string | undefined) => (sha ? (await lstat(objectFile(root, sha)).catch(() => undefined))?.size : undefined);
   const read = async (sha: string | undefined) => (sha ? await readFile(objectFile(root, sha)) : undefined);
-  const result: FileDiff[] = [];
-  for (const change of changes) {
+  return mapConcurrent(changes, SCANNING_AT_ONCE, async (change): Promise<FileDiff> => {
     if (change.change === "renamed") {
-      const size = await sizeOf(stored.after[change.path]);
-      result.push({ ...change, added: 0, removed: 0, bytes: size !== undefined ? { before: size, after: size } : {} });
-      continue;
+      const size = await statSize(stored.after[change.path]);
+      return { ...change, added: 0, removed: 0, bytes: size !== undefined ? { before: size, after: size } : {} };
     }
     const beforeSha = stored.before[change.path];
     const afterSha = stored.after[change.path];
     // Stat before reading so large media/binary artifacts (>1 MB) never load into RAM just to return `{ large: true }`.
-    const [beforeSize, afterSize] = await Promise.all([sizeOf(beforeSha), sizeOf(afterSha)]);
+    const [beforeSize, afterSize] = await Promise.all([statSize(beforeSha), statSize(afterSha)]);
     if ((beforeSize ?? 0) > MAX_DIFF_BYTES || (afterSize ?? 0) > MAX_DIFF_BYTES) {
       const bytes = { ...(beforeSize !== undefined ? { before: beforeSize } : {}), ...(afterSize !== undefined ? { after: afterSize } : {}) };
-      result.push({ ...change, added: 0, removed: 0, large: true, bytes });
-      continue;
+      return { ...change, added: 0, removed: 0, large: true, bytes };
     }
     const [before, after] = await Promise.all([read(beforeSha), read(afterSha)]);
-    result.push(compareBytes(change, before, after));
-  }
-  return result;
+    return compareBytes(change, before, after, options);
+  });
 }

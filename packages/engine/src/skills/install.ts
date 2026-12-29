@@ -297,7 +297,7 @@ const recordsFile = (home: string) => path.join(home, "skills.json");
 const placeKey = (place: Place) => (place.scope === "global" ? "global" : place.root);
 
 /** Where Skills came from; a file OhMyGame can't read is left as it is, and installing waits. */
-function loadRecords(home: string): Stored<Records> {
+export function loadRecords(home: string): Stored<Records> {
   return readStored<Records>(recordsFile(home), { version: 1, places: {} }, (value) => {
     if (value.version !== 1 || !value.places || typeof value.places !== "object" || Array.isArray(value.places)) return undefined;
     const disabled = Array.isArray(value.disabled) ? [...new Set(value.disabled.filter((name): name is string => typeof name === "string"))].sort() : undefined;

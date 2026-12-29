@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { expandTilde, isWithinPath, nameProblem, relativePath } from "../core/relative.ts";
 import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch } from "node:fs";
-import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
@@ -18,8 +18,8 @@ import { EngineError } from "../core/errors.ts";
 import { imageMime, pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
-import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
-import { activeProjectPlugins, globalSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, loadRecords, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
+import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { cachedMarket, type MarketIndex, marketUrl, pickMarketReadme, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap } from "./market.ts";
 import { type Collection, prepare, publish, type PublishCover, type PublishOptions, slug } from "./publish.ts";
 import { SKILL_STUDIO_NOTES, syncSkillAuthoringSkill } from "./authoring-skill.ts";
@@ -232,21 +232,25 @@ export function skillsModule(): EngineModule {
       return { scope: "project", root };
     };
     /** A Skill with where it was installed from, install timestamp, dev/mode flags, and any newer market version in the cached index. */
-    const withRecords = (root: string | undefined, marketVersions?: Map<string, string>) => (skill: Skill) => {
-      const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : skill.scope === "project" && root ? recordOf(home, { scope: "project", root }, skill.name) : undefined;
-      const latest = record?.id && record.version ? marketVersions?.get(record.id) : undefined;
-      const update = latest && latest !== record!.version ? latest : undefined;
-      return record
-        ? {
-            ...skill,
-            source: record.source,
-            ...(record.dev ? { dev: true as const } : {}),
-            ...(skill.scope === "global" ? { mode: record.mode === "on-demand" ? ("on-demand" as const) : ("always" as const) } : {}),
-            ...(record.at ? { installedAt: record.at } : {}),
-            ...(record.id ? { id: record.id, version: record.version } : {}),
-            ...(update ? { update } : {}),
-          }
-        : skill;
+    const withRecords = (root: string | undefined, marketVersions?: Map<string, string>, places = loadRecords(home).value.places) => {
+      const globalPlace = places.global;
+      const projectPlace = root ? places[root] : undefined;
+      return (skill: Skill) => {
+        const record = skill.scope === "global" ? globalPlace?.[skill.name] : skill.scope === "project" ? projectPlace?.[skill.name] : undefined;
+        const latest = record?.id && record.version ? marketVersions?.get(record.id) : undefined;
+        const update = latest && latest !== record!.version ? latest : undefined;
+        return record
+          ? {
+              ...skill,
+              source: record.source,
+              ...(record.dev ? { dev: true as const } : {}),
+              ...(skill.scope === "global" ? { mode: record.mode === "on-demand" ? ("on-demand" as const) : ("always" as const) } : {}),
+              ...(record.at ? { installedAt: record.at } : {}),
+              ...(record.id ? { id: record.id, version: record.version } : {}),
+              ...(update ? { update } : {}),
+            }
+          : skill;
+      };
     };
     const cachedVersions = (): Map<string, string> => {
       const cached = cachedMarket(home, marketUrl(config.get("skills.url").value));
@@ -360,13 +364,16 @@ export function skillsModule(): EngineModule {
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           const versions = cachedVersions();
-          const skills = listSkills(home, project, plugins.snapshot()).map(withRecords(project, versions));
+          const places = loadRecords(home).value.places;
+          const rawSkills = listSkills(home, project, plugins.snapshot());
+          const skills = rawSkills.map(withRecords(project, versions, places));
           // The Skills page: every known game project's own Skills, beside the ones for all of them.
           // Plugin and Skill Studio workspaces hold internal meta-skills (`ohmygame-plugin`, `ohmygame-skill`) that aren't game skills.
+          const sharedNames = input.everywhere ? new Set(rawSkills.filter((skill) => skill.scope !== "project").map((skill) => skill.name)) : undefined;
           const projects = input.everywhere
-            ? (await ProjectRegistry.for(home).list()).flatMap(({ name, title, root, missing, kind }) => {
+            ? (await ProjectRegistry.for(home).list({ visuals: false })).flatMap(({ name, title, root, missing, kind }) => {
                 if (missing || kind !== "game") return [];
-                const own = listSkills(home, root, plugins.snapshot()).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
+                const own = listProjectOwnSkills(root, sharedNames!).map(withRecords(root, versions, places));
                 return own.length ? [{ name, ...(title ? { title } : {}), root, skills: own }] : [];
               })
             : undefined;
@@ -608,24 +615,27 @@ export function skillsModule(): EngineModule {
           const files = filesOf(skill.folder);
           const file = input.file ?? "SKILL.md";
           if (!files.includes(file)) throw new EngineError("not_found", `${skill.name} has no ${file}`, { next: `omg skill show ${skill.name}` });
-          const folderReal = realpathSync(skill.folder);
-          const targetReal = realpathSync(path.join(skill.folder, file));
+          const folderReal = await realpath(skill.folder);
+          const targetReal = await realpath(path.join(skill.folder, file));
           if (!isWithinPath(folderReal, targetReal)) {
             throw new EngineError("invalid_input", `${file} points outside ${skill.name}`);
           }
-          const bytes = readFileSync(targetReal);
+          const targetSize = (await stat(targetReal)).size;
+          // Skip reading oversized binary files into memory when they exceed both text and image inline caps.
+          const bytes = targetSize <= MAX_IMAGE_SHOWN ? await readFile(targetReal) : undefined;
           // Text a page can show: not too large, and no NUL byte (a picture, an archive).
-          const text = bytes.length <= MAX_SHOWN && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
-          const mime = text === undefined && bytes.length <= MAX_IMAGE_SHOWN ? imageMime(bytes) : undefined;
-          const image = mime ? `data:${mime};base64,${bytes.toString("base64")}` : undefined;
+          const text = bytes && bytes.length <= MAX_SHOWN && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+          const mime = text === undefined && bytes && bytes.length <= MAX_IMAGE_SHOWN ? imageMime(bytes) : undefined;
+          const image = mime && bytes ? `data:${mime};base64,${bytes.toString("base64")}` : undefined;
           let readme: string | undefined;
           let readmeFile: string | undefined;
           if (!input.file) {
             for (const candidate of localReadmeCandidates(files, input.locale)) {
               try {
-                const candidateReal = realpathSync(path.join(skill.folder, candidate));
+                const candidateReal = await realpath(path.join(skill.folder, candidate));
                 if (!isWithinPath(folderReal, candidateReal)) continue;
-                const readmeBytes = readFileSync(candidateReal);
+                if ((await stat(candidateReal)).size > MAX_SHOWN) continue;
+                const readmeBytes = await readFile(candidateReal);
                 if (readmeBytes.length <= MAX_SHOWN && !readmeBytes.includes(0)) {
                   readme = readmeBytes.toString("utf8");
                   readmeFile = candidate;
@@ -639,11 +649,11 @@ export function skillsModule(): EngineModule {
           const stats = folderStats(skill.folder);
           const detailed = { ...withRecords(project, cachedVersions())(skill), size: stats.size, scripts: stats.scripts };
           return {
-            text: text ?? `${file}: ${bytes.length} bytes, not text`,
+            text: text ?? `${file}: ${targetSize} bytes, not text`,
             data: {
               skill: detailed,
               file,
-              size: bytes.length,
+              size: targetSize,
               ...(text !== undefined ? { text } : {}),
               ...(image ? { image } : {}),
               ...(readme !== undefined && readmeFile ? { readme, readmeFile } : {}),
@@ -1027,7 +1037,6 @@ export function skillsModule(): EngineModule {
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const registry = ProjectRegistry.for(home);
-          const allProjects = await registry.list();
           const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : undefined;
           const isClaudeOnly = skill.scope === "project" && skill.agents.length === 1 && skill.agents[0] === "claude";
           const isMarketOrGitHub = Boolean(record?.source?.startsWith("market:") || record?.source?.startsWith("github:"));
@@ -1038,6 +1047,7 @@ export function skillsModule(): EngineModule {
           }
           // If already dev-linked from an existing Skill Studio and moving/opening without renaming, jump straight to it.
           if (action === "move" && record?.dev && !input.newName) {
+            const allProjects = await registry.list({ visuals: false });
             const existing = allProjects.find((each) => !each.missing && each.kind === "skill" && isWithinPath(each.root, record.source));
             if (existing) {
               return {

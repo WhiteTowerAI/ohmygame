@@ -345,7 +345,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     await relayCatalog.projectCurrent();
     loading(Promise.race([relayCatalog.ensureFresh(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
     if (account.user()) profileSync = account.syncProfile(shutdownAbort.signal).catch(() => {});
-    const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()), 0o600);
+    const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), catalog.serialized().json, 0o600);
     // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
     const holders: {
       release: (root: string, options?: { moving?: boolean }) => Promise<string | undefined> | string | undefined;
@@ -424,7 +424,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     writeCatalog();
     catalog.onChange = () => {
       writeCatalog();
-      events.publish("catalog.changed", { entries: catalog.document().entries.length });
+      events.publish("catalog.changed", { entries: catalog.size });
     };
     const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
     writeAtomicSync(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint), 0o600);

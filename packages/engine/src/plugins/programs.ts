@@ -18,6 +18,8 @@ export type ResolvedProgram = Program & { pointed?: string };
 export interface FindProgramOptions {
   drives?: readonly string[];
   appPaths?: ReadonlyMap<string, string>;
+  /** Stop as soon as the first runnable binary is found (used by `findProgram`). */
+  firstOnly?: boolean;
 }
 
 const OUTPUT_MAX = 40_000;
@@ -68,7 +70,7 @@ export function expandWindowsDrives(pattern: string, drives: readonly string[]):
 }
 
 /** The folders and files a path with `*` in some of its parts names, newest first in each such part. */
-function expand(pattern: string, platform: NodeJS.Platform): string[] {
+function expand(pattern: string, platform: NodeJS.Platform, readDir: (dir: string) => string[] | null): string[] {
   const unc = platform === "win32" ? /^([\\/]{2}[^\\/]+[\\/][^\\/]+)(.*)$/.exec(pattern) : null;
   let found: string[];
   let parts: string[];
@@ -89,11 +91,9 @@ function expand(pattern: string, platform: NodeJS.Platform): string[] {
     }
     const match = wildcardRegex(part, platform);
     found = found.flatMap((place) => {
-      try {
-        return readdirSync(place).filter((name) => match.test(name) && !name.startsWith(".")).sort(newestFirst).map((name) => path.join(place, name));
-      } catch {
-        return [];
-      }
+      const entries = readDir(place);
+      if (!entries) return [];
+      return entries.filter((name) => match.test(name) && !name.startsWith(".")).sort(newestFirst).map((name) => path.join(place, name));
     });
   }
   return found;
@@ -126,6 +126,20 @@ export function findPrograms(
   const homeDir = (platform === "win32" ? envValue(env, "USERPROFILE", platform) : env.HOME) || os.homedir();
   const seen = new Set<string>();
   const found: string[] = [];
+  const dirCache = new Map<string, string[] | null>();
+  const readDir = (dir: string): string[] | null => {
+    let entries = dirCache.get(dir);
+    if (entries === undefined) {
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        entries = null;
+      }
+      dirCache.set(dir, entries);
+    }
+    return entries;
+  };
+  const firstOnly = Boolean(options.firstOnly);
   const add = (file: string | undefined) => {
     if (!file) return;
     const key = platform === "win32" ? file.toLowerCase() : file;
@@ -133,8 +147,12 @@ export function findPrograms(
     seen.add(key);
     found.push(file);
   };
-  if (program.pointed) add(programAt(program.pointed, env, platform));
+  if (program.pointed) {
+    add(programAt(program.pointed, env, platform));
+    if (firstOnly && found.length) return found;
+  }
   for (const place of program.find) {
+    if (firstOnly && found.length) return found;
     if (place === NODE) {
       add(process.execPath);
       continue;
@@ -155,20 +173,20 @@ export function findPrograms(
           .filter(Boolean);
         const match = wildcardRegex(place, platform);
         for (const dir of dirs) {
-          let entries: string[];
-          try {
-            entries = readdirSync(dir);
-          } catch {
-            continue;
-          }
+          const entries = readDir(dir);
+          if (!entries) continue;
           for (const name of entries.filter((entry) => match.test(entry) && !entry.startsWith(".")).sort(newestFirst)) {
             const candidate = path.join(dir, name);
-            if (runnable(candidate, env, platform)) add(candidate);
+            if (runnable(candidate, env, platform)) {
+              add(candidate);
+              if (firstOnly && found.length) return found;
+            }
           }
         }
         continue;
       }
       add(onPath(place, env, { accept: (file) => runnable(file, env, platform), platform }));
+      if (firstOnly && found.length) return found;
       if (platform === "win32" && (options.appPaths || useLive)) {
         const registered = windowsAppPath(place, options.appPaths);
         if (registered) add(programAt(registered, env, platform));
@@ -186,8 +204,9 @@ export function findPrograms(
     if (isAbs) {
       const patterns = platform === "win32" && /^c:[\\/]/i.test(place) ? expandWindowsDrives(file, drives) : [file];
       for (const pattern of patterns) {
-        for (const candidate of pattern.includes("*") ? expand(pattern, platform) : [pattern]) {
+        for (const candidate of pattern.includes("*") ? expand(pattern, platform, readDir) : [pattern]) {
           add(programAt(candidate, env, platform));
+          if (firstOnly && found.length) return found;
         }
       }
     }
@@ -209,7 +228,7 @@ export function findProgram(
   platform: NodeJS.Platform = process.platform,
   options: FindProgramOptions = {},
 ): string | undefined {
-  return findPrograms(program, data, env, platform, options)[0];
+  return findPrograms(program, data, env, platform, { ...options, firstOnly: true })[0];
 }
 
 /**

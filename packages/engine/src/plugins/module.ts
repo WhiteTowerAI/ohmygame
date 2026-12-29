@@ -1830,13 +1830,13 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const state = await readState();
           const registry = ProjectRegistry.for(home);
-          const allProjects = await registry.list();
           const installed = Object.hasOwn(state.plugins, input.source) ? state.plugins[input.source] : undefined;
           const localCandidate = folderOf(input.source, context.cwd);
           const isLocalDir = !installed && existsSync(path.join(localCandidate, "omg-plugin.json"));
           const action = input.action ?? (installed?.dev || isLocalDir ? "adopt" : "fork");
 
           if (action === "adopt" && installed?.dev && !input.name) {
+            const allProjects = await registry.list({ visuals: false });
             const existing = allProjects.find((each) => !each.missing && each.kind === "plugin" && isWithinPath(each.root, installed.source));
             if (existing) {
               return {
@@ -2311,6 +2311,7 @@ export function pluginsModule(): EngineModule {
           const madeBy = (entries: string[]) => [...new Set(entries.flatMap((entry) => { const made = catalog.get(entry)?.descriptor.provides; return made ? [made] : []; }))];
           const agentsOf = (manifest: Manifest | undefined) => (manifest?.agents?.length ? { agents: manifest.agents.map((agent) => agent.id) } : {});
           const providerSet = shared.read();
+          const aiAllowed = new Set(state.ai ?? []);
           const updateFromShippedSet = new Set<string>();
           const installedRows = globalEntries.map(([name, installed]) => {
             const current = loaded.get(name);
@@ -2381,7 +2382,7 @@ export function pluginsModule(): EngineModule {
               ),
               ...keyFacts(manifest, shippedOne),
               uses: usesOf(manifest),
-              ...(allowsAi(name) ? { ai: true } : {}),
+              ...(aiAllowed.has(name) ? { ai: true } : {}),
               ...(errorCount ? { errorCount } : {}),
               ...(runningProcesses ? { runningProcesses } : {}),
               problems: installed.disabled ? [] : (current?.problems ?? ["Not loaded"]),
