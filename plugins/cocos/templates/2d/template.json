@@ -1,0 +1,4 @@
+{
+  "title": {"en": "Cocos Game", "zh-CN": "Cocos 游戏"},
+  "description": {"en": "2D starter with a scene the Cocos 4.x CLI can build", "zh-CN": "带起步场景的 2D 工程，可用 npm 版 Cocos 4.x CLI 构建"}
+}
