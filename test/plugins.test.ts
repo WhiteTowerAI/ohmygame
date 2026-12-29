@@ -2479,6 +2479,7 @@ describe("the Unity plugin", () => {
     delete process.env.FAKE_UNITY_LOG;
     delete process.env.FAKE_UNITY_OPEN;
     delete process.env.FAKE_UNITY_NO_WEBGL;
+    delete process.env.FAKE_UNITY_PLAIN_XML;
   });
   const install = async () => {
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
@@ -2498,6 +2499,11 @@ describe("the Unity plugin", () => {
     const tested = await client(project).run("unity_test", { filter: "Tests.PlayerTests" });
     expect(tested.text).toBe("EditMode: 2 passed, 1 failed of 3.\n✗ Tests.PlayerTests.Lands & stops\n  Expected: 0\n    But was:  3");
     expect(calls().at(-1)).toBe(`-batchmode -nographics -projectPath ${project} -logFile - -runTests -testPlatform EditMode -testResults ${project}/.ohmygame/build/unity-tests.xml -testFilter Tests.PlayerTests`);
+
+    process.env.FAKE_UNITY_PLAIN_XML = "1";
+    const plainXml = await client(project).run("unity_test", {});
+    expect(plainXml.text).toBe('EditMode: 0 passed, 1 failed of 1.\n✗ Tests.PlayerTests.Throws\n  Expected <1> & "ok"\n  got ]]> &raw');
+    delete process.env.FAKE_UNITY_PLAIN_XML;
 
     process.env.FAKE_UNITY_OPEN = "1";
     await expect(client(project).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("Unity already has this project open. Close the Editor first") } });
