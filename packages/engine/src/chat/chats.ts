@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_CHAT_PERMISSION, UNTITLED_PROJECT, type ChatAnswer, type ChatChangedEvent, type ChatDelegateRef, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, UNTITLED_PROJECT, type ChatAnswer, type ChatChangedEvent, type ChatDelegateRef, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatUsage, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
 import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
@@ -245,6 +245,10 @@ interface Turn {
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
+  /** True once the prompt has been handed to `session.send`, so pre-send stops never reuse a prior turn's spend. */
+  sent?: boolean;
+  /** True once this turn's usage item has been persisted, guaranteeing at-most-once recording across `ended`/`exited`/close. */
+  usageRecorded?: boolean;
   /** The turn is running in read-only plan mode: never auto-approve spending or publishing. */
   plan?: boolean;
   /** True when dispatched by `chat_delegate` (suppresses automatic after-limit continuation). */
@@ -1828,6 +1832,7 @@ export class Chats {
         const interrupted = !control && Boolean(chat.meta.interrupted);
         if (interrupted) this.#clearInterrupted(chat);
         const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
+        if (turn) turn.sent = true;
         agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
@@ -2353,6 +2358,9 @@ export class Chats {
     const ids = new Map(kept.map((each, index) => [each.id, String(index + 1)]));
     const items = kept.map((each) => {
       const copied = { ...each, id: ids.get(each.id)! } as ChatItem;
+      if (copied.kind === "usage") {
+        return { ...copied, inherited: true as const };
+      }
       if (copied.kind === "tool" && copied.step?.action === "helper" && copied.step.helper?.delegate) {
         const { jobId: _droppedJob, ...delegateRest } = copied.step.helper.delegate;
         const wasRunning = copied.status === "running";
@@ -2512,7 +2520,7 @@ export class Chats {
     const configured = this.#context.config.get("chat.answerAfter").value;
     const after = configured === "off" ? 0 : Number(configured ?? 300) * 1000;
     const picks = !options?.async && !options?.explicit && after ? recommended(questions) : undefined;
-    const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
+    const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}), ...(options?.async ? { async: true as const } : {}) });
     if (picks) {
       const timer = setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after);
       timer.unref();
@@ -2556,7 +2564,7 @@ export class Chats {
     chat.questions.delete(id);
     clearTimeout(chat.answerTimers.get(id));
     chat.answerTimers.delete(id);
-    const item = this.#change(chat, id, (item) => ({ ...item, answerAt: undefined, ...(answers ? { answers } : { skipped: true }), ...(auto ? { auto } : {}) }) as ChatItem);
+    const item = this.#change(chat, id, (item) => ({ ...item, answerAt: undefined, answeredAt: now(), ...(answers ? { answers } : { skipped: true }), ...(auto ? { auto } : {}) }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answers);
     return item;
@@ -2725,7 +2733,7 @@ export class Chats {
     chat.explicitConfirms.delete(id);
     const key = chat.keys.get(id);
     chat.keys.delete(id);
-    const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
+    const item = this.#change(chat, id, (item) => ({ ...item, answer, answeredAt: now() }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answer);
     // "Always" persists in engine-owned `<home>/permissions.json` (single authoritative fallback store) and answers matching open questions.
@@ -2983,7 +2991,7 @@ export class Chats {
           this.#auth.delete(chat.meta.agent);
         }
         if (outcome.error && !chat.meta.session) chat.restart = true;
-        if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+        this.#recordUsage(chat, outcome.usage, chat.turn);
         if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
         if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {
           resetLostRestore();
@@ -3003,6 +3011,8 @@ export class Chats {
         if (!live()) return;
         this.#clearRetrying(chat);
         this.#flush(chat);
+        const turn = chat.turn;
+        const pendingUsage = turn?.sent ? chat.agent?.session.pendingUsage?.() : undefined;
         chat.agent = undefined;
         this.#closeQuestions(chat);
         this.#finishRunningTools(chat, "failed");
@@ -3015,6 +3025,7 @@ export class Chats {
           reportedError = text;
           this.#add(chat, { kind: "note", text, about: "error", ...(diagnostics ? { diagnostics } : {}) });
         }
+        this.#recordUsage(chat, pendingUsage, turn);
         clearTimeout(chat.idle);
         this.#status(chat, "off");
         chat.turn?.done(reportedError ?? "The agent stopped.");
@@ -3146,6 +3157,8 @@ export class Chats {
         this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
         this.#markInterrupted(chat);
       }
+      const pendingUsage = turn?.sent && !turn.usageRecorded ? agent.session.pendingUsage?.() : undefined;
+      this.#recordUsage(chat, pendingUsage, turn);
       chat.agent = undefined;
       this.#status(chat, "off");
       this.#endAgent(chat, agent.session);
@@ -3157,6 +3170,12 @@ export class Chats {
     if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id, chat.project));
     // Keep the chat being closed pinned so callers like `edit()` can resume it on the same Chat instance.
     this.#evictIdleChats(key(chat.project, chat.meta.id));
+  }
+
+  #recordUsage(chat: Chat, usage: ChatUsage | undefined, turn: Turn | undefined): void {
+    if (!usage || turn?.usageRecorded) return;
+    if (turn) turn.usageRecorded = true;
+    this.#add(chat, { kind: "usage", usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
   }
 
   #generationJob(chat: Chat, receipt: { jobId: string; entry: string }) {

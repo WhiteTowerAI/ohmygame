@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
+import { chatUsage } from "../packages/engine/src/chat/describe.ts";
 import { checkpointDiff, clearHistory, countTextLines, forgetProjectHashes, saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
 import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, listChatSummaries, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
@@ -3507,5 +3508,182 @@ describe("chats", () => {
       sseAbort.abort();
       await sseLoop;
     }
+  });
+
+  test("usage accounting deduplicates nested branches, excludes zero-spend turns, preserves default-model attribution, keeps duration monotonic, estimates unpriced subtotals, and recovers pendingUsage once", async () => {
+    // 1. Nested branch dedup (warm + cold reads) while keeping single-chat usage intact.
+    const first = await send("count one");
+    const firstUsageItem = first.items.find((item) => item.kind === "usage")!;
+    const branch1 = (await client.run("chat_branch", { chat: first.chat.id, item: firstUsageItem.id })).data as { chat: ChatSummary };
+    const branch1Shown = (await client.run("chat_show", { chat: branch1.chat.id })).data as { items: ChatItem[]; usage?: { turns: number } };
+    expect(branch1Shown.items.some((item) => item.kind === "usage" && item.inherited === true)).toBe(true);
+    expect(branch1Shown.usage?.turns).toBe(1);
+    const branch1UsageItem = branch1Shown.items.find((item) => item.kind === "usage")!;
+    const branch2 = (await client.run("chat_branch", { chat: branch1.chat.id, item: branch1UsageItem.id })).data as { chat: ChatSummary };
+    await client.run("chat_send", { chat: branch2.chat.id, text: "count two" });
+
+    // Warm read (chatFileCache populated) vs cold read (projection cache after forgetProjectChats) must agree: 2 turns total, not 4.
+    const warmRows = usageRows([project], "UTC");
+    expect(warmRows.reduce((sum, row) => sum + row.turns, 0)).toBe(2);
+    expect(warmRows.reduce((sum, row) => sum + row.input, 0)).toBe(3000);
+    forgetProjectChats(project);
+    const coldRows = usageRows([project], "UTC");
+    expect(coldRows).toEqual(warmRows);
+
+    // 2. Zero-spend (context-only) items are ignored by both usageRows and chatUsage, while still closing timing windows.
+    createChat(project, { id: "zero1", agent: "fake", title: "Zero", createdAt: "2026-12-06T10:00:00.000Z" });
+    appendItem(project, "zero1", { id: "1", at: "2026-12-06T10:00:00.000Z", kind: "user", text: "ctx only" });
+    appendItem(project, "zero1", { id: "2", at: "2026-12-06T10:00:05.000Z", kind: "usage", agent: "fake", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, context: { used: 5000, window: 200_000 } } });
+    expect(chatUsage(readChat(project, "zero1")!.items)).toBeUndefined();
+    expect(usageRows([project], "UTC").filter((row) => row.date === "2026-12-06")).toEqual([]);
+
+    // 3. Default-model attribution stays "" when chat later switches model/agent, while legacy items without `agent` keep fallback.
+    createChat(project, { id: "attr1", agent: "codex", model: "gpt-6.3-astra", title: "Attr", createdAt: "2026-12-07T10:00:00.000Z" });
+    const spent = { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 };
+    appendItem(project, "attr1", { id: "1", at: "2026-12-07T10:00:00.000Z", kind: "usage", agent: "claude", usage: spent });
+    appendItem(project, "attr1", { id: "2", at: "2026-12-07T10:01:00.000Z", kind: "usage", agent: "codex", model: "gpt-6.3-astra", usage: spent });
+    createChat(project, { id: "leg1", agent: "claude", model: "sonnet-old", title: "Legacy", createdAt: "2026-12-07T10:02:00.000Z" });
+    appendItem(project, "leg1", { id: "1", at: "2026-12-07T10:02:00.000Z", kind: "usage", usage: spent });
+    appendItem(project, "leg1", { id: "2", at: "2026-12-07T10:03:00.000Z", kind: "usage", model: "opus-old", usage: spent });
+    expect(
+      usageRows([project], "UTC")
+        .filter((row) => row.date === "2026-12-07")
+        .map((row) => [row.agent, row.model, row.turns])
+        .sort(),
+    ).toEqual([
+      ["claude", "", 1],
+      ["claude", "opus-old", 1],
+      ["claude", "sonnet-old", 1],
+      ["codex", "gpt-6.3-astra", 1],
+    ]);
+
+    // 4. Monotonic duration: answeredAt preserves post-approval tool execution, handles steers/overlapping confirms, async questions, and legacy confirms.
+    createChat(project, { id: "dur1", agent: "fake", model: "m-dur", title: "Duration", createdAt: "2026-12-08T10:00:00.000Z" });
+    const t = (sec: number) => new Date(Date.parse("2026-12-08T10:00:00.000Z") + sec * 1000).toISOString();
+    // 4a. Confirm at 10s answered at 50s, steer at 20s, finish at 60s -> 10s + 10s = 20s.
+    appendItem(project, "dur1", { id: "1", at: t(0), kind: "user", text: "a" });
+    appendItem(project, "dur1", { id: "2", at: t(10), kind: "confirm", title: "Run?", always: false, answer: "yes", answeredAt: t(50) });
+    appendItem(project, "dur1", { id: "3", at: t(20), kind: "user", text: "steer", steered: true });
+    appendItem(project, "dur1", { id: "4", at: t(60), kind: "agent", text: "done" });
+    appendItem(project, "dur1", { id: "5", at: t(60), kind: "usage", agent: "fake", model: "m-steer", usage: spent });
+    // 4b. Overlapping confirms: 10..50 and 15..30, finish at 60s -> 20s.
+    appendItem(project, "dur1", { id: "6", at: t(100), kind: "user", text: "b" });
+    appendItem(project, "dur1", { id: "7", at: t(110), kind: "confirm", title: "C1", always: false, answer: "yes", answeredAt: t(150) });
+    appendItem(project, "dur1", { id: "8", at: t(115), kind: "confirm", title: "C2", always: false, answer: "yes", answeredAt: t(130) });
+    appendItem(project, "dur1", { id: "9", at: t(160), kind: "usage", agent: "fake", model: "m-overlap", usage: spent });
+    // 4c. Async question (10..50) does not pause the clock -> 60s.
+    appendItem(project, "dur1", { id: "10", at: t(200), kind: "user", text: "c" });
+    appendItem(project, "dur1", { id: "11", at: t(210), kind: "questions", questions: [], async: true, answeredAt: t(250), answers: {} });
+    appendItem(project, "dur1", { id: "12", at: t(260), kind: "usage", agent: "fake", model: "m-async", usage: spent });
+    // 4d. Legacy confirm without answeredAt + steer at 20s does not clear waiting -> 20s.
+    appendItem(project, "dur1", { id: "13", at: t(300), kind: "user", text: "d" });
+    appendItem(project, "dur1", { id: "14", at: t(310), kind: "confirm", title: "Legacy?", always: false, answer: "yes" });
+    appendItem(project, "dur1", { id: "15", at: t(320), kind: "user", text: "steer", steered: true });
+    appendItem(project, "dur1", { id: "16", at: t(350), kind: "agent", text: "resumed" });
+    appendItem(project, "dur1", { id: "17", at: t(360), kind: "usage", agent: "fake", model: "m-legacy", usage: spent });
+
+    expect(
+      usageRows([project], "UTC")
+        .filter((row) => row.date === "2026-12-08")
+        .map((row) => [row.model, row.durationMs])
+        .sort(),
+    ).toEqual([
+      ["m-async", 60_000],
+      ["m-legacy", 20_000],
+      ["m-overlap", 20_000],
+      ["m-steer", 20_000],
+    ]);
+
+    // 5. Mixed reported + unpriced turns in the same daily row estimate only the unpriced subtotal (respecting explicit costUsd: 0).
+    createChat(project, { id: "mix1", agent: "fake", model: "claude-sonnet-4-5", title: "Mixed", createdAt: "2026-12-09T10:00:00.000Z" });
+    appendItem(project, "mix1", { id: "1", at: "2026-12-09T10:00:00.000Z", kind: "usage", agent: "fake", model: "claude-sonnet-4-5", usage: { input: 100_000, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.5 } });
+    appendItem(project, "mix1", { id: "2", at: "2026-12-09T10:01:00.000Z", kind: "usage", agent: "fake", model: "claude-sonnet-4-5", usage: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } });
+    appendItem(project, "mix1", { id: "3", at: "2026-12-09T10:02:00.000Z", kind: "usage", agent: "fake", model: "claude-sonnet-4-5", usage: { input: 500_000, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 } });
+    const { createServer } = await import("node:http");
+    const catalog = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ anthropic: { models: { "claude-sonnet-4-5": { cost: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 } } } } }));
+    });
+    await new Promise<void>((resolve) => catalog.listen(0, "127.0.0.1", resolve));
+    const prevUrl = process.env.OMG_MODELS_DEV_URL;
+    try {
+      const address = catalog.address() as { port: number };
+      process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${address.port}/api.json`;
+      await client.run("project_init", { path: project });
+      const stats = (await client.run("usage_stats", { timeZone: "UTC", days: 0 })).data as { rows: { date: string; model: string; costUsd: number; turns: number }[] };
+      const mixedRow = stats.rows.find((row) => row.date === "2026-12-09" && row.model === "claude-sonnet-4-5");
+      expect(mixedRow).toMatchObject({ turns: 3, costUsd: 3.5 });
+    } finally {
+      if (prevUrl === undefined) delete process.env.OMG_MODELS_DEV_URL;
+      else process.env.OMG_MODELS_DEV_URL = prevUrl;
+      await new Promise<void>((resolve) => catalog.close(() => resolve()));
+    }
+
+    // 6. Force-stopped (including sync ended() inside stop()) and unexpectedly-exited turns recover pendingUsage() at most once.
+    await engine.close();
+    let mode: "hang" | "sync-stop-end" | "exit" = "hang";
+    let stopCalls = 0;
+    let pending: { input: number; output: number; cacheRead: number; cacheWrite: number } | undefined;
+    const partialDriver: AgentDriver = {
+      title: "Partial",
+      models: async () => [],
+      start: (_start, sink) => ({
+        send: () => {
+          stopCalls = 0;
+          pending = { input: 777, output: 33, cacheRead: 0, cacheWrite: 0 };
+          sink.text("t1", "working");
+          if (mode === "exit") {
+            setTimeout(() => {
+              sink.exited("crashed mid-turn");
+              // Late ended() after exited() must never double-record usage.
+              sink.ended({ usage: pending });
+            }, 30);
+          }
+        },
+        stop: () => {
+          stopCalls++;
+          // During #closeAgent's second stop() call, synchronously emit ended() to prove pendingUsage never double-records.
+          if (mode === "sync-stop-end" && stopCalls === 2) sink.ended({ stopped: true, usage: pending });
+        },
+        pendingUsage: () => pending,
+        close: async () => {},
+      }),
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), previewModule(), chatModule({ drivers: { partial: partialDriver }, stopForceMs: 100 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    const partialChat = ((await client.run("chat_start", { agent: "partial" })).data as ChatSummary).id;
+
+    const hungJob = await client.call("chat_send", { chat: partialChat, text: "hang me" }, { wait: 0 });
+    expect("job" in hungJob).toBe(true);
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: partialChat })).data as { items: ChatItem[] };
+      expect(shown.items.some((item) => item.kind === "agent")).toBe(true);
+    });
+    await client.run("chat_stop", { chat: partialChat });
+    await client.job((hungJob as { job: JobState }).job.id, 5_000);
+    const afterHang = (await client.run("chat_show", { chat: partialChat })).data as { items: ChatItem[] };
+    expect(afterHang.items.filter((item) => item.kind === "usage")).toHaveLength(1);
+    expect(afterHang.items.find((item) => item.kind === "usage")).toMatchObject({ usage: { input: 777, output: 33 } });
+
+    mode = "sync-stop-end";
+    const syncJob = await client.call("chat_send", { chat: partialChat, text: "sync stop" }, { wait: 0 });
+    expect("job" in syncJob).toBe(true);
+    await vi.waitFor(async () => {
+      const shown = (await client.run("chat_show", { chat: partialChat })).data as { items: ChatItem[] };
+      expect(shown.items.filter((item) => item.kind === "agent").length).toBeGreaterThanOrEqual(2);
+    });
+    await client.run("chat_stop", { chat: partialChat });
+    await client.job((syncJob as { job: JobState }).job.id, 5_000);
+    const afterSyncStop = (await client.run("chat_show", { chat: partialChat })).data as { items: ChatItem[] };
+    expect(afterSyncStop.items.filter((item) => item.kind === "usage")).toHaveLength(2);
+
+    mode = "exit";
+    const crashed = (await client.run("chat_send", { chat: partialChat, text: "crash me" })).data as Turn;
+    expect(crashed.items.some((item) => item.kind === "note" && item.about === "error")).toBe(true);
+    const afterExit = (await client.run("chat_show", { chat: partialChat })).data as { items: ChatItem[] };
+    expect(afterExit.items.filter((item) => item.kind === "usage")).toHaveLength(3);
   });
 });

@@ -99,7 +99,7 @@ export function summarize(stats: Stats, range: Range) {
   for (const row of stats.rows) {
     if ((start && row.date < start) || row.date > stats.today) continue;
     add(totals, row);
-    active.add(row.date);
+    if (tokensOf(row) > 0) active.add(row.date);
     const agent = stats.agents[row.agent] ?? row.agent;
     const model = `${row.agent}/${row.model}`;
     if (!models.has(model)) models.set(model, { key: model, label: row.model || t("usage.defaultModel"), detail: agent, ...empty() });
@@ -108,7 +108,8 @@ export function summarize(stats: Stats, range: Range) {
     add(projects.get(row.project)!, row);
   }
   const busiest = (groups: Map<string, UsageGroup>) => [...groups.values()].filter((group) => tokensOf(group) > 0).sort((a, b) => tokensOf(b) - tokensOf(a));
-  return { totals, models: busiest(models), projects: busiest(projects), activeDays: active.size, ...streaks(new Set(stats.rows.map((row) => row.date)), stats.today) };
+  const activeDates = new Set(stats.rows.filter((row) => tokensOf(row) > 0 && row.date <= stats.today).map((row) => row.date));
+  return { totals, models: busiest(models), projects: busiest(projects), activeDays: active.size, ...streaks(activeDates, stats.today) };
 }
 
 function streaks(active: Set<string>, today: string) {

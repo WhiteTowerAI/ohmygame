@@ -18,6 +18,7 @@ import path from "node:path";
 import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { formatTokens, oneLine } from "./describe.ts";
+import { hasSpend, totalTokens } from "./usage.ts";
 import { type AgentDriver, type AgentLimit, AgentProcess, CHAT_INTRO, agentQuestions, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
@@ -722,6 +723,8 @@ class CodexSession {
   #ended: string | undefined;
   #turnSeq = 0;
   #inTurn = false;
+  /** True only after turn setup finishes and the turn's token baseline has been snapshotted for its RPC. */
+  #turnActive = false;
   #turnWaitMode: "none" | "named" | "unnamed" = "none";
   #finishing = false;
   readonly #ignoredTurns = new Set<string>();
@@ -872,6 +875,7 @@ class CodexSession {
   #endTurn(outcome: Parameters<DriverSink["ended"]>[0]): void {
     if (!this.#inTurn) return;
     this.#inTurn = false;
+    this.#turnActive = false;
     this.#turnWaitMode = "none";
     this.#sink.ended(outcome);
   }
@@ -978,7 +982,6 @@ class CodexSession {
           ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []),
           ...message.images.map((file) => ({ type: "localImage", path: file })),
         ];
-        this.#base = this.#total;
         if (message.permission) this.#permission = message.permission;
         // A model given for a turn stays the thread's from then on.
         const modelChanged = Boolean(message.model && relayModel(message.model) !== this.#model);
@@ -1013,6 +1016,9 @@ class CodexSession {
         }
         let started!: Message;
         let recoveredThread = false;
+        this.#base = this.#total;
+        this.#context = undefined;
+        this.#turnActive = true;
         this.#turnWaitMode = "named";
         for (let attempt = 0; ; attempt++) {
           const { approvalPolicy: approvalUpdate, sandboxPolicy: sandboxUpdate } = this.#permissionUpdates(turnPermission);
@@ -1118,6 +1124,7 @@ class CodexSession {
     if (typeof fresh.model === "string") this.#model = fresh.model;
     this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     this.#base = this.#total;
+    this.#context = undefined;
     this.#sink.session(freshId);
     return freshId;
   }
@@ -1128,6 +1135,8 @@ class CodexSession {
    */
   async #runBuiltIn(threadId: string, name: "review" | "compact", argument: string, seq: number): Promise<void> {
     this.#base = this.#total;
+    this.#context = undefined;
+    this.#turnActive = true;
     this.#turn = undefined;
     this.#turnWaitMode = name === "review" ? "named" : "unnamed";
     const target = argument ? { type: "custom", instructions: argument } : existsSync(path.join(this.#cwd, ".git")) ? { type: "uncommittedChanges" } : { type: "custom", instructions: "Review the project's code for bugs and regressions; list what to fix first." };
@@ -1279,6 +1288,8 @@ class CodexSession {
     const prevEnded = this.#ended;
     const prevGoal = this.#goal;
     this.#base = this.#total;
+    this.#context = undefined;
+    this.#turnActive = true;
     this.#turn = undefined;
     this.#goalStepId = `goal-${seq}`;
     this.#turnWaitMode = "unnamed";
@@ -1508,6 +1519,13 @@ class CodexSession {
     this.#interrupting = pending;
   }
 
+  pendingUsage(): ChatUsage | undefined {
+    if (!this.#turnActive || !this.#base || !this.#total) return undefined;
+    const spentNow = minus(this.#total, this.#base);
+    if (!hasSpend(spentNow)) return undefined;
+    return this.#context ? { ...spentNow, context: this.#context } : spentNow;
+  }
+
   close(): Promise<void> {
     this.#clearGoalWait();
     return this.#process.close();
@@ -1676,6 +1694,24 @@ class CodexSession {
         const total = codexUsage(params.tokenUsage?.total);
         const last = codexUsage(params.tokenUsage?.last);
         if (!total) return;
+        const advanceIdle = () => {
+          if (!this.#total || totalTokens(total) >= totalTokens(this.#total)) this.#total = total;
+        };
+        const turnId = typeof params.turnId === "string" && params.turnId ? params.turnId : undefined;
+        // Ignore delayed notifications from a prior/ignored turn while another turn is active; `stop()` marks the
+        // current `#turn` ignored for text/item deltas, so `turnId === this.#turn` still belongs to the active turn.
+        const staleTurn = Boolean(turnId && turnId !== this.#turn && (this.#turn || this.#ignoredTurns.has(turnId) || turnId === this.#ended));
+        if (staleTurn) {
+          if (!this.#turnActive) advanceIdle();
+          return;
+        }
+        // Before `turn/start` binds `#turn` (or while idle), treat token updates as session baseline rather than
+        // attributing a delayed resumed-thread snapshot to the new turn.
+        if (!this.#turnActive || (this.#turnWaitMode === "named" && !this.#turn)) {
+          advanceIdle();
+          if (this.#turnActive) this.#base = this.#total;
+          return;
+        }
         // A resumed thread whose total wasn't reported before this turn: the turn started at its first request.
         if (!this.#base && last) this.#base = minus(total, last);
         this.#total = total;
@@ -1759,6 +1795,7 @@ class CodexSession {
     const spentNow = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
     const usage = spentNow && this.#context ? { ...spentNow, context: this.#context } : spentNow;
     this.#base = undefined;
+    this.#turnActive = false;
     const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
     if (turn.status === "interrupted") return this.#endTurn({ stopped: true, ...spent });
     if (turn.status === "failed") {

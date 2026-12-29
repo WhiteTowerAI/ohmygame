@@ -23,7 +23,7 @@ import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { AgentProcess, agentUpdateCommand, isSlashControlCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
-import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
+import type { AgentLimit, ChatItem, ChatModel, ChatSummary, ChatUsage, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -5255,6 +5255,310 @@ rl.on("line", (line) => {
     } finally {
       if (prevAuth === undefined) delete process.env.FAKE_AGY_AUTH;
       else process.env.FAKE_AGY_AUTH = prevAuth;
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("driver usage accounting: ACP load/resume cost & token normalization, Codex idle baseline/stale turnId/exit recovery, Claude fork baseline, and Pi exit-during-stats recovery", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-usage-drivers-")));
+    try {
+    const game = path.join(temp, "game");
+    mkdirSync(game);
+    writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+
+    // 1. ACP driver: session/load keeps replayed cost baseline while dropping replayed context; session/resume starts
+    // with unknown cost baseline; output-only and fresh-only totalTokens usage are preserved; pure /usage emits nothing.
+    const acpScript = path.join(temp, "fake-acp-usage.mjs");
+    writeFileSync(
+      acpScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+const mode = process.env.ACP_MODE || "load";
+let prompts = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    return out({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: mode === "load" || mode === "load-eur",
+          sessionCapabilities: mode === "resume" ? { resume: {} } : {},
+        },
+      },
+    });
+  }
+  if (msg.method === "session/load") {
+    const cost = mode === "load-eur" ? { amount: 10, currency: "EUR" } : { amount: 1.0, currency: "USD" };
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "usage_update", cost, used: 2222, size: 10000 } } });
+    return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+  if (msg.method === "session/resume") {
+    return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+  if (msg.method === "session/new") {
+    return out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-new" } });
+  }
+  if (msg.method === "session/prompt") {
+    const text = msg.params.prompt?.[0]?.text || "";
+    if (text.trim() === "/usage") {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+    if (text.includes("output-only")) {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { outputTokens: 42 } } });
+    }
+    if (text.includes("fresh-total")) {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, cachedReadTokens: 30, outputTokens: 10, totalTokens: 50 } } });
+    }
+    if (text.includes("inclusive-write")) {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 100, cachedReadTokens: 10, cachedWriteTokens: 20, outputTokens: 10, totalTokens: 110 } } });
+    }
+    prompts++;
+    const cost = prompts === 1 ? 1.05 : 1.12;
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "usage_update", cost: { amount: cost, currency: "USD" }, used: 3000, size: 10000 } } });
+    return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 100, cachedReadTokens: 40, outputTokens: 20 } } });
+  }
+});
+`,
+    );
+
+    const runAcpTurn = async (session: ReturnType<AgentDriver["start"]>, text: string) => {
+      const done = new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+      });
+      session.send({ text, rawText: text, images: [] });
+      return done;
+    };
+    let onEnd!: (outcome: { usage?: ChatUsage }) => void;
+
+    // 1a. session/load replay keeps $1.00 baseline -> next turn delta $0.05; /usage omits usage; output-only & fresh-total preserved.
+    const acpSpec = { id: "acp-usage", title: "ACP Usage", driver: "acp" as const, command: process.execPath, args: [acpScript] };
+    const loadSession = acpDriver(acpSpec, { program: process.execPath }).start(
+      { cwd: game, resume: "s-load", env: { ACP_MODE: "load" } },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      expect((await runAcpTurn(loadSession, "/usage")).usage).toBeUndefined();
+      expect((await runAcpTurn(loadSession, "work")).usage).toEqual({ input: 60, cacheRead: 40, cacheWrite: 0, output: 20, costUsd: 0.05, context: { used: 3000, window: 10000 } });
+      expect((await runAcpTurn(loadSession, "/usage")).usage).toBeUndefined();
+      expect((await runAcpTurn(loadSession, "output-only")).usage).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 42 });
+      expect((await runAcpTurn(loadSession, "fresh-total")).usage).toEqual({ input: 10, cacheRead: 30, cacheWrite: 0, output: 10 });
+      expect((await runAcpTurn(loadSession, "inclusive-write")).usage).toEqual({ input: 70, cacheRead: 10, cacheWrite: 20, output: 10 });
+    } finally {
+      await loadSession.close();
+    }
+
+    // 1c. Non-USD replayed baseline followed by USD update must not treat cumulative USD cost as delta from 0.
+    const eurLoadSession = acpDriver(acpSpec, { program: process.execPath }).start(
+      { cwd: game, resume: "s-eur", env: { ACP_MODE: "load-eur" } },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      expect((await runAcpTurn(eurLoadSession, "first")).usage?.costUsd).toBeUndefined();
+      expect((await runAcpTurn(eurLoadSession, "second")).usage?.costUsd).toBe(0.07);
+    } finally {
+      await eurLoadSession.close();
+    }
+
+    // 1b. session/resume without replayed baseline treats turn 1 cost as unknown, then turn 2 reports accurate delta $0.07.
+    const resumeSession = acpDriver(acpSpec, { program: process.execPath }).start(
+      { cwd: game, resume: "s-resume", env: { ACP_MODE: "resume" } },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      const turn1 = await runAcpTurn(resumeSession, "first");
+      expect(turn1.usage?.costUsd).toBeUndefined();
+      const turn2 = await runAcpTurn(resumeSession, "second");
+      expect(turn2.usage?.costUsd).toBe(0.07);
+    } finally {
+      await resumeSession.close();
+    }
+
+    // 2. Codex driver: idle historical total on resume sets baseline (50, not 1050), stale turnId ignored, stale context cleared, pendingUsage recovered on exit.
+    const codexScript = path.join(temp, "fake-codex-usage.mjs");
+    writeFileSync(
+      codexScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let turns = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ id: msg.id, result: {} });
+  if (msg.method === "config/read") return out({ id: msg.id, result: { config: {} } });
+  if (msg.method === "thread/goal/get") return out({ id: msg.id, result: { goal: null } });
+  if (msg.method === "thread/resume") {
+    out({ id: msg.id, result: { thread: { id: msg.params.threadId }, model: "gpt-6.3-astra" } });
+    // Historical baseline emitted immediately after resume, before turn/start.
+    out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, tokenUsage: { total: { inputTokens: 9000, outputTokens: 0, cachedInputTokens: 0 }, last: { inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+    return;
+  }
+  if (msg.method === "turn/start") {
+    turns++;
+    const turnId = "turn-" + turns;
+    if (turns === 1) {
+      // Delayed historical resume snapshot arriving after turn/start was sent but before turn/start binds turnId.
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, tokenUsage: { total: { inputTokens: 9000, outputTokens: 0, cachedInputTokens: 0 }, last: { inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+    }
+    out({ id: msg.id, result: { turn: { id: turnId } } });
+    out({ method: "turn/started", params: { threadId: msg.params.threadId, turn: { id: turnId } } });
+    if (turns === 1) {
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId, tokenUsage: { total: { inputTokens: 9050, outputTokens: 10, cachedInputTokens: 0 }, last: { inputTokens: 50, outputTokens: 10, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      out({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: turnId, status: "completed" } } });
+    } else if (turns === 2) {
+      // Stale notification from turn-1 must be ignored; turn-2 omits modelContextWindow so stale context must not leak.
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId: "turn-1", tokenUsage: { total: { inputTokens: 9999, outputTokens: 99, cachedInputTokens: 0 }, last: { inputTokens: 999, outputTokens: 99, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId, tokenUsage: { total: { inputTokens: 9080, outputTokens: 15, cachedInputTokens: 0 }, last: { inputTokens: 30, outputTokens: 5, cachedInputTokens: 0 } } } });
+      out({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: turnId, status: "completed" } } });
+    } else {
+      // Turn 3 reports partial usage then crashes without turn/completed.
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId, tokenUsage: { total: { inputTokens: 9200, outputTokens: 45, cachedInputTokens: 0 }, last: { inputTokens: 120, outputTokens: 30, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      setTimeout(() => process.exit(2), 30);
+    }
+  }
+});
+`,
+    );
+    let codexExited!: () => void;
+    const codexExitPromise = new Promise<void>((resolve) => (codexExited = resolve));
+    let codexPendingOnExit: ChatUsage | undefined;
+    const codexSession = codexDriver({ command: [process.execPath, codexScript] }).start(
+      { cwd: game, resume: "t-resumed", env: {} },
+      {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (o) => onEnd(o),
+        exited: () => {
+          codexPendingOnExit = codexSession.pendingUsage?.();
+          codexExited();
+        },
+      },
+    );
+    try {
+      const c1 = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        codexSession.send({ text: "one", images: [] });
+      });
+      expect(c1.usage).toEqual({ input: 50, output: 10, cacheRead: 0, cacheWrite: 0, context: { used: 60, window: 100000 } });
+      const c2 = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        codexSession.send({ text: "two", images: [] });
+      });
+      expect(c2.usage).toEqual({ input: 30, output: 5, cacheRead: 0, cacheWrite: 0 });
+      codexSession.send({ text: "three", images: [] });
+      await codexExitPromise;
+      expect(codexPendingOnExit).toEqual({ input: 120, output: 30, cacheRead: 0, cacheWrite: 0, context: { used: 150, window: 100000 } });
+    } finally {
+      await codexSession.close();
+    }
+
+    // 3. Claude driver: checkpoint-keyed cost baseline keeps exact delta on known earlier/latest fork marks and treats unknown marks as unknown.
+    const claudeScript = path.resolve(import.meta.dirname, "fixtures/fake-claude.ts");
+    const claudeEnv = { FAKE_CLAUDE_ARGS: path.join(temp, "claude.args") };
+    let claudeSid = "";
+    const claudeMarks: string[] = [];
+    const claudeSession1Tracked = claudeDriver({ command: [process.execPath, claudeScript] }).start(
+      { cwd: game, env: claudeEnv },
+      { session(id) { claudeSid = id; }, mark(id) { claudeMarks.push(id); }, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      for (const prompt of ["m1", "m2", "m3"]) {
+        await new Promise<{ usage?: ChatUsage }>((resolve) => {
+          onEnd = resolve;
+          claudeSession1Tracked.send({ text: prompt, images: [] });
+        });
+      }
+    } finally {
+      await claudeSession1Tracked.close();
+    }
+    const claudeForkedKnown = claudeDriver({ command: [process.execPath, claudeScript] }).start(
+      { cwd: game, fork: { session: claudeSid, through: claudeMarks[0]! }, env: claudeEnv },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      const forkedTurn1 = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        claudeForkedKnown.send({ text: "branch work", images: [] });
+      });
+      expect(forkedTurn1.usage?.costUsd).toBe(0.0123);
+    } finally {
+      await claudeForkedKnown.close();
+    }
+    const claudeForkedUnknown = claudeDriver({ command: [process.execPath, claudeScript] }).start(
+      { cwd: game, fork: { session: claudeSid, through: "u-unknown" }, env: claudeEnv },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      const forkedTurnUnknown = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        claudeForkedUnknown.send({ text: "branch unknown", images: [] });
+      });
+      expect(forkedTurnUnknown.usage?.costUsd).toBeUndefined();
+    } finally {
+      await claudeForkedUnknown.close();
+    }
+
+    // 4. Pi driver: exiting while awaiting post-agent_settled `get_session_stats` preserves accumulated usage via pendingUsage().
+    const piScript = path.join(temp, "fake-pi-exit.mjs");
+    writeFileSync(
+      piScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "get_state") return out({ type: "response", id: msg.id, success: true, data: { sessionId: "pi-1" } });
+  if (msg.type === "get_fork_messages") return out({ type: "response", id: msg.id, success: true, data: { messages: [] } });
+  if (msg.type === "prompt") {
+    out({ type: "response", id: msg.id, success: true, data: {} });
+    out({ type: "message_end", message: { role: "assistant", usage: { input: 500, output: 80, cacheRead: 200, cacheWrite: 0, cost: { total: 0.04 } } } });
+    out({ type: "agent_settled", aborted: false });
+    return;
+  }
+  if (msg.type === "get_session_stats") {
+    setTimeout(() => process.exit(2), 20);
+  }
+});
+`,
+    );
+    let piExited!: () => void;
+    const piExitPromise = new Promise<void>((resolve) => (piExited = resolve));
+    let piPendingOnExit: ChatUsage | undefined;
+    const piSession = piDriver({ command: [process.execPath, piScript] }).start(
+      { cwd: game, env: { OMG_HOME: path.join(temp, "home") } },
+      {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended() {},
+        exited: () => {
+          piPendingOnExit = piSession.pendingUsage?.();
+          piExited();
+        },
+      },
+    );
+    try {
+      piSession.send({ text: "hi", images: [] });
+      await piExitPromise;
+      expect(piPendingOnExit).toEqual({ input: 500, output: 80, cacheRead: 200, cacheWrite: 0, costUsd: 0.04 });
+    } finally {
+      await piSession.close();
+    }
+    } finally {
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }
   });

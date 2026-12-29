@@ -598,6 +598,8 @@ class ClaudeSession {
   #busy = false;
   /** The session's cost so far (`costTotals`); undefined while it isn't known. */
   #costBefore: number | undefined;
+  /** Last assistant message UUID seen in the current turn, for per-checkpoint cost baselines on fork. */
+  #lastMark: string | undefined;
   #stopping = false;
   /** Messages sent, for the to-do list's item: one a turn. */
   #sends = 0;
@@ -628,8 +630,14 @@ class ClaudeSession {
     this.#model = start.model;
     this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
     this.#mode = this.#permission === "ask" ? "" : claudePermissionMode(this.#permission);
-    const from = start.fork?.session ?? start.resume;
-    this.#costBefore = from === undefined ? 0 : costTotals.get(from);
+    // Reuse a known cumulative session cost on plain resume or fork (keyed by checkpoint UUID when `through` is set);
+    // unknown checkpoints or post-restart resumes keep baseline unknown rather than subtracting a wrong session total.
+    const key = start.fork?.through
+      ? `${start.fork.session}\0${start.fork.through}`
+      : start.fork?.before
+        ? undefined
+        : (start.fork?.session ?? start.resume);
+    this.#costBefore = !start.fork && !start.resume ? 0 : key ? costTotals.get(key) : undefined;
     this.#process = new AgentProcess(child, {
       title: "Claude Code",
       notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"),
@@ -688,6 +696,7 @@ class ClaudeSession {
     this.#lastErrorStatus = undefined;
     this.#lastErrorCode = undefined;
     this.#lastErrorModel = undefined;
+    this.#lastMark = undefined;
     this.#pendingPlanWrites.clear();
     this.#pendingTasks.clear();
     this.#helpers.clear();
@@ -858,7 +867,10 @@ class ClaudeSession {
         }
         // The turn's last reply is where a fork goes through to.
         this.#finishCompaction("done");
-        if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
+        if (typeof message.uuid === "string") {
+          this.#lastMark = message.uuid;
+          this.#sink.mark?.(message.uuid);
+        }
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         content.forEach((block, index) => {
           // Without partial messages, the whole text arrives here only.
@@ -1001,8 +1013,12 @@ class ClaudeSession {
         if (total) {
           this.#costBefore = total;
           if (typeof message.session_id === "string") {
-            costTotals.delete(message.session_id);
-            costTotals.set(message.session_id, total);
+            const remember = (k: string) => {
+              costTotals.delete(k);
+              costTotals.set(k, total);
+            };
+            remember(message.session_id);
+            if (this.#lastMark) remember(`${message.session_id}\0${this.#lastMark}`);
             while (costTotals.size > 1_000) {
               const oldest = costTotals.keys().next().value;
               if (!oldest) break;
