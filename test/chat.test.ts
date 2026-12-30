@@ -3609,10 +3609,104 @@ describe("chats", () => {
     try {
       const address = catalog.address() as { port: number };
       process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${address.port}/api.json`;
-      await client.run("project_init", { path: project });
-      const stats = (await client.run("usage_stats", { timeZone: "UTC", days: 0 })).data as { rows: { date: string; model: string; costUsd: number; turns: number }[] };
+      await client.run("project_init", {});
+      // Add an unpriced default-model turn and a cost-only turn in project, plus a second project, an unregistered folder,
+      // a missing registered project, and a Skill Studio with legacy sandbox media attribution.
+      createChat(project, { id: "cov1", agent: "fake", title: "Coverage", createdAt: "2026-12-10T10:00:00.000Z" });
+      appendItem(project, "cov1", { id: "1", at: "2026-12-10T10:00:00.000Z", kind: "usage", agent: "fake", usage: { input: 2000, output: 100, cacheRead: 0, cacheWrite: 0 } });
+      appendItem(project, "cov1", { id: "2", at: "2026-12-10T10:01:00.000Z", kind: "usage", agent: "fake", model: "cost-only", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.05 } });
+      const projectB = path.join(temp, "other-game");
+      mkdirSync(projectB, { recursive: true });
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: projectB }).run("project_init", {});
+      createChat(projectB, { id: "b1", agent: "fake", model: "claude-sonnet-4-5", title: "Other", createdAt: "2026-12-10T11:00:00.000Z" });
+      appendItem(projectB, "b1", { id: "1", at: "2026-12-10T11:00:00.000Z", kind: "usage", agent: "fake", model: "claude-sonnet-4-5", usage: { input: 10_000, output: 500, cacheRead: 0, cacheWrite: 0, costUsd: 0.25 } });
+      const studio = path.join(temp, "my-skill-studio");
+      const sandbox = path.join(studio, "sandbox");
+      mkdirSync(path.join(studio, "skills"), { recursive: true });
+      mkdirSync(sandbox, { recursive: true });
+      writeFileSync(path.join(studio, "ohmygame.json"), `${JSON.stringify({ skill: "skills", title: "Studio Demo" })}\n`);
+      writeFileSync(path.join(sandbox, "ohmygame.json"), `${JSON.stringify({ sandbox: true })}\n`);
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: studio }).run("project_init", {});
+      const homeDir = path.join(temp, "home");
+      recordMediaUsage(homeDir, { at: "2026-12-10T12:00:00.000Z", project, media: "image", model: "openai/gpt-image-1", durationMs: 2500 });
+      recordMediaUsage(homeDir, { at: "2026-12-10T12:05:00.000Z", project: projectB, media: "audio", model: "elevenlabs/sfx", durationMs: 1200 });
+      recordMediaUsage(homeDir, { at: "2026-12-10T12:10:00.000Z", project: sandbox, media: "image", model: "openai/gpt-image-1", durationMs: 3100 });
+
+      type StatsData = {
+        rows: { date: string; project: string; model: string; costUsd: number; turns: number; pricing: { reportedTurns: number; estimatedTurns: number; unpricedTurns: number } }[];
+        mediaRows: { date: string; project: string; media: string; model: string; count: number }[];
+        projects: { root: string; name: string }[];
+      };
+      const globalResult = await client.run("usage_stats", { timeZone: "UTC", days: 0 });
+      const stats = globalResult.data as StatsData;
       const mixedRow = stats.rows.find((row) => row.date === "2026-12-09" && row.model === "claude-sonnet-4-5");
-      expect(mixedRow).toMatchObject({ turns: 3, costUsd: 3.5 });
+      expect(mixedRow).toMatchObject({ turns: 3, costUsd: 3.5, pricing: { reportedTurns: 2, estimatedTurns: 1, unpricedTurns: 0 } });
+      expect(stats.rows.find((row) => row.date === "2026-12-10" && row.project === project && row.model === "")?.pricing).toEqual({
+        reportedTurns: 0,
+        estimatedTurns: 0,
+        unpricedTurns: 1,
+      });
+      expect(stats.rows.find((row) => row.date === "2026-12-10" && row.project === project && row.model === "cost-only")).toMatchObject({
+        turns: 1,
+        costUsd: 0.05,
+        pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 },
+      });
+      // Every row preserves the pricing coverage invariant.
+      for (const row of stats.rows) {
+        expect(row.pricing.reportedTurns + row.pricing.estimatedTurns + row.pricing.unpricedTurns).toBe(row.turns);
+      }
+
+      // Scoped query via relative `.` inside a subdirectory matches global filtered to `project`, and omits `By project:` in text.
+      const subDir = path.join(project, "src", "nested");
+      mkdirSync(subDir, { recursive: true });
+      const subClient = new EngineClient({ url: engine.url, token: engine.token, cwd: subDir });
+      const scopedResult = await subClient.run("usage_stats", { project: ".", timeZone: "UTC", days: 0 });
+      const scoped = scopedResult.data as StatsData;
+      expect(scoped.projects).toEqual([{ root: project, name: "game" }]);
+      expect(scoped.rows).toEqual(stats.rows.filter((row) => row.project === project));
+      expect(scoped.mediaRows).toEqual(stats.mediaRows.filter((row) => row.project === project));
+      expect(scopedResult.text).toContain("game · All time:");
+      expect(scopedResult.text).toContain("turns priced)");
+      expect(scopedResult.text).not.toContain("By project:");
+
+      // Skill Studio sandbox media normalizes onto the parent Studio both globally and when querying studio or sandbox directly.
+      expect(stats.mediaRows.find((row) => row.project === studio)).toMatchObject({ media: "image", count: 1 });
+      expect(stats.mediaRows.some((row) => row.project === sandbox)).toBe(false);
+      const studioFromSandbox = (await client.run("usage_stats", { project: sandbox, timeZone: "UTC", days: 0 })).data as StatsData;
+      expect(studioFromSandbox.projects).toEqual([{ root: studio, name: "Studio Demo" }]);
+      expect(studioFromSandbox.mediaRows).toEqual([{ date: "2026-12-10", project: studio, media: "image", model: "openai/gpt-image-1", count: 1, durationMs: 3100 }]);
+
+      // Unregistered, missing, and missing nested projects fail closed instead of falling back to global or a parent project.
+      const unregistered = path.join(temp, "not-registered");
+      mkdirSync(unregistered, { recursive: true });
+      await expect(client.run("usage_stats", { project: unregistered })).rejects.toThrow(/isn't on the projects list/);
+      const gone = path.join(temp, "gone-game");
+      mkdirSync(gone, { recursive: true });
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: gone }).run("project_init", {});
+      rmSync(gone, { recursive: true, force: true });
+      await expect(client.run("usage_stats", { project: gone })).rejects.toThrow(/isn't on disk anymore/);
+      const nestedGone = path.join(project, "nested-gone");
+      mkdirSync(nestedGone, { recursive: true });
+      writeFileSync(path.join(nestedGone, "ohmygame.json"), "{}\n");
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: nestedGone }).run("project_init", {});
+      rmSync(path.join(nestedGone, "ohmygame.json"));
+      await expect(client.run("usage_stats", { project: nestedGone })).rejects.toThrow(/isn't on disk anymore/);
+      rmSync(nestedGone, { recursive: true, force: true });
+
+      // Cost-only dates count as active days consistently in describeUsageRows.
+      const costOnlyDayText = describeUsageRows(
+        [
+          { date: "2026-12-01", project, agent: "fake", model: "m1", input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, costUsd: 0.01, turns: 1, durationMs: 60_000, pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 } },
+          { date: "2026-12-02", project, agent: "fake", model: "cost-only", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.05, turns: 1, durationMs: 60_000, pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 } },
+        ],
+        0,
+        "2026-12-02",
+        { [project]: "game" },
+        { fake: "Fake" },
+        [],
+        { projectName: "game" },
+      );
+      expect(costOnlyDayText).toContain("on 2 days;");
     } finally {
       if (prevUrl === undefined) delete process.env.OMG_MODELS_DEV_URL;
       else process.env.OMG_MODELS_DEV_URL = prevUrl;

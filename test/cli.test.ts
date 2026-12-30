@@ -2157,8 +2157,16 @@ describe("with the engine", () => {
     // Settings › Account's usage: every project's turns, added up by day, agent, model and project.
     expect(run({ home }, ["chat", "usage"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Last 30 days: 12\.3k tokens over 1 turn on 1 day; 12k in \(83% from cache\), 340 out; 0 min of agent time\.\nBy model:\n {2}.+ · .+ {2}12\.3k {2}100%\nBy project:\n {2}.+ {2}12\.3k {2}100%\n?$/) });
     const usage = JSON.parse(run({ home }, ["chat", "usage", "--time-zone", "Asia/Shanghai", "--json"]).stdout).result.data;
-    expect(usage).toMatchObject({ rows: [{ project: realpathSync(game), input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340, turns: 1 }], today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
+    expect(usage).toMatchObject({ rows: [{ project: realpathSync(game), input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340, turns: 1, pricing: { reportedTurns: 0, estimatedTurns: 0, unpricedTurns: 1 } }], today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
     expect(usage.rows[0].date).toBe(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()));
+    const scopedUsageText = run({ home, cwd: game }, ["chat", "usage", "--project", "."]);
+    expect(scopedUsageText.code).toBe(0);
+    expect(scopedUsageText.stdout).toMatch(/^chat-game · Last 30 days: 12\.3k tokens over 1 turn on 1 day;/);
+    expect(scopedUsageText.stdout).not.toContain("By project:");
+    const scopedUsage = JSON.parse(run({ home, cwd: game }, ["chat", "usage", "--project", ".", "--json"]).stdout).result.data;
+    expect(scopedUsage.projects).toEqual([{ root: realpathSync(game), name: "chat-game" }]);
+    expect(scopedUsage.rows).toHaveLength(1);
+    expect(run({ home }, ["chat", "usage", "--project", path.join(path.dirname(game), "not-a-project")])).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't on the projects list") });
     expect(run({ home }, ["chat", "usage", "--time-zone", "Mars/Olympus"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Mars/Olympus isn't a time zone.") });
     // While the agent works, a message waits in the queue; send-now and `chat send --now` stop the turn for it.
     const slow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);

@@ -6156,6 +6156,135 @@ a.project-row-open {
   background: var(--usage-color, var(--color-accent));
 }
 
+.usage-stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.usage-help-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
+}
+
+.usage-help-btn:hover,
+.usage-help-btn:focus-visible {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.usage-help-btn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+
+button.usage-row.is-interactive {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+button.usage-row.is-interactive:hover {
+  background: var(--color-hover);
+}
+
+button.usage-row.is-interactive:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.usage-more {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-1) var(--space-2);
+}
+
+/* Project Settings › Usage tab (680px medium dialog). */
+.project-usage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  --usage-color: var(--color-accent);
+}
+
+.project-usage :is(h2, p) {
+  margin: 0;
+}
+
+.project-usage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.project-usage-project {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-usage-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.project-usage-loading {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+}
+
+.usage-totals.is-project {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.project-usage-tokens-detail {
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.project-usage-full-link {
+  margin-inline-start: calc(var(--space-2) * -1);
+}
+
+.project-usage-footer-spacer {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 520px) {
+  .usage-totals.is-project {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+}
+
 /* On a phone the name and the figures need the row; the share says what the meter did. */
 @media (max-width: 600px) {
   .usage-row {

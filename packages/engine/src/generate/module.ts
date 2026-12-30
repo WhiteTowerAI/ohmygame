@@ -20,7 +20,7 @@ import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-ima
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
 import { assetKind } from "../project/contents.ts";
-import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
+import { assertProjectOutput, canonicalCwd, chatOwnerProjectSync } from "../project/paths.ts";
 import { chooseBoard, finishRun, IO_CONCURRENCY, type JobReconcileContext, NODE_TYPE, readAssets, readBoard, readIndex, readJobs, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
@@ -476,7 +476,7 @@ async function runOnCanvas(
     throw cause;
   }
   const billed = effectiveModel(choice, call);
-  recordMediaUsage(context.home, { project: root, media, model: billed, durationMs: Date.now() - startedAt });
+  recordMediaUsage(context.home, { project: chatOwnerProjectSync(cwd), media, model: billed, durationMs: Date.now() - startedAt });
   if (run) {
     if (!result.file) {
       await finishRun(run, { error: "The model named no file" }).catch(() => {});

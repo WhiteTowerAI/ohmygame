@@ -4,6 +4,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { dayIn } from "../chat/usage.ts";
+import { samePath } from "../core/relative.ts";
 
 export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
 export type GenMedia = (typeof GEN_MEDIA)[number];
@@ -47,8 +48,15 @@ export function recordMediaUsage(home: string, entry: Omit<MediaUsageEntry, "at"
   }
 }
 
+export interface MediaUsageOptions {
+  /** Limit rows to this canonical project root (matched via `samePath` after optional normalization). */
+  project?: string;
+  /** Normalizes a stored project path (e.g. unwrapping Skill Studio `sandbox/` or matching registered casing). */
+  normalizeProject?: (project: string) => string;
+}
+
 /** Every recorded media generation in `<home>/media-usage.jsonl`, added up by day, project, media kind, and model. */
-export function mediaUsageRows(home: string, timeZone?: string): MediaUsageRow[] {
+export function mediaUsageRows(home: string, timeZone?: string, options?: MediaUsageOptions): MediaUsageRow[] {
   let raw: string;
   try {
     raw = readFileSync(path.join(home, MEDIA_USAGE_FILE), "utf8");
@@ -57,6 +65,8 @@ export function mediaUsageRows(home: string, timeZone?: string): MediaUsageRow[]
   }
   const day = dayIn(timeZone);
   const rows = new Map<string, MediaUsageRow>();
+  const targetProject = options?.project;
+  const normalize = options?.normalizeProject;
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
     let parsed: Partial<MediaUsageEntry>;
@@ -66,13 +76,16 @@ export function mediaUsageRows(home: string, timeZone?: string): MediaUsageRow[]
       continue;
     }
     if (typeof parsed.at !== "string" || typeof parsed.project !== "string" || typeof parsed.model !== "string" || typeof parsed.media !== "string" || !MEDIA_SET.has(parsed.media)) continue;
+    const normalizedProject = normalize ? normalize(parsed.project) : parsed.project;
+    if (targetProject && !samePath(normalizedProject, targetProject)) continue;
     const at = new Date(parsed.at);
     if (Number.isNaN(at.getTime())) continue;
     const date = day(at);
     const media = parsed.media as GenMedia;
     const durationMs = typeof parsed.durationMs === "number" && Number.isFinite(parsed.durationMs) && parsed.durationMs > 0 ? parsed.durationMs : 0;
-    const key = JSON.stringify([date, parsed.project, media, parsed.model]);
-    const row = rows.get(key) ?? rows.set(key, { date, project: parsed.project, media, model: parsed.model, count: 0, durationMs: 0 }).get(key)!;
+    const projectKey = targetProject ?? normalizedProject;
+    const key = JSON.stringify([date, projectKey, media, parsed.model]);
+    const row = rows.get(key) ?? rows.set(key, { date, project: projectKey, media, model: parsed.model, count: 0, durationMs: 0 }).get(key)!;
     row.count += 1;
     row.durationMs += durationMs;
   }

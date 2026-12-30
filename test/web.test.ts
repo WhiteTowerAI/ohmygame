@@ -36,6 +36,7 @@ import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
+import { consumeGlobalUsageTarget, hasUsageActivity, pricingCoverage, setGlobalUsageTarget, summarize, summarizeMedia } from "../apps/web/src/pages/usage-data.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
 import { fakeCloud } from "./fakes.ts";
@@ -8897,3 +8898,80 @@ void initLanguage().then(() => {
     else process.env.OMG_WEB_DIR = prevWeb;
   }
 }, 60_000);
+
+test("usage-data tracks pricing coverage, preserves cost-only rows, summarizes media, and hands off project filters once", () => {
+  const stats = {
+    today: "2026-12-30",
+    projects: [{ root: "/games/alpha", name: "Alpha" }],
+    agents: { claude: "Claude Code", codex: "Codex" },
+    rows: [
+      {
+        date: "2026-12-30",
+        project: "/games/alpha",
+        agent: "claude",
+        model: "claude-sonnet-4-5",
+        input: 100_000,
+        output: 20_000,
+        cacheRead: 50_000,
+        cacheWrite: 0,
+        costUsd: 1.2,
+        turns: 2,
+        durationMs: 120_000,
+        pricing: { reportedTurns: 2, estimatedTurns: 0, unpricedTurns: 0 },
+      },
+      {
+        date: "2026-12-29",
+        project: "/games/alpha",
+        agent: "codex",
+        model: "",
+        input: 40_000,
+        output: 5_000,
+        cacheRead: 0,
+        cacheWrite: 0,
+        costUsd: 0,
+        turns: 1,
+        durationMs: 60_000,
+        pricing: { reportedTurns: 0, estimatedTurns: 0, unpricedTurns: 1 },
+      },
+      {
+        date: "2026-11-01",
+        project: "/games/alpha",
+        agent: "claude",
+        model: "cost-only",
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        costUsd: 0.08,
+        turns: 1,
+        durationMs: 10_000,
+        pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 },
+      },
+    ],
+    mediaRows: [
+      { date: "2026-12-30", project: "/games/alpha", media: "image" as const, model: "openai/gpt-image-1", count: 3, durationMs: 9000 },
+      { date: "2026-11-01", project: "/games/alpha", media: "audio" as const, model: "elevenlabs/sfx", count: 2, durationMs: 4000 },
+    ],
+  };
+
+  const all = summarize(stats, "all");
+  expect(hasUsageActivity(all.totals)).toBe(true);
+  expect(all.totals.turns).toBe(4);
+  expect(all.totals.costUsd).toBeCloseTo(1.28);
+  expect(pricingCoverage(all.totals)).toEqual({ state: "partial", pricedTurns: 3, totalTurns: 4, unpricedTurns: 1 });
+  expect(all.models.map((group) => group.key)).toEqual(["claude/claude-sonnet-4-5", "codex/", "claude/cost-only"]);
+
+  const week = summarize(stats, "7d");
+  expect(week.totals.turns).toBe(3);
+  expect(pricingCoverage(week.models[0]!)).toEqual({ state: "complete", pricedTurns: 2, totalTurns: 2, unpricedTurns: 0 });
+  expect(pricingCoverage(week.models[1]!)).toEqual({ state: "unavailable", pricedTurns: 0, totalTurns: 1, unpricedTurns: 1 });
+
+  const mediaAll = summarizeMedia(stats.mediaRows, "all", stats.today);
+  expect(mediaAll.total).toBe(5);
+  expect(mediaAll.byKind).toEqual({ image: 3, video: 0, "3d": 0, audio: 2 });
+  expect(summarizeMedia(stats.mediaRows, "7d", stats.today).total).toBe(3);
+
+  setGlobalUsageTarget("/games/alpha", "all");
+  expect(consumeGlobalUsageTarget()).toEqual({ project: "/games/alpha", range: "all" });
+  expect(consumeGlobalUsageTarget()).toBeUndefined();
+});
