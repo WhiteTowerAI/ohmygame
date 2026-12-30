@@ -60,6 +60,11 @@ const MAX_REVIEWS = 64;
 /** Bounded in-memory store binding previewed install/update approvals to exact staged candidates. */
 export class ReviewStore {
   readonly #items = new Map<string, PendingReview>();
+  readonly #noun: string;
+
+  constructor(noun = "plugin") {
+    this.#noun = noun;
+  }
 
   issue(kind: "add" | "update" | "dev", fingerprint: string): string {
     this.#prune();
@@ -77,10 +82,10 @@ export class ReviewStore {
   verify(id: string, kind: "add" | "update" | "dev", fingerprint: string): string | undefined {
     this.#prune();
     const record = this.#items.get(id);
-    if (!record || record.kind !== kind) return "This approval expired or was already used; review the plugin changes again.";
+    if (!record || record.kind !== kind) return `This approval expired or was already used; review the ${this.#noun} changes again.`;
     if (record.fingerprint !== fingerprint) {
       this.#items.delete(id);
-      return "The plugin or its permissions changed since you reviewed it; review the updated preview before confirming.";
+      return `The ${this.#noun} changed since you reviewed it; review the updated preview before confirming.`;
     }
     this.#items.delete(id);
     return undefined;

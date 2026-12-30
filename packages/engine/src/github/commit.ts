@@ -5,6 +5,7 @@
 // requests (its secondary rate limit), and a plugin's page can be hundreds of scripts.
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
+import { EngineError } from "../core/errors.ts";
 import type { GitHubApi } from "./account.ts";
 
 /** About how much text one tree request carries. */
@@ -14,6 +15,51 @@ export interface RepositoryFile {
   path: string;
   bytes: Buffer;
   mode: "100644" | "100755";
+}
+
+export interface TreeBlob {
+  path: string;
+  mode: string;
+  sha: string;
+}
+
+export interface CommitTree {
+  treeSha: string;
+  blobs: TreeBlob[];
+}
+
+async function settledRequest(
+  github: GitHubApi,
+  method: string,
+  url: string,
+  body: unknown,
+  wait: (ms: number) => Promise<unknown>,
+) {
+  let sent = await github.request(method, url, body);
+  for (let attempt = 0; sent.status === 409 && attempt < 15; attempt++) {
+    await wait(2000);
+    sent = await github.request(method, url, body);
+  }
+  return github.check(method, url, sent);
+}
+
+/** Reads the recursive blob tree for `commitSha` of `repo`, retrying briefly while a fresh repository settles. */
+export async function readCommitTree(
+  github: GitHubApi,
+  repo: string,
+  commitSha: string,
+  wait = (ms: number) => new Promise((done) => setTimeout(done, ms)),
+): Promise<CommitTree> {
+  const treeSha = String((await settledRequest(github, "GET", `${repo}/git/commits/${commitSha}`, undefined, wait)).tree.sha);
+  const data = await settledRequest(github, "GET", `${repo}/git/trees/${treeSha}?recursive=1`, undefined, wait);
+  if (data.truncated) {
+    throw new EngineError("failed", "The GitHub repository tree is too large for OhMyGame to reconcile safely.");
+  }
+  const raw = Array.isArray(data.tree) ? (data.tree as { path: string; type: string; mode: string; sha: string }[]) : [];
+  return {
+    treeSha,
+    blobs: raw.filter((item) => item.type === "blob").map(({ path, mode, sha }) => ({ path, mode, sha })),
+  };
 }
 
 /**
@@ -31,19 +77,12 @@ export async function commitFiles(
   ours: (file: string) => boolean,
   first: RepositoryFile = files[0]!,
   wait = (ms: number) => new Promise((done) => setTimeout(done, ms)),
+  knownTree?: CommitTree,
 ): Promise<string> {
   // Only the contents API writes to an empty repository.
+  const seeded = !parent;
   parent ??= String((await github.ok("PUT", `${repo}/contents/${first.path.split("/").map(encodeURIComponent).join("/")}`, { message, content: first.bytes.toString("base64") })).commit.sha);
-  // For a few seconds after an empty repository's first commit, GitHub still calls it empty.
-  const settled = async (method: string, url: string, body?: unknown) => {
-    let sent = await github.request(method, url, body);
-    for (let attempt = 0; sent.status === 409 && attempt < 15; attempt++) {
-      await wait(2000);
-      sent = await github.request(method, url, body);
-    }
-    return github.check(method, url, sent);
-  };
-  const post = async (url: string, body: unknown) => String((await settled("POST", url, body)).sha);
+  const post = async (url: string, body: unknown) => String((await settledRequest(github, "POST", url, body, wait)).sha);
   type Entry = { path: string; mode: string; type: "blob"; sha?: string | null; content?: string };
   const text = (bytes: Buffer) => !bytes.includes(0) && isUtf8(bytes);
   const tree: Entry[] = files.filter((file) => text(file.bytes)).map((file) => ({ path: file.path, mode: file.mode, type: "blob", content: file.bytes.toString("utf8") }));
@@ -51,10 +90,10 @@ export async function commitFiles(
   // Four at a time.
   for (let at = 0; at < others.length; at += 4)
     tree.push(...(await Promise.all(others.slice(at, at + 4).map(async (file) => ({ path: file.path, mode: file.mode, type: "blob" as const, sha: await post(`${repo}/git/blobs`, { content: file.bytes.toString("base64"), encoding: "base64" }) })))));
-  let treeSha = String((await settled("GET", `${repo}/git/commits/${parent}`)).tree.sha);
-  const listed = (await settled("GET", `${repo}/git/trees/${treeSha}?recursive=1`)).tree as { path: string; type: string; mode: string }[];
+  const current = !seeded && knownTree ? knownTree : await readCommitTree(github, repo, parent, wait);
+  let treeSha = current.treeSha;
   const held = new Set(files.map((file) => file.path));
-  tree.push(...listed.filter((item) => item.type === "blob" && ours(item.path) && !held.has(item.path)).map((item) => ({ path: item.path, mode: item.mode, type: "blob" as const, sha: null })));
+  tree.push(...current.blobs.filter((item) => ours(item.path) && !held.has(item.path)).map((item) => ({ path: item.path, mode: item.mode, type: "blob" as const, sha: null })));
   // Each tree builds on the last.
   for (let at = 0; at < tree.length; ) {
     let size = 0;
@@ -68,9 +107,10 @@ export async function commitFiles(
   return commit;
 }
 
-/** GitHub's answer to making something that is there already. */
+/** GitHub's answer to making something that is there already (either in `errors[]` or top-level `message`, e.g. `POST /git/refs`). */
 export function alreadyExists(data: any): boolean {
-  return Array.isArray(data?.errors) && data.errors.some((error: any) => error?.code === "already_exists" || /already exists/.test(String(error?.message)));
+  if (typeof data?.message === "string" && /already exists/i.test(data.message)) return true;
+  return Array.isArray(data?.errors) && data.errors.some((error: any) => error?.code === "already_exists" || /already exists/i.test(String(error?.message)));
 }
 
 /** Git's id for a blob of these bytes. */

@@ -46,6 +46,9 @@ export interface MarketSkill {
   motion?: string;
   readme?: string;
   readmes?: Record<string, string>;
+  displayVersion?: string;
+  updatedAt?: string;
+  releaseTag?: string;
   scripts: boolean;
   size: number;
 }
@@ -61,6 +64,8 @@ export interface MarketCollection {
   cover?: string;
   readme?: string;
   readmes?: Record<string, string>;
+  updatedAt?: string;
+  releaseTag?: string;
   skills: string[];
 }
 
@@ -82,6 +87,17 @@ const GITHUB_REPO_SLUG = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
 /** Formats a Skill market publisher handle with a single leading `@`. */
 export const publisherHandle = (publisher: string) => (publisher.startsWith("@") ? publisher : `@${publisher}`);
+
+/** Formats an optional author-declared Skill display version (e.g. `1.2.0` → `v1.2.0`, preserving existing `v` prefix). */
+export const formatSkillVersion = (version: string) => (/^\d/.test(version) ? `v${version}` : version);
+
+/** Formats an optional ISO timestamp into a short localized date; undefined when missing or invalid. */
+export function formatSkillDate(iso: string | undefined): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" });
+}
 
 /** Validated GitHub repository link from `owner/repo` or `https://github.com/owner/repo`. */
 export function skillRepoLink(repository: string | undefined): { href: string; label: string } | undefined {
@@ -822,6 +838,7 @@ function CollectionView({
   const lead = members.find(({ id }) => id === collection.id) ?? members[0];
   const isInstalled = members.length > 0 && members.every((each) => installed.has(each.id));
   const repo = skillRepoLink(collection.repository);
+  const updatedDate = formatSkillDate(collection.updatedAt);
   const hasCover = Boolean(collection.cover);
 
   return (
@@ -900,6 +917,12 @@ function CollectionView({
             ) : null}
             <dt>{t("skills.title")}</dt>
             <dd>{t("skillDiscover.count", { count: members.length })}</dd>
+            {updatedDate ? (
+              <>
+                <dt>{t("skills.updated")}</dt>
+                <dd>{updatedDate}</dd>
+              </>
+            ) : null}
             {repo ? (
               <>
                 <dt>{t("skills.source")}</dt>
@@ -950,6 +973,7 @@ function SkillView({
   const description = localizedText(skill.summary, skill.description);
   const isInstalled = installed.has(skill.id);
   const repo = skillRepoLink(skill.repository ?? partOf?.repository);
+  const updatedDate = formatSkillDate(skill.updatedAt);
   const hasCover = Boolean(skill.cover || skill.motion);
   // When a Skill has a README or linked Skills, the cover moves into the right rail so the main column
   // stays dedicated to documentation. Otherwise place the cover in the main column so there is no empty void.
@@ -1016,6 +1040,18 @@ function SkillView({
           <dl className="plugin-props">
             <dt>{t("skillDiscover.publisher")}</dt>
             <dd>{publisherHandle(skill.publisher)}</dd>
+            {skill.displayVersion ? (
+              <>
+                <dt>{t("skills.version")}</dt>
+                <dd className="plugins-mono">{formatSkillVersion(skill.displayVersion)}</dd>
+              </>
+            ) : null}
+            {updatedDate ? (
+              <>
+                <dt>{t("skills.updated")}</dt>
+                <dd>{updatedDate}</dd>
+              </>
+            ) : null}
             {skill.categories.length ? (
               <>
                 <dt>{t("skillDiscover.categories")}</dt>

@@ -20,6 +20,8 @@ import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading,
 import { startProject } from "./new-game.tsx";
 import {
   AddSkill,
+  formatSkillDate,
+  formatSkillVersion,
   localizedText,
   type Market,
   type MarketCollection,
@@ -44,6 +46,7 @@ interface Skill {
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
   categories?: string[];
+  displayVersion?: string;
   scope: Scope;
   plugin?: string;
   folder: string;
@@ -57,6 +60,8 @@ interface Skill {
   version?: string;
   installedAt?: string;
   update?: string;
+  updateDisplayVersion?: string;
+  updateAt?: string;
   size?: number;
   scripts?: boolean;
 }
@@ -129,31 +134,58 @@ const DIR_WIDTH_MAX = 460;
 const DIR_WIDTH_KEY = "ohmygame:skills-dir-width";
 const clampDirWidth = (next: number) => Math.round(Math.max(DIR_WIDTH_MIN, Math.min(DIR_WIDTH_MAX, next)));
 
-/** Runs `skill_update` across one or more Skills, prompting once if any target has local edits. */
+/** Runs `skill_update` as one dependency-aware batch per installation scope, binding preview review tokens and naming locally edited targets. */
 async function runSkillUpdates(
-  targets: readonly { name: string; root?: string; project?: boolean }[],
+  targets: readonly { name: string; label?: string; root?: string; project?: boolean }[],
   prompt: { title: string; confirmLabel: string },
   confirm: ReturnType<typeof useConfirm>[0],
 ): Promise<boolean> {
-  let modified = false;
-  const pending: { name: string; root?: string; project?: boolean }[] = [];
+  const groups = new Map<string, { root?: string; project?: boolean; names: string[]; labels: Map<string, string> }>();
   for (const item of targets) {
-    const client = item.root ? projectClient(item.root) : engine;
-    try {
-      await client.run("skill_update", { name: item.name, ...(item.project ? { project: true } : {}) });
-    } catch (cause) {
-      if (!(cause instanceof ConfirmRequired)) throw cause;
-      pending.push(item);
-      const updates = (cause.confirm.data as { updates?: { modified?: boolean }[] }).updates ?? [];
-      if (updates.some((each) => each.modified)) modified = true;
+    const key = item.project ? (item.root ?? "project") : "global";
+    let group = groups.get(key);
+    if (!group) {
+      group = { root: item.root, project: item.project, names: [], labels: new Map() };
+      groups.set(key, group);
+    }
+    if (!group.labels.has(item.name)) {
+      group.names.push(item.name);
+      group.labels.set(item.name, item.label ?? item.name);
     }
   }
-  if (modified && !(await confirm({ title: prompt.title, description: t("skills.updateChanged"), confirmLabel: prompt.confirmLabel }))) {
+  const modifiedNames: string[] = [];
+  const pending: { targetInput: { name: string } | { names: string[] }; root?: string; project?: boolean; reviewId?: string }[] = [];
+  for (const group of groups.values()) {
+    const client = group.root ? projectClient(group.root) : engine;
+    const targetInput = group.names.length === 1 ? { name: group.names[0]! } : { names: group.names };
+    try {
+      await client.run("skill_update", { ...targetInput, ...(group.project ? { project: true } : {}) });
+    } catch (cause) {
+      if (!(cause instanceof ConfirmRequired)) throw cause;
+      const data = cause.confirm.data as { reviewId?: string; updates?: { name?: string; modified?: boolean }[] };
+      pending.push({ targetInput, root: group.root, project: group.project, ...(data.reviewId ? { reviewId: data.reviewId } : {}) });
+      for (const each of data.updates ?? []) {
+        if (each.modified && each.name) modifiedNames.push(group.labels.get(each.name) ?? each.name);
+      }
+    }
+  }
+  if (
+    modifiedNames.length &&
+    !(await confirm({
+      title: prompt.title,
+      description: targets.length > 1 ? t("skills.updateChangedNamed", { names: modifiedNames.join(", ") }) : t("skills.updateChanged"),
+      confirmLabel: prompt.confirmLabel,
+    }))
+  ) {
     return false;
   }
-  for (const item of pending) {
-    const client = item.root ? projectClient(item.root) : engine;
-    await client.run("skill_update", { name: item.name, ...(item.project ? { project: true } : {}) }, { yes: true });
+  for (const batch of pending) {
+    const client = batch.root ? projectClient(batch.root) : engine;
+    await client.run(
+      "skill_update",
+      { ...batch.targetInput, ...(batch.project ? { project: true } : {}), ...(batch.reviewId ? { reviewId: batch.reviewId } : {}) },
+      { yes: true },
+    );
   }
   return true;
 }
@@ -209,10 +241,16 @@ export function Skills() {
   const projectsId = useId();
   const bundledId = useId();
   const { narrow } = useSidebarLayout();
+  const mountedRef = useRef(true);
+  const listSeq = useRef(0);
+  const marketSeq = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (active?: () => boolean) => {
+    const seq = ++listSeq.current;
+    const stillCurrent = () => seq === listSeq.current && mountedRef.current && (active ? active() : true);
     try {
       const [skills, installed] = await Promise.all([engine.run("skill_list", { everywhere: true }), engine.run("plugin_list", {}).catch(() => undefined)]);
+      if (!stillCurrent()) return;
       const data = skills.data as { skills: Skill[]; projects?: Listed["projects"] };
       setListed(keep("skills", { skills: data.skills, projects: data.projects ?? [] }));
       const named = ((installed?.data as { plugins?: { name: string; displayName?: Words; icon?: string }[] } | undefined)?.plugins ?? []).map(
@@ -221,15 +259,20 @@ export function Skills() {
       setPlugins(keep("skills:plugins", new Map(named)));
       setFailed(undefined);
     } catch (cause) {
-      setFailed(failure(cause));
+      if (stillCurrent()) setFailed(failure(cause));
     }
   }, []);
-  const loadMarket = useCallback(async (refresh = false) => {
+  const loadMarket = useCallback(async (refresh = false): Promise<boolean> => {
+    const seq = ++marketSeq.current;
     setMarketFailed(undefined);
     try {
-      setMarket(keep("skills:market", (await engine.run("skill_market", refresh ? { refresh: true } : {})).data as Market));
+      const data = (await engine.run("skill_market", refresh ? { refresh: true } : {})).data as Market;
+      if (seq !== marketSeq.current || !mountedRef.current) return false;
+      setMarket(keep("skills:market", data));
+      return true;
     } catch (cause) {
-      setMarketFailed(failure(cause));
+      if (seq === marketSeq.current && mountedRef.current) setMarketFailed(failure(cause));
+      return false;
     }
   }, []);
   const refreshAll = useCallback(async () => {
@@ -244,8 +287,19 @@ export function Skills() {
   }, [load, loadMarket]);
   const scheduleLoad = useCoalescedLoader(load);
   useEffect(() => {
+    mountedRef.current = true;
+    let active = true;
     scheduleLoad();
-    void loadMarket();
+    // Re-read installed update badges once the market index settles so stale disk caches never hide fresh updates.
+    void loadMarket().then((ok) => {
+      if (active && ok) scheduleLoad();
+    });
+    return () => {
+      active = false;
+      mountedRef.current = false;
+      listSeq.current++;
+      marketSeq.current++;
+    };
   }, [scheduleLoad, loadMarket]);
   useEffect(
     () =>
@@ -275,23 +329,25 @@ export function Skills() {
   /** Called by AddSkill (from + Add): installs and opens the new Skill in Installed. */
   const addedHere = async (name: string, target: Target) => {
     setAdding(undefined);
-    await Promise.all([load(), loadMarket()]);
+    await loadMarket();
+    await load();
     setTab("installed");
     setChosen({ kind: "skill", name, scope: target.scope, ...(target.scope === "project" ? { root: target.root } : {}) });
   };
   /** Called by Discover installs: refreshes market & installed state while letting the user keep browsing. */
   const installedFromDiscover = async () => {
-    await Promise.all([load(), loadMarket()]);
+    await loadMarket();
+    await load();
   };
 
   const outdatedAll = useMemo(() => {
-    const items: { skill: Skill; root?: string }[] = [];
+    const items: { skill: Skill; root?: string; projectName?: string }[] = [];
     for (const skill of listed?.skills ?? []) {
       if (skill.scope === "global" && skill.update) items.push({ skill });
     }
     for (const project of listed?.projects ?? []) {
       for (const skill of project.skills) {
-        if (skill.update) items.push({ skill, root: project.root });
+        if (skill.update) items.push({ skill, root: project.root, projectName: projectDisplayName(project) });
       }
     }
     return items;
@@ -304,11 +360,19 @@ export function Skills() {
     setFailed(undefined);
     try {
       const updated = await runSkillUpdates(
-        outdatedAll.map((item) => ({ name: item.skill.name, root: item.root, project: Boolean(item.root) })),
+        outdatedAll.map((item) => ({
+          name: item.skill.name,
+          label: item.projectName ? `${item.skill.name} (${item.projectName})` : item.skill.name,
+          root: item.root,
+          project: Boolean(item.root),
+        })),
         { title: t("skills.updateAllTitle", { count: outdatedAll.length }), confirmLabel: t("skills.updateAll") },
         confirm,
       );
-      if (updated) await Promise.all([load(), loadMarket()]);
+      if (updated) {
+        await loadMarket();
+        await load();
+      }
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -749,11 +813,13 @@ export function Skills() {
                 onToggle={(names, enabled) => toggleGlobal(`pack:${open.pack.collection.id}`, names, enabled)}
                 onOpenSkill={(skill) => setChosen({ kind: "skill", name: skill.name, scope: skill.scope, ...(open.pack.root ? { root: open.pack.root } : {}) })}
                 onChanged={async () => {
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
                 onRemoved={async () => {
                   setChosen(undefined);
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
               />
             </div>
@@ -790,14 +856,16 @@ export function Skills() {
                 onToggleGlobal={open.skill.scope === "global" ? (enabled) => toggleGlobal(`skill:${open.skill.name}`, [open.skill.name], enabled) : undefined}
                 onRemoved={async () => {
                   setChosen(open.fromPack ? { kind: "pack", collectionId: open.fromPack.collection.id, scope: open.fromPack.scope, ...(open.fromPack.root ? { root: open.fromPack.root } : {}) } : undefined);
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
                 onMoved={async (next) => {
                   setChosen(next);
                   await load();
                 }}
                 onUpdated={async () => {
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
               />
             </div>
@@ -1441,6 +1509,14 @@ function SkillPage({
 
   const summaryText = displaySummary || t("skills.noDescription");
   const longSummary = summaryText.length > 120;
+  const currentVersion = detailed.displayVersion;
+  const nextVersion = skill.updateDisplayVersion;
+  const updateDate = formatSkillDate(skill.updateAt);
+  const versionMeta = currentVersion
+    ? availableUpdate && nextVersion && nextVersion !== currentVersion
+      ? `${formatSkillVersion(currentVersion)} → ${formatSkillVersion(nextVersion)}`
+      : formatSkillVersion(currentVersion)
+    : undefined;
 
   return (
     <article className="skills-reader-article">
@@ -1467,6 +1543,12 @@ function SkillPage({
           </div>
           <div className="skills-meta-strip">
             <span>{usedIn}</span>
+            {versionMeta ? <span className="plugins-mono">{versionMeta}</span> : null}
+            {!versionMeta && availableUpdate && updateDate ? (
+              <span>
+                {t("skills.updated")} {updateDate}
+              </span>
+            ) : null}
             {typeof detailed.size === "number" ? <span>{formatBytes(detailed.size)}</span> : null}
             {detailed.scripts ? <span>{t("skills.scriptsHint")}</span> : null}
             {claudeOnly ? <span>{t("skills.claudeOnly")}</span> : null}

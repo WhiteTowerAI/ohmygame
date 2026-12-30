@@ -136,6 +136,7 @@ metadata:
 
 - \`ohmygame-title\` / \`ohmygame-title-<locale>\`: localized title (≤ 120 chars; e.g. \`zh-CN\`, \`ja\`, \`ko\`).
 - \`ohmygame-description\` / \`ohmygame-description-<locale>\`: localized human summary (≤ 500 chars).
+- \`version\` *(optional, per agentskills.io)*: human-readable display version string (e.g. \`"1.2.0"\`, ≤ 64 chars). Never required—\`omg skill publish\` automatically creates dated GitHub Releases (\`YYYY.MM.DD\`), and marketplace updates track content hashes per Skill.
 - \`ohmygame-categories\`: **recommended on every Skill** (required for Discover grouping so the Skill does not fall into "More") — 1–3 space-separated slugs (up to 5 read; never commas or YAML lists). Standard marketplace category IDs:
   - **Design**: \`genres\`, \`levels\`, \`story\`
   - **Art & Assets**: \`art-style\`, \`assets\` (audio/SFX/music asset workflows also use \`assets\` and/or \`feel\`)

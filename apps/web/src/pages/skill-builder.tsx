@@ -13,7 +13,7 @@ import { useProjects } from "../shell.tsx";
 import { SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Tabs, Textarea, useToast, type MenuEntry } from "../ui/index.ts";
 import { TryProject } from "./plugin-shared.tsx";
-import type { Market } from "./skill-discover.tsx";
+import { formatSkillVersion, type Market } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import type { OpenFile } from "./project.tsx";
 import { shouldReloadSkillContent } from "./project-refresh.ts";
@@ -742,6 +742,12 @@ export function SkillBuilder({
             <dl className="plugin-props">
               <dt>{t("plugins.source")}</dt>
               <dd className="plugins-mono">{selected.relative}/</dd>
+              {selected.displayVersion ? (
+                <>
+                  <dt>{t("skills.version")}</dt>
+                  <dd className="plugins-mono">{formatSkillVersion(selected.displayVersion)}</dd>
+                </>
+              ) : null}
               <dt>{t("skillBuilder.descriptionBudget")}</dt>
               <dd className={`plugins-mono${budgetTone === "is-bad" ? " is-danger" : budgetTone === "is-warn" ? " is-warn" : ""}`}>
                 {t("skillBuilder.descriptionChars", { chars: selected.descriptionChars })}
