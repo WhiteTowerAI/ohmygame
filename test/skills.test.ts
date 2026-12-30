@@ -10,12 +10,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { SKILL_CATEGORY_IDS } from "../packages/protocol/src/index.ts";
+import { rankLocalSkillReadmes, rankMarketSkillReadmes } from "../packages/protocol/src/index.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { chatModule, fakeDriver, githubModule, previewModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { readSkill, sameSkillFolder, sessionSkills, stageSkills } from "../packages/engine/src/skills/library.ts";
 import { readMarket } from "../packages/engine/src/skills/market.ts";
-import { localReadmeCandidates } from "../packages/engine/src/skills/module.ts";
 import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
@@ -261,7 +261,7 @@ describe("installing", () => {
       {
         ...(await entry("feel")),
         readme: "docs/feel.md",
-        readmes: { "zh-TW": "docs/feel.zh-TW.md", zh: "docs/feel.zh.md", "zh-CN": "docs/feel.zh-CN.md", en: "docs/feel.md", bad: "https://elsewhere.example/bad.md", fr: "../../secret.txt" },
+        readmes: { "zh-TW": "docs/feel.zh-TW.md", zh: "docs/feel.zh.md", "zh-CN": "docs/feel.zh-CN.md", en: "docs/feel.md", ja: "docs/missing.ja.md", bad: "https://elsewhere.example/bad.md", fr: "../../secret.txt" },
       },
       {
         ...(await entry("bent", [], true)),
@@ -376,6 +376,12 @@ describe("installing", () => {
       readme: "# Feel Pack\n\nDefault English pack guide.",
     });
     expect((await client().run("skill_readme", { id: "ada/feel", kind: "skill", locale: "fr" })).data).toMatchObject({
+      id: "ada/feel",
+      kind: "skill",
+      readme: "# Feel\n\nSkill English guide.",
+    });
+    // A 404 localized market README falls through cleanly to the default README instead of returning empty.
+    expect((await client().run("skill_readme", { id: "ada/feel", kind: "skill", locale: "ja" })).data).toMatchObject({
       id: "ada/feel",
       kind: "skill",
       readme: "# Feel\n\nSkill English guide.",
@@ -518,14 +524,23 @@ describe("installing", () => {
     const localizedShow = (await client().run("skill_show", { name: "fx", scope: "global", locale: "zh-CN" })).data as { readme?: string; readmeFile?: string };
     expect(localizedShow.readme).toContain("中文使用说明。");
     expect(localizedShow.readmeFile).toBe("README.zh-CN.md");
-    // `localReadmeCandidates` enforces valid locale tags, keeps all regional fallbacks, and falls back to `README.en.md` without forcing an unrelated locale.
-    expect(localReadmeCandidates(["SKILL.md", "README.draft.md", "README.foo.bar.md", "README.en.md", "README.zh-HK.md", "README.zh-TW.md"], "zh")).toEqual([
+    // Shared protocol ranking enforces valid locale tags, keeps regional fallbacks sorted, and avoids forcing unrelated locales on local readers.
+    expect(rankLocalSkillReadmes(["SKILL.md", "README.draft.md", "README.foo.bar.md", "README.en.md", "README.zh-TW.md", "README.zh-HK.md"], "zh")).toEqual([
       "README.zh-HK.md",
       "README.zh-TW.md",
       "README.en.md",
     ]);
-    expect(localReadmeCandidates(["SKILL.md", "README.en.md", "README.zh-CN.md"], "ja")).toEqual(["README.en.md"]);
-    expect(localReadmeCandidates(["SKILL.md", "README.zh-CN.md", "references/README.md"], "en")).toEqual([]);
+    expect(rankLocalSkillReadmes(["SKILL.md", "README.en.md", "README.zh-CN.md"], "ja")).toEqual(["README.en.md"]);
+    expect(rankLocalSkillReadmes(["SKILL.md", "README.zh-CN.md", "references/README.md"], "en")).toEqual([]);
+    expect(rankMarketSkillReadmes({ readmes: { "zh-CN": "a.md", ko: "b.md" } }, "en")).toEqual([{ file: "b.md", locale: "ko" }]);
+    // `skill_show` skips empty/whitespace-only localized READMEs so a usable fallback README still renders.
+    skill(global, "empty-zh", "name: empty-zh\ndescription: Empty localized README fallback");
+    writeFileSync(path.join(global, "empty-zh", "README.zh-CN.md"), "   \n\t\n");
+    writeFileSync(path.join(global, "empty-zh", "README.md"), "# Default Guide\n");
+    expect((await client().run("skill_show", { name: "empty-zh", scope: "global", locale: "zh-CN" })).data).toMatchObject({
+      readmeFile: "README.md",
+      readme: "# Default Guide\n",
+    });
     // `skill_show` falls back to `README.en.md` when `README.md` is absent and ignores invalid non-locale README filenames.
     skill(global, "en-only", "name: en-only\ndescription: Localized README fallback");
     writeFileSync(path.join(global, "en-only", "README.draft.md"), "# Draft\n");
@@ -1023,14 +1038,42 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     const everywhere = (await client(temp).run("skill_list", { everywhere: true })).data as { projects: { root: string }[] };
     expect(everywhere.projects.some((p) => p.root === made.root)).toBe(false);
 
-    // `project_skill` reports Draft status, metadata, cover, token budget, and refreshes `ohmygame-skill` references.
+    // `project_skill` reports Draft status, metadata, cover, readableReadmes (skipping empty, invalid-UTF-8, and symlinked READMEs), token budget, and refreshes `ohmygame-skill` references.
+    const studioSkillDir = path.join(made.root, "skills", "my-skill");
+    writeFileSync(path.join(studioSkillDir, "README.md"), "# Studio Demo\n\nHuman overview.\n");
+    writeFileSync(path.join(studioSkillDir, "README.zh-CN.md"), "   \n");
+    writeFileSync(path.join(studioSkillDir, "README.ko.md"), Buffer.from([0xff, 0xfe, 0xfd]));
     rmSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "sandbox-lab.md"));
     const initialStudio = ((await client(made.root).run("project_skill", {})).data as {
-      studio: { skills: { name: string; linked: boolean; categories?: string[]; cover?: string }[]; folder: string };
+      studio: { skills: { name: string; linked: boolean; categories?: string[]; cover?: string; filesList: string[]; readableReadmes: string[] }[]; folder: string };
     }).studio;
-    expect(initialStudio.skills[0]).toMatchObject({ name: "my-skill", linked: false, categories: ["genres", "feel"], cover: "skills/my-skill/cover.png" });
+    expect(initialStudio.skills[0]).toMatchObject({
+      name: "my-skill",
+      linked: false,
+      categories: ["genres", "feel"],
+      cover: "skills/my-skill/cover.png",
+      readableReadmes: ["README.md"],
+    });
+    expect(initialStudio.skills[0]?.filesList).toEqual(expect.arrayContaining(["SKILL.md", "README.md", "README.zh-CN.md", "README.ko.md"]));
+    writeFileSync(path.join(studioSkillDir, "README.zh-CN.md"), "# 工作室演示\n\n中文说明。\n");
+    expect(((await client(made.root).run("project_skill", {})).data as { studio: { skills: { readableReadmes: string[] }[] } }).studio.skills[0]?.readableReadmes).toEqual([
+      "README.md",
+      "README.zh-CN.md",
+    ]);
     expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "sandbox-lab.md"))).toBe(true);
     await client(made.root).run("skill_dev", { folder: initialStudio.folder }, { yes: true });
+    // `project_skill` and `skill_show` share one strict local README policy (skipping invalid UTF-8 and interior symlinks).
+    const linkedReadme = linkIfAllowed(path.join(studioSkillDir, "README.md"), path.join(studioSkillDir, "README.fr.md"));
+    expect(((await client(made.root).run("project_skill", {})).data as { studio: { skills: { readableReadmes: string[] }[] } }).studio.skills[0]?.readableReadmes).toEqual([
+      "README.md",
+      "README.zh-CN.md",
+    ]);
+    expect((await client(temp).run("skill_show", { name: "my-skill", locale: "ko" })).data).toMatchObject({ readmeFile: "README.md" });
+    if (linkedReadme) {
+      expect((await client(temp).run("skill_show", { name: "my-skill", locale: "fr" })).data).toMatchObject({ readmeFile: "README.md" });
+      rmSync(path.join(studioSkillDir, "README.fr.md"));
+    }
+    rmSync(path.join(studioSkillDir, "README.ko.md"));
     expect(((await client(made.root).run("project_skill", {})).data as { studio: { skills: { linked: boolean }[] } }).studio.skills[0]?.linked).toBe(true);
     // Authoring chat inside a Skill Studio auto-excludes its own dev-linked Skill from sessionSkills.
     expect(sessionSkills(home, made.root).some((f) => path.basename(f) === "my-skill")).toBe(false);

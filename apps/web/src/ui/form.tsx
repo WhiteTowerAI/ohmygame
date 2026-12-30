@@ -13,7 +13,7 @@ import {
 import { Check, ChevronDown, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
 import { isComposing } from "../keys.ts";
-import { Popover } from "./overlay.js";
+import { Popover, type Placement } from "./overlay.js";
 import "./form.css";
 
 /** A label, the control, and an optional hint or error under it. */
@@ -428,6 +428,7 @@ export function Select<T extends string>({
   label,
   placeholder = t("ui.selectPlaceholder"),
   size = "md",
+  placement = "bottom-start",
   id,
   disabled = false,
   "aria-describedby": describedBy,
@@ -438,6 +439,7 @@ export function Select<T extends string>({
   label: string;
   placeholder?: string;
   size?: "sm" | "md";
+  placement?: Placement;
   id?: string;
   disabled?: boolean;
   "aria-describedby"?: string;
@@ -498,6 +500,7 @@ export function Select<T extends string>({
         open={open}
         onClose={close}
         anchor={anchor}
+        placement={placement}
         matchWidth
         label={label}
       >

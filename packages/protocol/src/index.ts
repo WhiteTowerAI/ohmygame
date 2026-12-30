@@ -1313,6 +1313,113 @@ export const SKILL_CATEGORIES: readonly { id: string; name: LocalizedText }[] = 
 ];
 export const SKILL_CATEGORY_IDS: readonly string[] = SKILL_CATEGORIES.map((category) => category.id);
 
+/** BCP-47-style locale tag accepted on Skill `metadata.ohmygame-*` keys and `README.<locale>.md` filenames. */
+export const SKILL_LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+const SKILL_README_FILE = /^readme(?:\.([^/\\]+))?\.md$/i;
+
+/** Returns the locale tag of a top-level localized Skill README (`README.zh-CN.md` → `"zh-CN"`), or undefined otherwise. */
+export function skillReadmeLocale(file: string): string | undefined {
+  if (file.includes("/") || file.includes("\\")) return undefined;
+  const match = SKILL_README_FILE.exec(file);
+  if (!match?.[1] || !SKILL_LOCALE_TAG.test(match[1])) return undefined;
+  return match[1];
+}
+
+/** True for top-level `README.md` or valid localized `README.<locale>.md` files inside a Skill folder. */
+export function isSkillReadmeFile(file: string): boolean {
+  if (file.includes("/") || file.includes("\\")) return false;
+  return file.toLowerCase() === "readme.md" || skillReadmeLocale(file) !== undefined;
+}
+
+const compareAsciiLower = (left: string, right: string): number => {
+  const a = left.toLowerCase();
+  const b = right.toLowerCase();
+  return a < b ? -1 : a > b ? 1 : left < right ? -1 : left > right ? 1 : 0;
+};
+
+/** Orders `(locale, value)` entries matching `locale`: exact → neutral base → sorted regional siblings. */
+function rankByLocale<T>(items: readonly { locale: string; value: T }[], locale?: string): { locale: string; value: T }[] {
+  const wanted = locale?.trim().toLowerCase();
+  if (!wanted || !items.length) return [];
+  const ordered: { locale: string; value: T }[] = [];
+  const seen = new Set<T>();
+  const push = (entry: { locale: string; value: T } | undefined) => {
+    if (!entry || seen.has(entry.value)) return;
+    seen.add(entry.value);
+    ordered.push(entry);
+  };
+  push(items.find((entry) => entry.locale.toLowerCase() === wanted));
+  const base = wanted.split("-")[0];
+  if (base) {
+    push(items.find((entry) => entry.locale.toLowerCase() === base));
+    for (const entry of items) {
+      if (entry.locale.toLowerCase().startsWith(`${base}-`)) push(entry);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Ranks top-level Skill README files for `locale`: exact locale → neutral base → sorted regional siblings →
+ * default `README.md` → `README.en.md`. When `includeOtherLocales` is true (e.g. Studio document switcher),
+ * remaining localized READMEs are appended in deterministic order; otherwise they are omitted so local readers
+ * fall back to `SKILL.md`.
+ */
+export function rankLocalSkillReadmes(
+  files: readonly string[],
+  locale?: string,
+  options?: { includeOtherLocales?: boolean },
+): string[] {
+  const top = [...new Set(files.filter(isSkillReadmeFile))].sort(compareAsciiLower);
+  if (!top.length) return [];
+  const localized = top.flatMap((file) => {
+    const tag = skillReadmeLocale(file);
+    return tag ? [{ locale: tag, value: file }] : [];
+  });
+  const ordered: string[] = [];
+  const push = (file: string | undefined) => {
+    if (file && !ordered.includes(file)) ordered.push(file);
+  };
+  for (const entry of rankByLocale(localized, locale)) push(entry.value);
+  push(top.find((file) => file.toLowerCase() === "readme.md"));
+  push(top.find((file) => file.toLowerCase() === "readme.en.md"));
+  if (options?.includeOtherLocales) {
+    for (const file of top) push(file);
+  }
+  return ordered;
+}
+
+/**
+ * Ranks marketplace README URLs for `locale`: exact locale → neutral base → sorted regional siblings → default
+ * `readme` → `en`. When none of those exist (a listing that only ships other languages), falls back to the first
+ * sorted locale deterministically because Discover has no local `SKILL.md` archive.
+ */
+export function rankMarketSkillReadmes(
+  entry: { readme?: string; readmes?: Record<string, string> },
+  locale?: string,
+): { file: string; locale?: string }[] {
+  const ordered: { file: string; locale?: string }[] = [];
+  const seen = new Set<string>();
+  const push = (file: string | undefined, tag?: string) => {
+    if (!file || seen.has(file)) return;
+    seen.add(file);
+    ordered.push(tag ? { file, locale: tag } : { file });
+  };
+  const entries = entry.readmes
+    ? Object.entries(entry.readmes)
+        .sort(([left], [right]) => compareAsciiLower(left, right))
+        .map(([tag, file]) => ({ locale: tag, value: file }))
+    : [];
+  for (const match of rankByLocale(entries, locale)) push(match.value, match.locale);
+  push(entry.readme);
+  if (entries.length) {
+    const english = entries.find((each) => each.locale.toLowerCase() === "en");
+    if (english) push(english.value, english.locale);
+    if (!ordered.length) push(entries[0]!.value, entries[0]!.locale);
+  }
+  return ordered;
+}
+
 /** Top-level Discover shelf groups for OhMyGame plugins. */
 export type PluginCategoryGroup = "create" | "engine" | "ship" | "models" | "agents" | "connect";
 

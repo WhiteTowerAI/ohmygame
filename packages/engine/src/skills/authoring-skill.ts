@@ -29,7 +29,7 @@ Build every Skill inside \`skills/<name>/\` as a **focused, portable [Agent Skil
 
 1. **Crisp trigger contract**: Write \`description\` in 1–2 sentences (**under 300 characters**, hard max 1,024) covering **what it does**, **when agents should trigger it without being named**, and—when confusion is likely—**what to skip**.
 2. **Progressive disclosure**: Keep \`SKILL.md\` scannable and procedural (~100–300 lines). Move reference tables, long examples, style guides, and helper scripts into \`references/\`, \`assets/\`, and \`scripts/\`, linked by relative path with explicit "Read when…" routing.
-3. **Human vs agent separation**: Write \`SKILL.md\` strictly for coding agents. Always tag 1–3 standard \`metadata.ohmygame-categories\` slugs so Discover categorizes the Skill properly instead of listing it under "More". Put human storefront copy in \`README.md\` (plus optional \`README.zh-CN.md\`), optional 3:2 artwork in \`cover.webp\`/\`cover.png\`, and localized titles/summaries under \`metadata:\`.
+3. **Human vs agent separation**: Write \`SKILL.md\` strictly for coding agents. Always tag 1–3 standard \`metadata.ohmygame-categories\` slugs so Discover categorizes the Skill properly instead of listing it under "More". Put human storefront copy in \`README.md\` (plus matching \`README.<locale>.md\` such as \`README.zh-CN.md\` when authoring for another language), optional 3:2 artwork in \`cover.webp\`/\`cover.png\`, and localized titles/summaries under \`metadata:\`. Skill Studio previews the best matching human README for the UI language and lets authors switch to \`SKILL.md\` or other READMEs—keep edits to \`README*.md\` aligned with the operational behavior in \`SKILL.md\`.
 4. **Verified behavior**: Pass \`omg skill check skills\` (MCP: \`skill_check\`) cleanly and validate natural triggering, non-triggering near-misses, and baseline delta in the Sandbox Lab.
 
 ## Reference Guides (Load On Demand)
@@ -146,7 +146,7 @@ metadata:
 
 OhMyGame's \`stageSkills()\` strips top-level \`README*.md\`, \`cover.*\`, and \`preview/\` before handing a Skill to any coding agent—so they add **0 tokens** to agent turns while giving humans a clean store/reader page:
 
-- **\`README.md\`** (and optional **\`README.zh-CN.md\`**): rendered first on Discover and Installed (falling back to \`SKILL.md\` when absent). Write for humans: what problem it solves, before/after examples, quick usage, and what files are included.
+- **\`README.md\`** (and optional localized **\`README.<locale>.md\`** such as **\`README.zh-CN.md\`**): rendered automatically in the active UI language on Discover, Installed, plugin Skill previews, and Skill Studio (Installed, plugin previews, and Skill Studio fall back to \`SKILL.md\` when no matching README exists; Discover shows description/metadata and collection members when absent). Write for humans: what problem it solves, before/after examples, quick usage, and what files are included. Remember that editing a README updates human documentation only—behavioral changes belong in \`SKILL.md\` (and then reconcile the READMEs).
 - **\`cover.webp\` / \`cover.png\` / \`cover.jpg\`** (optional, ≤ 5 MB, 3:2 landscape): displayed on Discover, Installed, Skills › Mine, and Studio tiles.
 - **\`preview/\`** (optional): human-only visual preview assets.
 

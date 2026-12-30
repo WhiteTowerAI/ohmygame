@@ -2,10 +2,10 @@
 import { createHash } from "node:crypto";
 import { expandTilde, isWithinPath, nameProblem, relativePath } from "../core/relative.ts";
 import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch } from "node:fs";
-import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { SKILL_CATEGORY_IDS } from "@omg/protocol";
+import { isSkillReadmeFile, rankLocalSkillReadmes, rankMarketSkillReadmes, SKILL_CATEGORY_IDS } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
 import type { EngineModule } from "../core/module.ts";
 import { openFolder } from "../core/process.ts";
@@ -20,71 +20,46 @@ import { imageMime, pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, loadRecords, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
-import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, LOCALE_TAG, PROJECT_SKILLS, readSkill as readSkillFile, readSkillText, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
-import { cachedMarket, type MarketIndex, marketUrl, pickMarketReadme, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap } from "./market.ts";
+import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, readSkillText, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { cachedMarket, type MarketIndex, marketUrl, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap } from "./market.ts";
 import { type Collection, prepare, publish, type PublishCover, type PublishOptions, slug } from "./publish.ts";
 import { SKILL_STUDIO_NOTES, syncSkillAuthoringSkill } from "./authoring-skill.ts";
 import { checkSkillFolder, discoverSkillDirs, scaffoldSkillFiles } from "./scaffold.ts";
 
-/** True for top-level `README.md` or `README.<locale>.md` files matching `LOCALE_TAG`. */
-function isLocalReadmeFile(file: string): boolean {
-  if (file.includes("/")) return false;
-  const match = /^readme(?:\.([^/]+))?\.md$/i.exec(file);
-  return Boolean(match && (!match[1] || LOCALE_TAG.test(match[1])));
-}
-
-/** Returns candidate top-level README files in priority order (exact locale -> neutral base -> regional -> README.md -> README.en.md). */
-export function localReadmeCandidates(files: readonly string[], locale?: string): string[] {
-  const top = files.filter(isLocalReadmeFile);
-  if (!top.length) return [];
-  const ordered: string[] = [];
-  const push = (candidate: string | undefined) => {
-    if (candidate && !ordered.includes(candidate)) ordered.push(candidate);
-  };
-  const wanted = locale?.trim().toLowerCase();
-  if (wanted) {
-    push(top.find((each) => each.toLowerCase() === `readme.${wanted}.md`));
-    const base = wanted.split("-")[0];
-    if (base) {
-      push(top.find((each) => each.toLowerCase() === `readme.${base}.md`));
-      for (const each of top) {
-        const lower = each.toLowerCase();
-        if (lower.startsWith(`readme.${base}-`) && lower.endsWith(".md")) push(each);
-      }
-    }
-  }
-  push(top.find((each) => each.toLowerCase() === "readme.md"));
-  push(top.find((each) => each.toLowerCase() === "readme.en.md"));
-  return ordered;
-}
 /** The largest text file `skill_show` returns inline. */
 const MAX_SHOWN = 512 * 1024;
 /** The largest image file `skill_show` returns as a data URL preview. */
 const MAX_IMAGE_SHOWN = 5 * 1024 * 1024;
+const SKIPPED_DIRS = new Set(["__MACOSX", "node_modules"]);
+const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
 
-/** A Skill's files, relative to its folder, without hidden ones; at most `max` (primary root docs first so they are never evicted). */
+/** A Skill's files, relative to its folder, without hidden ones; at most `max` (`SKILL.md` and `README*.md` reserved first). */
 function filesOf(folder: string, max = 200): string[] {
   const found: string[] = [];
   const walk = (relative: string) => {
     let entries: { name: string; dir: boolean }[];
     try {
       entries = readdirSync(path.join(folder, relative), { withFileTypes: true })
-        .filter((each) => !each.name.startsWith("."))
+        .filter((each) => !each.name.startsWith(".") && (!each.isDirectory() || !SKIPPED_DIRS.has(each.name)))
         .map((each) => ({ name: each.name, dir: each.isDirectory() }))
         .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
     } catch {
       return;
     }
-    const primary = (name: string) => relative === "" && (name === "SKILL.md" || isLocalReadmeFile(name));
-    // Emit primary root docs (`SKILL.md`, `README*.md`), then remaining files in this directory, then subdirectories,
-    // so neither large subfolders nor > 200 alphabetically earlier root files can evict primary Skill docs.
-    for (const entry of entries) {
-      if (entry.dir || !primary(entry.name)) continue;
-      if (found.length >= max) return;
-      found.push(entry.name);
+    const isReadme = (name: string) => relative === "" && isSkillReadmeFile(name);
+    // Reserve `SKILL.md` first, then top-level `README*.md`, then remaining root files, then subdirectories,
+    // so large folders or many root assets can never evict primary Skill docs.
+    if (relative === "") {
+      const skillEntry = entries.find((entry) => !entry.dir && entry.name === "SKILL.md");
+      if (skillEntry && found.length < max) found.push(skillEntry.name);
+      for (const entry of entries) {
+        if (entry.dir || !isReadme(entry.name)) continue;
+        if (found.length >= max) return;
+        found.push(entry.name);
+      }
     }
     for (const entry of entries) {
-      if (entry.dir || primary(entry.name)) continue;
+      if (entry.dir || (relative === "" && (entry.name === "SKILL.md" || isReadme(entry.name)))) continue;
       if (found.length >= max) return;
       found.push(path.join(relative, entry.name).split(path.sep).join("/"));
     }
@@ -96,6 +71,37 @@ function filesOf(folder: string, max = 200): string[] {
   };
   walk("");
   return found.sort();
+}
+
+/**
+ * Reads a top-level Skill README if it is a regular non-symlink file inside `folderReal` within `MAX_SHOWN`
+ * containing valid non-empty UTF-8 text without NUL bytes. Shared by `skill_show` and `project_skill` so
+ * Installed and Skill Studio agree on which READMEs are readable.
+ */
+async function readLocalSkillReadme(folderReal: string, file: string): Promise<string | undefined> {
+  if (!isSkillReadmeFile(file)) return undefined;
+  try {
+    const full = path.join(folderReal, file);
+    const info = await lstat(full);
+    if (info.isSymbolicLink() || !info.isFile() || info.size <= 0 || info.size > MAX_SHOWN) return undefined;
+    if (!isWithinPath(folderReal, await realpath(full))) return undefined;
+    const bytes = await readFile(full);
+    if (bytes.length === 0 || bytes.length > MAX_SHOWN || bytes.includes(0)) return undefined;
+    const text = UTF8_STRICT.decode(bytes);
+    return text.trim() ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Top-level `README*.md` files in `files` that pass `readLocalSkillReadme` inside `folderReal`. */
+async function readableReadmesOf(folderReal: string, files: readonly string[]): Promise<string[]> {
+  const readable: string[] = [];
+  for (const file of files) {
+    if (!isSkillReadmeFile(file)) continue;
+    if ((await readLocalSkillReadme(folderReal, file)) !== undefined) readable.push(file);
+  }
+  return readable;
 }
 
 /** A folder's names, or none when it isn't there. */
@@ -605,15 +611,24 @@ export function skillsModule(): EngineModule {
           if (!target) throw new EngineError("not_found", `The Skills market has no ${input.kind ?? "entry"} ${input.id}`, { next: "omg skill market" });
           const safeReadme = resolveMarketAsset(target.entry.readme, read.from, origin);
           const safeReadmes = resolveMarketAssetMap(target.entry.readmes, read.from, origin);
-          const picked = pickMarketReadme(
+          const candidates = rankMarketSkillReadmes(
             {
               ...(safeReadme ? { readme: safeReadme } : {}),
               ...(safeReadmes ? { readmes: safeReadmes } : {}),
             },
             input.locale,
           );
-          if (!picked) return { text: "", data: { id: input.id, kind: target.kind } };
-          const readme = await readMarketReadme(picked.file, origin);
+          if (!candidates.length) return { text: "", data: { id: input.id, kind: target.kind } };
+          let picked = candidates[0]!;
+          let readme: string | undefined;
+          for (const candidate of candidates) {
+            const loaded = await readMarketReadme(candidate.file, origin);
+            if (loaded !== undefined) {
+              picked = candidate;
+              readme = loaded;
+              break;
+            }
+          }
           return {
             text: readme ?? "",
             data: {
@@ -664,19 +679,12 @@ export function skillsModule(): EngineModule {
           let readme: string | undefined;
           let readmeFile: string | undefined;
           if (!input.file) {
-            for (const candidate of localReadmeCandidates(files, input.locale)) {
-              try {
-                const candidateReal = await realpath(path.join(skill.folder, candidate));
-                if (!isWithinPath(folderReal, candidateReal)) continue;
-                if ((await stat(candidateReal)).size > MAX_SHOWN) continue;
-                const readmeBytes = await readFile(candidateReal);
-                if (readmeBytes.length <= MAX_SHOWN && !readmeBytes.includes(0)) {
-                  readme = readmeBytes.toString("utf8");
-                  readmeFile = candidate;
-                  break;
-                }
-              } catch {
-                // Try the next README candidate.
+            for (const candidate of rankLocalSkillReadmes(files, input.locale)) {
+              const candidateText = await readLocalSkillReadme(folderReal, candidate);
+              if (candidateText !== undefined) {
+                readme = candidateText;
+                readmeFile = candidate;
+                break;
               }
             }
           }
@@ -1146,26 +1154,31 @@ export function skillsModule(): EngineModule {
           const checked = checkSkillFolder(found);
           const globals = recordsAt(home, { scope: "global" });
           const globalRoot = globalSkills(home);
-          const skills = checked.skills.map((skill) => {
-            const realSkill = realpathSync(skill.folder);
-            const rec = globals[skill.name];
-            const linkExists = Boolean(lstatSync(path.join(globalRoot, skill.name), { throwIfNoEntry: false })?.isSymbolicLink());
-            const linked = Boolean(rec?.dev && rec.source === realSkill && linkExists);
-            const installedFrom = !linked && existsSync(path.join(globalRoot, skill.name, "SKILL.md")) ? (rec?.source ?? "global") : undefined;
-            const skillRel = relativePath(root, skill.folder);
-            const coverStat = skill.cover ? statSync(path.join(skill.folder, skill.cover), { throwIfNoEntry: false }) : undefined;
-            const coverVersion = coverStat?.isFile() ? `${Math.trunc(coverStat.mtimeMs)}-${coverStat.size}` : undefined;
-            return {
-              ...skill,
-              relative: skillRel,
-              ...(skill.cover ? { cover: `${skillRel}/${skill.cover}` } : {}),
-              ...(coverVersion ? { coverVersion } : {}),
-              linked,
-              mode: linked && rec?.mode === "on-demand" ? ("on-demand" as const) : ("always" as const),
-              ...(installedFrom ? { installedFrom } : {}),
-              filesList: filesOf(skill.folder),
-            };
-          });
+          const skills = await Promise.all(
+            checked.skills.map(async (skill) => {
+              const realSkill = realpathSync(skill.folder);
+              const rec = globals[skill.name];
+              const linkExists = Boolean(lstatSync(path.join(globalRoot, skill.name), { throwIfNoEntry: false })?.isSymbolicLink());
+              const linked = Boolean(rec?.dev && rec.source === realSkill && linkExists);
+              const installedFrom = !linked && existsSync(path.join(globalRoot, skill.name, "SKILL.md")) ? (rec?.source ?? "global") : undefined;
+              const skillRel = relativePath(root, skill.folder);
+              const coverStat = skill.cover ? statSync(path.join(skill.folder, skill.cover), { throwIfNoEntry: false }) : undefined;
+              const coverVersion = coverStat?.isFile() ? `${Math.trunc(coverStat.mtimeMs)}-${coverStat.size}` : undefined;
+              const filesList = filesOf(skill.folder);
+              const readableReadmes = await readableReadmesOf(realSkill, filesList);
+              return {
+                ...skill,
+                relative: skillRel,
+                ...(skill.cover ? { cover: `${skillRel}/${skill.cover}` } : {}),
+                ...(coverVersion ? { coverVersion } : {}),
+                linked,
+                mode: linked && rec?.mode === "on-demand" ? ("on-demand" as const) : ("always" as const),
+                ...(installedFrom ? { installedFrom } : {}),
+                filesList,
+                readableReadmes,
+              };
+            }),
+          );
           const rawCollection = settings.collection && typeof settings.collection === "object" && !Array.isArray(settings.collection) ? (settings.collection as Record<string, unknown>) : undefined;
           const collection = rawCollection
             ? {

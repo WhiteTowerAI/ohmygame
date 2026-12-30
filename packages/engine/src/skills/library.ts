@@ -7,6 +7,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { SKILL_LOCALE_TAG } from "@omg/protocol";
 import { openProjectPlugins } from "../plugins/pages.ts";
 import { chosenSkillSync, projectPlugins, projectPluginsFrom, readProjectSettingsSync } from "../project/paths.ts";
 import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
@@ -95,7 +96,6 @@ export interface SkillMeta {
   categories?: string[];
 }
 
-export const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 export const MAX_DISPLAY_NAME = 120;
 export const MAX_SUMMARY = 500;
 
@@ -207,7 +207,7 @@ function localizedMetadata(metadata: Record<string, string>, prefix: string, max
     if (!key.startsWith(`${prefix}-`)) continue;
     const locale = key.slice(prefix.length + 1);
     const value = raw.trim();
-    if (!value || !LOCALE_TAG.test(locale)) continue;
+    if (!value || !SKILL_LOCALE_TAG.test(locale)) continue;
     out[locale] = value.slice(0, maxLength);
   }
   return Object.keys(out).length ? out : undefined;
@@ -510,7 +510,12 @@ export function sessionSkills(home: string, project: string, snapshot?: PluginSn
     .map((skill) => skill.folder);
 }
 
-/** True for top-level human-facing relative paths (`cover.*`, `preview/`, and `README*.md`) stripped from agent sessions. */
+/**
+ * True for top-level human-facing relative paths (`cover.*`, `preview/`, and `README.md` / single-suffix
+ * `README.<tag>.md`) stripped from agent sessions. Intentionally broader than `isSkillReadmeFile` (stripping
+ * single-suffix drafts like `README.draft.md` too so human notes never leak into agent workspaces, while UI/reader
+ * surfaces only expose recognized locale READMEs).
+ */
 export function isShowcaseRelativePath(relative: string, isDirectory = false): boolean {
   const normalized = relative.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
   if (!normalized) return false;

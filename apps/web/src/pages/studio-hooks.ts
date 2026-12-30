@@ -201,6 +201,7 @@ export interface StudioSkill {
   mode: "always" | "on-demand";
   installedFrom?: string;
   filesList: string[];
+  readableReadmes?: string[];
 }
 
 export interface ProjectSkillStudio {
