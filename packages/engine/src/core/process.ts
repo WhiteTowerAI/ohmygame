@@ -607,9 +607,9 @@ export function shimTarget(
 }
 
 /**
- * `spawn`, for a program that may be a Windows `.cmd`. On Windows a console program the engine starts would get a
- * console window of its own (the engine has none), so it runs hidden; one started `detached` gets no console at all,
- * and isn't hidden, because hiding would hide the window of a program the person opened (an editor).
+ * `spawn`, for a program that may be a Windows `.cmd`. On Windows a console program the engine starts runs hidden so
+ * it never allocates or takes over a console window; one started `detached` gets no console at all, and isn't hidden,
+ * because hiding would hide the window of a program the person opened (an editor).
  */
 export function spawnProgram(command: string, args: readonly string[], options: SpawnOptions): ChildProcess {
   let env = options.env;

@@ -429,9 +429,62 @@ fn parse_reg_value(output: &str, name: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+/// Hidden headless console + own process group: detaches the background engine from the caller's terminal
+/// (closing it or Ctrl-C leaves the engine running) while giving inheriting console children (such as
+/// Playwright's `chrome-headless-shell.exe`) a hidden console instead of allocating a visible window.
+#[cfg(windows)]
+const WINDOWS_ENGINE_CREATION_FLAGS: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+
+/// Whether this process is attached to a Windows console (visible, ConPTY, or hidden `CREATE_NO_WINDOW`).
+#[cfg(windows)]
+pub(crate) fn has_console() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid 1-element buffer matching `count = 1`; Win32 returns the total attached
+    // process count (>= 1) without writing past `count`, or 0 when no console is attached.
+    unsafe { GetConsoleProcessList(&mut pid, 1) > 0 }
+}
+
+/// Applies the Windows creation flags for the autostarted background engine.
+#[cfg(windows)]
+fn configure_engine_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(WINDOWS_ENGINE_CREATION_FLAGS);
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn console_state() -> (Vec<u32>, bool) {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
+        fn GetConsoleWindow() -> *mut c_void;
+    }
+    let mut pids = vec![0u32; 64];
+    // SAFETY: `pids` provides `pids.len()` writable DWORDs.
+    let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), u32::try_from(pids.len()).unwrap_or(u32::MAX)) } as usize;
+    if count > pids.len() {
+        pids.resize(count, 0);
+        // SAFETY: `pids` was resized to hold `count` writable DWORDs.
+        let reread = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), u32::try_from(pids.len()).unwrap_or(u32::MAX)) } as usize;
+        pids.truncate(reread.min(pids.len()));
+    } else {
+        pids.truncate(count);
+    }
+    // SAFETY: `GetConsoleWindow` takes no arguments and returns an HWND or null.
+    let has_window = !unsafe { GetConsoleWindow() }.is_null();
+    (pids, has_window)
+}
+
+#[cfg(windows)]
 fn codex_store_dirs() -> Vec<PathBuf> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     const PACKAGES_KEY: &str = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
     let reg = env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\reg.exe");
     let Ok(output) = Command::new(&reg).args(["query", PACKAGES_KEY, "/f", "OpenAI.Codex_", "/k"]).creation_flags(CREATE_NO_WINDOW).output() else {
@@ -849,13 +902,7 @@ fn spawn(home: &Path) -> Result<Child, CliError> {
         launch.command.process_group(0);
     }
     #[cfg(windows)]
-    {
-        // No console and its own process group, so closing this terminal or Ctrl-C leaves the engine running.
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        launch.command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
+    configure_engine_console(&mut launch.command);
     launch.command.spawn().map_err(|cause| launch.spawn_error("start", cause))
 }
 
@@ -1246,5 +1293,73 @@ HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
         let abandoned = acquire_install_mutex_named(&name, Duration::from_secs(5)).expect("abandoned mutex should be acquired");
         drop(abandoned);
         unsafe { win_mutex::CloseHandle(leaked_handle as *mut c_void) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_console_probe() {
+        let Ok(role) = env::var("OMG_TEST_ENGINE_CONSOLE_PROBE") else {
+            return;
+        };
+        let out = PathBuf::from(env::var_os("OMG_TEST_CONSOLE_OUT").expect("probe output path"));
+        if role == "parent" {
+            let exe = env::current_exe().expect("test binary path");
+            let status = Command::new(exe)
+                .args(["--exact", "engine::tests::windows_console_probe", "--nocapture"])
+                .env("OMG_TEST_ENGINE_CONSOLE_PROBE", "child")
+                .env("OMG_TEST_CONSOLE_PARENT_PID", std::process::id().to_string())
+                .env("OMG_TEST_CONSOLE_OUT", &out)
+                .status()
+                .expect("unhidden grandchild should run");
+            assert!(status.success(), "grandchild failed: {status}");
+            return;
+        }
+        if role == "child" {
+            let parent: u32 = env::var("OMG_TEST_CONSOLE_PARENT_PID").expect("parent pid").parse().expect("u32 pid");
+            let (pids, has_window) = console_state();
+            let payload = serde_json::json!({
+                "parent": parent,
+                "self": std::process::id(),
+                "hasConsole": has_console(),
+                "hasWindow": has_window,
+                "pids": pids,
+            });
+            fs::write(&out, payload.to_string()).expect("write probe output");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_engine_spawn_gives_unhidden_children_a_shared_hidden_console() {
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & CREATE_NEW_PROCESS_GROUP, CREATE_NEW_PROCESS_GROUP);
+        assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & DETACHED_PROCESS, 0);
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let out = env::temp_dir().join(format!("omg-engine-console-probe-{}-{stamp}.json", std::process::id()));
+        let exe = env::current_exe().expect("test binary path");
+        let mut cmd = Command::new(exe);
+        cmd.args(["--exact", "engine::tests::windows_console_probe", "--nocapture"])
+            .env("OMG_TEST_ENGINE_CONSOLE_PROBE", "parent")
+            .env("OMG_TEST_CONSOLE_OUT", &out);
+        configure_engine_console(&mut cmd);
+        let output = cmd.output().expect("engine-configured parent should run");
+        let body = fs::read_to_string(&out);
+        let _ = fs::remove_file(&out);
+        assert!(
+            output.status.success(),
+            "parent failed ({}): stdout={} stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let report: serde_json::Value = serde_json::from_str(&body.expect("probe output missing")).expect("valid probe json");
+        let parent_pid = report["parent"].as_u64().expect("parent pid");
+        let self_pid = report["self"].as_u64().expect("self pid");
+        let pids: Vec<u64> = report["pids"].as_array().expect("pids array").iter().filter_map(serde_json::Value::as_u64).collect();
+        assert_eq!(report["hasConsole"].as_bool(), Some(true), "grandchild must be attached to a console: {report}");
+        assert_eq!(report["hasWindow"].as_bool(), Some(false), "grandchild must not have a visible console window: {report}");
+        assert!(pids.contains(&self_pid), "grandchild PID missing from its own console list: {report}");
+        assert!(pids.contains(&parent_pid), "grandchild should inherit the parent's hidden console: {report}");
     }
 }
