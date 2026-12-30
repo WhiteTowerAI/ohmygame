@@ -6,7 +6,8 @@ import { keepChoice, readChoice } from "../choices.ts";
 import { language, t } from "../i18n.ts";
 import { Copy, Download } from "../icons.ts";
 import { Button, Dialog, SegmentedControl, Switch } from "../ui/index.ts";
-import { compact, heatmap, RANGES, type Range, startOf, type Stats, summarize, tokensOf, type UsageGroup } from "./usage.tsx";
+import { heatmap, RANGES, type Range, startOf, type Stats, summarize, tokensOf, type UsageGroup } from "./usage-data.ts";
+import { compact } from "./usage-summary.tsx";
 
 export type UsageColor = "blue" | "green" | "orange" | "purple" | "pink" | "mono";
 type CardLayout = "landscape" | "portrait" | "strip";
@@ -148,7 +149,8 @@ function UsageCard({
 }) {
   const { width, height } = SIZES[layout];
   const colors = palette(look, color);
-  const summary = useMemo(() => summarize(stats, range), [stats, range]);
+  const defaultModelLabel = t("usage.defaultModel");
+  const summary = useMemo(() => summarize(stats, range, defaultModelLabel), [stats, range, defaultModelLabel]);
   const weeks = useMemo(() => heatmap(stats.rows, stats.today, 52), [stats]);
   const yearActiveDays = useMemo(() => weeks.reduce((sum, week) => sum + week.filter((cell) => !cell.future && cell.tokens > 0).length, 0), [weeks]);
   const tokens = tokensOf(summary.totals);
@@ -354,7 +356,7 @@ function Models({
   rowHeight?: number;
   size?: number;
 }) {
-  const shown = models.slice(0, count);
+  const shown = models.filter((model) => tokensOf(model) > 0).slice(0, count);
   if (!shown.length) return null;
   const repeated = new Set(shown.map((model) => model.label).filter((label, index, labels) => labels.indexOf(label) !== index));
   const characters = Math.floor(width / (size * 0.62)) - 10;

@@ -10,7 +10,7 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { joinPath, pathName, pathParent, windowsPath } from "../paths.ts";
 import { forgetProject } from "../preferences.ts";
-import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Terminal, Trash2 } from "../icons.ts";
+import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, ExternalLink, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Terminal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
@@ -21,6 +21,8 @@ import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuE
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { Group, Row } from "./settings-shared.tsx";
+import { setGlobalUsageTarget, type Range } from "./usage-data.ts";
+import { ProjectUsagePanel, useUsageStats } from "./usage-summary.tsx";
 
 const loadMediaPicker = () => import("./media-picker.tsx");
 const MediaPicker = lazy(() => loadMediaPicker().then((mod) => ({ default: mod.MediaPicker })));
@@ -99,6 +101,8 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
   );
 }
 
+type ProjectSettingsTab = "general" | "models" | "usage";
+
 /** `open` is a card's: its menu opens and pins the project too. */
 export function useProjectMenu(
   project: Project,
@@ -112,7 +116,7 @@ export function useProjectMenu(
   openExport: () => void;
   openTerminal: () => Promise<void>;
 } {
-  const [settingsTab, setSettingsTab] = useState<"general" | "models">();
+  const [settingsTab, setSettingsTab] = useState<ProjectSettingsTab>();
   const [extensionsTab, setExtensionsTab] = useState<"plugins" | "skills">();
   const [history, setHistory] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -239,9 +243,12 @@ const COMPACT_SYMBOLS = 12;
 /** Initial editable title for rename inputs: blank when still on the default placeholder so typing replaces it cleanly. */
 const editableTitle = (project: Project) => (project.title === UNTITLED_PROJECT ? "" : (project.title ?? project.name));
 
-/** Unified Project Settings dialog: General (name, icon, cover) and Models (per-project media defaults). */
-function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Project; initialTab: "general" | "models"; onClose: () => void }) {
-  const [tab, setTab] = useState<"general" | "models">(initialTab);
+/** Unified Project Settings dialog: General (name, icon, cover), Models (per-project media defaults), and Usage. */
+function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Project; initialTab: ProjectSettingsTab; onClose: () => void }) {
+  const [tab, setTab] = useState<ProjectSettingsTab>(initialTab);
+  const [usageActivated, setUsageActivated] = useState(initialTab === "usage");
+  const [usageRange, setUsageRange] = useState<Range>("all");
+  const usageState = useUsageStats(project.root, usageActivated);
   const [name, setName] = useState(() => editableTitle(project));
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string>();
@@ -371,17 +378,51 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
 
   const visibleSymbols = symbolsExpanded ? PROJECT_SYMBOLS : PROJECT_SYMBOLS.slice(0, COMPACT_SYMBOLS);
 
+  const selectTab = (next: ProjectSettingsTab) => {
+    setTab(next);
+    if (next === "usage") setUsageActivated(true);
+  };
+
   return (
-    <Dialog open onClose={onClose} size="md" title={t("projectMenu.settingsTitle")} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
+    <Dialog
+      open
+      onClose={onClose}
+      size="md"
+      title={t("projectMenu.settingsTitle")}
+      footer={
+        tab === "usage" ? (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="project-usage-full-link"
+              onClick={() => {
+                setGlobalUsageTarget(project.root, usageRange);
+                onClose();
+                navigate("/settings/usage");
+              }}
+            >
+              <span>{t("usage.viewFull")}</span>
+              <ExternalLink size="xs" aria-hidden="true" />
+            </Button>
+            <span className="project-usage-footer-spacer" />
+            <Button onClick={onClose}>{t("common.close")}</Button>
+          </>
+        ) : (
+          <Button onClick={onClose}>{t("common.close")}</Button>
+        )
+      }
+    >
       <div className="project-settings-tabs">
-        <Tabs<"general" | "models">
+        <Tabs<ProjectSettingsTab>
           variant="pills"
           label={t("projectMenu.settingsTitle")}
           value={tab}
-          onChange={setTab}
+          onChange={selectTab}
           tabs={[
             { value: "general", label: t("projectMenu.general") },
             { value: "models", label: t("projectMenu.models") },
+            { value: "usage", label: t("projectMenu.usage") },
           ]}
         />
       </div>
@@ -522,8 +563,10 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
             </div>
           ) : null}
         </div>
-      ) : (
+      ) : tab === "models" ? (
         <ProjectModelsPanel project={project} />
+      ) : (
+        <ProjectUsagePanel projectName={projectDisplayName(project)} range={usageRange} onRangeChange={setUsageRange} state={usageState} />
       )}
     </Dialog>
   );

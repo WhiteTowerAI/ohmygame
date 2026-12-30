@@ -8,13 +8,13 @@ import { effectiveChatConfig, type ChatCommand, type ChatLaterEvent, type ChatMo
 import { type Static, Type } from "typebox";
 import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { expandTilde, nameProblem } from "../core/relative.ts";
+import { expandTilde, nameProblem, samePath } from "../core/relative.ts";
 import { imageExtension } from "../image/picture.ts";
 import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import { chatOwnerProjectSync, chosenDesign, chosenTitle } from "../project/paths.ts";
+import { chatOwnerProjectSync, chosenDesign, chosenTitle, findProject, PROJECT_FILE } from "../project/paths.ts";
 import { hasOhMyGameChatModels, isOwnModel, relayCatalogFor } from "../gateway/module.ts";
 import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { mediaUsageRows } from "../generate/usage.ts";
@@ -29,7 +29,7 @@ import type { Board } from "../canvas/edit.ts";
 import { CANVAS_FOLDER, readBoard, readIndex, readJobs, type CanvasIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
-import { dayIn, describeUsageRows, type TokenCounts, type UsageRow, usageRows } from "./usage.ts";
+import { dayIn, describeUsageRows, type UnpricedBucket, type UsageRow, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
@@ -566,12 +566,13 @@ export function chatModule(options: ChatOptions): EngineModule {
         agents: false,
         summary: "Show the tokens agents used in chats on this computer, by model and project",
         description:
-          'Adds up what each turn\'s agent reported in the chats of every project on the projects list: the last --days days (0 for all), the models and projects that used the most, and the agents\' time. --json has every day\'s rows for the whole history, by project, agent and model ("" for the agent\'s default); --time-zone sets which day a turn falls on, this computer\'s by default. The API-price figure is the agent\'s own; a subscription isn\'t charged it.',
+          'Adds up what each turn\'s agent reported in the chats of every project on the projects list, or one registered project with --project (pass a folder or . for the current project): the last --days days (0 for all), the models and projects that used the most, and the agents\' time. --json has every day\'s rows for the whole history, by project, agent and model ("" for the agent\'s default), with pricing coverage; --time-zone sets which day a turn falls on, this computer\'s by default. The API-price figure is estimated at public API rates; a subscription isn\'t charged it.',
         risk: "read",
         scope: "global",
         input: Type.Object({
           days: Type.Integer({ minimum: 0, maximum: 3660, default: 30, description: "How many days back the summary covers, today included; 0 for all" }),
           timeZone: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "An IANA time zone, such as Asia/Shanghai" })),
+          project: Type.Optional(Type.String({ minLength: 1, description: "Limit usage to one registered project (its folder, or . for the current project)" })),
         }),
         async run(input, call) {
           let today: string;
@@ -580,8 +581,44 @@ export function chatModule(options: ChatOptions): EngineModule {
           } catch {
             throw new EngineError("invalid_input", `${input.timeZone} isn't a time zone.`);
           }
-          const projects = (await ProjectRegistry.for(context.home).list({ visuals: false })).filter((project) => !project.missing);
-          const unpriced = new Map<UsageRow, TokenCounts>();
+          const registry = ProjectRegistry.for(context.home);
+          const display = (entry: { name: string; title?: string }) => (entry.title && entry.title !== UNTITLED_PROJECT ? entry.title : entry.name);
+          let scopedProject: { root: string; name: string } | undefined;
+          let projects: { root: string; name: string }[];
+          if (input.project !== undefined) {
+            const raw = input.project.trim();
+            if (!raw) throw new EngineError("invalid_input", "Give a project folder.");
+            const resolved = path.resolve(call.cwd ?? process.cwd(), expandTilde(raw));
+            const canonicalResolved = await realpath(resolved).catch(() => resolved);
+            const records = await registry.records();
+            // Match an exact registered root first so a missing nested project never silently resolves to its parent.
+            let record = records.find((each) => samePath(each.root, canonicalResolved));
+            if (!record) {
+              const found = await findProject(resolved).catch(() => undefined);
+              if (found) {
+                const candidate = chatOwnerProjectSync(found);
+                record = records.find((each) => samePath(each.root, candidate));
+              }
+            }
+            if (!record) {
+              throw new EngineError("not_found", `${input.project} isn't on the projects list.`, { next: "omg project list" });
+            }
+            const present = await stat(path.join(record.root, PROJECT_FILE)).then(
+              (info) => info.isFile(),
+              () => false,
+            );
+            if (!present) {
+              throw new EngineError("not_found", `${record.root} isn't on disk anymore.`);
+            }
+            const title = await chosenTitle(record.root);
+            scopedProject = { root: record.root, name: display({ name: path.basename(record.root), title }) };
+            projects = [scopedProject];
+          } else {
+            projects = (await registry.list({ visuals: false }))
+              .filter((project) => !project.missing)
+              .map((project) => ({ root: project.root, name: display(project) }));
+          }
+          const unpriced = new Map<UsageRow, UnpricedBucket>();
           const rows = usageRows(
             projects.map((project) => project.root),
             input.timeZone,
@@ -590,20 +627,40 @@ export function chatModule(options: ChatOptions): EngineModule {
           const needCost = [...new Set([...unpriced.keys()].filter((row) => row.model).map((row) => row.model))];
           if (needCost.length) {
             const rates: Record<string, ModelCost> = await lookupModelsDevCosts(needCost, call.signal).catch(() => ({}));
-            for (const [row, tokens] of unpriced) {
+            for (const [row, bucket] of unpriced) {
               const rate = row.model ? rates[row.model] : undefined;
               if (rate) {
-                row.costUsd = Math.round((row.costUsd + estimateTokenCost(tokens, rate)) * 1e9) / 1e9;
+                row.costUsd = Math.round((row.costUsd + estimateTokenCost(bucket, rate)) * 1e9) / 1e9;
+                row.pricing.estimatedTurns += bucket.turns;
+                row.pricing.unpricedTurns = Math.max(0, row.pricing.unpricedTurns - bucket.turns);
               }
             }
           }
-          const mediaRows = mediaUsageRows(context.home, input.timeZone);
-          const display = (project: { name: string; title?: string }) => (project.title && project.title !== UNTITLED_PROJECT ? project.title : project.name);
-          const names = Object.fromEntries(projects.map((project) => [project.root, display(project)]));
+          const canonicalCache = new Map<string, string>();
+          const matchRegistered = (target: string) => projects.find((entry) => samePath(entry.root, target))?.root;
+          const normalizeProject = (rawProject: string): string => {
+            const cached = canonicalCache.get(rawProject);
+            if (cached !== undefined) return cached;
+            const direct = matchRegistered(rawProject);
+            if (direct) {
+              canonicalCache.set(rawProject, direct);
+              return direct;
+            }
+            // Unwrap legacy Skill Studio `<studio>/sandbox` media rows and symlinks onto their owning registered project.
+            const owner = existsSync(path.join(rawProject, PROJECT_FILE)) ? chatOwnerProjectSync(rawProject) : rawProject;
+            const normalized = matchRegistered(owner) ?? owner;
+            canonicalCache.set(rawProject, normalized);
+            return normalized;
+          };
+          const mediaRows = mediaUsageRows(context.home, input.timeZone, {
+            ...(scopedProject ? { project: scopedProject.root } : {}),
+            normalizeProject,
+          });
+          const names = Object.fromEntries(projects.map((project) => [project.root, project.name]));
           const agents = Object.fromEntries(Object.entries(chats.drivers).map(([id, driver]) => [id, driver.title]));
           return {
-            text: describeUsageRows(rows, input.days, today, names, agents, mediaRows),
-            data: { rows, mediaRows, today, projects: projects.map((project) => ({ root: project.root, name: display(project) })), agents },
+            text: describeUsageRows(rows, input.days, today, names, agents, mediaRows, scopedProject ? { projectName: scopedProject.name } : undefined),
+            data: { rows, mediaRows, today, projects, agents },
           };
         },
       }),
