@@ -21,7 +21,7 @@ import { useImageContextMenu } from "../image-viewer.tsx";
 import { foldDelegateWaits, foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
-import { Markdown, PlainTextWithLinks } from "../markdown.tsx";
+import { Markdown, PlainTextWithLinks, type ProjectFileLinkController, WebLink } from "../markdown.tsx";
 import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -149,13 +149,13 @@ export function Thread({
   state,
   items,
   onOpenFile,
-  previewHtml,
+  fileLinks,
   fileVersions,
 }: {
   state: ChatState;
   items: ChatItem[];
   onOpenFile?: OpenFile;
-  previewHtml?: (file: string) => (() => void) | undefined;
+  fileLinks?: ProjectFileLinkController;
   fileVersions?: ReadonlyMap<string, string>;
 }) {
   const { status } = state;
@@ -444,7 +444,7 @@ export function Thread({
             copiedId={hasUserId(copied) ? copied : undefined}
             onOpenFile={stableOpenFile}
             onOpenMedia={stableOpenMedia}
-            previewHtml={previewHtml}
+            fileLinks={fileLinks}
             actions={actions}
           />
         );
@@ -477,7 +477,7 @@ interface TurnProps {
   copiedId: string | undefined;
   onOpenFile?: OpenFile;
   onOpenMedia?: (file: string) => void;
-  previewHtml?: (file: string) => (() => void) | undefined;
+  fileLinks?: ProjectFileLinkController;
   actions: TurnActions;
 }
 
@@ -532,7 +532,7 @@ function areTurnPropsEqual(prev: TurnProps, next: TurnProps): boolean {
     prev.copiedId === next.copiedId &&
     prev.onOpenFile === next.onOpenFile &&
     prev.onOpenMedia === next.onOpenMedia &&
-    prev.previewHtml === next.previewHtml &&
+    prev.fileLinks === next.fileLinks &&
     prev.actions === next.actions &&
     sameTurnFileVersions(next.turn, prev.fileVersions, next.fileVersions)
   );
@@ -671,7 +671,7 @@ const Turn = memo(function Turn({
   copiedId,
   onOpenFile,
   onOpenMedia,
-  previewHtml,
+  fileLinks,
   actions,
 }: TurnProps) {
   const turnRef = useRef<HTMLElement>(null);
@@ -836,13 +836,13 @@ const Turn = memo(function Turn({
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
       item[0]?.step?.action === "helper" ? (
-        <HelperGroup key={item[0]!.id} helpers={item} live={live} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} previewHtml={previewHtml} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
+        <HelperGroup key={item[0]!.id} helpers={item} live={live} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} fileLinks={fileLinks} onOpenDelegate={actions.openDelegate} onStopDelegate={actions.stopDelegate} />
       ) : (
         <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
       )
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
-        <Markdown text={item.text} root={root} onFile={onOpenFile} previewHtml={previewHtml} directives />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} fileLinks={fileLinks} directives />
       </div>
     ) : item.kind === "confirm" ? (
       <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
@@ -854,7 +854,7 @@ const Turn = memo(function Turn({
           <ClipboardList size="xs" aria-hidden="true" />
           {t("proposedPlan.label")}
         </span>
-        <Markdown text={item.text} root={root} onFile={onOpenFile} previewHtml={previewHtml} />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} fileLinks={fileLinks} />
         {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
         {!busy && item.id === activePlanId ? (
           <footer className="proposed-plan-actions">
@@ -1004,7 +1004,7 @@ const Turn = memo(function Turn({
           other={(each) => entry(each)}
           root={root}
           onFile={onOpenFile}
-          previewHtml={previewHtml}
+          fileLinks={fileLinks}
           onBranch={busy ? undefined : () => actions.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}
         >
           {footer.map((each) => entry(each))}
@@ -1074,7 +1074,7 @@ function turnUsage(entries: Entry[]): string | undefined {
 
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
 /** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
-function FinalResponse({ items, latest, usage, other, root, onFile, previewHtml, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; previewHtml?: (file: string) => (() => void) | undefined; onBranch?: () => void; children: ReactNode }) {
+function FinalResponse({ items, latest, usage, other, root, onFile, fileLinks, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; fileLinks?: ProjectFileLinkController; onBranch?: () => void; children: ReactNode }) {
   const { copied, copy } = useCopied();
   const text = items.map((item) => (item.kind === "agent" ? stripChatDirectives(item.text) : item.text)).filter(Boolean).join("\n\n");
   const at = items.at(-1)!.at;
@@ -1083,7 +1083,7 @@ function FinalResponse({ items, latest, usage, other, root, onFile, previewHtml,
       {items.map((item) =>
         item.kind === "agent" ? (
           <div key={item.id} className="assistant-message">
-            <Markdown text={item.text} root={root} onFile={onFile} previewHtml={previewHtml} directives />
+            <Markdown text={item.text} root={root} onFile={onFile} fileLinks={fileLinks} directives />
           </div>
         ) : (
           other(item)
@@ -1601,7 +1601,7 @@ export function HelperGroup({
   fileVersions,
   onOpenFile,
   onOpenMedia,
-  previewHtml,
+  fileLinks,
   onOpenDelegate,
   onStopDelegate,
 }: {
@@ -1611,7 +1611,7 @@ export function HelperGroup({
   fileVersions?: ReadonlyMap<string, string>;
   onOpenFile?: (file: string) => void;
   onOpenMedia?: (file: string) => void;
-  previewHtml?: (file: string) => (() => void) | undefined;
+  fileLinks?: ProjectFileLinkController;
   onOpenDelegate?: (delegate: ChatDelegateRef) => void;
   onStopDelegate?: (jobId: string) => void;
 }) {
@@ -1641,7 +1641,7 @@ export function HelperGroup({
     return (
       <>
         <div className="helper-single">
-          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} previewHtml={previewHtml} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
+          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} fileLinks={fileLinks} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
         </div>
         {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
       </>
@@ -1688,7 +1688,7 @@ export function HelperGroup({
         {open && (
           <div className="helper-tree">
             {helpers.map((helper) => (
-              <HelperRow key={helper.id} helper={helper} grouped root={root} onOpenFile={onOpenFile} previewHtml={previewHtml} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
+              <HelperRow key={helper.id} helper={helper} grouped root={root} onOpenFile={onOpenFile} fileLinks={fileLinks} onOpenDelegate={onOpenDelegate} onStopDelegate={onStopDelegate} />
             ))}
           </div>
         )}
@@ -1704,7 +1704,7 @@ export function HelperRow({
   grouped = false,
   root,
   onOpenFile,
-  previewHtml,
+  fileLinks,
   onOpenDelegate,
   onStopDelegate,
 }: {
@@ -1712,7 +1712,7 @@ export function HelperRow({
   grouped?: boolean;
   root: string;
   onOpenFile?: (file: string) => void;
-  previewHtml?: (file: string) => (() => void) | undefined;
+  fileLinks?: ProjectFileLinkController;
   onOpenDelegate?: (delegate: ChatDelegateRef) => void;
   onStopDelegate?: (jobId: string) => void;
 }) {
@@ -1837,7 +1837,7 @@ export function HelperRow({
                 text={helper.detail}
                 root={delegate?.project ?? root}
                 onFile={delegate ? undefined : onOpenFile}
-                previewHtml={delegate ? undefined : previewHtml}
+                fileLinks={delegate ? undefined : fileLinks}
               />
             </div>
           ) : null}
@@ -1940,9 +1940,9 @@ function stepDetails(step: Tool, root: string, fileVersions?: ReadonlyMap<string
     ) : readImage ? (
       <span className="tool-detail-link">{readImage}</span>
     ) : action === "web_fetch" && target && /^https?:\/\//.test(target) ? (
-      <a className="tool-detail-link" href={target} target="_blank" rel="noreferrer">
+      <WebLink className="tool-detail-link" href={target}>
         {target}
-      </a>
+      </WebLink>
     ) : action === "web_search" && target ? (
       <div className="tool-detail-block">
         <span className="tool-detail-label">{t("chat.searchedFor")}</span>

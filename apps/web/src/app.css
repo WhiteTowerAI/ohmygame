@@ -6734,6 +6734,35 @@ button.usage-row.is-interactive:focus-visible {
   background: var(--color-surface);
 }
 .code-markdown-actions { display: flex; align-items: center; gap: 4px; }
+.code-html-panel {
+  min-width: 0;
+  min-height: 0;
+}
+.code-html-source {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.code-html-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  background: var(--color-stage);
+}
+.code-html-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+  color-scheme: light;
+}
+.markdown-content a[role="button"].markdown-file-link {
+  cursor: pointer;
+}
 .canvas-doc-picker { display: flex; flex-direction: column; gap: var(--space-2); }
 .canvas-doc-picker-list { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; }
 .canvas-doc-picker-item {

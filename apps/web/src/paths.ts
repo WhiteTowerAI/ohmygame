@@ -114,13 +114,32 @@ function normalizeRelative(raw: string): string | undefined {
   return parts.length ? parts.join("/") : undefined;
 }
 
-/** A Markdown link or image's file in the project, relative to `root` (and optional `baseDir` folder): not a URL, not outside the project. */
-export function projectFile(
+function hasDisallowedSuffixChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) return true;
+  }
+  return false;
+}
+
+/** Extracts a sanitized `?query` / `#hash` navigation suffix from a Markdown link target, if any. */
+function extractTargetSuffix(rawTarget: string): string | undefined {
+  const cleaned = rawTarget.replace(/^<|>$/g, "");
+  const index = cleaned.search(/[?#]/);
+  if (index < 0) return undefined;
+  const suffix = cleaned.slice(index);
+  if (!suffix || hasDisallowedSuffixChar(suffix)) return undefined;
+  return suffix;
+}
+
+/** A Markdown link or image's file in the project, relative to `root` (and optional `baseDir` folder), plus any `?query`/`#hash` suffix. */
+export function projectFileTarget(
   target: string,
   root?: string,
   baseDir?: string,
   knownFiles?: ReadonlySet<string>,
-): string | undefined {
+): { file: string; suffix?: string } | undefined {
+  const suffix = extractTargetSuffix(target);
   let file = target.replace(/^<|>$/g, "").replace(/[#?].*$/, "");
   try {
     file = decodeURIComponent(file);
@@ -139,15 +158,30 @@ export function projectFile(
   if (!file || /^[a-z][a-z0-9+.-]*:/i.test(file) || file.startsWith("/")) return undefined;
   const dir = !fromRoot && baseDir ? baseDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") : "";
   // Engine media paths (.ohmygame/...) are always project-root-relative even from a document in a subfolder.
-  if (!dir || file.toLowerCase().startsWith(".ohmygame/")) return normalizeRelative(file);
-  const explicitRelative = file.startsWith("./") || file.startsWith("../") || file === "." || file === "..";
-  const againstDir = normalizeRelative(`${dir}/${file}`);
-  if (explicitRelative) return againstDir;
-  if (knownFiles && (!againstDir || !knownFiles.has(againstDir))) {
-    const direct = normalizeRelative(file);
-    if (direct && knownFiles.has(direct)) return direct;
+  let resolved: string | undefined;
+  if (!dir || file.toLowerCase().startsWith(".ohmygame/")) resolved = normalizeRelative(file);
+  else {
+    const explicitRelative = file.startsWith("./") || file.startsWith("../") || file === "." || file === "..";
+    const againstDir = normalizeRelative(`${dir}/${file}`);
+    if (explicitRelative) resolved = againstDir;
+    else if (knownFiles && (!againstDir || !knownFiles.has(againstDir))) {
+      const direct = normalizeRelative(file);
+      resolved = direct && knownFiles.has(direct) ? direct : againstDir;
+    } else {
+      resolved = againstDir;
+    }
   }
-  return againstDir;
+  return resolved ? { file: resolved, ...(suffix ? { suffix } : {}) } : undefined;
+}
+
+/** A Markdown link or image's file in the project, relative to `root` (and optional `baseDir` folder): not a URL, not outside the project. */
+export function projectFile(
+  target: string,
+  root?: string,
+  baseDir?: string,
+  knownFiles?: ReadonlySet<string>,
+): string | undefined {
+  return projectFileTarget(target, root, baseDir, knownFiles)?.file;
 }
 
 /** Resolves a preview bridge `where` location (e.g. `/src/main.js:42`) to a project file when it exists in `files`. */
@@ -223,5 +257,64 @@ export function previewPageUrl(baseUrl: string | undefined, subPath: string | un
     return target.origin === base.origin ? target.href : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** Whether `filePath` is an ordinary project HTML document eligible for standalone static preview (excluding dotfiles and `node_modules`). */
+export function isPreviewableHtmlFile(filePath: string): boolean {
+  const normalized = normalizeRelative(filePath.replaceAll("\\", "/"));
+  if (!normalized || !/\.html?$/i.test(normalized)) return false;
+  return normalized.split("/").every((segment) => segment.length > 0 && !segment.startsWith(".") && segment.toLowerCase() !== "node_modules");
+}
+
+const DOWNLOADABLE_ARTIFACT = /\.(?:dmg|pkg|zip|tar|gz|tgz|xz|bz2|7z|rar|exe|msi|appimage|apk|aab|ipa|deb|rpm)$/i;
+
+/** Whether `filePath` is a packaged binary, archive, or installer deliverable (rather than readable source or media). */
+export function isDownloadableArtifact(filePath: string): boolean {
+  const normalized = normalizeRelative(filePath.replaceAll("\\", "/"));
+  return Boolean(normalized && DOWNLOADABLE_ARTIFACT.test(normalized));
+}
+
+/** Whether `filePath` points to a macOS `.app` bundle directory. */
+export function isAppBundle(filePath: string): boolean {
+  const normalized = normalizeRelative(filePath.replaceAll("\\", "/"));
+  return Boolean(normalized && /\.app$/i.test(normalized));
+}
+
+export type ProjectHtmlRole = "game-entry" | "source-template" | "document" | "game-subpage" | "unsupported";
+
+/**
+ * Classifies how a project HTML file should open by default using authoritative project/preview state:
+ * - `"game-entry"`: the active project's playable main `index.html` (focus Game panel).
+ * - `"source-template"`: an unbuilt source HTML (e.g. root `index.html` or `src/*.html` when serving `dist/`).
+ * - `"document"`: an independent HTML artifact (e.g. `release/offline.html`, `reports/audit.html`, `dist/demo.html`) opened in Files Preview.
+ * - `"game-subpage"`: a dotfolder build HTML reachable only through the active Game preview server (e.g. `.ohmygame/build/web/sub.html`).
+ * - `"unsupported"`: non-HTML or restricted internal paths (`.git/`, `.ohmygame/chats/`, etc.).
+ */
+export function classifyProjectHtml(
+  filePath: string,
+  options: { served?: string; previewResolved?: boolean; hasMainPage?: boolean; pluginProject?: boolean; taptapMaker?: boolean } = {},
+): ProjectHtmlRole {
+  const normalized = normalizeRelative(filePath.replaceAll("\\", "/"));
+  if (!normalized || !/\.html?$/i.test(normalized)) return "unsupported";
+  const lower = normalized.toLowerCase();
+  const canGame = !options.pluginProject && !options.taptapMaker;
+  const subPath = canGame && options.previewResolved !== false ? previewPagePath(normalized, options.served) : undefined;
+  if (subPath === "index.html" && options.hasMainPage) return "game-entry";
+  if (options.served && !subPath && (lower === "index.html" || lower.startsWith("src/"))) return "source-template";
+  if (isPreviewableHtmlFile(normalized)) return "document";
+  if (subPath) return "game-subpage";
+  return "unsupported";
+}
+
+/** Appends a sanitized `?query` / `#hash` suffix onto an isolated HTML preview URL while keeping origin and pathname fixed. */
+export function appendDocumentSuffix(baseUrl: string, suffix: string | undefined): string {
+  if (!suffix || !/^[?#]/.test(suffix) || hasDisallowedSuffixChar(suffix)) return baseUrl;
+  try {
+    const base = new URL(baseUrl);
+    const target = new URL(suffix, base);
+    return target.origin === base.origin && target.pathname === base.pathname ? target.href : baseUrl;
+  } catch {
+    return baseUrl;
   }
 }

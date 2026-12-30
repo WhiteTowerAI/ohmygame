@@ -7,7 +7,7 @@ import { engine, fileUrl, isGameProject, onNewEvents, onResync, type Project, pr
 import { language, t, wordsIn } from "../i18n.ts";
 import { CircleCheck, CirclePlus, FileText, FolderOpen, MoreHorizontal, Play, Plus, RefreshCw, Sparkles, Spinner, Upload, X } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
-import { Markdown } from "../markdown.tsx";
+import { Markdown, type ProjectFileLinkController } from "../markdown.tsx";
 import { pathName } from "../paths.ts";
 import { useProjects } from "../shell.tsx";
 import { SkillTile } from "../skill-tile.tsx";
@@ -47,6 +47,7 @@ export function SkillBuilder({
   onOpenLab,
   onPrompt,
   onOpenFile,
+  fileLinks,
 }: {
   client: Client;
   root: string;
@@ -54,6 +55,7 @@ export function SkillBuilder({
   onOpenLab?: () => void;
   onPrompt?: (prompt: string) => void;
   onOpenFile?: OpenFile;
+  fileLinks?: ProjectFileLinkController;
 }) {
   const { studio, linking, failed: loadFailed, reload, link } = state;
   const toast = useToast();
@@ -627,6 +629,7 @@ export function SkillBuilder({
                       root={root}
                       baseDir={selected.relative}
                       onFile={onOpenFile}
+                      fileLinks={fileLinks}
                       levels
                     />
                   ) : (

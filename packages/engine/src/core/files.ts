@@ -11,6 +11,7 @@ import { heldOpen } from "./stored.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -321,7 +322,15 @@ export async function serveFile(
   root: string,
   url: string,
   response: ServerResponse,
-  options: { chatPictures?: boolean; cacheable?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined>; headers?: Record<string, string>; request?: IncomingMessage } = {},
+  options: {
+    chatPictures?: boolean;
+    cacheable?: boolean;
+    inject?: string;
+    manifest?: (text: string) => Promise<string | undefined>;
+    allow?: (parts: readonly string[]) => boolean;
+    headers?: Record<string, string>;
+    request?: IncomingMessage;
+  } = {},
 ): Promise<void> {
   const headOnly = options.request?.method === "HEAD";
   const fail = (status: number, message: string, extra?: Record<string, string>) => {
@@ -364,6 +373,7 @@ export async function serveFile(
   const parts = path.relative(realRoot, real).toLowerCase().split(path.sep);
   const picture = options.chatPictures && parts.length === 5 && parts[3] === "files" && /\.(png|jpe?g|webp|gif)$/.test(real.toLowerCase());
   if (parts.slice(0, 2).join("/") === ".ohmygame/chats" && !picture) return fail(404, "Not found");
+  if (options.allow && !options.allow(parts)) return fail(404, "Not found");
   // Subfolder pages without a trailing slash break relative asset URLs (e.g. `src="main.js"` resolves in the parent).
   // Redirect after confirming the directory's index.html exists and stays inside root, and only when serving that URL directly.
   if (redirectDirectory && (!options.request?.url || options.request.url === url)) {
