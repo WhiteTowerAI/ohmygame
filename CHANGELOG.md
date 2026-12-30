@@ -8,11 +8,11 @@ Older versions are documented in
 
 ### Highlights
 
-- **Collapsible project conversations sidebar**: Toggle a conversations sidebar inside any project to switch, search, rename, export, and archive chats instantly without loading flashes.
-- **Waveform audio player & upgraded media viewers**: Scrub audio with interactive waveforms on Canvas and Assets (with Space shortcuts), inspect images in the Code panel and Markdown lightbox, and pan, pause, and inspect 3D models with keyboard shortcuts.
-- **TapTap Developer & modernized TapTap Maker plugins**: Check store readiness, run prechecks, and submit approved drafts with the standalone **TapTap** plugin, alongside a modernized **TapTap Maker** plugin with direct store handoff.
-- **Faster desktop, engine, Canvas & web UI**: Off-thread desktop capture, leaner engine hot paths, isolated Canvas and chat state updates, and smoother asset loading eliminate jank and 3D bitmap leaks.
-- **Plugin settings in detail views & GitHub rate-limit recovery**: Open plugin Settings pages directly inside plugin detail views with guarded external links (`omg.openUrl`), and connect GitHub inline when hitting API rate limits in Plugins or Skills.
+- **Collapsible conversations sidebar**: Switch, search, rename, export, and archive chats from a collapsible sidebar inside any project.
+- **Waveform audio & media previews**: Scrub audio waveforms on Canvas and Assets, preview images in Code and Markdown, and inspect 3D models more easily.
+- **New TapTap Developer plugin**: Check store readiness, run prechecks, and submit games for review in OhMyGame, alongside a refreshed TapTap Maker plugin.
+- **Smoother Canvas, chat & desktop**: Faster asset loading, smoother chat switching, and lighter background capture keep large projects responsive.
+- **Inline plugin settings & GitHub sign-in**: Open plugin settings inside detail views, and sign in to GitHub in place when hitting marketplace rate limits.
 
 ### Added
 
@@ -55,11 +55,11 @@ Older versions are documented in
 
 ### Highlights
 
-- **Redesigned Home, Skills & Plugins**: Start games straight from Home with curated shelves and an Updates drawer, browse Skills by discipline with localized READMEs, and manage Plugins in a redesigned workspace.
-- **Cross-project agent delegation**: Let an agent dispatch worker chats in other registered projects via `omg chat delegate` after explicit confirmation, showing live progress and status.
-- **Export conversations**: Save any chat as redacted Markdown or JSON from the chat menu or `omg chat export`, safe to share without local paths or secrets.
-- **Galgame, Voxa3D & 8 new examples**: Build visual novels with the official **Galgame** plugin, generate 3D assets with **Voxa3D**, and jump into 8 refreshed playable example games.
-- **Automatic background updates**: Auto-update (`update.auto`) is now enabled by default, downloading releases in the background and applying them cleanly on exit with bilingual What's New notes.
+- **Redesigned Home, Skills & Plugins**: Start projects straight from Home, browse Skills with localized READMEs, and manage Plugins in a cleaner workspace.
+- **Cross-project agent delegation**: Let an agent hand off sub-chats to other projects after your confirmation and track progress live.
+- **Export conversations**: Save any chat as redacted Markdown or JSON from the chat menu for easier sharing.
+- **Galgame, Voxa3D & refreshed examples**: Make visual novels with the official Galgame plugin, generate 3D models with Voxa3D, and try 8 refreshed playable example games.
+- **Automatic background updates**: New versions now download quietly in the background and install on exit.
 
 ### Added
 
@@ -115,7 +115,7 @@ Older versions are documented in
 - **Trim videos on Canvas**: Double-click any video node on the canvas to preview and trim clips right in place.
 - **Record game audio**: Preview recordings and agent playtests now capture game audio alongside video.
 - **Live subagent progress**: When an agent delegates work to helper tasks, Chat shows each step live as it runs.
-- **Search inside projects**: Press `⌘K` (or `Ctrl+K`) to jump straight to project files, chats, and panels, with recent items boosted in results.
+- **Search inside projects**: Press `⌘K` (or `Ctrl+K`) to jump straight to files, chats, and panels in your project.
 - **New image, video, and audio models**: Generate with Doubao Seedream 5.5, Seedance 2.5 Flash, Seed Audio 1.5, GPT Image 2.5 Sunburst, and Gemini Nano Banana 3.
 
 ### Added
@@ -175,11 +175,11 @@ Older versions are documented in
 
 ### Highlights
 
-- **Skill Studio & Sandbox Lab**: Create and test Skills in standalone workspaces via **Skills › Mine › Make with AI**, with inline editing, live token counts, and side-by-side A/B runs.
-- **Antigravity Image & full Pi catalog**: Generate images through Antigravity CLI, browse the full Pi provider catalog, and configure multi-usage custom relays in **Settings › Providers**.
-- **3D model post-processing**: Retexture 3D models in Hyper3D, and retexture, remesh, rig, and animate models in Meshy and Tripo.
-- **Canvas guides & node shortcuts**: Snap nodes with alignment guides, duplicate with Option/Alt-drag, drop ports to add nodes, and filter Assets by source and time.
-- **Automatic engine recovery**: Desktop and browser windows reconnect automatically after system sleep or a WebView crash, with a clear banner if manual action is needed.
+- **Skill Studio & Sandbox Lab**: Author and test Skills in a standalone studio with live token counts and A/B sandbox runs.
+- **Antigravity Image & full Pi catalog**: Generate images with Antigravity CLI and configure the full Pi catalog or custom relays in Settings.
+- **3D model post-processing**: Retexture models in Hyper3D, and retexture, remesh, rig, and animate models in Meshy and Tripo.
+- **Canvas alignment & shortcuts**: Snap nodes with alignment guides, Option/Alt-drag to duplicate, and drop ports to add nodes.
+- **Automatic engine recovery**: Desktop and browser windows reconnect automatically after sleep or a crash, with a clear recovery prompt if needed.
 
 ### Added
 
@@ -220,10 +220,10 @@ Older versions are documented in
 
 ### Highlights
 
-- **Canvas groups & video references**: Group, ungroup, and rename nodes on Canvas, pass audio or video references to supported video models, and preview `.mov` files directly.
+- **Canvas groups & video references**: Group and rename nodes on Canvas, pass audio or video references to supported models, and preview `.mov` clips.
 - **Native system notifications**: Run completion and pending question alerts now deliver natively on macOS and Windows.
-- **Automatic `omg` CLI setup on macOS**: Launching `OhMyGame.app` links `omg` in `~/.local/bin` automatically, with one-click `/usr/local/bin` install in the menu.
-- **Scheduled GitHub plugin checks**: Plugins installed from GitHub now check for new releases on a schedule (`plugins.refresh`).
+- **Automatic `omg` CLI setup on macOS**: Launching OhMyGame links the `omg` command automatically, with one-click system PATH install in the menu.
+- **Scheduled GitHub plugin update checks**: Plugins installed from GitHub now check for new releases automatically on a schedule.
 
 ### Added
 
@@ -274,7 +274,7 @@ Older versions are documented in
 
 - **One local engine everywhere**: The desktop app, browser, `omg` CLI, paired LAN phones, and external agents now share the same local engine and projects.
 - **Projects are ordinary folders**: Canvas boards, design docs, and chats live right inside each project folder so any tool can read or back them up.
-- **Lighter plugins & Skills market**: Star plugins per project from **Plugins & Skills › Plugins**, and install, share, or toggle Skills across projects.
+- **Lighter plugins & Skills market**: Star the plugins each project uses, and install, share, or toggle Skills across projects.
 - **Multi-agent chats & Browser panel**: Switch between the built-in agent, Claude Code, Codex, Antigravity, and OpenCode mid-chat, and watch agents test in the built-in Browser panel.
 
 ### Changed

@@ -98,11 +98,14 @@ runtime whitelist.
    (`## [0.0.0-beta.6] - YYYY-MM-DD`):
    - Start feature releases with `### Highlights` (`### 重点更新` in
      `CHANGELOG.zh-CN.md`), containing up to 5 bullets (typically 2–5) in
-     `- **Title**: Body` (`- **标题**：正文`) form, with no PR links. Each bullet
-     covers one concrete user-facing change and names the exact UI path,
-     shortcut, or command when helpful (avoid bundling unrelated changes into
-     one sentence). Omit the highlights heading in both files for silent
-     micro-hotfixes (which surface a toast instead of a modal).
+     `- **Title**: Body` (`- **标题**：正文`) form, with no PR links. Write
+     for quick scanning in the What's New dialog: highlight only the most
+     noticeable changes rather than summarizing the entire release. Focus each
+     bullet on one user-facing topic with a short title and one brief,
+     plain-language sentence; leave internals, API names, and secondary
+     details to `Added` / `Changed` / `Fixed` below. Omit the highlights
+     heading in both files for silent micro-hotfixes (which surface a toast
+     instead of a modal).
    - Follow with `### Added`, `### Changed`, and `### Fixed` (`### 新增`,
      `### 变更`, `### 修复`) using concise single-topic bullets. Credit every
      contributor and fold consecutive PRs by the same author, e.g.
