@@ -125,13 +125,15 @@ describe("before the engine runs", () => {
         path.join(localCheckout, "catalog.json"),
         JSON.stringify({
           version: 1,
-          examples: [{ id: "mini-chess", type: "web-game", name: "Mini Chess", description: "Crystal chess", path: "web-game/mini-chess" }],
+          examples: [{ id: "mini-chess", type: "web-game", name: "Mini Chess", description: "Crystal chess", path: "web-game/mini-chess", plugins: ["galgame"] }],
         }),
       );
       writeFileSync(path.join(localCheckout, "web-game/mini-chess/index.html"), "<title>Mini Chess</title>");
       expect(run({ home: other }, ["config", "set", "examples.url", localCheckout])).toMatchObject({ code: 0 });
       expect(run({ home: other }, ["examples"]).stdout).toContain("mini-chess  Mini Chess  Crystal chess");
       expect(run({ home: other }, ["new", "my-chess", "--example", "mini-chess"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made my-chess from the example Mini Chess") });
+      expect(JSON.parse(readFileSync(path.join(other, "my-chess", "ohmygame.json"), "utf8"))).toEqual({ title: "Mini Chess", plugins: ["galgame"] });
+      expect(JSON.parse(run({ home: other, cwd: path.join(other, "my-chess") }, ["plugin", "list", "--json"]).stdout).result.data.starred).toEqual(["galgame"]);
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await examples.close();
