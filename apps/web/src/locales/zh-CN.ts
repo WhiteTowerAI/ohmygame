@@ -2968,6 +2968,17 @@ const zhCN: typeof en = {
     updatedToast: "已更新至 OhMyGame v{{version}}",
     viewChanges: "查看变更",
   },
+  starPrompt: {
+    title: "喜欢 OhMyGame 吗？",
+    body: "OhMyGame 是开源项目。如果今天帮到了你，一颗 Star 能让更多游戏开发者发现它。",
+    whyLabel: "关于开源说明",
+    star: "点 Star",
+    starring: "正在 Star…",
+    openGitHub: "打开 GitHub",
+    starred: "已点亮 Star，感谢支持！",
+    dismiss: "关闭",
+    dismissed: "已关闭，以后不再提示（随时可在 设置 › 关于 点 Star）",
+  },
   letter: {
     title: "致一路同行的你",
     opening: "感谢一路陪伴。OhMyGame 从最初的一个想法，一路走到了 Beta 6。这是迄今最大的一次改版：整个应用从头重写，体积更小、速度更快、做游戏更稳，也带来了更多可能。",

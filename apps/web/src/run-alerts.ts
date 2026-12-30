@@ -12,6 +12,7 @@ import { pathName } from "./paths.ts";
 import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
 import { alertChatKey, createRunAlertTracker, type ReadBroadcast, sameAlertPath } from "./run-alert-state.ts";
 import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
+import { noteCleanChatTurn } from "./star-prompt.ts";
 
 export interface ProjectAlerts {
   /** Project roots with a chat turn currently working. */
@@ -435,6 +436,7 @@ export function watchRuns(): () => void {
       viewingChat: viewed.chat,
       viewingProject: viewed.project,
     });
+    if (outcome.completed) noteCleanChatTurn(event.id);
     if (outcome.readBroadcast) broadcastRead(outcome.readBroadcast);
     sync();
     const { kind, where } = outcome;

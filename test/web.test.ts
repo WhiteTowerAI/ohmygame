@@ -6053,8 +6053,19 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   background.onStatus({ chat: "c1", project, status: "working" });
   const focusedDone = focused.onStatus({ chat: "c1", project, status: "idle" }, { eventId: 42, lookingAt: `${route}/` });
   expect(focusedDone.kind).toBeUndefined();
+  expect(focusedDone.completed).toBe(true);
   expect(focusedDone.readBroadcast).toEqual({ where: route, id: 42 });
   expect(focused.badgeCount()).toBe(0);
+
+  // Historical replays, failed turns, and stopped turns must not count as clean completed turns.
+  focused.onStatus({ chat: "c-hist", project, status: "working" }, { historical: true });
+  expect(focused.onStatus({ chat: "c-hist", project, status: "idle" }, { historical: true }).completed).toBeUndefined();
+  focused.onStatus({ chat: "c-fail", project, status: "working" });
+  focused.onItem({ chat: "c-fail", project, item: { id: "e1", kind: "note", about: "error", text: "boom", at: "2026-12-30T00:00:00Z" } });
+  expect(focused.onStatus({ chat: "c-fail", project, status: "idle" }, { eventId: 43, lookingAt: route }).completed).toBeUndefined();
+  focused.onStatus({ chat: "c-stop", project, status: "working" });
+  focused.onItem({ chat: "c-stop", project, item: { id: "s1", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:00Z" } });
+  expect(focused.onStatus({ chat: "c-stop", project, status: "idle" }, { eventId: 44, lookingAt: route }).completed).toBeUndefined();
 
   // Storage broadcast arrives BEFORE SSE in background window:
   background.clearPath(focusedDone.readBroadcast!.where, focusedDone.readBroadcast!.id);
@@ -6083,6 +6094,7 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   background.onStatus({ chat: "c2", project, status: "working" }, { eventId: 48 });
   const unreadDone = background.onStatus({ chat: "c2", project, status: "idle" }, { eventId: 49, lookingAt: "/" });
   expect(unreadDone.kind).toBe("finished");
+  expect(unreadDone.completed).toBe(true);
   expect(background.badgeCount()).toBe(1);
   background.onStatus({ chat: "c2", project, status: "off" }, { eventId: 50, lookingAt: "/" });
   expect(background.badgeCount()).toBe(1);
@@ -8034,6 +8046,223 @@ void initLanguage().then(() => {
   } finally {
     for (const res of sseClients) res.end();
     sseClients.clear();
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("StarCap deduplicates turns, pets Shiba without remounting, survives unmount on star, syncs /v1/ui dismiss, and falls back to explicit link", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-star-cap-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    mkdirSync(path.join(home, "app"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "star-cap-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useEffect, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import ${JSON.stringify(path.join(webRoot, "src/ui/tokens.css"))};
+import ${JSON.stringify(path.join(webRoot, "src/ui/overlay.css"))};
+import ${JSON.stringify(path.join(webRoot, "src/app.css"))};
+import { followChoices } from ${JSON.stringify(path.join(webRoot, "src/choices.ts"))};
+import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};
+import { StarCap } from ${JSON.stringify(path.join(webRoot, "src/pages/star-cap.tsx"))};
+import { noteCleanChatTurn } from ${JSON.stringify(path.join(webRoot, "src/star-prompt.ts"))};
+import { ToastProvider } from ${JSON.stringify(path.join(webRoot, "src/ui/index.ts"))};
+
+(window as any).__noteTurn = noteCleanChatTurn;
+function App() {
+  const [mounted, setMounted] = useState(true);
+  const [canShow, setCanShow] = useState(true);
+  const [occupied, setOccupied] = useState(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  (window as any).__setMounted = setMounted;
+  (window as any).__setCanShow = setCanShow;
+  (window as any).__setOccupied = setOccupied;
+  useEffect(() => followChoices(() => () => {}), []);
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      { className: "composer" },
+      mounted ? h(StarCap, { canShow, occupied, onRestoreFocus: () => editor.current?.focus() }) : null,
+      h("textarea", { ref: editor, className: "prompt-editor" }),
+    ),
+  );
+}
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(App));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/star-cap-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/star-cap-entry.js"></script></body></html>`,
+    );
+
+    const readJsonBody = (req: import("node:http").IncomingMessage) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+          try {
+            resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    let starOutcome: { starred: boolean; url: string } = { starred: true, url: "https://github.com/WhiteTowerAI/ohmygame" };
+    let holdStar: (() => void) | undefined;
+    let starCalls = 0;
+    const uiValues: Record<string, string> = { "omg.choicesMoved": "1" };
+    server = createHttpServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/ui") {
+        if (req.method === "PUT") {
+          const body = (await readJsonBody(req)) as { values?: Record<string, string | null> };
+          for (const [k, v] of Object.entries(body.values ?? {})) {
+            if (v === null) delete uiValues[k];
+            else uiValues[k] = v;
+          }
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ values: uiValues, event: 1 }));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/call/")) {
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        await readJsonBody(req);
+        if (entryName === "github_star") {
+          starCalls++;
+          if (holdStar) await new Promise<void>((resolve) => { const release = holdStar!; holdStar = () => { release(); resolve(); }; });
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "", data: starOutcome } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: { text: "", data: {} } }));
+        return;
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const file = path.join(home, "app", url.pathname);
+        if (existsSync(file)) {
+          res.writeHead(200, { "content-type": file.endsWith(".css") ? "text/css" : "text/javascript" });
+          res.end(readFileSync(file));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`http://127.0.0.1:${port}/`);
+    // Duplicate SSE eventId across multiple windows counts only once (101 x3 + 102 = only 2 turns -> still hidden).
+    await page.evaluate("window.__noteTurn(101); window.__noteTurn(101); window.__noteTurn(101); window.__noteTurn(102);");
+    await page.waitForTimeout(1400);
+    expect(await page.locator(".star-cap").count()).toBe(0);
+
+    // 3rd distinct event makes it eligible after the 1.2s quiet window.
+    await page.evaluate("window.__noteTurn(103);");
+    await page.waitForSelector(".star-cap");
+
+    // Once shown, typing (`canShow=false`) does not unmount or jump the cap.
+    await page.evaluate("window.__setCanShow(false);");
+    expect(await page.locator(".star-cap").count()).toBe(1);
+    await page.evaluate("window.__setCanShow(true);");
+
+    // Clicking the inline Shiba pup shows bark without remounting the cap or SVG.
+    await page.evaluate(`window.__capEl = document.querySelector(".star-cap"); window.__pupSvg = document.querySelector(".inline-pup svg");`);
+    await page.locator(".inline-pup").click();
+    await page.waitForSelector(".inline-pup-bubble");
+    expect(await page.evaluate(`document.querySelector(".star-cap") === window.__capEl && document.querySelector(".inline-pup svg") === window.__pupSvg`)).toBe(true);
+
+    // Hovering `?` mounts the real Tooltip with visible open-source text.
+    await page.locator(".star-cap-help-btn").hover();
+    await page.waitForSelector(".ui-tooltip");
+    expect(await page.locator(".ui-tooltip").textContent()).toContain("open source");
+
+    // Clicking Star calls github_star, shows the done banner, syncs /v1/ui dismissal, and restores composer focus.
+    await page.locator(".star-cap-action").click();
+    await expect.poll(() => starCalls).toBe(1);
+    await expect.poll(() => page.locator(".star-cap.is-done").textContent()).toContain("Starred — thank you!");
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+    expect(await page.evaluate(`document.activeElement?.classList.contains("prompt-editor")`)).toBe(true);
+
+    // Browser fallback: when github_star returns starred:false, switches to an explicit external link without calling async window.open.
+    delete uiValues["omg.starPromptDismissed"];
+    starOutcome = { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.removeItem("omg.starPromptDismissed"); localStorage.setItem("omg.starPromptTurns", "3");`);
+    await page.reload();
+    await page.evaluate(`window.__opened = 0; window.open = () => { window.__opened++; return null; };`);
+    await page.waitForSelector(".star-cap");
+    await page.locator(".star-cap-action").click();
+    const link = page.locator("a.star-cap-action");
+    await link.waitFor();
+    expect(await link.textContent()).toBe("Open GitHub");
+    expect(await link.getAttribute("href")).toBe("https://github.com/WhiteTowerAI/ohmygame");
+    expect(await link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(await page.evaluate("window.__opened")).toBe(0);
+
+    // Dismissing with X persists permanent dismissal to /v1/ui and restores focus to the composer.
+    await page.locator(".star-cap-dismiss").click();
+    await expect.poll(() => page.locator(".star-cap").count()).toBe(0);
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+    expect(await page.evaluate(`document.activeElement?.classList.contains("prompt-editor")`)).toBe(true);
+
+    // Module-owned star survives component unmount mid-request and still persists dismissal to /v1/ui.
+    delete uiValues["omg.starPromptDismissed"];
+    starOutcome = { starred: true, url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.removeItem("omg.starPromptDismissed"); localStorage.setItem("omg.starPromptTurns", "3");`);
+    await page.reload();
+    await page.waitForSelector(".star-cap");
+    holdStar = () => {};
+    await page.locator(".star-cap-action").click();
+    await expect.poll(() => starCalls).toBe(3);
+    await page.evaluate("window.__setMounted(false);");
+    holdStar?.();
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+
+    expect(pageErrors).toEqual([]);
+  } finally {
     if (browser) await browser.close();
     if (server) {
       server.closeAllConnections?.();

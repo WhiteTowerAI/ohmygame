@@ -2967,6 +2967,17 @@ export default {
     updatedToast: "Updated to OhMyGame v{{version}}",
     viewChanges: "View changes",
   },
+  starPrompt: {
+    title: "Enjoying OhMyGame?",
+    body: "OhMyGame is open source. If it helped today, a GitHub star helps more game developers find it.",
+    whyLabel: "About starring OhMyGame",
+    star: "Star",
+    starring: "Starring…",
+    openGitHub: "Open GitHub",
+    starred: "Starred — thank you!",
+    dismiss: "Dismiss",
+    dismissed: "Won't ask again — you can always find GitHub in Settings › About",
+  },
   letter: {
     title: "Thank you for coming along",
     opening: "OhMyGame has come all the way from a first idea to Beta 6. It's the biggest change yet: the app was rebuilt from the ground up. It's smaller and faster, makes games more reliably, and opens up more of what you can do.",

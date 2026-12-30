@@ -23,6 +23,7 @@ export interface FakeRepo {
  */
 export async function startFakeGitHub(login = "Octo", answers: Record<string, unknown>[] = [{ access_token: "gho_valid" }], interval = 0, expiresIn = 900) {
   const repos = new Map<string, FakeRepo>();
+  const starred = new Set<string>();
   const objects = new Map<string, unknown>();
   let token = "gho_valid";
   // Right after an empty repository's first commit, GitHub still says it is empty.
@@ -56,6 +57,11 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     if (authorization !== `Bearer ${token}`) return json(401, { message: "Bad credentials" });
     const route = `${method} ${url.pathname}`;
     if (route === "GET /user") return json(200, { login });
+    const starring = /^\/user\/starred\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+    if (method === "PUT" && starring) {
+      starred.add(`${starring[1]}/${starring[2]}`.toLowerCase());
+      return { status: 204, data: Buffer.alloc(0) };
+    }
     if (route === "POST /user/repos") {
       const key = `${login}/${body.name}`.toLowerCase();
       if (repos.has(key)) return json(422, { message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] });
@@ -211,6 +217,7 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
   return {
     origin,
     repos,
+    starred,
     requests,
     /** The token stops working, as when the person revokes the app. */
     revoke: () => {
