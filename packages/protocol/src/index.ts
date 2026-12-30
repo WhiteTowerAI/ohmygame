@@ -716,7 +716,46 @@ export interface ChatQueued {
   files?: string[];
   /** Folders going with it, not copied: relative to the project when inside it, else absolute. */
   folders?: string[];
+  /** Optional agent/model/effort/speed overrides carried by this queued turn (`"default"` resets to the agent's own). */
+  agent?: string;
+  model?: string;
+  effort?: string;
+  speed?: string;
   at: string;
+}
+
+/** Projects queued agent/model/effort/speed overrides onto a chat's active config, matching the engine's `#turn` rules. */
+export function effectiveChatConfig(
+  base: { agent: string; model?: string | null; effort?: string | null; speed?: string | null },
+  queued?: readonly Pick<ChatQueued, "agent" | "model" | "effort" | "speed">[],
+): { agent: string; model?: string; effort?: string; speed?: string } {
+  let agent = base.agent;
+  let model = base.model ?? undefined;
+  let effort = base.effort ?? undefined;
+  let speed = base.speed ?? undefined;
+  if (queued?.length) {
+    for (const item of queued) {
+      if (item.agent && item.agent !== agent) {
+        agent = item.agent;
+        model = undefined;
+        effort = undefined;
+        speed = undefined;
+      }
+      if (item.model && item.model !== model) {
+        model = item.model;
+        if (item.effort === undefined) effort = undefined;
+        if (item.speed === undefined) speed = undefined;
+      }
+      if (item.effort !== undefined) effort = item.effort === "default" ? undefined : item.effort;
+      if (item.speed !== undefined) speed = item.speed === "default" ? undefined : item.speed;
+    }
+  }
+  return {
+    agent,
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+  };
 }
 
 /**
@@ -1019,7 +1058,7 @@ export interface ChatLater {
   missed?: boolean;
   afterLimit?: boolean;
 }
-/** `chat.changed`'s data: a chat was renamed, archived or brought back (its summary as it is now), or deleted. */
+/** `chat.changed`'s data: a chat was created, renamed, updated (mode, agent, model, effort, or speed), archived/restored, or deleted. */
 export interface ChatChangedEvent {
   chat: string;
   project: string;

@@ -3686,4 +3686,143 @@ describe("chats", () => {
     const afterExit = (await client.run("chat_show", { chat: partialChat })).data as { items: ChatItem[] };
     expect(afterExit.items.filter((item) => item.kind === "usage")).toHaveLength(3);
   });
+
+  test("chat_start persists initial effort/speed and chat.changed tracks live effort/model/speed updates without premature queued mutation", async () => {
+    // Prime cached models so checkTurnOptions validates effort/speed on chat_start.
+    await client.run("chat_models", { agent: "fake" });
+    expect(await failure(client.run("chat_start", { agent: "fake", model: "fake-small", effort: "high" }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("Fake Small has no effort levels"),
+    });
+
+    // Starting a chat with effort persists it immediately in chat_start, chat.changed, chat_show, and chats before any turn runs.
+    const started = (await client.run("chat_start", { agent: "fake", model: "fake-large", effort: "high" })).data as ChatSummary;
+    expect(started).toMatchObject({ agent: "fake", model: "fake-large", effort: "high" });
+    expect(((await client.run("chat_show", { chat: started.id })).data as { chat: ChatSummary }).chat).toMatchObject({
+      model: "fake-large",
+      effort: "high",
+    });
+    expect(((await client.run("chats")).data as { chats: ChatSummary[] }).chats.find((each) => each.id === started.id)).toMatchObject({
+      model: "fake-large",
+      effort: "high",
+    });
+    // Starting with effort="default" normalizes to absent (agent's own default).
+    const defaultStarted = (await client.run("chat_start", { agent: "fake", model: "fake-large", effort: "default" })).data as ChatSummary;
+    expect(defaultStarted.effort).toBeUndefined();
+
+    // First turn on started chat runs at its initial effort without emitting a duplicate chat.changed.
+    const firstTurn = await send("what effort", { chat: started.id });
+    expect(texts(firstTurn.items).at(-1)).toBe("agent:Effort: high");
+
+    // Changing effort emits chat.changed with the new effort, and resetting to "default" emits chat.changed omitting effort.
+    const lowered = await send("what effort", { chat: started.id, effort: "low" });
+    expect(texts(lowered.items).at(-1)).toBe("agent:Effort: low");
+    expect(lowered.chat.effort).toBe("low");
+    const reset = await send("what effort", { chat: started.id, effort: "default" });
+    expect(texts(reset.items).at(-1)).toBe("agent:Effort: its own");
+    expect(reset.chat.effort).toBeUndefined();
+
+    // While a slow turn is running, queuing a second turn with a new effort keeps Turn 1's effort on chat.meta
+    // while carrying the queued override on ChatQueued, and emits chat.changed BEFORE chat.queue clears the item.
+    const slowJob = await sendLater("slow please", { chat: started.id });
+    await slowReplying();
+    const queuedJob = await sendLater("what effort", { chat: started.id, effort: "high" });
+    await eventsUntil((event) => event.type === "chat.queue" && ((event.data as { queued: unknown[] }).queued.length === 1));
+    const whileQueued = ((await client.run("chat_show", { chat: started.id })).data as { chat: ChatSummary }).chat;
+    expect(whileQueued.effort).toBeUndefined();
+    expect(whileQueued.queued).toMatchObject([{ text: "what effort", effort: "high" }]);
+    await client.run("chat_stop", { chat: started.id });
+    await finished(slowJob);
+    const queuedResult = await finished(queuedJob);
+    expect(queuedResult.text).toBe("Fake agent: Effort: high");
+    expect(((await client.run("chat_show", { chat: started.id })).data as { chat: ChatSummary }).chat.effort).toBe("high");
+
+    let seenHigh = 0;
+    const allChatEvents = await eventsUntil((event) => {
+      if (event.type === "chat.changed") {
+        const data = event.data as { chat: string; summary?: ChatSummary };
+        if (data.chat === started.id && data.summary?.effort === "high") seenHigh += 1;
+        return false;
+      }
+      return seenHigh === 2 && event.type === "chat.queue" && (event.data as { chat: string; queued: unknown[] }).chat === started.id && (event.data as { queued: unknown[] }).queued.length === 0;
+    });
+    const changedSummaries = allChatEvents
+      .filter((event) => event.type === "chat.changed" && (event.data as { chat: string }).chat === started.id)
+      .map((event) => ({
+        model: (event.data as { summary?: ChatSummary }).summary?.model,
+        effort: (event.data as { summary?: ChatSummary }).summary?.effort,
+      }));
+    // Sequence: chat_start ("high") -> lowered ("low") -> reset (undefined) -> queued Turn 2 start ("high").
+    expect(changedSummaries).toEqual([
+      { model: "fake-large", effort: "high" },
+      { model: "fake-large", effort: "low" },
+      { model: "fake-large", effort: undefined },
+      { model: "fake-large", effort: "high" },
+    ]);
+    // On queued handoff, chat.changed (effort: "high") must precede chat.queue ([]) so clients never observe a gap.
+    const handoffChangedIdx = allChatEvents.findLastIndex(
+      (event) => event.type === "chat.changed" && (event.data as { chat: string; summary?: ChatSummary }).chat === started.id && (event.data as { summary?: ChatSummary }).summary?.effort === "high",
+    );
+    const handoffQueueClearIdx = allChatEvents.findLastIndex(
+      (event) => event.type === "chat.queue" && (event.data as { chat: string; queued: unknown[] }).chat === started.id && (event.data as { queued: unknown[] }).queued.length === 0,
+    );
+    expect(handoffChangedIdx).toBeGreaterThan(-1);
+    expect(handoffQueueClearIdx).toBeGreaterThan(handoffChangedIdx);
+
+    // Speed tier coverage: chat_start validates & persists initial speed, chat.changed tracks speed set/reset, and ChatQueued carries speed.
+    await engine.close();
+    const speedDriver: AgentDriver = {
+      title: "Speed agent",
+      models: async () => [
+        { id: "fast-model", title: "Fast Model", default: true, efforts: ["low", "high"], defaultEffort: "low", speeds: [{ id: "priority", label: "Fast" }] },
+        { id: "plain-model", title: "Plain Model" },
+      ],
+      start: (_start, sink) => {
+        let turn = 0;
+        return {
+          send: (message) => {
+            sink.text(`t${++turn}`, `effort=${message.effort ?? "own"} speed=${message.speed ?? "own"}`);
+            sink.ended({});
+          },
+          stop: () => {},
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), previewModule(), chatModule({ drivers: { speedy: speedDriver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    await client.run("chat_models", { agent: "speedy" });
+    expect(await failure(client.run("chat_start", { agent: "speedy", model: "plain-model", speed: "priority" }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("Plain Model has no speed tiers"),
+    });
+    const speedChat = (await client.run("chat_start", { agent: "speedy", model: "fast-model", effort: "high", speed: "priority" })).data as ChatSummary;
+    expect(speedChat).toMatchObject({ model: "fast-model", effort: "high", speed: "priority" });
+    const speedTurn1 = await send("go", { chat: speedChat.id });
+    expect(texts(speedTurn1.items).at(-1)).toBe("agent:effort=high speed=priority");
+    const speedReset = await send("reset speed", { chat: speedChat.id, speed: "default" });
+    expect(texts(speedReset.items).at(-1)).toBe("agent:effort=high speed=own");
+    expect(speedReset.chat.speed).toBeUndefined();
+    expect(speedReset.chat.effort).toBe("high");
+    const speedEvents = (
+      await eventsUntil(
+        (event) =>
+          event.type === "chat.changed" &&
+          (event.data as { chat: string; summary?: ChatSummary }).chat === speedChat.id &&
+          (event.data as { summary?: ChatSummary }).summary?.speed === undefined,
+      )
+    )
+      .filter((event) => event.type === "chat.changed" && (event.data as { chat: string }).chat === speedChat.id)
+      .map((event) => ({
+        effort: (event.data as { summary?: ChatSummary }).summary?.effort,
+        speed: (event.data as { summary?: ChatSummary }).summary?.speed,
+      }));
+    expect(speedEvents).toEqual([
+      { effort: "high", speed: "priority" },
+      { effort: "high", speed: undefined },
+    ]);
+  });
 });

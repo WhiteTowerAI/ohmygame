@@ -2200,6 +2200,14 @@ describe("with the engine", () => {
     const original = (JSON.parse(run({ home, cwd: game }, ["chat", "list", "--json"]).stdout).result.data.chats as { id: string; title: string }[]).find((chat) => chat.title === "use a tool")!.id;
     expect(run({ home, cwd: game }, ["chat", "undo", item, "--chat", original])).toMatchObject({ code: 1, stderr: expect.stringContaining("no longer kept") });
     expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
+    // `chat start --effort` validates against cached models and persists effort from creation before the first turn.
+    expect(run({ home, cwd: game }, ["chat", "start", "--model", "fake-small", "--effort", "high"])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("Fake Small has no effort levels to choose from."),
+    });
+    const startedEffort = JSON.parse(run({ home, cwd: game }, ["chat", "start", "--model", "fake-large", "--effort", "high", "--json"]).stdout).result.data as { id: string; model?: string; effort?: string };
+    expect(startedEffort).toMatchObject({ model: "fake-large", effort: "high" });
+    expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--chat", startedEffort.id])).toMatchObject({ code: 0, stdout: "Fake agent: Effort: high" });
   });
 
   test("omg search asks Exa or Parallel, the other when one fails, or a custom MCP server; keys stay secret", async () => {

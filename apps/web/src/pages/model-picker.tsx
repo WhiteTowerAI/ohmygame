@@ -37,6 +37,8 @@ export interface PickerModel {
   health?: RelayModelHealth;
   routable?: boolean;
   vendor?: string;
+  /** True when synthesized by `pickerFallback` before the agent's model catalog has loaded. */
+  fallback?: true;
 }
 
 /** An agent's models as the picker lists them. */
@@ -75,8 +77,8 @@ export function pickerModels(agent: { name: string; title: string }, models: rea
 
 /** Placeholder picker value for an agent/model before its full model list has loaded. */
 export function pickerFallback(agent: string, agentTitle: string, model?: string): PickerModel {
-  if (!model) return { agent, id: "", title: agentTitle, group: agent, groupName: agentTitle };
-  return pickerModels({ name: agent, title: agentTitle }, [{ id: model, title: model }])[0]!;
+  if (!model) return { agent, id: "", title: agentTitle, group: agent, groupName: agentTitle, fallback: true };
+  return { ...pickerModels({ name: agent, title: agentTitle }, [{ id: model, title: model }])[0]!, fallback: true };
 }
 
 const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
@@ -586,7 +588,8 @@ export function ModelPicker({
   function selectLevel(next: string): void {
     const chosen = next === "default" ? undefined : next;
     if (chosen !== level) {
-      remember(currentEntry({ effort: chosen, speed }));
+      const stored = next === "default" || next === value?.defaultEffort ? undefined : next;
+      remember(currentEntry({ effort: stored, speed }));
       onEffort(next);
     }
     close(true);
@@ -594,7 +597,7 @@ export function ModelPicker({
 
   function selectSpeed(next: string | undefined): void {
     if (activeSpeed?.id !== next) {
-      const stored = next ?? (value?.defaultSpeed ? "standard" : undefined);
+      const stored = next === value?.defaultSpeed ? undefined : (next ?? "standard");
       const wire = next === value?.defaultSpeed ? "default" : (next ?? "standard");
       remember(currentEntry({ effort, speed: stored }));
       onSpeed?.(wire);
@@ -737,7 +740,7 @@ export function ModelPicker({
     );
   }
 
-  const levelText = levels.length > 1 && level ? effortLabel(level) : undefined;
+  const levelText = (levels.length > 1 || (value?.fallback && effort)) && level ? effortLabel(level) : undefined;
   const speedText = activeSpeed ? speedLabel(activeSpeed) : undefined;
   const onlySpeed = speeds.length === 1 ? speeds[0] : undefined;
   const fastHint = onlySpeed?.description ? `${speedLabel(onlySpeed)}: ${onlySpeed.description}` : t("modelSelector.fastHint");
