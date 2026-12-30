@@ -396,9 +396,18 @@ fn parse_reg_value(output: &str, name: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+/// Hidden headless console + own process group: detaches the background engine from the caller's terminal
+/// (closing it or Ctrl-C leaves the engine running) while giving console children that omit `windowsHide`
+/// (such as Playwright's `chrome-headless-shell.exe`) a hidden console to inherit instead of popping up a window.
+#[cfg(windows)]
+const WINDOWS_ENGINE_CREATION_FLAGS: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+
+#[cfg(windows)]
 fn codex_store_dirs() -> Vec<PathBuf> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
     const PACKAGES_KEY: &str = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
     let reg = env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\reg.exe");
     let Ok(output) = Command::new(&reg).args(["query", PACKAGES_KEY, "/f", "OpenAI.Codex_", "/k"]).creation_flags(CREATE_NO_WINDOW).output() else {
@@ -625,11 +634,8 @@ fn spawn(home: &Path) -> Result<Child, CliError> {
     }
     #[cfg(windows)]
     {
-        // No console and its own process group, so closing this terminal or Ctrl-C leaves the engine running.
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        command.creation_flags(WINDOWS_ENGINE_CREATION_FLAGS);
     }
     command.spawn().map_err(|cause| {
         CliError::new(Exit::Unavailable, format!("Could not start the engine with {}: {cause}", node())).next("Install Node.js 22 or later, or set OMG_NODE")
@@ -829,5 +835,30 @@ HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
         assert!(err.message.contains("SyntaxError: broken engine boot"), "missing log tail: {}", err.message);
         assert!(!err.message.contains("previous session line"), "leaked old log: {}", err.message);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_engine_spawn_uses_hidden_console_so_unhidden_children_do_not_allocate_a_window() {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & CREATE_NO_WINDOW, CREATE_NO_WINDOW);
+        assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & CREATE_NEW_PROCESS_GROUP, CREATE_NEW_PROCESS_GROUP);
+        assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & DETACHED_PROCESS, 0);
+
+        // Spawn a parent console process with `WINDOWS_ENGINE_CREATION_FLAGS` that spawns a child without
+        // `CREATE_NO_WINDOW`: the grandchild inherits the hidden console (`GetConsoleWindow() == 0`).
+        let ps = env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let probe = "Add-Type -Name W -Namespace OmgTest -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern IntPtr GetConsoleWindow();'; [OmgTest.W]::GetConsoleWindow().ToInt64()";
+        let output = Command::new("cmd")
+            .args(["/d", "/c", &ps.to_string_lossy(), "-NoProfile", "-NonInteractive", "-Command", probe])
+            .creation_flags(WINDOWS_ENGINE_CREATION_FLAGS)
+            .output()
+            .expect("hidden-console cmd child should run");
+        assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
     }
 }

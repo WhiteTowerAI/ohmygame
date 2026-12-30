@@ -385,6 +385,17 @@ fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Res
     Ok(Exit::Ok)
 }
 
+#[cfg(windows)]
+fn has_console_window() -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleWindow() -> *mut c_void;
+    }
+    // SAFETY: `GetConsoleWindow` takes no arguments and returns a handle or null.
+    unsafe { !GetConsoleWindow().is_null() }
+}
+
 fn serve(home: &Path, rest: &[String]) -> Result<Exit, CliError> {
     let mut command = engine::engine_command(home)?;
     command.args(rest);
@@ -396,6 +407,13 @@ fn serve(home: &Path, rest: &[String]) -> Result<Exit, CliError> {
     }
     #[cfg(not(unix))]
     {
+        // When relaunched headlessly (e.g. `detached: true` after an archive self-update), `omg serve` has no console
+        // window of its own; give the engine a hidden console so it and its children never pop up a visible window.
+        #[cfg(windows)]
+        if !has_console_window() {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(engine::CREATE_NO_WINDOW);
+        }
         let status = command.status().map_err(|error| CliError::new(Exit::Unavailable, format!("Could not run the engine: {error}")))?;
         Ok(if status.success() { Exit::Ok } else { Exit::Failed })
     }
