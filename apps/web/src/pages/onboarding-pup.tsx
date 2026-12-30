@@ -304,3 +304,57 @@ export function HomeChristmasPup() {
     </span>
   );
 }
+
+/** Compact inline Shiba pup sharing the same pixel sprites: wags when excited and hops/barks on click without remounting. */
+export function InlinePup({ excited = false }: { excited?: boolean }) {
+  const [wag, setWag] = useState(false);
+  const [hopping, setHopping] = useState(false);
+  const [barking, setBarking] = useState(false);
+  const hopTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const barkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    if (!excited || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setWag(false);
+      return;
+    }
+    const interval = setInterval(() => setWag((value) => !value), 180);
+    return () => clearInterval(interval);
+  }, [excited]);
+
+  useEffect(
+    () => () => {
+      clearTimeout(hopTimer.current);
+      clearTimeout(barkTimer.current);
+    },
+    [],
+  );
+
+  const sprite = useMemo(() => pixels(wag ? DOG.sitWag : DOG.sit, SHIBA_COLORS), [wag]);
+
+  const pet = () => {
+    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setHopping(true);
+      clearTimeout(hopTimer.current);
+      hopTimer.current = setTimeout(() => setHopping(false), 360);
+    }
+    setBarking(true);
+    clearTimeout(barkTimer.current);
+    barkTimer.current = setTimeout(() => setBarking(false), 1100);
+  };
+
+  return (
+    <button type="button" className="inline-pup" aria-label={t("onboarding.petPup")} onClick={pet}>
+      <span className={`inline-pup-hop${hopping ? " is-hopping" : ""}`} aria-hidden="true">
+        <svg width={22} height={15} viewBox="0 0 16 11" shapeRendering="crispEdges">
+          {sprite}
+        </svg>
+      </span>
+      {barking ? (
+        <span className="inline-pup-bubble" aria-hidden="true">
+          {t("onboarding.pupBark")}
+        </span>
+      ) : null}
+    </button>
+  );
+}

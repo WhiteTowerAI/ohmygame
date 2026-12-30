@@ -166,12 +166,17 @@ export class GitHubAccount {
     this.#signIn = undefined;
   }
 
+  /** True when a GitHub credential record is present on disk, even if unreadable or expired. */
+  hasStoredAccount(): boolean {
+    return this.#secret.read() !== undefined;
+  }
+
   /** Runs `task` with GitHub's API as the person. A token GitHub no longer takes signs them out. */
-  async session<T>(task: (github: GitHubApi) => Promise<T>): Promise<T> {
+  async session<T>(task: (github: GitHubApi) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const saved = this.#saved();
     if (!saved) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
     try {
-      return await task(client(saved.token));
+      return await task(client(saved.token, signal));
     } catch (cause) {
       if (cause instanceof SignedOut) this.#secret.delete();
       throw cause;
@@ -226,7 +231,8 @@ async function post(url: string, form: Record<string, string>, signal?: AbortSig
   return body;
 }
 
-function client(token: string): GitHubApi {
+function client(token: string, signal?: AbortSignal): GitHubApi {
+  const timeoutSignal = (ms: number) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
   const request = async (method: string, url: string, body?: unknown) => {
     const response = await netFetch(`${api()}${url}`, {
       method,
@@ -237,8 +243,11 @@ function client(token: string): GitHubApi {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    }).catch(unreachable);
+      signal: timeoutSignal(REQUEST_TIMEOUT_MS),
+    }).catch((cause) => {
+      if (signal?.aborted) throw cause;
+      unreachable(cause);
+    });
     if (response.status === 401) throw new SignedOut("auth_required", "Your GitHub sign-in has expired or was revoked. Sign in to GitHub again.", { next: "omg github login" });
     return { status: response.status, data: await response.json().catch(() => undefined) };
   };
@@ -251,8 +260,11 @@ function client(token: string): GitHubApi {
       method: "POST",
       headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", authorization: `Bearer ${token}`, "content-type": type },
       body: new Uint8Array(bytes),
-      signal: AbortSignal.timeout(5 * 60_000),
-    }).catch(unreachable);
+      signal: timeoutSignal(5 * 60_000),
+    }).catch((cause) => {
+      if (signal?.aborted) throw cause;
+      unreachable(cause);
+    });
     if (response.status === 401) throw new SignedOut("auth_required", "Your GitHub sign-in has expired or was revoked. Sign in to GitHub again.", { next: "omg github login" });
     return check("POST", new URL(url).pathname, { status: response.status, data: await response.json().catch(() => undefined) });
   };

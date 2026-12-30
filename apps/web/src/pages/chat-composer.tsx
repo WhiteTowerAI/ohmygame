@@ -27,6 +27,7 @@ import { ModelPicker } from "./model-picker.tsx";
 import { type ChatState, type Mention, type PickedElement, pickLabel, useChatStructuralItems } from "./chat.tsx";
 import { chatDraftKey, clearChatDraftText, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
 import { type ChatDropItem, dropItemToComposer, registerDropTarget } from "./chat-drop.ts";
+import { StarCap } from "./star-cap.tsx";
 
 /** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -638,6 +639,11 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
           field.current?.focus();
         }}
         onRemove={(id) => void state.unqueue(id)}
+      />
+      <StarCap
+        canShow={!busy && !waiting && !blocked && !text.trim() && !pictures.length && !attached.length && !carried && !picks?.list.length && !savingSkill && !asks?.document && !dropping && !notice && !showTodos && !state.later.length && !state.queued.length}
+        occupied={showTodos || state.later.length > 0 || state.queued.length > 0}
+        onRestoreFocus={() => field.current?.focus()}
       />
       <form ref={formRef} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
