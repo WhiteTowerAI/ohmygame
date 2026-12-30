@@ -8,7 +8,6 @@ import { compareVersion, type ReleaseNotesResult } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
 import {
   buildReleaseNotesBundle,
   isReleaseVersion,
@@ -19,7 +18,7 @@ import {
   type BundledReleaseEntry,
   type ReleaseNotesBundle,
 } from "./changelog-format.ts";
-import { installedVersion, isMacApp } from "./module.ts";
+import { installedVersion, isMacApp, readText } from "./module.ts";
 
 const REMOTE_NOTES_TIMEOUT_MS = 5_000;
 const REMOTE_NOTES_RETRY_MS = 60_000;
@@ -71,96 +70,12 @@ export function loadReleaseNotes(root: string | undefined, currentVersion: strin
   }
 }
 
-function isUrl(source: string): boolean {
-  return /^https?:\/\//.test(source);
-}
-
-function nearby(host: string): boolean {
-  if (["localhost", "[::1]"].includes(host)) return true;
-  const [a = -1, b = -1] = host.split(".").map(Number);
-  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
-}
-
-function isAllowedRemoteUrl(url: URL): boolean {
-  return url.protocol === "https:" || (url.protocol === "http:" && nearby(url.hostname));
-}
-
-async function readBoundedText(response: Response, maxBytes: number): Promise<string | undefined> {
-  const lengthHeader = Number(response.headers.get("content-length"));
-  if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
-    await response.body?.cancel().catch(() => {});
-    return undefined;
-  }
-  if (!response.body) return undefined;
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+async function fetchBundleFromSource(source: string): Promise<ReleaseNotesBundle | undefined> {
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return undefined;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
-}
-
-async function fetchBundleFromSource(source: string, signal?: AbortSignal): Promise<ReleaseNotesBundle | undefined> {
-  if (!isUrl(source)) {
-    const file = path.join(source, "release-notes.json");
-    try {
-      if (!existsSync(file) || statSync(file).size > MAX_BUNDLE_BYTES) return undefined;
-      return parseReleaseNotesBundle(JSON.parse(readFileSync(file, "utf8")));
-    } catch {
-      return undefined;
-    }
-  }
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(`${source.replace(/\/+$/, "")}/release-notes.json`);
-  } catch {
-    return undefined;
-  }
-  if (!isAllowedRemoteUrl(parsedUrl)) return undefined;
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(signal!.reason);
-  if (signal?.aborted) return undefined;
-  signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), REMOTE_NOTES_TIMEOUT_MS);
-  timer.unref();
-  try {
-    const response = await netFetch(parsedUrl.href, { signal: controller.signal, redirect: "follow" });
-    if (response.url) {
-      try {
-        if (!isAllowedRemoteUrl(new URL(response.url))) {
-          await response.body?.cancel().catch(() => {});
-          return undefined;
-        }
-      } catch {
-        await response.body?.cancel().catch(() => {});
-        return undefined;
-      }
-    }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      return undefined;
-    }
-    const raw = await readBoundedText(response, MAX_BUNDLE_BYTES);
-    if (!raw) return undefined;
+    const raw = await readText(source, "release-notes.json", undefined, REMOTE_NOTES_TIMEOUT_MS, MAX_BUNDLE_BYTES);
     return parseReleaseNotesBundle(JSON.parse(raw));
   } catch {
     return undefined;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -170,19 +85,7 @@ function hasUsableEntry(bundle: ReleaseNotesBundle | undefined, version: string,
   return !details || entry.notes !== undefined || entry.notesZhCN !== undefined;
 }
 
-function pickRicherEntry(existing: BundledReleaseEntry, incoming: BundledReleaseEntry): BundledReleaseEntry {
-  const existingHasNotes = existing.notes !== undefined || existing.notesZhCN !== undefined;
-  const incomingHasNotes = incoming.notes !== undefined || incoming.notesZhCN !== undefined;
-  if (incomingHasNotes && !existingHasNotes) return incoming;
-  if (existingHasNotes && !incomingHasNotes) return existing;
-  return incoming;
-}
-
-export function mergeReleaseNotesBundles(
-  base: ReleaseNotesBundle | undefined,
-  incoming: ReleaseNotesBundle,
-  maxVersion: string,
-): ReleaseNotesBundle {
+function mergeBundles(base: ReleaseNotesBundle | undefined, incoming: ReleaseNotesBundle, maxVersion: string): ReleaseNotesBundle {
   const byVersion = new Map<string, BundledReleaseEntry>();
   for (const release of base?.releases ?? []) {
     if (compareVersion(release.version, maxVersion) <= 0) byVersion.set(release.version, release);
@@ -190,11 +93,21 @@ export function mergeReleaseNotesBundles(
   for (const release of incoming.releases) {
     if (compareVersion(release.version, maxVersion) > 0) continue;
     const existing = byVersion.get(release.version);
-    byVersion.set(release.version, existing ? pickRicherEntry(existing, release) : release);
+    const keepExisting =
+      existing &&
+      (existing.notes !== undefined || existing.notesZhCN !== undefined) &&
+      release.notes === undefined &&
+      release.notesZhCN === undefined;
+    if (!keepExisting) byVersion.set(release.version, release);
   }
   const releases = [...byVersion.values()].sort((a, b) => compareVersion(b.version, a.version));
-  const coverageCandidates = [base?.coverageAfter, incoming.coverageAfter].filter((value): value is string => Boolean(value));
-  const coverageAfter = coverageCandidates.sort((a, b) => compareVersion(a, b))[0];
+  const coverageAfter = !base
+    ? incoming.coverageAfter
+    : base.coverageAfter && incoming.coverageAfter
+      ? compareVersion(base.coverageAfter, incoming.coverageAfter) <= 0
+        ? base.coverageAfter
+        : incoming.coverageAfter
+      : undefined;
   return {
     version: 2,
     appVersion: maxVersion,
@@ -273,7 +186,6 @@ export function releaseNotesEntry(options: {
     targetVersion: string,
     sources: readonly string[],
     details: boolean,
-    signal?: AbortSignal,
   ): Promise<ReleaseNotesBundle | undefined> => {
     if (!sources.length) return undefined;
     const key = `${targetVersion}:${sources.join(",")}`;
@@ -285,7 +197,7 @@ export function releaseNotesEntry(options: {
       const promise = (async () => {
         let fallback: ReleaseNotesBundle | undefined;
         for (const source of sources) {
-          const fetched = await fetchBundleFromSource(source, signal);
+          const fetched = await fetchBundleFromSource(source);
           if (!fetched) continue;
           if (hasUsableEntry(fetched, targetVersion, details)) return fetched;
           if (!fallback) fallback = fetched;
@@ -297,7 +209,6 @@ export function releaseNotesEntry(options: {
       void promise.then(
         (bundle) => {
           if (remoteInFlight === pending) remoteInFlight = undefined;
-          if (signal?.aborted) return;
           const ok = hasUsableEntry(bundle, targetVersion, details);
           remoteCache = {
             key,
@@ -329,7 +240,7 @@ export function releaseNotesEntry(options: {
         Type.Boolean({ default: false, description: "Also include release notes for a newer available update when reachable" }),
       ),
     }),
-    async run(input, context) {
+    async run(input) {
       const currentVersion = options.version ?? installedVersion(options.root);
       const since = input.since?.trim().replace(/^v/, "");
       if (since && !isReleaseVersion(since)) {
@@ -353,10 +264,10 @@ export function releaseNotesEntry(options: {
           }
         }
         if (!extra) {
-          extra = await fetchRemoteBundle(availableVersion, options.sources?.() ?? [], input.details, context.signal);
+          extra = await fetchRemoteBundle(availableVersion, options.sources?.() ?? [], input.details);
         }
         if (extra) {
-          bundle = mergeReleaseNotesBundles(bundle, extra, availableVersion);
+          bundle = mergeBundles(bundle, extra, availableVersion);
           maxVersion = availableVersion;
         }
       }

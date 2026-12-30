@@ -368,11 +368,43 @@ async function fetchFile(source: string, name: string, target: string, signal?: 
 }
 
 /** A small text file from the download place, kept in memory: nothing is left behind if the engine stops meanwhile. */
-async function readText(source: string, name: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS): Promise<string> {
-  if (!isUrl(source)) return readFileSync(inFolder(source, name), "utf8").trim();
+export async function readText(source: string, name: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS, maxBytes?: number): Promise<string> {
+  if (!isUrl(source)) {
+    const file = inFolder(source, name);
+    if (maxBytes !== undefined && statSync(file).size > maxBytes) {
+      throw new EngineError("failed", `${name} exceeds ${maxBytes} bytes.`);
+    }
+    return readFileSync(file, "utf8").trim();
+  }
   const timeout = withTimeout(signal, timeoutMs);
   try {
-    return (await (await download(source, name, timeout.signal)).text()).trim();
+    const response = await download(source, name, timeout.signal);
+    if (maxBytes === undefined) return (await response.text()).trim();
+    const lengthHeader = Number(response.headers.get("content-length"));
+    if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new EngineError("failed", `${name} exceeds ${maxBytes} bytes.`);
+    }
+    if (!response.body) throw new EngineError("unavailable", `${name} sent no data.`);
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new EngineError("failed", `${name} exceeds ${maxBytes} bytes.`);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total).toString("utf8").trim();
   } catch (cause) {
     if (signal?.aborted) throw cause;
     if (timeout.timedOut()) throw new EngineError("unavailable", `Timed out reaching ${new URL(source).origin}.`);

@@ -889,11 +889,7 @@ function ChangelogPanel({
   useEffect(() => {
     let live = true;
     void engine
-      .run("release_notes", {
-        limit: SHOWN_RELEASES,
-        details: true,
-        ...(availableVersion ? { includeAvailable: true } : {}),
-      })
+      .run("release_notes", { limit: SHOWN_RELEASES, details: true, includeAvailable: true })
       .then((res) => {
         if (!live) return;
         const data = res.data as ReleaseNotesResult | undefined;
