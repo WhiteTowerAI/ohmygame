@@ -16,7 +16,7 @@ import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Skeleton, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
 import {
   AddSkill,
@@ -1432,9 +1432,11 @@ function SkillPage({
   const globallyDisabled = isGlobalDisabled(skill);
   const localReadme = shown?.readme ? cleanSkillReadme(shown.readme) : "";
   const marketReadme = useMarketReadme(shown && !localReadme ? marketReadmeTarget : undefined);
-  const aboutMarkdown = shown
-    ? localReadme || cleanSkillReadme(marketReadme.text || "") || cleanSkillReadme(stripSkillFrontmatter(shown.text ?? ""))
-    : "";
+  const waitingMarketReadme = Boolean(shown && !localReadme && marketReadme.loading);
+  const aboutMarkdown =
+    shown && !waitingMarketReadme
+      ? localReadme || cleanSkillReadme(marketReadme.text || "") || cleanSkillReadme(stripSkillFrontmatter(shown.text ?? ""))
+      : "";
   const activeMode = skill.mode ?? "always";
 
   const summaryText = displaySummary || t("skills.noDescription");
@@ -1585,7 +1587,14 @@ function SkillPage({
               <MarketCover cover={cover} motion={motion} categories={categories} large />
             </div>
           ) : null}
-          {aboutMarkdown ? (
+          {waitingMarketReadme ? (
+            <div className="skills-m2-readme-skeleton" aria-hidden="true">
+              <Skeleton width="42%" height={18} />
+              <Skeleton width="100%" height={14} />
+              <Skeleton width="92%" height={14} />
+              <Skeleton width="76%" height={14} />
+            </div>
+          ) : aboutMarkdown ? (
             <div className="skill-markdown">
               <Markdown text={aboutMarkdown} levels />
             </div>

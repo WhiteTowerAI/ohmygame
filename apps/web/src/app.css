@@ -12824,7 +12824,6 @@ button.game-subpage-path:hover {
 
 .skill-builder-doc-picker .ui-select {
   height: 28px;
-  font-family: var(--font-mono);
   font-size: var(--text-xs);
 }
 

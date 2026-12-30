@@ -2692,13 +2692,18 @@ describe("with the engine", () => {
         readmeFile: "README.zh-CN.md",
         readme: "# 复古特效\n\n中文指南。\n",
       });
-      // `omg skill show` falls back to `README.en.md` when `README.md` is absent and ignores non-locale README filenames.
+      // `omg skill show` skips empty localized READMEs, falls back to `README.en.md` when `README.md` is absent, and ignores non-locale README filenames.
       const enFallbackSrc = path.join(pluginHome, "en-fallback");
       mkdirSync(enFallbackSrc, { recursive: true });
       writeFileSync(path.join(enFallbackSrc, "SKILL.md"), "---\nname: en-fallback\ndescription: English README fallback\n---\nSteps.\n");
       writeFileSync(path.join(enFallbackSrc, "README.draft.md"), "# Draft\n");
+      writeFileSync(path.join(enFallbackSrc, "README.zh-CN.md"), "  \n");
       writeFileSync(path.join(enFallbackSrc, "README.en.md"), "# English Fallback\n");
       expect(there("skill", "add", enFallbackSrc, "--yes").code).toBe(0);
+      expect(JSON.parse(inGame("skill", "show", "en-fallback", "--locale", "zh-CN", "--json").stdout).result.data).toMatchObject({
+        readmeFile: "README.en.md",
+        readme: "# English Fallback\n",
+      });
       expect(JSON.parse(inGame("skill", "show", "en-fallback", "--locale", "ja", "--json").stdout).result.data).toMatchObject({
         readmeFile: "README.en.md",
         readme: "# English Fallback\n",
@@ -2772,7 +2777,13 @@ describe("with the engine", () => {
       expect(realpathSync(path.dirname(studioCreated.root))).toBe(realpathSync(path.join(pluginHome, "skill-projects")));
       expect(JSON.parse(there("project", "list", "--skills", "--json").stdout).result.data.projects).toMatchObject([{ kind: "skill", skill: true, skillInfo: { name: "my-skill" } }]);
       const inStudio = (...args: string[]) => run({ home: pluginHome, cwd: studioCreated.root }, args);
-      expect(JSON.parse(inStudio("project", "skill", "--json").stdout).result.data.studio.skills[0]).toMatchObject({ name: "my-skill", linked: false });
+      writeFileSync(path.join(studioCreated.root, "skills", "my-skill", "README.md"), "# My Skill\n\nGuide.\n");
+      writeFileSync(path.join(studioCreated.root, "skills", "my-skill", "README.zh-CN.md"), " \n");
+      expect(JSON.parse(inStudio("project", "skill", "--json").stdout).result.data.studio.skills[0]).toMatchObject({
+        name: "my-skill",
+        linked: false,
+        readableReadmes: ["README.md"],
+      });
       expect(inStudio("skill", "check", "skills").code).toBe(0);
       expect(inStudio("skill", "dev", "skills", "--yes").code).toBe(0);
       expect(there("skill", "mode", "my-skill", "on-demand").code).toBe(0);

@@ -6,10 +6,11 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { SKILL_LOCALE_TAG } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { fetchErrorReason, fetchWithRetry, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
-import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
 export const MAX_SKILL_BYTES = 50 * 1024 * 1024;
@@ -116,7 +117,7 @@ function localeMap(raw: unknown, maxLength: number): Record<string, string> | un
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out: Record<string, string> = {};
   for (const [locale, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!LOCALE_TAG.test(locale) || typeof value !== "string") continue;
+    if (!SKILL_LOCALE_TAG.test(locale) || typeof value !== "string") continue;
     const trimmed = value.trim();
     if (!trimmed) continue;
     out[locale] = trimmed.slice(0, maxLength);
@@ -311,38 +312,6 @@ function cacheReadme(address: string, text: string | null): void {
     const oldest = readmeCache.keys().next().value;
     if (oldest !== undefined) readmeCache.delete(oldest);
   }
-}
-
-/** Selects the best matching README path for `locale`, falling back to the default `readme` or `en`. */
-export function pickMarketReadme(
-  entry: { readme?: string; readmes?: Record<string, string> },
-  locale?: string,
-): { file: string; locale?: string } | undefined {
-  const map = entry.readmes;
-  if (map && locale) {
-    const wanted = locale.trim();
-    if (wanted) {
-      const lower = wanted.toLowerCase();
-      const entries = Object.entries(map);
-      const exact = entries.find(([key]) => key.toLowerCase() === lower);
-      if (exact) return { file: exact[1], locale: exact[0] };
-      const base = lower.split("-")[0];
-      if (base) {
-        const neutral = entries.find(([key]) => key.toLowerCase() === base);
-        if (neutral) return { file: neutral[1], locale: neutral[0] };
-        const regional = entries.find(([key]) => key.toLowerCase().startsWith(`${base}-`));
-        if (regional) return { file: regional[1], locale: regional[0] };
-      }
-    }
-  }
-  if (entry.readme) return { file: entry.readme };
-  if (map) {
-    const english = Object.entries(map).find(([key]) => key.toLowerCase() === "en");
-    if (english) return { file: english[1], locale: english[0] };
-    const first = Object.entries(map)[0];
-    if (first) return { file: first[1], locale: first[0] };
-  }
-  return undefined;
 }
 
 /** Reads a same-origin market README through the engine (using its proxy and retries), caching immutable results. */

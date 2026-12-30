@@ -24,7 +24,7 @@ import { rankCommands, type SearchableCommand, type TextRange } from "./command-
 import { Kbd } from "./display.js";
 import "./overlay.css";
 
-type Placement =
+export type Placement =
   | "bottom-start"
   | "bottom-end"
   | "top-start"

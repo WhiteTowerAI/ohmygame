@@ -29,7 +29,7 @@ import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ModalPanel } from "./plugin-shared.tsx";
-import { cleanSkillReadme } from "./skill-docs.ts";
+import { cleanSkillReadme, marketReadmeCacheKey } from "./skill-docs.ts";
 
 export interface MarketSkill {
   id: string;
@@ -177,70 +177,44 @@ export interface MarketReadmeTarget {
   readmes?: Record<string, string>;
 }
 
-function pickMarketReadmeUrl(target: MarketReadmeTarget | undefined, locale: string): string | undefined {
-  if (!target) return undefined;
-  const map = target.readmes;
-  if (map) {
-    const lower = locale.trim().toLowerCase();
-    const entries = Object.entries(map);
-    const exact = entries.find(([key]) => key.toLowerCase() === lower);
-    if (exact) return exact[1];
-    const base = lower.split("-")[0];
-    if (base) {
-      const neutral = entries.find(([key]) => key.toLowerCase() === base);
-      if (neutral) return neutral[1];
-      const regional = entries.find(([key]) => key.toLowerCase().startsWith(`${base}-`));
-      if (regional) return regional[1];
-    }
-  }
-  if (target.readme) return target.readme;
-  if (map) {
-    const english = Object.entries(map).find(([key]) => key.toLowerCase() === "en");
-    if (english) return english[1];
-    const first = Object.entries(map)[0];
-    if (first) return first[1];
-  }
-  return undefined;
-}
-
 /** Lazily loads a market README through the engine (`skill_readme`) so R2 CORS and proxy rules work transparently. */
 export function useMarketReadme(target: MarketReadmeTarget | undefined): { text?: string; loading: boolean } {
   const locale = language();
-  const url = pickMarketReadmeUrl(target, locale);
+  const cacheKey = marketReadmeCacheKey(target, locale);
   const id = target?.id;
   const kind = target?.kind;
-  const cached = url ? marketReadmeCache.get(url) : undefined;
-  const [loaded, setLoaded] = useState<{ url: string; text: string | null } | undefined>(() =>
-    url && cached !== undefined ? { url, text: cached } : undefined,
+  const cached = cacheKey ? marketReadmeCache.get(cacheKey) : undefined;
+  const [loaded, setLoaded] = useState<{ key: string; text: string | null } | undefined>(() =>
+    cacheKey && cached !== undefined ? { key: cacheKey, text: cached } : undefined,
   );
   useEffect(() => {
-    if (!url || !id || !kind) return;
-    if (marketReadmeCache.has(url)) {
-      setLoaded({ url, text: marketReadmeCache.get(url) ?? null });
+    if (!cacheKey || !id || !kind) return;
+    if (marketReadmeCache.has(cacheKey)) {
+      setLoaded({ key: cacheKey, text: marketReadmeCache.get(cacheKey) ?? null });
       return;
     }
     let active = true;
     engine
       .run("skill_readme", { id, kind, locale })
       .then(
-        (result): { cacheUrl?: string; text: string | null } => {
-          const data = result.data as { readme?: string; url?: string };
+        (result): { ok: true; text: string | null } => {
+          const data = result.data as { readme?: string };
           const raw = (data.readme ?? "").slice(0, MAX_MARKET_README_CHARS).trim();
-          return { cacheUrl: data.url ?? url, text: raw || null };
+          return { ok: true, text: raw || null };
         },
-        () => ({ cacheUrl: undefined as string | undefined, text: null }),
+        (): { ok: false; text: null } => ({ ok: false, text: null }),
       )
-      .then(({ cacheUrl, text }) => {
+      .then(({ ok, text }) => {
         if (!active) return;
-        if (cacheUrl) cacheMarketReadme(cacheUrl, text);
-        setLoaded({ url, text });
+        if (ok) cacheMarketReadme(cacheKey, text);
+        setLoaded({ key: cacheKey, text });
       });
     return () => {
       active = false;
     };
-  }, [url, id, kind, locale]);
-  if (!url) return { loading: false };
-  if (loaded?.url === url) return { text: loaded.text ?? undefined, loading: false };
+  }, [cacheKey, id, kind, locale]);
+  if (!cacheKey) return { loading: false };
+  if (loaded?.key === cacheKey) return { text: loaded.text ?? undefined, loading: false };
   if (cached !== undefined) return { text: cached ?? undefined, loading: false };
   return { loading: true };
 }

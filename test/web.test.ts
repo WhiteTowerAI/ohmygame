@@ -47,7 +47,7 @@ import { findAppBrowser, homeCookie, installedChromiumPaths, isHeadlessBrowser, 
 import { writeProgram } from "./fakes.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
-import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, readPicture, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
 let home: string;
@@ -6977,19 +6977,23 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/README.zh-CN.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/demo"] }, "skills/demo/SKILL.md")).toBe(true);
 
-  // Skill Studio document discovery, locale parsing, and per-document unsaved draft reconciliation.
+  // Skill Studio document discovery, locale-first default selection, and per-document unsaved draft reconciliation.
+  const { isSkillReadmeFile, skillReadmeLocale } = await import("../packages/protocol/src/index.ts");
+  const { mergeLines } = await import("../packages/engine/src/core/line-diff.ts");
   const {
     cleanSkillReadme,
     clearDocDraft,
+    defaultSkillStudioDocument,
     finishDocSave,
     isDocDraftDirty,
-    isSkillReadmeFile,
-    skillReadmeLocale,
+    marketReadmeCacheKey,
+    reconcileDocDraft,
+    skillLocaleDisplayName,
     skillStudioDocuments,
     stripSkillFrontmatter,
     updateDocDraft,
   } = await import("../apps/web/src/pages/skill-docs.ts");
-  expect(skillStudioDocuments(["SKILL.md", "cover.webp", "references/README.md"])).toEqual(["SKILL.md"]);
+  expect(skillStudioDocuments(["SKILL.md", "cover.webp", "references/README.md"], "zh-CN")).toEqual(["SKILL.md"]);
   expect(
     skillStudioDocuments(
       [
@@ -7001,15 +7005,25 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
         "README.foo.bar.md",
         "references/README.md",
       ],
+      "zh-CN",
       ["README.ko.md", "README.zh-CN.md"],
     ),
-  ).toEqual(["SKILL.md", "README.md", "README.ja.md", "README.ko.md", "README.zh-CN.md"]);
+  ).toEqual(["README.zh-CN.md", "README.md", "README.ja.md", "README.ko.md", "SKILL.md"]);
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.md", "README.zh-CN.md"], "zh-CN")).toBe("README.zh-CN.md");
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.md", "README.zh-CN.md"], "en")).toBe("README.md");
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.zh-CN.md"], "en")).toBe("SKILL.md");
+  // Empty / unreadable READMEs are skipped in favor of the next readable README or SKILL.md.
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.md", "README.zh-CN.md"], "zh-CN", ["README.md"])).toBe("README.md");
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.zh-CN.md"], "zh-CN", [])).toBe("SKILL.md");
+  expect(skillLocaleDisplayName("zh-CN", "zh-CN")).toBe("简体中文");
+  expect(skillLocaleDisplayName("zh-CN", "en")).toBe("Simplified Chinese");
+  expect(skillLocaleDisplayName("ja", "zh-CN")).toBe("日语");
   expect(skillReadmeLocale("README.zh-CN.md")).toBe("zh-CN");
   expect(skillReadmeLocale("README.md")).toBeUndefined();
   expect(skillReadmeLocale("SKILL.md")).toBeUndefined();
   expect(isSkillReadmeFile("README.en.md")).toBe(true);
   expect(isSkillReadmeFile("README.draft.md")).toBe(false);
-  expect(stripSkillFrontmatter("---\nname: demo\n---\n\n# Body\n")).toBe("\n# Body\n");
+  expect(stripSkillFrontmatter("\uFEFF---\nname: demo\n---\n\n# Body\n")).toBe("\n# Body\n");
   expect(cleanSkillReadme("![Cover](cover.webp)\n\nSee [guide](references/a.md) and [web](https://ohmygame.ai).")).toBe(
     "See guide and [web](https://ohmygame.ai).",
   );
@@ -7023,12 +7037,32 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(isDocDraftDirty(drafts[keySkill], "v1")).toBe(true);
   expect(isDocDraftDirty(drafts[keySkill], "v1-edit")).toBe(false);
   expect(isDocDraftDirty(drafts[keyZh], undefined)).toBe(true);
-  // Typing more while saving advances merge base without losing the newer keystrokes; saving exact text clears the draft.
-  drafts = updateDocDraft(drafts, keyZh, "中文修改+新字", "中文原文", true);
-  drafts = finishDocSave(drafts, keyZh, "中文修改");
-  expect(drafts[keyZh]).toEqual({ content: "中文修改+新字", base: "中文修改" });
-  drafts = finishDocSave(drafts, keyZh, "中文修改+新字");
-  expect(drafts[keyZh]).toBeUndefined();
+  // Typing more while saving keeps `base` at `savedContent` (the exact snapshot post-save typing branched from) so
+  // concurrent AI edits merged into `writtenContent` are 3-way-merged or surfaced as conflicts instead of deleted.
+  const origDoc = "line1\nline2\nline3\n";
+  const userSave1 = "line1\nline2\nline3-user\n";
+  const aiDisk = "line1-ai\nline2\nline3\n";
+  const mergedWrite = mergeLines(origDoc, aiDisk, userSave1)!;
+  expect(mergedWrite).toBe("line1-ai\nline2\nline3-user\n");
+  let mergedDrafts = updateDocDraft({}, keyZh, userSave1, origDoc);
+  // Author keeps typing line 4 while the merged save is in flight.
+  const userExtra = "line1\nline2\nline3-user\nline4-more\n";
+  mergedDrafts = updateDocDraft(mergedDrafts, keyZh, userExtra, origDoc, true);
+  mergedDrafts = finishDocSave(mergedDrafts, keyZh, userSave1, mergedWrite);
+  expect(mergedDrafts[keyZh]).toEqual({ content: userExtra, base: userSave1 });
+  expect(mergeLines(mergedDrafts[keyZh]!.base, mergedWrite, mergedDrafts[keyZh]!.content)).toBe(
+    "line1-ai\nline2\nline3-user\nline4-more\n",
+  );
+  // If post-save typing instead touches the same line AI edited, the next save conflicts instead of silently overwriting.
+  const userConflictingExtra = "line1-user\nline2\nline3-user\n";
+  expect(mergeLines(mergedDrafts[keyZh]!.base, mergedWrite, userConflictingExtra)).toBeUndefined();
+  // When untouched during a merged save, the draft clears cleanly so the editor adopts the merged result.
+  expect(finishDocSave(updateDocDraft({}, keyZh, userSave1, origDoc), keyZh, userSave1, mergedWrite)).toEqual({});
+  // External convergence clears a matching draft when idle, and never clears while a save is in flight.
+  expect(reconcileDocDraft(drafts, keySkill, "v1-edit")).toEqual({ [keyZh]: { content: "中文修改", base: "中文原文" } });
+  expect(reconcileDocDraft(drafts, keySkill, "v1-edit", true)).toBe(drafts);
+  // Editing back to a newer disk version while idle clears the draft even when disk diverged from the original base.
+  expect(updateDocDraft(drafts, keySkill, "v2-disk", "v2-disk")).toEqual({ [keyZh]: { content: "中文修改", base: "中文原文" } });
   // Undoing back to original content while a save is in flight preserves the undo and rebases it onto the saved snapshot.
   let undoDrafts = updateDocDraft({}, keyZh, "B", "A");
   undoDrafts = updateDocDraft(undoDrafts, keyZh, "A", "A", true);
@@ -7036,10 +7070,22 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   undoDrafts = finishDocSave(undoDrafts, keyZh, "B");
   expect(undoDrafts[keyZh]).toEqual({ content: "A", base: "B" });
   expect(isDocDraftDirty(undoDrafts[keyZh], "B")).toBe(true);
-  expect(drafts[keySkill]).toEqual({ content: "v1-edit", base: "v1" });
-  expect(clearDocDraft(drafts, keySkill)).toEqual({});
+  expect(clearDocDraft(drafts, keySkill)).toEqual({ [keyZh]: { content: "中文修改", base: "中文原文" } });
   // Reverting edits back to original disk & base while idle clears the draft automatically.
   expect(updateDocDraft(updateDocDraft({}, keySkill, "temp", "orig"), keySkill, "orig", "orig")).toEqual({});
+
+  // Market README cache keys stay isolated per entry & full candidate list even when two entries share a missing locale URL.
+  const keyA = marketReadmeCacheKey(
+    { kind: "skill", id: "pub/a", readme: "https://cdn.example/a.md", readmes: { "zh-CN": "https://cdn.example/missing.zh.md" } },
+    "zh-CN",
+  );
+  const keyB = marketReadmeCacheKey(
+    { kind: "skill", id: "pub/b", readme: "https://cdn.example/b.md", readmes: { "zh-CN": "https://cdn.example/missing.zh.md" } },
+    "zh-CN",
+  );
+  expect(keyA).toBeTruthy();
+  expect(keyB).toBeTruthy();
+  expect(keyA).not.toBe(keyB);
 
   expect(shouldReloadPluginBuilder({ startup: true, name: "demo" }, "demo", "demo", false)).toBe(false);
   expect(shouldReloadPluginBuilder({ name: "other" }, "demo", "demo", false)).toBe(false);
@@ -8602,5 +8648,244 @@ void initLanguage().then(() => {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
     rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("SkillBuilder previews locale-matched README first, pins scrolling/editing safely, recovers from save conflicts, and handles cross-doc saves", async () => {
+  const studioHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-skill-builder-")));
+  const appDir = path.join(studioHome, "app");
+  mkdirSync(path.join(appDir, "assets"), { recursive: true });
+  writeFileSync(
+    path.join(appDir, "index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}.skill-builder{height:100%;overflow:auto}</style><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/skill-builder-entry.js"></script></body></html>`,
+  );
+  const prevWeb = process.env.OMG_WEB_DIR;
+  process.env.OMG_WEB_DIR = appDir;
+  const studioEngine = await startEngine({ home: studioHome, modules: [projectModule(), skillsModule()] });
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    const api = new EngineClient({ url: studioEngine.url, token: studioEngine.token });
+    const created = (await api.run("project_new", { kind: "skill" })).data as { root: string };
+    const skillDir = path.join(created.root, "skills", "my-skill");
+    writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      '---\nname: my-skill\ndescription: "Voiceover pipeline for expressive trailers."\nmetadata:\n  ohmygame-title: Voiceover Director\n  ohmygame-title-zh-CN: 高表现力配音导演\n  ohmygame-description-zh-CN: 为宣传片打造高情绪配音。\n  ohmygame-categories: assets feel\n---\n\n# Voiceover Agent Contract\n\nAgent-only operational rule.\n',
+    );
+    writeFileSync(path.join(skillDir, "README.md"), "# Voiceover Director\n\nDefault English human overview.\n");
+    // Start with an empty Chinese README so automatic Preview skips it and falls back cleanly to README.md.
+    writeFileSync(path.join(skillDir, "README.zh-CN.md"), "  \n");
+    mkdirSync(path.join(skillDir, "references"), { recursive: true });
+    writeFileSync(path.join(skillDir, "references", "guide.md"), "# Deep Reference\n");
+
+    // Second collection Skill starts with only a tall SKILL.md to verify first-README scroll pinning and Edit-tab switch pinning.
+    const scrollSkillDir = path.join(created.root, "skills", "scroll-skill");
+    mkdirSync(scrollSkillDir, { recursive: true });
+    const tallBody = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: Scrollable SKILL.md body content.\n`).join("\n");
+    writeFileSync(
+      path.join(scrollSkillDir, "SKILL.md"),
+      `---\nname: scroll-skill\ndescription: "Tall skill for scroll pinning test."\n---\n\n# Scroll Contract\n\n${tallBody}`,
+    );
+    const editPinDir = path.join(created.root, "skills", "edit-pin-skill");
+    mkdirSync(editPinDir, { recursive: true });
+    writeFileSync(
+      path.join(editPinDir, "SKILL.md"),
+      '---\nname: edit-pin-skill\ndescription: "Skill for Edit-tab switch pinning."\n---\n\n# Edit Pin Contract\n\nOriginal edit-pin body.\n',
+    );
+
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(studioHome, "skill-builder-entry.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useMemo, useState } from ${JSON.stringify(path.join(webRoot, "node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(path.join(webRoot, "node_modules/react-dom/client.js"))};
+import { projectClient } from ${JSON.stringify(path.join(webRoot, "src/engine.ts"))};
+import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};
+import { ToastProvider } from ${JSON.stringify(path.join(webRoot, "src/ui/index.ts"))};
+import { SkillBuilder } from ${JSON.stringify(path.join(webRoot, "src/pages/skill-builder.tsx"))};
+import { useProjectSkill } from ${JSON.stringify(path.join(webRoot, "src/pages/studio-hooks.ts"))};
+
+const root = ${JSON.stringify(created.root)};
+
+function Harness() {
+  const client = useMemo(() => projectClient(root), []);
+  const state = useProjectSkill(client, root, true);
+  const [opened, setOpened] = useState<string[]>([]);
+  (window as unknown as { __reloadStudio?: () => Promise<unknown> }).__reloadStudio = () => state.reload();
+  return h(
+    ToastProvider,
+    null,
+    h("div", { "data-testid": "external-opens" }, opened.join(",")),
+    h(SkillBuilder, {
+      client,
+      root,
+      state,
+      onOpenFile: (rel: string) => setOpened((prev) => [...prev, rel]),
+    }),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(appDir, "assets")], { cwd: webRoot, stdio: "pipe" });
+
+    const { data: openData } = await api.run("web_open", { browser: false });
+    const loginCode = new URL((openData as { url: string }).url).hash.slice(1);
+    const loginRes = await fetch(`${studioEngine.url}/v1/login`, {
+      method: "POST",
+      headers: { "x-omg-web": "1" },
+      body: JSON.stringify({ code: loginCode }),
+    });
+    const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+    const [cookieName, cookieVal] = cookie.split("=");
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1000, height: 480 } });
+    await context.addCookies([{ name: cookieName!, value: cookieVal!, url: studioEngine.url }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const eventsConnected = page.waitForResponse((res) => res.url().includes("/v1/events"));
+    await page.goto(`${studioEngine.url}/`);
+    await page.waitForSelector(".skill-builder");
+    // Activate ProjectWatch on the Studio folder just like ProjectPage does so disk edits emit live `project.changed` SSE events.
+    const studioApi = new EngineClient({ url: studioEngine.url, token: studioEngine.token, cwd: created.root });
+    await studioApi.run("project_files", {});
+    // Select `my-skill` explicitly (collection skills are sorted alphabetically so `edit-pin-skill` may appear first).
+    await page.getByRole("tab", { name: "my-skill" }).click();
+
+    // 1. Empty README.zh-CN.md is skipped automatically; untouched Preview falls back to README.md.
+    const picker = page.getByRole("combobox", { name: zhCNLocale.skillBuilder.documentLabel });
+    await expect.poll(() => picker.textContent()).toContain("说明 · 默认");
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Default English human overview.");
+
+    // 2. Once AI writes non-empty Chinese README content, untouched Preview automatically upgrades to README.zh-CN.md.
+    writeFileSync(path.join(skillDir, "README.zh-CN.md"), "# 高表现力配音导演\n\n中文用户说明正文。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("说明 · 简体中文");
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("中文用户说明正文。");
+
+    // 3. First-README scroll pinning: scrolling a single-doc SKILL.md pins it so AI adding the first README doesn't hijack Preview.
+    await page.getByRole("tab", { name: "scroll-skill" }).click();
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Paragraph 40:");
+    await page.evaluate("(() => { const el = document.querySelector('.skill-builder'); if (el) { el.scrollTop = 120; el.dispatchEvent(new Event('scroll')); } })()");
+    writeFileSync(path.join(scrollSkillDir, "README.zh-CN.md"), "# 滚动技能\n\n新建的中文说明。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("Agent 指令");
+    expect(await page.locator(".skill-markdown").textContent()).toContain("Paragraph 1:");
+
+    // 4. Switching collection Skills while already on Edit tab pins the target Skill's document before the first keystroke.
+    await page.getByRole("tab", { name: "my-skill" }).click();
+    await picker.click();
+    await page.getByRole("option", { name: /Agent 指令/ }).click();
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Agent-only operational rule.");
+    expect(await page.locator(".skill-markdown").textContent()).not.toContain("ohmygame-categories");
+
+    await page.getByRole("tab", { name: zhCNLocale.skillBuilder.tabEdit }).click();
+    const editor = page.locator("textarea.skill-builder-textarea");
+    await editor.waitFor();
+    await page.getByRole("tab", { name: "edit-pin-skill" }).click();
+    await expect.poll(() => editor.inputValue()).toContain("Original edit-pin body.");
+    writeFileSync(path.join(editPinDir, "README.zh-CN.md"), "# 编辑锁定技能\n\n不应抢占编辑器焦点。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("Agent 指令");
+    expect(await editor.inputValue()).toContain("Original edit-pin body.");
+
+    // 5. Return to my-skill: editing SKILL.md stays pinned, tracks aggregate `*`, converges conflicts cleanly, and supports Overwrite & save.
+    await page.getByRole("tab", { name: "my-skill" }).click();
+    await expect.poll(() => editor.inputValue()).toContain("Agent-only operational rule.");
+    const editedSkill = (await editor.inputValue()).replace("Agent-only operational rule.", "Author edited rule.");
+    await editor.fill(editedSkill);
+
+    writeFileSync(path.join(skillDir, "README.zh-CN.md"), "# 高表现力配音导演\n\n二次更新后的中文说明。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("Agent 指令 *");
+    expect(await editor.inputValue()).toContain("Author edited rule.");
+
+    // Switching to README.zh-CN.md keeps the aggregate dirty asterisk on the Edit tab.
+    await picker.click();
+    await page.getByRole("option", { name: /说明 · 简体中文/ }).click();
+    await expect.poll(() => page.getByRole("tab", { name: /编辑/ }).textContent()).toContain("*");
+
+    // Trigger conflict on SKILL.md, verify external disk convergence automatically clears the conflict banner.
+    await picker.click();
+    await page.getByRole("option", { name: /Agent 指令/ }).click();
+    writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      readFileSync(path.join(skillDir, "SKILL.md"), "utf8").replace("Agent-only operational rule.", "Conflicting AI edit."),
+    );
+    await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).waitFor();
+    await eventsConnected;
+    writeFileSync(path.join(skillDir, "SKILL.md"), editedSkill);
+    await expect.poll(() => page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).count(), { timeout: 5_000 }).toBe(0);
+    await expect.poll(() => page.getByRole("tab", { name: /编辑/ }).textContent(), { timeout: 5_000 }).toBe(zhCNLocale.skillBuilder.tabEdit);
+
+    // Trigger a fresh conflict and resolve via Overwrite & save.
+    const overwrittenSkill = editedSkill.replace("Author edited rule.", "Author final rule.");
+    await editor.fill(overwrittenSkill);
+    writeFileSync(path.join(skillDir, "SKILL.md"), editedSkill.replace("Author edited rule.", "Second conflicting AI edit."));
+    await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).waitFor();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).click();
+    await expect.poll(() => readFileSync(path.join(skillDir, "SKILL.md"), "utf8")).toContain("Author final rule.");
+    await expect.poll(() => page.getByRole("tab", { name: /编辑/ }).textContent()).toBe(zhCNLocale.skillBuilder.tabEdit);
+
+    // 6. Cross-document save completion must not invalidate or stall another document's pending read.
+    let releaseSave!: () => void;
+    let releaseRead!: () => void;
+    const saveStarted = new Promise<void>((resolve) => {
+      void page.route("**/v1/call/file_write*", async (route) => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseSave = done;
+        });
+        await route.continue();
+      });
+    });
+    const readStarted = new Promise<void>((resolve) => {
+      void page.route("**/v1/files*", async (route) => {
+        if (route.request().url().includes("README.md")) {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseRead = done;
+          });
+        }
+        await route.continue();
+      });
+    });
+    await editor.fill(overwrittenSkill.replace("Author final rule.", "Cross-doc saved rule."));
+    await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await saveStarted;
+    await page.getByRole("tab", { name: /文件/ }).click();
+    const readmeRow = page.locator(".plugin-builder-command", { has: page.locator("code", { hasText: /^README\.md$/ }) });
+    await readmeRow.getByRole("button", { name: zhCNLocale.files.open }).click();
+    await readStarted;
+    // Complete SKILL.md's save BEFORE README.md's read resolves; README.md must still finish loading cleanly.
+    releaseSave();
+    await expect.poll(() => readFileSync(path.join(skillDir, "SKILL.md"), "utf8")).toContain("Cross-doc saved rule.");
+    releaseRead();
+    await expect.poll(() => picker.textContent()).toContain("说明 · 默认");
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Default English human overview.");
+    expect(await page.getByTestId("external-opens").textContent()).toBe("");
+    await page.unrouteAll();
+
+    // 7. Opening non-Studio files (references/guide.md) from Files routes to the Code panel.
+    await page.getByRole("tab", { name: /文件/ }).click();
+    const refRow = page.locator(".plugin-builder-command", { has: page.locator("code", { hasText: /^references\/guide\.md$/ }) });
+    await refRow.getByRole("button", { name: zhCNLocale.files.open }).click();
+    expect(await page.getByTestId("external-opens").textContent()).toBe("skills/my-skill/references/guide.md");
+    expect(pageErrors).toEqual([]);
+  } finally {
+    if (browser) await browser.close();
+    await studioEngine.close();
+    rmSync(studioHome, { recursive: true, force: true, maxRetries: 20 });
+    if (prevWeb === undefined) delete process.env.OMG_WEB_DIR;
+    else process.env.OMG_WEB_DIR = prevWeb;
   }
 }, 60_000);
