@@ -1,17 +1,40 @@
 // The little Markdown agents write in chat replies: paragraphs, lists, headings, code blocks, `code`, **bold**
 // and links: http(s) ones open in a tab (right-click: open in browser, or copy it), a project file's
-// (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
-// (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
-// Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { Fragment, memo, type ReactNode, useEffect, useMemo, useState } from "react";
+// (`[ship](assets/ship.png)`) opens via its workspace representation (non-hyperlink action with entity context menu),
+// and a project picture (`![hero](assets/hero.png)`) shows with copy/save actions. Built as React elements, never as
+// HTML, so a reply can't put markup in the page. Anything else stays as the text it is. Half-written replies
+// (streaming) render as far as they go.
+import { Fragment, memo, type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { copyText, useCopied } from "./clipboard.ts";
+import { download } from "./download.ts";
 import { t } from "./i18n.ts";
-import { Check, Code2, Copy, ExternalLink, Globe2, Play } from "./icons.ts";
-import { fileUrl } from "./engine.ts";
+import { Check, Code2, Copy, Download, ExternalLink, Eye, FolderOpen, Globe2 } from "./icons.ts";
+import { fileUrl, isLocal, projectClient } from "./engine.ts";
+import { useImageContextMenu } from "./image-viewer.tsx";
 import { type Block, blocks, type ListBlock } from "./markdown-blocks.ts";
 import { type InlineNode, parseInline, splitPlainTextUrls } from "./markdown-inline.ts";
-import { projectFile } from "./paths.ts";
-import { ContextMenu, useToast } from "./ui/index.ts";
+import { isAppBundle, pathName, projectFile, projectFileTarget } from "./paths.ts";
+import { IS_MAC } from "./preferences.ts";
+import { ContextMenu, type MenuEntry, useToast } from "./ui/index.ts";
+
+function copyPathEntry(file: string, toast: ReturnType<typeof useToast>): MenuEntry {
+  return {
+    label: t("files.copyPath"),
+    icon: <Copy size="sm" />,
+    onSelect: () => {
+      void copyText(file).then((ok) => {
+        toast(ok ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" });
+      });
+    },
+  };
+}
+
+export interface ProjectFileLinkController {
+  /** Primary action when the user activates a project file reference (with optional `?query`/`#hash` suffix). */
+  open: (file: string, suffix?: string) => void;
+  /** Entity context menu entries for a project file reference. */
+  menu?: (file: string, suffix?: string) => readonly MenuEntry[];
+}
 
 /** How a fenced block's language reads in its header; anything else shows as written. */
 const CODE_LANGUAGE_NAMES: Record<string, string> = {
@@ -65,7 +88,7 @@ export function codeLanguageLabel(lang: string): string {
   return CODE_LANGUAGE_NAMES[lang.toLowerCase()] ?? lang;
 }
 
-function WebLink({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
+export function WebLink({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
   const toast = useToast();
   return (
     <ContextMenu
@@ -108,33 +131,69 @@ export function PlainTextWithLinks({ text }: { text: string }) {
   );
 }
 
-function ProjectHtmlLink({ file, onOpen, onPreview, children }: { file: string; onOpen: (file: string) => void; onPreview: () => void; children: ReactNode }) {
+function ProjectFileLink({
+  file,
+  suffix,
+  root,
+  controller,
+  onOpen,
+  children,
+}: {
+  file: string;
+  suffix?: string;
+  root?: string;
+  controller?: ProjectFileLinkController;
+  onOpen?: (file: string) => void;
+  children: ReactNode;
+}) {
   const toast = useToast();
-  return (
-    <ContextMenu
-      inline
-      items={[
-        { label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: onPreview },
-        { label: t("files.openInCode"), icon: <Code2 size="sm" />, onSelect: () => onOpen(file) },
-        "separator",
-        {
-          label: t("files.copyPath"),
-          icon: <Copy size="sm" />,
-          onSelect: () => {
-            void copyText(file).then((ok) => {
-              toast(ok ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" });
+  const activate = () => {
+    if (controller) controller.open(file, suffix);
+    else onOpen?.(file);
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLAnchorElement>) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      activate();
+    }
+  };
+  const items = useMemo<readonly MenuEntry[]>(() => {
+    if (controller?.menu) return controller.menu(file, suffix);
+    const entries: MenuEntry[] = [{ label: t("files.openInCode"), icon: <Code2 size="sm" />, onSelect: () => (controller ? controller.open(file, suffix) : onOpen?.(file)) }];
+    const extras: MenuEntry[] = [];
+    if (root && !isAppBundle(file)) {
+      extras.push({ label: t("files.download"), icon: <Download size="sm" />, onSelect: () => download(fileUrl(root, file), pathName(file)) });
+    }
+    extras.push(copyPathEntry(file, toast));
+    if (root && isLocal()) {
+      extras.push({
+        label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"),
+        icon: <FolderOpen size="sm" />,
+        onSelect: () => {
+          void projectClient(root)
+            .run("file_open", { path: file, with: "reveal" })
+            .catch((cause: unknown) => {
+              const message = (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+              toast({ title: t("files.openFailed"), description: message, tone: "danger" });
             });
-          },
         },
-      ]}
-    >
+      });
+    }
+    return [...entries, "separator", ...extras];
+  }, [controller, file, onOpen, root, suffix, toast]);
+  return (
+    <ContextMenu inline items={items}>
+      {/* No href: keeps inline text selection and wrapping while preventing WebView/browser hyperlink menus on synthetic hashes. */}
       <a
-        href={`#${file}`}
-        title={file}
+        role="button"
+        tabIndex={0}
+        className="markdown-file-link"
+        title={suffix ? `${file}${suffix}` : file}
         onClick={(event) => {
           event.preventDefault();
-          onOpen(file);
+          activate();
         }}
+        onKeyDown={onKeyDown}
       >
         {children}
       </a>
@@ -143,27 +202,45 @@ function ProjectHtmlLink({ file, onOpen, onPreview, children }: { file: string; 
 }
 
 /** Project image embedded in Markdown; degrades to the filename instead of a broken-image icon if the file was moved or deleted. */
-function MarkdownImage({ root, file, alt, onOpen }: { root: string; file: string; alt: string; onOpen?: (file: string) => void }) {
+function MarkdownImage({ root, file, alt, onOpen, inLink = false }: { root: string; file: string; alt: string; onOpen?: (file: string) => void; inLink?: boolean }) {
   const [failed, setFailed] = useState(false);
+  const toast = useToast();
   const src = fileUrl(root, file);
+  const label = alt || pathName(file) || file;
   useEffect(() => {
     setFailed(false);
   }, [src]);
+  const before = useMemo<MenuEntry[] | undefined>(
+    () => (onOpen ? [{ label: t("files.preview"), icon: <Eye size="sm" />, onSelect: () => onOpen(file) }] : undefined),
+    [file, onOpen],
+  );
+  const after = useMemo<MenuEntry[]>(() => [copyPathEntry(file, toast)], [file, toast]);
+  const { onContextMenu, menu } = useImageContextMenu(src, pathName(file) || "image", {
+    disabled: inLink,
+    contained: true,
+    copyDisabled: failed,
+    before,
+    after,
+  });
   if (failed) {
-    const label = alt || file.split("/").at(-1) || file;
     return <code title={file}>{label}</code>;
   }
-  const img = <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />;
-  return onOpen ? (
-    <button type="button" className="markdown-image-open" data-markdown-image={file} onClick={() => onOpen(file)} aria-label={alt || file}>
-      {img}
-    </button>
-  ) : (
-    img
+  const img = <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} onContextMenu={onOpen ? undefined : onContextMenu} />;
+  return (
+    <>
+      {onOpen ? (
+        <button type="button" className="markdown-image-open" data-markdown-image={file} onClick={() => onOpen(file)} onContextMenu={onContextMenu} aria-label={label}>
+          {img}
+        </button>
+      ) : (
+        img
+      )}
+      {menu}
+    </>
   );
 }
 
-type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void; previewHtml?: (file: string) => (() => void) | undefined };
+type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void; fileLinks?: ProjectFileLinkController };
 
 function renderInlineNodes(nodes: InlineNode[], files: Files, inLink = false): ReactNode[] {
   return nodes.map((node, index) => {
@@ -187,31 +264,15 @@ function renderInlineNodes(nodes: InlineNode[], files: Files, inLink = false): R
       case "image": {
         // Only the project's own pictures: one from the web would tell its site the page was read.
         const file = files.root ? projectFile(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
-        return file ? <MarkdownImage key={index} root={files.root!} file={file} alt={node.alt} onOpen={inLink ? undefined : files.open} /> : node.raw;
+        return file ? <MarkdownImage key={index} root={files.root!} file={file} alt={node.alt} onOpen={inLink ? undefined : files.open} inLink={inLink} /> : node.raw;
       }
       case "link": {
-        const file = files.open ? projectFile(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
-        if (!file) return node.raw;
-        const preview = files.previewHtml?.(file);
-        if (preview) {
-          return (
-            <ProjectHtmlLink key={index} file={file} onOpen={files.open!} onPreview={preview}>
-              {renderInlineNodes(node.children, files, true)}
-            </ProjectHtmlLink>
-          );
-        }
+        const resolved = files.fileLinks || files.open ? projectFileTarget(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
+        if (!resolved) return node.raw;
         return (
-          <a
-            key={index}
-            href={`#${file}`}
-            title={file}
-            onClick={(event) => {
-              event.preventDefault();
-              files.open!(file);
-            }}
-          >
+          <ProjectFileLink key={index} file={resolved.file} suffix={resolved.suffix} root={files.root} controller={files.fileLinks} onOpen={files.open}>
             {renderInlineNodes(node.children, files, true)}
-          </a>
+          </ProjectFileLink>
         );
       }
     }
@@ -338,14 +399,14 @@ interface MarkdownBlockProps {
   baseDir?: string;
   knownFiles?: ReadonlySet<string>;
   onFile?: (file: string) => void;
-  previewHtml?: (file: string) => (() => void) | undefined;
+  fileLinks?: ProjectFileLinkController;
   levels?: boolean;
 }
 
 /** Memoized per-block renderer so streaming replies only re-parse inline syntax and reconcile the trailing block. */
 const MarkdownBlock = memo(
-  function MarkdownBlock({ block, root, baseDir, knownFiles, onFile, previewHtml, levels }: MarkdownBlockProps) {
-    const files: Files = { root, baseDir, knownFiles, open: onFile, previewHtml };
+  function MarkdownBlock({ block, root, baseDir, knownFiles, onFile, fileLinks, levels }: MarkdownBlockProps) {
+    const files: Files = { root, baseDir, knownFiles, open: onFile, fileLinks };
     if (block.kind === "code") return <CodeBlock text={block.lines.join("\n")} lang={block.lang} />;
     if (block.kind === "hr") return <hr />;
     if (block.kind === "directive") {
@@ -401,13 +462,13 @@ const MarkdownBlock = memo(
     prev.baseDir === next.baseDir &&
     prev.knownFiles === next.knownFiles &&
     prev.onFile === next.onFile &&
-    prev.previewHtml === next.previewHtml &&
+    prev.fileLinks === next.fileLinks &&
     prev.levels === next.levels &&
     sameBlock(prev.block, next.block),
 );
 
 /**
- * `root` and `onFile`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
+ * `root` and `onFile`/`fileLinks`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
  * Markdown document inside `root` (e.g. `docs/`) so relative links and images resolve against it. `levels`: headings
  * keep their level (h1 to h4), for a document read whole; otherwise h1–h2 render as h3 and h3+ as h4 so chat replies
  * keep a two-tier visual hierarchy without colliding with page headings.
@@ -418,7 +479,7 @@ export const Markdown = memo(function Markdown({
   baseDir,
   knownFiles,
   onFile,
-  previewHtml,
+  fileLinks,
   levels,
   directives,
 }: {
@@ -427,7 +488,7 @@ export const Markdown = memo(function Markdown({
   baseDir?: string;
   knownFiles?: ReadonlySet<string>;
   onFile?: (file: string) => void;
-  previewHtml?: (file: string) => (() => void) | undefined;
+  fileLinks?: ProjectFileLinkController;
   levels?: boolean;
   directives?: boolean;
 }) {
@@ -436,7 +497,7 @@ export const Markdown = memo(function Markdown({
     // OhMyGame's markdown-content styles the plain elements.
     <div className="markdown-content">
       {parsed.map((block, index) => (
-        <MarkdownBlock key={index} block={block} root={root} baseDir={baseDir} knownFiles={knownFiles} onFile={onFile} previewHtml={previewHtml} levels={levels} />
+        <MarkdownBlock key={index} block={block} root={root} baseDir={baseDir} knownFiles={knownFiles} onFile={onFile} fileLinks={fileLinks} levels={levels} />
       ))}
     </div>
   );

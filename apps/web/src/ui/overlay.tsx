@@ -482,14 +482,48 @@ export function DropdownMenu({
 }
 
 /**
+ * Whether the user has an active text selection extending outside `container` that includes the pointer.
+ * Keeps native Copy / Look Up / Translate menus working when right-clicking a multi-word prose selection
+ * that happens to cross an inline link, while still letting entity menus open on unselected or smart-selected links.
+ */
+export function hasExternalTextSelection(container: EventTarget | null, event: { clientX: number; clientY: number }): boolean {
+  if (!(container instanceof Node) || (event.clientX === 0 && event.clientY === 0)) return false;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0 || !selection.toString().length) return false;
+  let spansOutside = false;
+  let hitsPointer = false;
+  const pad = 2;
+  for (let i = 0; i < selection.rangeCount; i++) {
+    const range = selection.getRangeAt(i);
+    if (!container.contains(range.commonAncestorContainer)) spansOutside = true;
+    const rects = range.getClientRects();
+    for (let j = 0; j < rects.length; j++) {
+      const rect = rects[j]!;
+      if (rect.width === 0 && rect.height === 0) continue;
+      if (
+        event.clientX >= rect.left - pad &&
+        event.clientX <= rect.right + pad &&
+        event.clientY >= rect.top - pad &&
+        event.clientY <= rect.bottom + pad
+      ) {
+        hitsPointer = true;
+      }
+    }
+  }
+  return spansOutside && hitsPointer;
+}
+
+/**
  * A right-click menu for an element of the caller's own: spread
  * `onContextMenu` on it and render `menu` beside it.
  */
-export function useContextMenu(items: readonly MenuEntry[], { disabled = false, contained = false, menuClassName = "", resetKey }: {
+export function useContextMenu(items: readonly MenuEntry[], { disabled = false, contained = false, preserveExternalSelection = false, menuClassName = "", resetKey }: {
   /** Right-click does nothing, and the browser's own menu stays away. */
   disabled?: boolean;
   /** Keeps the right-click from an enclosing area's menu. */
   contained?: boolean;
+  /** Let native selection menus win when the pointer sits inside a text selection spanning outside this element. */
+  preserveExternalSelection?: boolean;
   /** Added to the menu's popover, so a menu opened over a high overlay can stack above it. */
   menuClassName?: string;
   /** Dismisses an open menu when the target it represents changes (e.g. a refreshed media URL). */
@@ -505,9 +539,16 @@ export function useContextMenu(items: readonly MenuEntry[], { disabled = false, 
   }, [resetKey]);
   return {
     onContextMenu: (event) => {
+      if (preserveExternalSelection && hasExternalTextSelection(event.currentTarget, event)) return;
       event.preventDefault();
       if (contained && !disabled) event.stopPropagation();
-      if (!disabled) setPoint({ x: event.clientX, y: event.clientY });
+      if (disabled) return;
+      if (event.clientX === 0 && event.clientY === 0 && event.currentTarget instanceof Element) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        setPoint({ x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.bottom) });
+      } else {
+        setPoint({ x: event.clientX, y: event.clientY });
+      }
     },
     menu: <MenuAtPoint point={disabled ? undefined : point} items={items} onClose={close} className={menuClassName} />,
   };
@@ -581,8 +622,8 @@ export function ContextMenu({
   menuClassName?: string;
   children: ReactNode;
 }) {
-  // An inline target sits inside a larger area that may have a menu of its own.
-  const { onContextMenu, menu } = useContextMenu(items, { disabled, contained: inline, menuClassName });
+  // An inline target sits inside a larger area that may have a menu of its own or span a prose selection.
+  const { onContextMenu, menu } = useContextMenu(items, { disabled, contained: inline, preserveExternalSelection: inline, menuClassName });
   const Wrapper = inline ? "span" : "div";
   return (
     <Wrapper className="ui-context-area" onContextMenu={onContextMenu}>

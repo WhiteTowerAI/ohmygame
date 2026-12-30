@@ -36,6 +36,7 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory, ChatMoreMenu } from "./chat-history.tsx";
 import { CHAT_SCROLL_REPIN_GAP, gapFromBottom, initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, type ChatScrollMetrics } from "./chat-scroll.ts";
 import { lastModel, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
+import type { ProjectFileLinkController } from "../markdown.tsx";
 import { Event, isEditableTarget, Thread, Question, Questions, waitsForAnswer } from "./chat-thread.tsx";
 import { isLaunchHelperStep } from "./steps.ts";
 import { useTextPick } from "./text-pick.tsx";
@@ -1620,13 +1621,13 @@ export function ChatPane({
   state,
   input,
   onOpenFile,
-  previewHtml,
+  fileLinks,
   fileVersions,
 }: {
   state: ChatState;
   input: ReactNode;
   onOpenFile?: OpenFile;
-  previewHtml?: (file: string) => (() => void) | undefined;
+  fileLinks?: ProjectFileLinkController;
   fileVersions?: ReadonlyMap<string, string>;
 }) {
   const { chats, agents, failed } = state;
@@ -1843,7 +1844,7 @@ export function ChatPane({
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
           {pick.button}
           {items.length ? (
-            <Thread state={state} items={items} onOpenFile={onOpenFile} previewHtml={previewHtml} fileVersions={fileVersions} />
+            <Thread state={state} items={items} onOpenFile={onOpenFile} fileLinks={fileLinks} fileVersions={fileVersions} />
           ) : loadingTimeline ? (
             <ChatTimelineSkeleton />
           ) : null}

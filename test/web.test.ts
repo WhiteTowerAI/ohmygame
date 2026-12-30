@@ -7,7 +7,26 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
+import {
+  appendDocumentSuffix,
+  classifyProjectHtml,
+  formatTargetPath,
+  isAppBundle,
+  isDownloadableArtifact,
+  isPreviewableHtmlFile,
+  joinPath,
+  pathName,
+  pathParent,
+  previewErrorFile,
+  previewPagePath,
+  previewPageUrl,
+  projectFile,
+  projectFileTarget,
+  samePath,
+  slugOf,
+  stepProjectFile,
+  within,
+} from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { freshId } from "../apps/web/src/fresh-id.ts";
 import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
@@ -949,6 +968,37 @@ describe("web UI", () => {
     expect(previewPageUrl("http://localhost:51234/", undefined)).toBe("http://localhost:51234/");
     expect(previewPageUrl(undefined, "demos/boss.html")).toBeUndefined();
 
+    // Project file targets preserve safe `?query`/`#hash` suffixes and classify HTML / binary deliverables accurately.
+    expect(projectFileTarget("reports/audit.html?tab=2#section-3", "/proj")).toEqual({ file: "reports/audit.html", suffix: "?tab=2#section-3" });
+    expect(projectFileTarget("release/offline.html", "/proj")).toEqual({ file: "release/offline.html" });
+    expect(appendDocumentSuffix("http://localhost:53142/audit.html", "?tab=2#section-3")).toBe("http://localhost:53142/audit.html?tab=2#section-3");
+    expect(appendDocumentSuffix("http://localhost:53142/audit.html", "//evil.test/x")).toBe("http://localhost:53142/audit.html");
+    expect(appendDocumentSuffix("http://localhost:53142/audit.html", "/other.html")).toBe("http://localhost:53142/audit.html");
+
+    expect(isPreviewableHtmlFile("release/offline.html")).toBe(true);
+    expect(isPreviewableHtmlFile("reports/result.HTM")).toBe(true);
+    expect(isPreviewableHtmlFile(".git/index.html")).toBe(false);
+    expect(isPreviewableHtmlFile(".ohmygame/build/web/index.html")).toBe(false);
+    expect(isPreviewableHtmlFile("node_modules/pkg/index.html")).toBe(false);
+    expect(isPreviewableHtmlFile("src/main.ts")).toBe(false);
+    expect(isDownloadableArtifact("release/game-mac.dmg")).toBe(true);
+    expect(isDownloadableArtifact("release/game-win.zip")).toBe(true);
+    expect(isDownloadableArtifact("release/game.html")).toBe(false);
+    expect(isAppBundle("release/MyGame.app")).toBe(true);
+    expect(isAppBundle("release/MyGame.dmg")).toBe(false);
+
+    // Authoritative HTML role classification distinguishes main game entries, bundler templates, and independent documents.
+    expect(classifyProjectHtml("index.html", { previewResolved: true, hasMainPage: true })).toBe("game-entry");
+    expect(classifyProjectHtml("dist/index.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("game-entry");
+    expect(classifyProjectHtml("index.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("source-template");
+    expect(classifyProjectHtml("src/index.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("source-template");
+    expect(classifyProjectHtml("release/offline.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("document");
+    expect(classifyProjectHtml("dist/demo.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("document");
+    expect(classifyProjectHtml("reports/audit.html", { pluginProject: true })).toBe("document");
+    expect(classifyProjectHtml("reports/audit.html", { taptapMaker: true })).toBe("document");
+    expect(classifyProjectHtml(".ohmygame/build/web/sub.html", { served: ".ohmygame/build/web", previewResolved: true, hasMainPage: true })).toBe("game-subpage");
+    expect(classifyProjectHtml(".git/index.html", { previewResolved: true, hasMainPage: true })).toBe("unsupported");
+
     // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
     expect(slugOf("我的游戏.zip")).toBe("my-game");
     expect(slugOf("我的游戏")).toBe("my-game");
@@ -1239,6 +1289,9 @@ describe("web UI", () => {
   });
 
   test("desktop context-menu guard suppresses blank chrome menus while preserving editable fields, active selections, and custom menus", async () => {
+    const { hasExternalTextSelection } = (await import(path.join(import.meta.dirname, "../apps/web/src/ui/overlay.tsx"))) as {
+      hasExternalTextSelection: (container: EventTarget | null, event: { clientX: number; clientY: number }) => boolean;
+    };
     const html = `<!doctype html>
       <style>body { margin: 0; font: 16px/24px sans-serif; } #blank { width: 200px; height: 60px; } #prose { display: inline-block; margin: 16px; }</style>
       <div id="blank"></div>
@@ -1250,13 +1303,22 @@ describe("web UI", () => {
       <textarea id="area">notes</textarea>
       <div id="editable" contenteditable="true">rich text</div>
       <div id="custom">Custom menu target</div>
+      <p id="link-prose">Click <span id="link-wrap"><a id="file-link" role="button" tabindex="0">offline.html</a></span> or copy this prose.</p>
       <iframe id="child" srcdoc="<div id='inner' style='width:120px;height:60px'>frame</div><script>window.seen=[];window.addEventListener('contextmenu',(e)=>window.seen.push(e.defaultPrevented));</script>"></iframe>
       <script>
         window.customOpened = 0;
+        window.linkMenuOpened = 0;
         window.seen = [];
+        const hasExternalTextSelection = ${hasExternalTextSelection.toString()};
         document.getElementById("custom").addEventListener("contextmenu", (event) => {
           event.preventDefault();
           window.customOpened++;
+        });
+        document.getElementById("link-wrap").addEventListener("contextmenu", (event) => {
+          if (hasExternalTextSelection(event.currentTarget, event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          window.linkMenuOpened++;
         });
         window.addEventListener("contextmenu", (event) => {
           window.seen.push({ target: event.target && event.target.id, prevented: event.defaultPrevented });
@@ -1309,6 +1371,24 @@ describe("web UI", () => {
         // Custom in-app context menus continue to fire normally.
         expect(await rightClickPrevented("#custom")).toBe(true);
         expect(await page.evaluate("window.customOpened")).toBe(1);
+
+        // Non-href inline project links always open their entity menu on first and repeated right-click (even when
+        // selected inside the link by WebKit smart-selection), while a selection spanning surrounding prose keeps
+        // the native selection menu.
+        await page.evaluate("window.getSelection().removeAllRanges()");
+        const linkBox = (await page.locator("#file-link").boundingBox())!;
+        await page.mouse.click(linkBox.x + linkBox.width / 2, linkBox.y + linkBox.height / 2, { button: "right" });
+        await page.mouse.click(linkBox.x + linkBox.width / 2, linkBox.y + linkBox.height / 2, { button: "right" });
+        expect(await page.evaluate("window.linkMenuOpened")).toBe(2);
+        await page.evaluate(`(() => {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById("link-prose"));
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        })()`);
+        expect(await rightClickPrevented("#file-link")).toBe(false);
+        expect(await page.evaluate("window.linkMenuOpened")).toBe(2);
 
         // Subframes are never suppressed even if the script were injected into one.
         const frame = page.frameLocator("#child");
@@ -4407,7 +4487,8 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(rendered).toContain("![tracker](https://example.test/pixel.png)");
     expect(rendered).not.toContain('href="javascript:');
     expect(rendered).toContain("[xss](javascript:alert(1))");
-    expect(rendered).toContain('<a href="#docs/design.md" title="docs/design.md"><img src="/v1/files?');
+    expect(rendered).not.toContain('href="#docs/design.md"');
+    expect(rendered).toContain('<a role="button" tabindex="0" class="markdown-file-link" title="docs/design.md"><img src="/v1/files?');
     expect(rendered).not.toContain("<button");
 
     // Chat Markdown maps h1–h2 to h3 and h3+ to h4; document mode (`levels`) keeps h1–h4 distinct.

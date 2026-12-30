@@ -9,7 +9,7 @@ import type { ProjectChangedEvent } from "@omg/protocol";
 import { fileUrl, onNewEvents } from "../engine.ts";
 import { ChevronDown, Download, ExternalLink, FileText, Image, MessageCircle, MoreHorizontal, Plus, Star, StarBold } from "../icons.ts";
 import { t } from "../i18n.ts";
-import { Markdown } from "../markdown.tsx";
+import { Markdown, type ProjectFileLinkController } from "../markdown.tsx";
 import { Alert, Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion, type MenuEntry } from "../ui/index.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { useTextPick } from "./text-pick.tsx";
@@ -364,6 +364,7 @@ export function useDesign({
   onQuote,
   onAskAgent,
   onOpenFile,
+  fileLinks,
   onChanged,
   onFailed,
 }: {
@@ -382,6 +383,7 @@ export function useDesign({
   onQuote: (text: string) => void;
   onAskAgent: (text: string) => void;
   onOpenFile?: OpenFile;
+  fileLinks?: ProjectFileLinkController;
   onChanged: () => void;
   onFailed: (message: string) => void;
 }): {
@@ -610,6 +612,19 @@ export function useDesign({
     if (isMarkdownFile(target) && documents?.includes(target)) choose(target);
     else onOpenFile?.(target, details, gallery);
   };
+  const designFileLinks = useMemo<ProjectFileLinkController | undefined>(
+    () =>
+      fileLinks
+        ? {
+            open: (target, suffix) => {
+              if (isMarkdownFile(target) && documents?.includes(target)) choose(target);
+              else fileLinks.open(target, suffix);
+            },
+            menu: fileLinks.menu,
+          }
+        : undefined,
+    [choose, documents, fileLinks],
+  );
 
   let content: ReactNode;
   if (!documents) content = <Loading />;
@@ -644,6 +659,7 @@ export function useDesign({
         onTyping={file.setTyping}
         onQuote={onQuote}
         onFile={openRelative}
+        fileLinks={designFileLinks}
       />
     );
 
@@ -684,6 +700,7 @@ export function CodeMarkdownView({
   onReference,
   onQuote,
   onOpenFile,
+  fileLinks,
   onOpenInDesign,
   onFailed,
 }: {
@@ -696,6 +713,7 @@ export function CodeMarkdownView({
   onReference?: (document: DesignReference | undefined) => void;
   onQuote?: (text: string) => void;
   onOpenFile: OpenFile;
+  fileLinks?: ProjectFileLinkController;
   onOpenInDesign?: (path: string) => void;
   onFailed: (message: string) => void;
 }) {
@@ -744,6 +762,7 @@ export function CodeMarkdownView({
         onTyping={file.setTyping}
         onQuote={onQuote}
         onFile={onOpenFile}
+        fileLinks={fileLinks}
       />
       {file.picking && (
         <MediaPicker
@@ -775,6 +794,7 @@ export function MarkdownDocument({
   onTyping,
   onQuote,
   onFile,
+  fileLinks,
 }: {
   view: DocumentView;
   text?: string;
@@ -787,6 +807,7 @@ export function MarkdownDocument({
   onTyping: (typing: boolean) => void;
   onQuote?: (text: string) => void;
   onFile?: OpenFile;
+  fileLinks?: ProjectFileLinkController;
 }) {
   const page = useRef<HTMLDivElement>(null);
   const [outline, setOutline] = useState<Heading[]>([]);
@@ -856,7 +877,7 @@ export function MarkdownDocument({
       <div ref={page} className="design-doc-page" hidden={view === "edit"} onMouseUp={onQuote ? pick.onMouseUp : undefined} onScroll={follow}>
         <div className="design-doc-text">
           {text.trim() ? (
-            <Markdown text={text} root={root} baseDir={folder || undefined} knownFiles={knownFiles} levels {...(onFile ? { onFile: openMarkdownFile } : {})} />
+            <Markdown text={text} root={root} baseDir={folder || undefined} knownFiles={knownFiles} levels {...(onFile ? { onFile: openMarkdownFile } : {})} fileLinks={fileLinks} />
           ) : (
             <p className="design-doc-blank">{t("canvas.emptyDocument")}</p>
           )}

@@ -120,6 +120,110 @@ describe("preview", () => {
     });
   });
 
+  test("preview --file serves standalone HTML artifacts on isolated local-only ports without running builds or disturbing the game preview", async () => {
+    const project = path.join(home, "doc-preview");
+    mkdirSync(path.join(project, "dist"), { recursive: true });
+    mkdirSync(path.join(project, "release", "assets"), { recursive: true });
+    mkdirSync(path.join(project, "release", ".hidden"), { recursive: true });
+    mkdirSync(path.join(project, ".git"), { recursive: true });
+    mkdirSync(path.join(project, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), '{"title":"Secret"}');
+    // Build script fails on purpose to prove `preview --file` bypasses `ensurePlayable()`.
+    writeFileSync(path.join(project, "package.json"), JSON.stringify({ scripts: { build: "process.exit(1)" } }));
+    writeFileSync(path.join(project, "dist", "index.html"), "<h1>built-game</h1>");
+    writeFileSync(path.join(project, "release", "offline.html"), "<h1>offline</h1><script src='./assets/app.js'></script>");
+    writeFileSync(path.join(project, "release", "notes.htm"), "<h1>htm</h1>");
+    writeFileSync(path.join(project, "release", "assets", "app.js"), "console.log('ok');");
+    writeFileSync(path.join(project, "release", ".env"), "SECRET=1");
+    writeFileSync(path.join(project, "release", ".hidden", "leak.txt"), "nope");
+    writeFileSync(path.join(project, "release", "cert.pem"), "PRIVATE KEY");
+    writeFileSync(path.join(project, "secret.txt"), "outside-release");
+    writeFileSync(path.join(project, "root-report.html"), "<h1>root-report</h1>");
+    writeFileSync(path.join(project, ".env"), "ROOT_SECRET=1");
+    writeFileSync(path.join(project, ".git", "HEAD"), "ref: refs/heads/dev");
+    writeFileSync(path.join(project, "node_modules", "pkg", "index.js"), "module.exports = 1;");
+
+    const doc = (await client(project).run("preview", { file: "release/offline.html" })).data as {
+      kind: string;
+      file: string;
+      url: string;
+      lanUrl?: string;
+    };
+    expect(doc.kind).toBe("document");
+    expect(doc.file).toBe("release/offline.html");
+    expect(doc.lanUrl).toBeUndefined();
+    expect(new URL(doc.url).hostname).toBe("localhost");
+    expect(new URL(doc.url).pathname).toBe("/offline.html");
+    // Clean static serving: no bridge script injected, neighboring assets allowed, dotfiles/secrets/parent paths blocked.
+    expect(await get(doc.url, "/offline.html")).toMatchObject({
+      status: 200,
+      type: "text/html; charset=utf-8",
+      body: "<h1>offline</h1><script src='./assets/app.js'></script>",
+    });
+    expect(await get(doc.url, "/assets/app.js")).toMatchObject({ status: 200, body: "console.log('ok');" });
+    expect((await get(doc.url, "/.env")).status).toBe(404);
+    expect((await get(doc.url, "/.hidden/leak.txt")).status).toBe(404);
+    expect((await get(doc.url, "/cert.pem")).status).toBe(404);
+    expect((await get(doc.url, "/../secret.txt")).status).toBe(404);
+
+    // `.htm` gets an independent origin and serves as `text/html; charset=utf-8`.
+    const htm = (await client(project).run("preview", { file: "release/notes.htm" })).data as { url: string; file: string };
+    expect(htm.file).toBe("release/notes.htm");
+    expect(new URL(htm.url).origin).not.toBe(new URL(doc.url).origin);
+    expect(await get(htm.url, "/notes.htm")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: "<h1>htm</h1>" });
+
+    // Root-level HTML document blocks `ohmygame.json`, dotfiles, `.git`, and `node_modules`.
+    const rootDoc = (await client(project).run("preview", { file: "root-report.html" })).data as { url: string };
+    expect(await get(rootDoc.url, "/root-report.html")).toMatchObject({ status: 200, body: "<h1>root-report</h1>" });
+    expect((await get(rootDoc.url, "/ohmygame.json")).status).toBe(404);
+    expect((await get(rootDoc.url, "/.env")).status).toBe(404);
+    expect((await get(rootDoc.url, "/.git/HEAD")).status).toBe(404);
+    expect((await get(rootDoc.url, "/node_modules/pkg/index.js")).status).toBe(404);
+
+    // Rejects non-HTML, dotpaths, missing files, and escaping paths.
+    await expect(client(project).run("preview", { file: "secret.txt" })).rejects.toThrow(/\.html or \.htm/i);
+    await expect(client(project).run("preview", { file: ".git/index.html" })).rejects.toThrow(/cannot be served/i);
+    await expect(client(project).run("preview", { file: "../escape.html" })).rejects.toThrow(/isn't inside the project/i);
+    await expect(client(project).run("preview", { file: "release/missing.html" })).rejects.toThrow(/There is no/);
+
+    // Main game preview stays independent and survives stopping a document preview or opening many reports.
+    const mainGame = (await client().run("preview", {})).data as { url: string };
+    expect(new URL(mainGame.url).origin).not.toBe(new URL(doc.url).origin);
+    const stopped = (await client(project).run("preview", { file: "release/offline.html", stop: true })).data as { stopped: boolean };
+    expect(stopped.stopped).toBe(true);
+    await expect(fetch(doc.url)).rejects.toThrow();
+    expect((await get(mainGame.url, "/")).status).toBe(200);
+
+    // Opening more than 8 documents reclaims old document servers first, never evicting active game previews even when 16 game slots are full.
+    const docs: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      const name = `release/report-${i}.html`;
+      writeFileSync(path.join(project, name), `<h1>report-${i}</h1>`);
+      const res = (await client(project).run("preview", { file: name })).data as { url: string };
+      docs.push(res.url);
+    }
+    expect((await get(mainGame.url, "/")).status).toBe(200);
+    expect((await get(docs[8]!, "/report-8.html")).status).toBe(200);
+
+    const saturated = new Previews();
+    try {
+      const gameUrls: string[] = [];
+      for (let i = 0; i < 16; i++) {
+        const g = path.join(home, `sat-game-${i}`);
+        mkdirSync(g, { recursive: true });
+        writeFileSync(path.join(g, "index.html"), `<h1>game-${i}</h1>`);
+        gameUrls.push((await saturated.open(g)).url);
+      }
+      const satDoc = await saturated.openDocument(project, "release/report-8.html", path.join(project, "release"), false);
+      expect((await get(satDoc.url, "/report-8.html")).status).toBe(200);
+      // Oldest game (index 0) and newest game (index 15) must both still be alive after adding a document preview.
+      expect((await get(gameUrls[0]!, "/")).status).toBe(200);
+      expect((await get(gameUrls[15]!, "/")).status).toBe(200);
+    } finally {
+      await saturated.closeAll();
+    }
+  });
+
   test("redirects static directories containing index.html to trailing-slash URLs on GET and HEAD, preserving queries", async () => {
     mkdirSync(path.join(game, "sub"), { recursive: true });
     writeFileSync(path.join(game, "sub", "index.html"), "<h1>sub</h1>");

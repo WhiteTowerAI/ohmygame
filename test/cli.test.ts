@@ -785,10 +785,19 @@ describe("with the engine", () => {
     expect(webStartPreview.served).toBeUndefined();
     const builtDist = path.join(home, "built-preview");
     mkdirSync(path.join(builtDist, "dist"), { recursive: true });
+    mkdirSync(path.join(builtDist, "release"), { recursive: true });
     writeFileSync(path.join(builtDist, "ohmygame.json"), "{}");
     writeFileSync(path.join(builtDist, "package.json"), JSON.stringify({ scripts: { build: "node -e \"\"" } }));
     writeFileSync(path.join(builtDist, "dist", "index.html"), "<h1>built</h1>");
-    expect(JSON.parse(run({ home, cwd: builtDist }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true, served: "dist" });
+    writeFileSync(path.join(builtDist, "release", "offline.html"), "<h1>offline-build</h1>");
+    const builtMain = JSON.parse(run({ home, cwd: builtDist }, ["preview", "--json"]).stdout).result.data as { url: string; page: boolean; served: string };
+    expect(builtMain).toMatchObject({ page: true, served: "dist" });
+    const builtDoc = JSON.parse(run({ home, cwd: builtDist }, ["preview", "--file", "release/offline.html", "--json"]).stdout).result.data as { kind: string; file: string; url: string };
+    expect(builtDoc).toMatchObject({ kind: "document", file: "release/offline.html" });
+    expect(new URL(builtDoc.url).origin).not.toBe(new URL(builtMain.url).origin);
+    expect(await (await fetch(builtDoc.url)).text()).toBe("<h1>offline-build</h1>");
+    expect(JSON.parse(run({ home, cwd: builtDist }, ["preview", "--file", "release/offline.html", "--stop", "--json"]).stdout).result.data).toMatchObject({ kind: "document", stopped: true, file: "release/offline.html" });
+    expect((await fetch(builtMain.url)).status).toBe(200);
     expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 
