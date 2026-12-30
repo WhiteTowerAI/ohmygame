@@ -1,6 +1,6 @@
-// A Skill Studio project's Skill panel: inspect and edit skills/<name>/SKILL.md, monitor live description token
-// budget, run `omg skill check`, hot-link globally (`omg skill dev`) with always/on-demand activation mode, vendor
-// into a game project, grow into a collection, or publish to GitHub Discover.
+// A Skill Studio project's Skill panel: inspect and edit skills/<name>/SKILL.md and any top-level README*.md,
+// monitor live description token budget, run `omg skill check`, hot-link globally (`omg skill dev`) with
+// always/on-demand activation mode, vendor into a game project, grow into a collection, or publish to GitHub Discover.
 import type { ProjectChangedEvent } from "@omg/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { engine, fileUrl, isGameProject, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useCanManageHost } from "../engine.ts";
@@ -17,6 +17,16 @@ import type { Market } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import type { OpenFile } from "./project.tsx";
 import { shouldReloadSkillContent } from "./project-refresh.ts";
+import {
+  clearDocDraft,
+  finishDocSave,
+  isDocDraftDirty,
+  type SkillDocDraft,
+  skillReadmeLocale,
+  skillStudioDocuments,
+  stripSkillFrontmatter,
+  updateDocDraft,
+} from "./skill-docs.ts";
 import { type ProjectSkillState, type ProjectSkillStudio, type StudioSkill } from "./studio-hooks.ts";
 
 type Client = ReturnType<typeof projectClient>;
@@ -27,7 +37,6 @@ const DESCRIPTION_RECOMMENDED = 300;
 const DESCRIPTION_MAX = 1024;
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
-const stripFrontmatter = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 
 export function SkillBuilder({
   client,
@@ -57,97 +66,131 @@ export function SkillBuilder({
   const [vendoring, setVendoring] = useState(false);
   const [addingSkill, setAddingSkill] = useState(false);
 
-  // Raw SKILL.md content for preview and inline editing (draftOverride preserves unsaved edits across reloads, while
-  // draftBaseRef keeps the original snapshot the user started editing from so background reloads never defeat 3-way merge).
-  const [rawContent, setRawContent] = useState<string>();
-  const [draftOverride, setDraftOverride] = useState<string>();
+  // Active document per Skill (`SKILL.md` by default, or any top-level `README*.md`), shared across Preview and Edit.
+  const [selectedDocs, setSelectedDocs] = useState<Record<string, string>>({});
+  // Loaded disk snapshot for the currently open `fileKey`, plus per-file unsaved drafts preserving each file's 3-way merge base.
+  const [loaded, setLoaded] = useState<{ key: string; text: string }>();
+  const [drafts, setDrafts] = useState<Record<string, SkillDocDraft>>({});
   const [contentLoading, setContentLoading] = useState(false);
-  const [contentError, setContentError] = useState<string>();
+  const [contentError, setContentError] = useState<{ key: string; message: string }>();
   const contentSeq = useRef(0);
-  const rawContentRef = useRef<string | undefined>(undefined);
-  rawContentRef.current = rawContent;
-  const draftOverrideRef = useRef<string | undefined>(undefined);
-  draftOverrideRef.current = draftOverride;
-  const draftBaseRef = useRef<string | undefined>(undefined);
+  const loadedRef = useRef<{ key: string; text: string } | undefined>(undefined);
+  loadedRef.current = loaded;
+  const fileKeyRef = useRef<string | undefined>(undefined);
+  const savingKeyRef = useRef<string | undefined>(undefined);
 
   const selected = useMemo(() => {
     if (!studio?.skills.length) return undefined;
     return studio.skills.find((each) => each.name === selectedName) ?? studio.skills[0];
   }, [selectedName, studio]);
 
-  const skillFilePath = selected ? `${selected.relative}/SKILL.md` : undefined;
-  const fileKey = skillFilePath ? `${root}\0${skillFilePath}` : undefined;
-  const draftContent = draftOverride ?? rawContent ?? "";
-  const dirty = draftOverride !== undefined && rawContent !== undefined && draftOverride !== rawContent;
+  const dirtyDocsForSelected = useMemo(() => {
+    if (!selected) return [];
+    const prefix = `${root}\0${selected.relative}/`;
+    const names: string[] = [];
+    for (const key of Object.keys(drafts)) {
+      if (!key.startsWith(prefix)) continue;
+      const name = key.slice(prefix.length);
+      if (name && !name.includes("/")) names.push(name);
+    }
+    return names;
+  }, [drafts, root, selected]);
+
+  const availableDocs = useMemo(
+    () => (selected ? skillStudioDocuments(selected.filesList, dirtyDocsForSelected) : []),
+    [dirtyDocsForSelected, selected],
+  );
+  const requestedDoc = selected ? selectedDocs[selected.name] : undefined;
+  const activeDoc = requestedDoc && availableDocs.includes(requestedDoc) ? requestedDoc : "SKILL.md";
+  const isAgentDoc = activeDoc === "SKILL.md";
+  const docFilePath = selected ? `${selected.relative}/${activeDoc}` : undefined;
+  const fileKey = docFilePath ? `${root}\0${docFilePath}` : undefined;
+  fileKeyRef.current = fileKey;
+  const activeRaw = loaded && fileKey && loaded.key === fileKey ? loaded.text : undefined;
+  const activeError = contentError && fileKey && contentError.key === fileKey ? contentError.message : undefined;
+  const activeDraft = fileKey ? drafts[fileKey] : undefined;
+  const activeContent = activeDraft ? activeDraft.content : activeRaw;
+  const dirty = isDocDraftDirty(activeDraft, activeRaw);
+
+  // Clear an obsolete non-dirty document selection once its file disappears so recreating it later won't hijack focus.
+  useEffect(() => {
+    if (!selected || !requestedDoc || availableDocs.includes(requestedDoc)) return;
+    setSelectedDocs((current) => {
+      if (current[selected.name] !== requestedDoc) return current;
+      const next = { ...current };
+      delete next[selected.name];
+      return next;
+    });
+  }, [availableDocs, requestedDoc, selected]);
 
   const editDraft = (next: string) => {
-    if (draftBaseRef.current === undefined && rawContentRef.current !== undefined) {
-      draftBaseRef.current = rawContentRef.current;
-    }
-    if (next === rawContentRef.current && next === draftBaseRef.current) {
-      draftBaseRef.current = undefined;
-      draftOverrideRef.current = undefined;
-      setDraftOverride(undefined);
-      return;
-    }
-    draftOverrideRef.current = next;
-    setDraftOverride(next);
+    if (!fileKey) return;
+    const disk = activeRaw ?? activeDraft?.base;
+    if (disk === undefined) return;
+    setDrafts((current) => updateDocDraft(current, fileKey, next, disk, savingKeyRef.current === fileKey));
   };
   const clearDraft = () => {
-    draftBaseRef.current = undefined;
-    draftOverrideRef.current = undefined;
-    setDraftOverride(undefined);
+    if (!fileKey || savingKeyRef.current === fileKey) return;
+    setDrafts((current) => clearDocDraft(current, fileKey));
   };
 
-  // Read SKILL.md on skill switch or when this SKILL.md file itself changes (without clobbering unsaved edits or their base).
-  const loadContent = useCallback(async () => {
-    const seq = ++contentSeq.current;
-    if (!skillFilePath) {
-      rawContentRef.current = undefined;
-      setRawContent(undefined);
-      setContentLoading(false);
-      setContentError(undefined);
-      return;
-    }
-    if (rawContentRef.current === undefined) setContentLoading(true);
-    setContentError(undefined);
-    try {
-      const res = await fetch(fileUrl(root, skillFilePath), { cache: "no-store" });
-      if (seq !== contentSeq.current) return;
-      if (!res.ok) throw new Error(t("skillBuilder.readFailed"));
-      const text = await res.text();
-      if (seq !== contentSeq.current) return;
-      rawContentRef.current = text;
-      setRawContent(text);
-    } catch (cause) {
-      if (seq === contentSeq.current) setContentError(failure(cause));
-    } finally {
-      if (seq === contentSeq.current) setContentLoading(false);
-    }
-  }, [root, skillFilePath]);
+  // Read the active document on switch or when that file changes on disk (without clobbering unsaved drafts or their merge base).
+  const loadContent = useCallback(
+    async (signal?: AbortSignal) => {
+      const seq = ++contentSeq.current;
+      const targetKey = fileKey;
+      const targetPath = docFilePath;
+      const targetDoc = activeDoc;
+      if (!targetKey || !targetPath) {
+        setLoaded(undefined);
+        setContentLoading(false);
+        setContentError(undefined);
+        return;
+      }
+      if (loadedRef.current?.key !== targetKey) setContentLoading(true);
+      setContentError((current) => (current?.key === targetKey ? undefined : current));
+      try {
+        const res = await fetch(fileUrl(root, targetPath), { cache: "no-store", signal });
+        if (seq !== contentSeq.current) return;
+        if (!res.ok) throw new Error(t("skillBuilder.readFailed", { file: targetDoc }));
+        const text = await res.text();
+        if (seq !== contentSeq.current) return;
+        setLoaded({ key: targetKey, text });
+        setContentError(undefined);
+      } catch (cause) {
+        if (signal?.aborted || seq !== contentSeq.current) return;
+        setContentError({ key: targetKey, message: failure(cause) });
+      } finally {
+        if (seq === contentSeq.current) setContentLoading(false);
+      }
+    },
+    [activeDoc, docFilePath, fileKey, root],
+  );
 
   useEffect(() => {
-    rawContentRef.current = undefined;
-    draftBaseRef.current = undefined;
-    draftOverrideRef.current = undefined;
-    setRawContent(undefined);
-    setDraftOverride(undefined);
-    void loadContent();
-    if (!skillFilePath) return;
+    const controller = new AbortController();
+    void loadContent(controller.signal);
+    if (!docFilePath) {
+      return () => {
+        contentSeq.current++;
+        controller.abort();
+      };
+    }
     const stopEvents = onNewEvents((event) => {
       if (event.type !== "project.changed") return;
       const changed = event.data as ProjectChangedEvent;
-      if (changed.project === root && shouldReloadSkillContent(changed, skillFilePath)) void loadContent();
+      if (changed.project === root && shouldReloadSkillContent(changed, docFilePath)) void loadContent();
     });
     const stopResync = onResync(() => {
       void loadContent();
     });
     return () => {
       contentSeq.current++;
+      controller.abort();
       stopEvents();
       stopResync();
     };
-  }, [fileKey, loadContent, root, skillFilePath]);
+  }, [docFilePath, fileKey, loadContent, root]);
 
   const local = useCanManageHost();
   useEffect(() => {
@@ -247,31 +290,31 @@ export function SkillBuilder({
   };
 
   const saveEdit = async () => {
-    if (!skillFilePath || !dirty) return;
-    const saved = draftContent;
-    const base = draftBaseRef.current ?? rawContentRef.current;
+    if (savingKeyRef.current || working || !fileKey || !docFilePath || !activeDraft || !dirty) return;
+    const targetKey = fileKey;
+    const targetPath = docFilePath;
+    const saved = activeDraft.content;
+    const base = activeDraft.base;
+    savingKeyRef.current = targetKey;
     setBusy("save");
     setActionFailed(undefined);
     try {
-      const result = await client.run("file_write", { path: skillFilePath, content: saved, ...(base !== undefined ? { base } : {}) });
+      const result = await client.run("file_write", { path: targetPath, content: saved, base });
       const data = result.data as { merged?: boolean; content?: string } | undefined;
       const written = data?.merged && typeof data.content === "string" ? data.content : saved;
-      rawContentRef.current = written;
-      setRawContent(written);
-      if (draftOverrideRef.current === saved) {
-        draftBaseRef.current = undefined;
-        draftOverrideRef.current = undefined;
-        setDraftOverride(undefined);
-      } else {
-        // Keep merging cleanly if the user typed more characters while this save was in flight.
-        draftBaseRef.current = saved;
-      }
-      toast({ title: t("skillBuilder.saved", { path: skillFilePath }) });
+      // Invalidate any in-flight read that began before this write completed so it cannot overwrite the saved snapshot.
+      contentSeq.current++;
+      setLoaded((current) => (fileKeyRef.current === targetKey ? { key: targetKey, text: written } : current));
+      setContentError((current) => (current?.key === targetKey ? undefined : current));
+      setDrafts((current) => finishDocSave(current, targetKey, saved));
+      toast({ title: t("skillBuilder.saved", { path: targetPath }) });
       await reload();
     } catch (cause) {
       setActionFailed(failure(cause));
+    } finally {
+      savingKeyRef.current = undefined;
+      setBusy(undefined);
     }
-    setBusy(undefined);
   };
 
   const askAiToFix = (details: string) => {
@@ -304,6 +347,7 @@ export function SkillBuilder({
                 type="button"
                 role="tab"
                 aria-selected={skill.name === selected.name}
+                disabled={busy === "save"}
                 className={`skill-builder-pill${skill.name === selected.name ? " is-active" : ""}${skill.errors.length ? " is-error" : ""}`}
                 onClick={() => setSelectedName(skill.name)}
               >
@@ -407,21 +451,63 @@ export function SkillBuilder({
 
         <div className="plugin-layout">
           <div className="plugin-main">
-            <Tabs<"preview" | "edit" | "files">
-              variant="pills"
-              label={selected.name}
-              value={subTab}
-              onChange={setSubTab}
-              tabs={[
-                { value: "preview", label: t("skillBuilder.tabPreview") },
-                { value: "edit", label: dirty ? `${t("skillBuilder.tabEdit")} *` : t("skillBuilder.tabEdit") },
-                { value: "files", label: t("skillBuilder.tabFiles"), count: selected.filesList.length },
-              ]}
-            />
+            <div className="skill-builder-tabs-bar">
+              <Tabs<"preview" | "edit" | "files">
+                variant="pills"
+                label={selected.name}
+                value={subTab}
+                onChange={setSubTab}
+                tabs={[
+                  { value: "preview", label: t("skillBuilder.tabPreview") },
+                  { value: "edit", label: dirty ? `${t("skillBuilder.tabEdit")} *` : t("skillBuilder.tabEdit") },
+                  { value: "files", label: t("skillBuilder.tabFiles"), count: selected.filesList.length },
+                ]}
+              />
+              {subTab !== "files" && availableDocs.length > 1 ? (
+                <div className="skill-builder-doc-picker">
+                  <Select
+                    size="sm"
+                    label={t("skillBuilder.documentLabel")}
+                    value={activeDoc}
+                    disabled={busy === "save"}
+                    onChange={(next) => setSelectedDocs((current) => ({ ...current, [selected.name]: next }))}
+                    options={availableDocs.map((doc) => {
+                      const docKey = `${root}\0${selected.relative}/${doc}`;
+                      const docDirty = isDocDraftDirty(drafts[docKey], loaded && loaded.key === docKey ? loaded.text : undefined);
+                      const docLocale = skillReadmeLocale(doc);
+                      const display = docDirty ? `${doc} *` : doc;
+                      return {
+                        value: doc,
+                        display,
+                        label: <span className="plugins-mono">{display}</span>,
+                        description:
+                          doc === "SKILL.md"
+                            ? t("skillBuilder.docAgentHint")
+                            : docLocale
+                              ? t("skillBuilder.docReadmeLocaleHint", { locale: docLocale })
+                              : t("skillBuilder.docReadmeDefaultHint"),
+                      };
+                    })}
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            {subTab !== "files" && activeError ? (
+              <Alert
+                tone="danger"
+                title={activeError}
+                action={
+                  <Button size="sm" variant="secondary" onClick={() => void loadContent()}>
+                    {t("common.retry")}
+                  </Button>
+                }
+              />
+            ) : null}
 
             {subTab === "preview" ? (
               <div className="skill-markdown">
-                {isStarterDraft && studio.skills.length === 1 && onPrompt ? (
+                {isAgentDoc && isStarterDraft && studio.skills.length === 1 && onPrompt ? (
                   <div className="skill-builder-starters-bar">
                     <span className="plugins-note">{t("skillBuilder.startersTitle")}</span>
                     <div className="plugin-builder-starters is-inline">
@@ -433,18 +519,22 @@ export function SkillBuilder({
                     </div>
                   </div>
                 ) : null}
-                {contentLoading && rawContent === undefined ? (
+                {contentLoading && activeContent === undefined ? (
                   <Loading />
-                ) : contentError ? (
-                  <Alert tone="danger" title={contentError} />
-                ) : rawContent ? (
-                  <Markdown text={stripFrontmatter(rawContent)} root={root} baseDir={selected.relative} onFile={onOpenFile} levels />
+                ) : activeContent !== undefined ? (
+                  <Markdown
+                    text={isAgentDoc ? stripSkillFrontmatter(activeContent) : activeContent}
+                    root={root}
+                    baseDir={selected.relative}
+                    onFile={onOpenFile}
+                    levels
+                  />
                 ) : null}
               </div>
             ) : subTab === "edit" ? (
               <section className="plugins-section skill-builder-editor">
                 <div className="skill-builder-editor-bar">
-                  <span className="plugins-mono">{skillFilePath}</span>
+                  <span className="plugins-mono">{docFilePath}</span>
                   <div className="skill-builder-editor-actions">
                     <span className="plugins-note">{t("skillBuilder.editHint")}</span>
                     <Button size="sm" variant="ghost" disabled={!dirty || working} onClick={clearDraft}>
@@ -461,19 +551,23 @@ export function SkillBuilder({
                     </Button>
                   </div>
                 </div>
-                <Textarea
-                  className="skill-builder-textarea"
-                  rows={18}
-                  value={draftContent}
-                  aria-label={skillFilePath}
-                  onChange={(event) => editDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-                      event.preventDefault();
-                      void saveEdit();
-                    }
-                  }}
-                />
+                {contentLoading && activeContent === undefined ? (
+                  <Loading />
+                ) : activeContent !== undefined ? (
+                  <Textarea
+                    className="skill-builder-textarea"
+                    rows={18}
+                    value={activeContent}
+                    aria-label={docFilePath}
+                    onChange={(event) => editDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+                        event.preventDefault();
+                        void saveEdit();
+                      }
+                    }}
+                  />
+                ) : null}
               </section>
             ) : (
               <section className="plugins-section">

@@ -29,6 +29,7 @@ import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ModalPanel } from "./plugin-shared.tsx";
+import { cleanSkillReadme } from "./skill-docs.ts";
 
 export interface MarketSkill {
   id: string;
@@ -242,35 +243,6 @@ export function useMarketReadme(target: MarketReadmeTarget | undefined): { text?
   if (loaded?.url === url) return { text: loaded.text ?? undefined, loading: false };
   if (cached !== undefined) return { text: cached ?? undefined, loading: false };
   return { loading: true };
-}
-
-/** Strips unresolved relative images and degrades relative links so market/global Skill READMEs render cleanly without a project root. */
-export function cleanSkillReadme(text: string): string {
-  const lines = text.split(/\r?\n/);
-  const out: string[] = [];
-  let fence: string | undefined;
-  for (const line of lines) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      if (!fence) fence = marker[0]!.repeat(marker.length);
-      else if (marker[0] === fence[0] && marker.length >= fence.length && /^\s*$/.test(line.slice(fenceMatch[0].length))) fence = undefined;
-      out.push(line);
-      continue;
-    }
-    if (fence) {
-      out.push(line);
-      continue;
-    }
-    // Drop standalone relative image lines (e.g. `![Title](cover.webp)` already shown in the right rail).
-    if (/^\s*!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)\s*$/i.test(line)) continue;
-    // Strip inline relative images and degrade relative Markdown links (`[label](path/SKILL.md)`) to their label.
-    const cleaned = line
-      .replace(/!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "")
-      .replace(/\[([^\]]+)\]\(\s*<?(?!(?:https?:|mailto:|#))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "$1");
-    out.push(cleaned);
-  }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** Installs `sources` (market ids, a folder, a GitHub address) at `target`; returns the names installed. */

@@ -6628,7 +6628,73 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(shouldReloadSkillContent({ files: ["sandbox/index.html"] }, "skills/demo/SKILL.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/other/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/README.zh-CN.md"] }, "skills/demo/README.zh-CN.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/README.zh-CN.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/demo"] }, "skills/demo/SKILL.md")).toBe(true);
+
+  // Skill Studio document discovery, locale parsing, and per-document unsaved draft reconciliation.
+  const {
+    cleanSkillReadme,
+    clearDocDraft,
+    finishDocSave,
+    isDocDraftDirty,
+    isSkillReadmeFile,
+    skillReadmeLocale,
+    skillStudioDocuments,
+    stripSkillFrontmatter,
+    updateDocDraft,
+  } = await import("../apps/web/src/pages/skill-docs.ts");
+  expect(skillStudioDocuments(["SKILL.md", "cover.webp", "references/README.md"])).toEqual(["SKILL.md"]);
+  expect(
+    skillStudioDocuments(
+      [
+        "SKILL.md",
+        "README.zh-CN.md",
+        "README.md",
+        "README.ja.md",
+        "README.draft.md",
+        "README.foo.bar.md",
+        "references/README.md",
+      ],
+      ["README.ko.md", "README.zh-CN.md"],
+    ),
+  ).toEqual(["SKILL.md", "README.md", "README.ja.md", "README.ko.md", "README.zh-CN.md"]);
+  expect(skillReadmeLocale("README.zh-CN.md")).toBe("zh-CN");
+  expect(skillReadmeLocale("README.md")).toBeUndefined();
+  expect(skillReadmeLocale("SKILL.md")).toBeUndefined();
+  expect(isSkillReadmeFile("README.en.md")).toBe(true);
+  expect(isSkillReadmeFile("README.draft.md")).toBe(false);
+  expect(stripSkillFrontmatter("---\nname: demo\n---\n\n# Body\n")).toBe("\n# Body\n");
+  expect(cleanSkillReadme("![Cover](cover.webp)\n\nSee [guide](references/a.md) and [web](https://ohmygame.ai).")).toBe(
+    "See guide and [web](https://ohmygame.ai).",
+  );
+  // Drafts track each document independently with its original merge base and survive concurrent typing during save.
+  const keySkill = "/studio\0skills/demo/SKILL.md";
+  const keyZh = "/studio\0skills/demo/README.zh-CN.md";
+  let drafts = updateDocDraft({}, keySkill, "v1-edit", "v1");
+  drafts = updateDocDraft(drafts, keyZh, "中文修改", "中文原文");
+  expect(drafts[keySkill]).toEqual({ content: "v1-edit", base: "v1" });
+  expect(drafts[keyZh]).toEqual({ content: "中文修改", base: "中文原文" });
+  expect(isDocDraftDirty(drafts[keySkill], "v1")).toBe(true);
+  expect(isDocDraftDirty(drafts[keySkill], "v1-edit")).toBe(false);
+  expect(isDocDraftDirty(drafts[keyZh], undefined)).toBe(true);
+  // Typing more while saving advances merge base without losing the newer keystrokes; saving exact text clears the draft.
+  drafts = updateDocDraft(drafts, keyZh, "中文修改+新字", "中文原文", true);
+  drafts = finishDocSave(drafts, keyZh, "中文修改");
+  expect(drafts[keyZh]).toEqual({ content: "中文修改+新字", base: "中文修改" });
+  drafts = finishDocSave(drafts, keyZh, "中文修改+新字");
+  expect(drafts[keyZh]).toBeUndefined();
+  // Undoing back to original content while a save is in flight preserves the undo and rebases it onto the saved snapshot.
+  let undoDrafts = updateDocDraft({}, keyZh, "B", "A");
+  undoDrafts = updateDocDraft(undoDrafts, keyZh, "A", "A", true);
+  expect(undoDrafts[keyZh]).toEqual({ content: "A", base: "A" });
+  undoDrafts = finishDocSave(undoDrafts, keyZh, "B");
+  expect(undoDrafts[keyZh]).toEqual({ content: "A", base: "B" });
+  expect(isDocDraftDirty(undoDrafts[keyZh], "B")).toBe(true);
+  expect(drafts[keySkill]).toEqual({ content: "v1-edit", base: "v1" });
+  expect(clearDocDraft(drafts, keySkill)).toEqual({});
+  // Reverting edits back to original disk & base while idle clears the draft automatically.
+  expect(updateDocDraft(updateDocDraft({}, keySkill, "temp", "orig"), keySkill, "orig", "orig")).toEqual({});
 
   expect(shouldReloadPluginBuilder({ startup: true, name: "demo" }, "demo", "demo", false)).toBe(false);
   expect(shouldReloadPluginBuilder({ name: "other" }, "demo", "demo", false)).toBe(false);

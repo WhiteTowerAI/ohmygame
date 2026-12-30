@@ -2686,6 +2686,17 @@ describe("with the engine", () => {
         readmeFile: "README.zh-CN.md",
         readme: "# 复古特效\n\n中文指南。\n",
       });
+      // `omg skill show` falls back to `README.en.md` when `README.md` is absent and ignores non-locale README filenames.
+      const enFallbackSrc = path.join(pluginHome, "en-fallback");
+      mkdirSync(enFallbackSrc, { recursive: true });
+      writeFileSync(path.join(enFallbackSrc, "SKILL.md"), "---\nname: en-fallback\ndescription: English README fallback\n---\nSteps.\n");
+      writeFileSync(path.join(enFallbackSrc, "README.draft.md"), "# Draft\n");
+      writeFileSync(path.join(enFallbackSrc, "README.en.md"), "# English Fallback\n");
+      expect(there("skill", "add", enFallbackSrc, "--yes").code).toBe(0);
+      expect(JSON.parse(inGame("skill", "show", "en-fallback", "--locale", "ja", "--json").stdout).result.data).toMatchObject({
+        readmeFile: "README.en.md",
+        readme: "# English Fallback\n",
+      });
 
       // Market README CLI e2e: `omg skill readme <id> --kind collection --locale zh-CN` reads through the engine.
       const { publicKey, privateKey } = generateKeyPairSync("ed25519");
