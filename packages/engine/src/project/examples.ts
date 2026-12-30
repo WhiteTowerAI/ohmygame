@@ -35,6 +35,14 @@ export interface Example {
   description: string;
   /** Built with Vite: comes with its built game for dist/. */
   build?: boolean;
+  /** Plugins to star in ohmygame.json when starting from this example. */
+  plugins?: string[];
+}
+
+function parseExamplePlugins(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const plugins = [...new Set(raw.filter((each): each is string => typeof each === "string" && each.trim().length > 0).map((each) => each.trim()))];
+  return plugins.length ? plugins : undefined;
 }
 
 interface Catalog {
@@ -69,14 +77,15 @@ function readLocalCheckout(source: string): { root: string; examples: LocalExamp
   const examples: LocalExample[] = [];
   for (const item of raw.examples as Record<string, unknown>[]) {
     if (!item || typeof item !== "object") continue;
-    const { id, type, name, description, path: relPath, cover: relCover } = item;
+    const { id, type, name, description, path: relPath, cover: relCover, plugins: rawPlugins } = item;
     if (typeof id !== "string" || !id || (type !== undefined && type !== "web-game") || typeof name !== "string" || !name || typeof description !== "string" || typeof relPath !== "string" || !relPath) continue;
     const folder = path.resolve(root, relPath);
     if (!isInsidePath(root, folder) || !existsSync(folder)) continue;
     const build = hasBuildScript(folder);
+    const plugins = parseExamplePlugins(rawPlugins);
     const coverCandidate = typeof relCover === "string" && relCover ? path.resolve(root, relCover) : undefined;
     const cover = coverCandidate && isInsidePath(root, coverCandidate) && existsSync(coverCandidate) ? coverCandidate : undefined;
-    examples.push({ id, name, description, ...(build ? { build: true } : {}), folder, ...(cover ? { cover } : {}) });
+    examples.push({ id, name, description, ...(build ? { build: true } : {}), ...(plugins ? { plugins } : {}), folder, ...(cover ? { cover } : {}) });
   }
   return { root, examples };
 }
@@ -87,7 +96,7 @@ export function exampleCatalog(source?: string): Catalog {
     const local = readLocalCheckout(source);
     return {
       source: { repository: local.root, commit: "local" },
-      examples: local.examples.map(({ id, name, description, build }) => ({ id, name, description, ...(build ? { build } : {}) })),
+      examples: local.examples.map(({ id, name, description, build, plugins }) => ({ id, name, description, ...(build ? { build } : {}), ...(plugins ? { plugins } : {}) })),
     };
   }
   try {
