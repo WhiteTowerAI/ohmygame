@@ -11992,6 +11992,8 @@ button.game-subpage-path:hover {
   border-radius: var(--radius-pill);
   background: var(--color-surface);
   color: var(--color-text-secondary);
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
   transition: border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
@@ -12060,11 +12062,16 @@ button.game-subpage-path:hover {
   cursor: pointer;
 }
 
-.project-plugins-pill-close:hover,
+.project-plugins-pill-close:hover:not(:disabled),
 :where(:root[data-focus-modality="keyboard"]) .project-plugins-pill-close:focus-visible {
   background: var(--color-hover);
   color: var(--color-text);
   outline: none;
+}
+
+.project-plugins-pill-close:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .project-plugins-popover {

@@ -121,6 +121,60 @@ export function batchActionKind(needed: readonly Pick<NeededPlugin, "kind" | "so
   return installable > 0 ? "install" : "enable";
 }
 
+function batchActionLabel(kind: ReturnType<typeof batchActionKind>): string | undefined {
+  if (kind === "install") return t("projectPlugins.installAll");
+  if (kind === "enable") return t("projectPlugins.enableAll");
+  if (kind === "both") return t("projectPlugins.installAndEnable");
+  return undefined;
+}
+
+function NeededPluginActions({
+  item,
+  local,
+  busy,
+  rowBusy,
+  starSize,
+  onEnable,
+  onInstall,
+  onUnstar,
+}: {
+  item: NeededPlugin;
+  local: boolean;
+  busy: boolean;
+  rowBusy: boolean;
+  starSize: "sm" | "md";
+  onEnable: (name: string) => void;
+  onInstall: (item: NeededPlugin) => void;
+  onUnstar: (name: string) => void;
+}) {
+  return (
+    <div className="project-plugin-actions">
+      {item.kind === "disabled" ? (
+        local ? (
+          <Button size="sm" disabled={busy} icon={rowBusy ? <Spinner size="sm" /> : undefined} onClick={() => onEnable(item.name)}>
+            {t("projectPlugins.enable")}
+          </Button>
+        ) : null
+      ) : local && item.source ? (
+        <Button size="sm" variant="primary" disabled={busy} icon={rowBusy ? <Spinner size="sm" /> : undefined} onClick={() => onInstall(item)}>
+          {t("projectPlugins.install")}
+        </Button>
+      ) : null}
+      <button
+        type="button"
+        className="project-plugin-star is-starred"
+        disabled={busy}
+        aria-label={t("projectPlugins.unstar", { name: item.title })}
+        aria-pressed
+        title={t("projectPlugins.unstar", { name: item.title })}
+        onClick={() => onUnstar(item.name)}
+      >
+        <StarBold size={starSize} />
+      </button>
+    </div>
+  );
+}
+
 /** Resolves missing and disabled starred plugins against installed, bundled, and market records. */
 export function resolveNeededPlugins(
   starred: readonly string[],
@@ -311,13 +365,11 @@ function usePluginInstallActions(reload: () => Promise<void>) {
           const ok = await askReview(reviewed, toEnable, unavailable);
           if (!ok) {
             if (changed) await reload();
-            setPending(undefined);
             return;
           }
         } else if (previewErrors.length && !toEnable.length) {
           setFailed(previewErrors.join(" · "));
           if (changed) await reload();
-          setPending(undefined);
           return;
         }
 
@@ -348,6 +400,11 @@ function usePluginInstallActions(reload: () => Promise<void>) {
   );
 
   const single = review && review.entries.length === 1 && !review.toEnable.length && !review.unavailable.length ? review.entries[0] : undefined;
+  const dialogTitle = review
+    ? review.entries.length === 1
+      ? review.entries[0]!.label
+      : t("projectPlugins.installReviewTitle", { count: review.entries.length })
+    : "";
   const confirmLabel = single
     ? single.preview.replaces
       ? t("plugins.replace", { version: single.preview.replaces })
@@ -361,7 +418,7 @@ function usePluginInstallActions(reload: () => Promise<void>) {
       open={Boolean(review)}
       size="sm"
       onClose={() => settleReview(false)}
-      title={single ? single.label : review ? t("projectPlugins.installReviewTitle", { count: review.entries.length }) : ""}
+      title={dialogTitle}
       description={
         single
           ? formatPluginInstallLines(single.preview, single.label).map((line, index) => (
@@ -421,56 +478,79 @@ function usePluginInstallActions(reload: () => Promise<void>) {
   };
 }
 
-/** Live starred- and needed-plugin state for `root`, shared by the `+` panel picker and top-bar missing-plugins pill. */
+/** Live starred- and needed-plugin state for `root`, shared by the `+` panel picker, top-bar pill, and Plugins & Skills dialog. */
 export function useProjectPlugins(root: string, active = true) {
   const [plugins, setPlugins] = useState<ListedPlugin[]>();
   const [available, setAvailable] = useState<AvailablePlugin[]>([]);
   const [market, setMarket] = useState<MarketPlugin[]>([]);
   const [marketLoading, setMarketLoading] = useState(false);
   const [starred, setStarred] = useState<string[]>([]);
+  const [loadFailed, setLoadFailed] = useState<string>();
   const loadSeq = useRef(0);
   const marketSeq = useRef(0);
+  const marketLoadedRef = useRef(false);
   const toast = useToast();
 
   const load = useCallback(async () => {
     if (!active) return;
     const seq = ++loadSeq.current;
     try {
-      const result = await projectClient(root).run("plugin_list", { all: true });
+      const first = await projectClient(root).run("plugin_list", {});
       if (loadSeq.current !== seq) return;
-      const data = result.data as { plugins: ListedPlugin[]; available?: AvailablePlugin[]; starred?: string[] };
-      const nextStarred = data.starred ?? [];
-      const installedNames = new Set(data.plugins.filter((plugin) => !plugin.builtIn).map((plugin) => plugin.name));
+      let data = first.data as { plugins: ListedPlugin[]; available?: AvailablePlugin[]; starred?: string[] };
+      let nextStarred = data.starred ?? [];
+      let installedNames = new Set(data.plugins.filter((plugin) => !plugin.builtIn).map((plugin) => plugin.name));
+      // Only escalate to `all: true` (which scans PATH/Registry for bundled tools) when a starred plugin is missing.
+      if (nextStarred.some((name) => !installedNames.has(name))) {
+        const full = await projectClient(root).run("plugin_list", { all: true });
+        if (loadSeq.current !== seq) return;
+        data = full.data as { plugins: ListedPlugin[]; available?: AvailablePlugin[]; starred?: string[] };
+        nextStarred = data.starred ?? [];
+        installedNames = new Set(data.plugins.filter((plugin) => !plugin.builtIn).map((plugin) => plugin.name));
+      }
       const bundledNames = new Set((data.available ?? []).map((plugin) => plugin.name));
       setPlugins(data.plugins);
       setAvailable(data.available ?? []);
       setStarred(nextStarred);
+      setLoadFailed(undefined);
       if (nextStarred.some((name) => !installedNames.has(name) && !bundledNames.has(name))) {
-        const mseq = ++marketSeq.current;
-        setMarketLoading(true);
-        engine
-          .run("plugin_market", {})
-          .then((res) => {
-            if (marketSeq.current === mseq) setMarket((res.data as { plugins?: MarketPlugin[] }).plugins ?? []);
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (marketSeq.current === mseq) setMarketLoading(false);
-          });
+        if (!marketLoadedRef.current) {
+          const mseq = ++marketSeq.current;
+          setMarketLoading(true);
+          engine
+            .run("plugin_market", {})
+            .then((res) => {
+              if (marketSeq.current === mseq) {
+                marketLoadedRef.current = true;
+                setMarket((res.data as { plugins?: MarketPlugin[] }).plugins ?? []);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (marketSeq.current === mseq) setMarketLoading(false);
+            });
+        }
+      } else {
+        marketSeq.current += 1;
+        setMarketLoading(false);
       }
-    } catch {
-      // Keep last known state on transient failures.
+    } catch (cause) {
+      if (loadSeq.current === seq) setLoadFailed(failure(cause));
     }
   }, [root, active]);
 
   const scheduleLoad = useCoalescedLoader(load);
 
   useEffect(() => {
+    loadSeq.current += 1;
+    marketSeq.current += 1;
+    setMarketLoading(false);
     setPlugins(undefined);
     setAvailable([]);
     setStarred([]);
-    scheduleLoad();
-  }, [root, scheduleLoad]);
+    setLoadFailed(undefined);
+    if (active) scheduleLoad();
+  }, [root, active, scheduleLoad]);
 
   useEffect(() => {
     if (!active) return;
@@ -478,7 +558,10 @@ export function useProjectPlugins(root: string, active = true) {
       if (event.type === "plugin.changed") scheduleLoad();
       if (event.type === "project.plugins" && (event.data as { project?: string }).project === root) scheduleLoad();
     });
-    const stopResync = onResync(() => scheduleLoad());
+    const stopResync = onResync(() => {
+      marketLoadedRef.current = false;
+      scheduleLoad();
+    });
     return () => {
       stopEvents();
       stopResync();
@@ -486,7 +569,7 @@ export function useProjectPlugins(root: string, active = true) {
   }, [root, active, scheduleLoad]);
 
   const toggleStar = useCallback(
-    async (name: string, nextStarred: boolean) => {
+    async (name: string, nextStarred: boolean, onError?: (message: string) => void) => {
       setStarred((prev) => (nextStarred ? (prev.includes(name) ? prev : [...prev, name]) : prev.filter((each) => each !== name)));
       if (nextStarred) {
         const dismissKey = `${PLUGIN_NOTICE_DISMISSED_PREFIX}${root}`;
@@ -499,8 +582,10 @@ export function useProjectPlugins(root: string, active = true) {
       try {
         await projectClient(root).run("plugin_star", { name, starred: nextStarred }, { yes: true });
       } catch (cause) {
-        toast({ title: failure(cause), tone: "danger" });
-        void load();
+        const message = failure(cause);
+        if (onError) onError(message);
+        else toast({ title: message, tone: "danger" });
+        await load();
       }
     },
     [root, load, toast],
@@ -515,7 +600,7 @@ export function useProjectPlugins(root: string, active = true) {
   );
   const starredSet = useMemo(() => (starred.length ? new Set(starred) : EMPTY_SET), [starred]);
 
-  return { starred: starredSet, needed, marketLoading, toggleStar, reload: load };
+  return { plugins, starred: starredSet, starredCount: starred.length, needed, marketLoading, loadFailed, toggleStar, reload: load };
 }
 
 export type ProjectPluginsState = ReturnType<typeof useProjectPlugins>;
@@ -579,14 +664,7 @@ export function ProjectPluginsPill({
         : t("projectPlugins.pillMissingMany", { count: summary.count });
 
   const headerTitle = summary.mode === "disabled" ? t("projectPlugins.disabledTitle") : t("projectPlugins.missingTitle");
-  const batchLabel =
-    batchKind === "install"
-      ? t("projectPlugins.installAll")
-      : batchKind === "enable"
-        ? t("projectPlugins.enableAll")
-        : batchKind === "both"
-          ? t("projectPlugins.installAndEnable")
-          : undefined;
+  const batchLabel = batchActionLabel(batchKind);
   const isSingle = needed.length === 1;
   const busy = actions.pending !== undefined;
 
@@ -611,6 +689,7 @@ export function ProjectPluginsPill({
         <button
           type="button"
           className="project-plugins-pill-close"
+          disabled={busy}
           aria-label={t("projectPlugins.dontShowAgain")}
           title={t("projectPlugins.dontShowAgain")}
           onClick={(event) => {
@@ -661,18 +740,22 @@ export function ProjectPluginsPill({
           {needed.map((item) => {
             const rowBusy = actions.pending === item.name || actions.pending === "__all__";
             const missingNoSource = item.kind === "missing" && !item.source && !marketLoading;
+            const statusText = t(
+              item.kind === "disabled"
+                ? "projectPlugins.disabledShort"
+                : missingNoSource
+                  ? "projectPlugins.notFoundShort"
+                  : !item.source && marketLoading
+                    ? "common.loading"
+                    : "projectPlugins.notInstalledShort",
+            );
             const subtitle = isSingle
-              ? item.description ||
-                t(
-                  item.kind === "disabled"
-                    ? "projectPlugins.disabledShort"
-                    : missingNoSource
-                      ? "projectPlugins.notFoundShort"
-                      : "projectPlugins.notInstalledShort",
-                )
-              : missingNoSource
-                ? t("projectPlugins.notFoundShort")
-                : undefined;
+              ? item.description || statusText
+              : !local
+                ? statusText
+                : missingNoSource || (item.kind === "missing" && !item.source && marketLoading)
+                  ? statusText
+                  : undefined;
             return (
               <div key={item.name} className="project-plugins-popover-row">
                 <div className="project-plugins-popover-info" title={item.description ?? item.title}>
@@ -682,47 +765,22 @@ export function ProjectPluginsPill({
                     {subtitle ? <small>{subtitle}</small> : null}
                   </span>
                 </div>
-                <div className="project-plugin-actions">
-                  {item.kind === "disabled" ? (
-                    local ? (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        icon={rowBusy ? <Spinner size="sm" /> : undefined}
-                        onClick={() => void actions.enablePlugin(item.name)}
-                      >
-                        {t("projectPlugins.enable")}
-                      </Button>
-                    ) : null
-                  ) : local && item.source ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={busy || marketLoading}
-                      icon={rowBusy ? <Spinner size="sm" /> : undefined}
-                      onClick={() => void actions.installPlugin(item)}
-                    >
-                      {t("projectPlugins.install")}
-                    </Button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="project-plugin-star is-starred"
-                    disabled={busy}
-                    aria-label={t("projectPlugins.unstar", { name: item.title })}
-                    aria-pressed
-                    title={t("projectPlugins.unstar", { name: item.title })}
-                    onClick={() => void toggleStar(item.name, false)}
-                  >
-                    <StarBold size="sm" />
-                  </button>
-                </div>
+                <NeededPluginActions
+                  item={item}
+                  local={local}
+                  busy={busy}
+                  rowBusy={rowBusy}
+                  starSize="sm"
+                  onEnable={(name) => void actions.enablePlugin(name)}
+                  onInstall={(target) => void actions.installPlugin(target)}
+                  onUnstar={(name) => void toggleStar(name, false)}
+                />
               </div>
             );
           })}
         </div>
         <div className="project-plugins-popover-foot">
-          <button type="button" className="project-plugins-popover-link" onClick={dismissForever}>
+          <button type="button" className="project-plugins-popover-link" disabled={busy} onClick={dismissForever}>
             {t("projectPlugins.dontShowAgain")}
           </button>
           <button
@@ -745,74 +803,17 @@ export function ProjectPluginsPill({
 
 export function useProjectPluginsPanel(project: Project, onClose: () => void, active = true) {
   const local = useCanManageHost();
-  const [plugins, setPlugins] = useState<ListedPlugin[]>();
-  const [available, setAvailable] = useState<AvailablePlugin[]>([]);
-  const [market, setMarket] = useState<MarketPlugin[]>([]);
-  const [marketLoading, setMarketLoading] = useState(false);
-  const [starred, setStarred] = useState<string[]>([]);
+  const state = useProjectPlugins(project.root, active);
+  const actions = usePluginInstallActions(state.reload);
   const [query, setQuery] = useState("");
   const [starring, setStarring] = useState<string>();
-  const [loadFailed, setLoadFailed] = useState<string>();
-  const loadSeq = useRef(0);
-  const marketSeq = useRef(0);
-
-  const load = useCallback(async () => {
-    if (!active) return;
-    const seq = ++loadSeq.current;
-    try {
-      const result = await projectClient(project.root).run("plugin_list", { all: true });
-      if (loadSeq.current !== seq) return;
-      const data = result.data as { plugins: ListedPlugin[]; available?: AvailablePlugin[]; starred?: string[] };
-      const nextStarred = data.starred ?? [];
-      const installedNames = new Set(data.plugins.filter((plugin) => !plugin.builtIn).map((plugin) => plugin.name));
-      const bundledNames = new Set((data.available ?? []).map((plugin) => plugin.name));
-      setPlugins(data.plugins);
-      setAvailable(data.available ?? []);
-      setStarred(nextStarred);
-      setLoadFailed(undefined);
-      if (nextStarred.some((name) => !installedNames.has(name) && !bundledNames.has(name))) {
-        const mseq = ++marketSeq.current;
-        setMarketLoading(true);
-        engine
-          .run("plugin_market", {})
-          .then((res) => {
-            if (marketSeq.current === mseq) setMarket((res.data as { plugins?: MarketPlugin[] }).plugins ?? []);
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (marketSeq.current === mseq) setMarketLoading(false);
-          });
-      }
-    } catch (cause) {
-      if (loadSeq.current === seq) setLoadFailed(failure(cause));
-    }
-  }, [project.root, active]);
-
-  const actions = usePluginInstallActions(load);
-  const scheduleLoad = useCoalescedLoader(load);
-
-  useEffect(() => {
-    scheduleLoad();
-  }, [scheduleLoad]);
-
-  useEffect(() => {
-    if (!active) return;
-    return onNewEvents((event) => {
-      if (event.type === "plugin.changed") scheduleLoad();
-      if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) scheduleLoad();
-    });
-  }, [project.root, active, scheduleLoad]);
+  const [starFailed, setStarFailed] = useState<string>();
 
   const toggle = async (name: string, nextStarred: boolean) => {
     setStarring(name);
-    setLoadFailed(undefined);
+    setStarFailed(undefined);
     actions.clearFailed();
-    try {
-      await projectClient(project.root).run("plugin_star", { name, starred: nextStarred }, { yes: true });
-      await load();
-    } catch (cause) {
-      setLoadFailed(failure(cause));
-    }
+    await state.toggleStar(name, nextStarred, setStarFailed);
     setStarring(undefined);
   };
 
@@ -821,23 +822,9 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
     navigate(`/plugins/${encodeURIComponent(name)}`);
   };
 
-  const starredSet = useMemo(() => new Set(starred), [starred]);
-  const installedByName = useMemo(() => new Map((plugins ?? []).filter((plugin) => !plugin.builtIn).map((plugin) => [plugin.name, plugin])), [plugins]);
-  const availableByName = useMemo(() => new Map(available.map((plugin) => [plugin.name, plugin])), [available]);
-  const marketByName = useMemo(() => indexMarketByName(market), [market]);
-  const needed = useMemo(
-    () => (plugins ? resolveNeededPlugins(starred, installedByName, availableByName, marketByName) : []),
-    [plugins, starred, installedByName, availableByName, marketByName],
-  );
+  const { plugins, starred: starredSet, starredCount, needed, marketLoading, loadFailed } = state;
   const batchKind = useMemo(() => (local ? batchActionKind(needed) : undefined), [local, needed]);
-  const batchLabel =
-    batchKind === "install"
-      ? t("projectPlugins.installAll")
-      : batchKind === "enable"
-        ? t("projectPlugins.enableAll")
-        : batchKind === "both"
-          ? t("projectPlugins.installAndEnable")
-          : undefined;
+  const batchLabel = batchActionLabel(batchKind);
 
   const isOwnProjectPlugin = (plugin: ListedPlugin) =>
     Boolean(project.plugin && (plugin.name === project.pluginInfo?.name || (plugin.dev && plugin.source && within(project.root, plugin.source) !== undefined)));
@@ -852,7 +839,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
     : unstarredRows;
 
   const busy = starring !== undefined || actions.pending !== undefined;
-  const failed = actions.failed ?? loadFailed;
+  const failed = actions.failed ?? starFailed ?? loadFailed;
 
   const starButton = (name: string, label: string, isStarred: boolean) => (
     <button
@@ -887,7 +874,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
 
   const footer = (
     <div className="project-skills-footer">
-      <span className="project-skills-count">{plugins ? t("projectPlugins.count", { count: starred.length }) : ""}</span>
+      <span className="project-skills-count">{plugins ? t("projectPlugins.count", { count: starredCount }) : ""}</span>
       <div className="project-skills-actions">
         <Button
           variant="ghost"
@@ -960,31 +947,16 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
                       </small>
                     </span>
                   </div>
-                  <div className="project-plugin-actions">
-                    {item.kind === "disabled" ? (
-                      local ? (
-                        <Button
-                          size="sm"
-                          disabled={busy}
-                          icon={rowBusy ? <Spinner size="sm" /> : undefined}
-                          onClick={() => void actions.enablePlugin(item.name)}
-                        >
-                          {t("projectPlugins.enable")}
-                        </Button>
-                      ) : null
-                    ) : local && item.source ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={busy || marketLoading}
-                        icon={rowBusy ? <Spinner size="sm" /> : undefined}
-                        onClick={() => void actions.installPlugin(item)}
-                      >
-                        {t("projectPlugins.install")}
-                      </Button>
-                    ) : null}
-                    {starButton(item.name, item.title, true)}
-                  </div>
+                  <NeededPluginActions
+                    item={item}
+                    local={local}
+                    busy={busy}
+                    rowBusy={rowBusy}
+                    starSize="md"
+                    onEnable={(name) => void actions.enablePlugin(name)}
+                    onInstall={(target) => void actions.installPlugin(target)}
+                    onUnstar={(name) => void toggle(name, false)}
+                  />
                 </div>
               );
             })}
@@ -1018,5 +990,5 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
     </div>
   );
 
-  return { body, footer, count: plugins ? starred.length : undefined, description: t("projectPlugins.hint"), confirmDialog: actions.reviewDialog };
+  return { body, footer, count: plugins ? starredCount : undefined, description: t("projectPlugins.hint"), confirmDialog: actions.reviewDialog };
 }

@@ -515,7 +515,9 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
             } else if (example.name || examplePlugins.length) {
               await changeSettings(root, (settings) => {
                 if (example.name && !settings.title) settings.title = example.name;
-                if (examplePlugins.length) settings.plugins = [...new Set([...projectPluginsFrom(settings), ...examplePlugins])];
+                if (examplePlugins.length && (settings.plugins === undefined || Array.isArray(settings.plugins))) {
+                  settings.plugins = [...new Set([...projectPluginsFrom(settings), ...examplePlugins])];
+                }
               }).catch(() => {});
             }
             await settleExample(example, root);
