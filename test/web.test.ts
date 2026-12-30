@@ -25,7 +25,7 @@ import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, reset
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import { isDedicatedAudioRelayModel, relayModelKind, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatSummary } from "../packages/protocol/src/index.ts";
+import { isDedicatedAudioRelayModel, relayModelKind, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatModel, type ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, prepareSnapContext, remapNodeRefs, SNAP_THRESHOLD, snapNodeWithContext, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
@@ -122,6 +122,50 @@ describe("web UI", () => {
       writeFileSync(indexPath, savedIndex);
     }
     expect(await (await fetch(`${engine.url}/`)).text()).toBe("<title>app</title>");
+  });
+
+  test("web UI recovers once index.html appears and distinguishes packaged vs checkout 503 copy", async () => {
+    const lateDir = path.join(home, "late-app");
+    mkdirSync(lateDir, { recursive: true });
+    const prevDir = process.env.OMG_WEB_DIR;
+    const prevNoUpdate = process.env.OMG_NO_UPDATE_CHECK;
+    const fakeInstall = path.join(home, "fake-install");
+    mkdirSync(path.join(fakeInstall, "lib", "omg"), { recursive: true });
+    writeFileSync(path.join(fakeInstall, "lib", "omg", "VERSION"), "0.1.0\n");
+
+    const started: RunningEngine[] = [];
+    process.env.OMG_WEB_DIR = lateDir;
+    process.env.OMG_NO_UPDATE_CHECK = "1";
+    try {
+      const checkoutEngine = await startEngine({ home: path.join(home, "checkout-late"), installRoot: undefined });
+      started.push(checkoutEngine);
+      const packagedEngine = await startEngine({ home: path.join(home, "packaged-late"), installRoot: fakeInstall });
+      started.push(packagedEngine);
+
+      const checkoutRes = await fetch(`${checkoutEngine.url}/`);
+      expect(checkoutRes.status).toBe(503);
+      expect(await checkoutRes.text()).toContain("bun run --cwd apps/web build");
+
+      const packagedRes = await fetch(`${packagedEngine.url}/`);
+      expect(packagedRes.status).toBe(503);
+      expect(packagedRes.headers.get("retry-after")).toBe("1");
+      const packagedText = await packagedRes.text();
+      expect(packagedText).not.toContain("bun run --cwd apps/web build");
+      expect(packagedText).toContain("reinstall OhMyGame");
+
+      writeFileSync(path.join(lateDir, "index.html"), "<title>recovered</title>");
+      expect(await (await fetch(`${checkoutEngine.url}/`)).text()).toBe("<title>recovered</title>");
+      expect(await (await fetch(`${packagedEngine.url}/`)).text()).toBe("<title>recovered</title>");
+    } finally {
+      try {
+        await Promise.allSettled(started.map((instance) => instance.close()));
+      } finally {
+        if (prevDir === undefined) delete process.env.OMG_WEB_DIR;
+        else process.env.OMG_WEB_DIR = prevDir;
+        if (prevNoUpdate === undefined) delete process.env.OMG_NO_UPDATE_CHECK;
+        else process.env.OMG_NO_UPDATE_CHECK = prevNoUpdate;
+      }
+    }
   });
 
   test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
@@ -5447,6 +5491,30 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.queued).toHaveLength(1);
     chatCacheMod.applyChatCacheEvent({ type: "chat.later", data: { project: "/proj-a", chat: "c2", later: [{ id: "l1", text: "later", at: "2026-12-29T01:00:00Z" }] } });
     expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.later).toHaveLength(1);
+    // chat.changed updates agent/model/effort/speed in both listCache and snapshotCache, and clears omitted optional fields.
+    chatCacheMod.applyChatCacheEvent({
+      type: "chat.changed",
+      data: { project: "/proj-a", chat: "c1", summary: { ...sumA, agent: "pi", model: "openai/gpt-5", effort: "xhigh", speed: "priority" } },
+    });
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")).toMatchObject({
+      agent: "pi",
+      model: "openai/gpt-5",
+      effort: "xhigh",
+      speed: "priority",
+    });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.chat).toMatchObject({
+      agent: "pi",
+      model: "openai/gpt-5",
+      effort: "xhigh",
+      speed: "priority",
+    });
+    chatCacheMod.applyChatCacheEvent({
+      type: "chat.changed",
+      data: { project: "/proj-a", chat: "c1", summary: { ...sumA, agent: "pi", model: "openai/gpt-5" } },
+    });
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")?.effort).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")?.speed).toBeUndefined();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.chat?.effort).toBeUndefined();
     chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c2", item: { id: "2", at: "2026-12-29T00:04:00Z", kind: "agent", text: "updated" } } });
     expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")).toBeUndefined();
     chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-a", chat: "c1", summary: { ...sumA, archivedAt: "2026-12-29T00:05:00Z" } } });
@@ -5468,6 +5536,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const p2 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
     expect(listCalls).toBe(1);
     chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-race", chat: "r1", summary: { ...sumA, id: "r1", project: "/proj-race", archivedAt: "2026-12-29T00:06:00Z" } } });
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-race", chat: "r2", summary: { ...sumB, id: "r2", project: "/proj-race", title: "", effort: "xhigh", speed: "priority" } } });
     chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-race", chat: "r2", item: { id: "1", at: "2026-12-29T00:07:00Z", kind: "user", text: "Fresh title" } } });
     resolveList({
       data: {
@@ -5482,6 +5551,8 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(loaded1).toBe(loaded2);
     expect(loaded1.chats.map((c) => c.id)).toEqual(["r2"]);
     expect(loaded1.chats[0]?.title).toBe("Fresh title");
+    expect(loaded1.chats[0]?.effort).toBe("xhigh");
+    expect(loaded1.chats[0]?.speed).toBe("priority");
     expect(chatCacheMod.cachedChatList("/proj-race")?.chats.map((c) => c.id)).toEqual(["r2"]);
     // Prefetch deduplicates in-flight calls and discards results invalidated by an SSE event mid-flight.
     let resolvePrefetch!: (data: { chat: ChatSummary; items: ChatItem[]; later: [] }) => void;
@@ -6601,7 +6672,73 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(shouldReloadSkillContent({ files: ["sandbox/index.html"] }, "skills/demo/SKILL.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/other/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/README.zh-CN.md"] }, "skills/demo/README.zh-CN.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/README.zh-CN.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/demo"] }, "skills/demo/SKILL.md")).toBe(true);
+
+  // Skill Studio document discovery, locale parsing, and per-document unsaved draft reconciliation.
+  const {
+    cleanSkillReadme,
+    clearDocDraft,
+    finishDocSave,
+    isDocDraftDirty,
+    isSkillReadmeFile,
+    skillReadmeLocale,
+    skillStudioDocuments,
+    stripSkillFrontmatter,
+    updateDocDraft,
+  } = await import("../apps/web/src/pages/skill-docs.ts");
+  expect(skillStudioDocuments(["SKILL.md", "cover.webp", "references/README.md"])).toEqual(["SKILL.md"]);
+  expect(
+    skillStudioDocuments(
+      [
+        "SKILL.md",
+        "README.zh-CN.md",
+        "README.md",
+        "README.ja.md",
+        "README.draft.md",
+        "README.foo.bar.md",
+        "references/README.md",
+      ],
+      ["README.ko.md", "README.zh-CN.md"],
+    ),
+  ).toEqual(["SKILL.md", "README.md", "README.ja.md", "README.ko.md", "README.zh-CN.md"]);
+  expect(skillReadmeLocale("README.zh-CN.md")).toBe("zh-CN");
+  expect(skillReadmeLocale("README.md")).toBeUndefined();
+  expect(skillReadmeLocale("SKILL.md")).toBeUndefined();
+  expect(isSkillReadmeFile("README.en.md")).toBe(true);
+  expect(isSkillReadmeFile("README.draft.md")).toBe(false);
+  expect(stripSkillFrontmatter("---\nname: demo\n---\n\n# Body\n")).toBe("\n# Body\n");
+  expect(cleanSkillReadme("![Cover](cover.webp)\n\nSee [guide](references/a.md) and [web](https://ohmygame.ai).")).toBe(
+    "See guide and [web](https://ohmygame.ai).",
+  );
+  // Drafts track each document independently with its original merge base and survive concurrent typing during save.
+  const keySkill = "/studio\0skills/demo/SKILL.md";
+  const keyZh = "/studio\0skills/demo/README.zh-CN.md";
+  let drafts = updateDocDraft({}, keySkill, "v1-edit", "v1");
+  drafts = updateDocDraft(drafts, keyZh, "中文修改", "中文原文");
+  expect(drafts[keySkill]).toEqual({ content: "v1-edit", base: "v1" });
+  expect(drafts[keyZh]).toEqual({ content: "中文修改", base: "中文原文" });
+  expect(isDocDraftDirty(drafts[keySkill], "v1")).toBe(true);
+  expect(isDocDraftDirty(drafts[keySkill], "v1-edit")).toBe(false);
+  expect(isDocDraftDirty(drafts[keyZh], undefined)).toBe(true);
+  // Typing more while saving advances merge base without losing the newer keystrokes; saving exact text clears the draft.
+  drafts = updateDocDraft(drafts, keyZh, "中文修改+新字", "中文原文", true);
+  drafts = finishDocSave(drafts, keyZh, "中文修改");
+  expect(drafts[keyZh]).toEqual({ content: "中文修改+新字", base: "中文修改" });
+  drafts = finishDocSave(drafts, keyZh, "中文修改+新字");
+  expect(drafts[keyZh]).toBeUndefined();
+  // Undoing back to original content while a save is in flight preserves the undo and rebases it onto the saved snapshot.
+  let undoDrafts = updateDocDraft({}, keyZh, "B", "A");
+  undoDrafts = updateDocDraft(undoDrafts, keyZh, "A", "A", true);
+  expect(undoDrafts[keyZh]).toEqual({ content: "A", base: "A" });
+  undoDrafts = finishDocSave(undoDrafts, keyZh, "B");
+  expect(undoDrafts[keyZh]).toEqual({ content: "A", base: "B" });
+  expect(isDocDraftDirty(undoDrafts[keyZh], "B")).toBe(true);
+  expect(drafts[keySkill]).toEqual({ content: "v1-edit", base: "v1" });
+  expect(clearDocDraft(drafts, keySkill)).toEqual({});
+  // Reverting edits back to original disk & base while idle clears the draft automatically.
+  expect(updateDocDraft(updateDocDraft({}, keySkill, "temp", "orig"), keySkill, "orig", "orig")).toEqual({});
 
   expect(shouldReloadPluginBuilder({ startup: true, name: "demo" }, "demo", "demo", false)).toBe(false);
   expect(shouldReloadPluginBuilder({ name: "other" }, "demo", "demo", false)).toBe(false);
@@ -7499,3 +7636,453 @@ test("validatePluginOpenUrl accepts https and local loopback URLs while rejectin
   expect(validatePluginOpenUrl("http://[::1]:43123/settings", local)).toMatchObject({ ok: false });
   expect(validatePluginOpenUrl("http://192.168.1.20:43123/settings", remote)).toMatchObject({ ok: false });
 });
+
+test("useChat + ModelPicker keeps thinking depth flicker-free across new chats, stale list races, queued turns, agent switches, and mid-flight edits", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-effort-flicker-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  const sseClients = new Set<import("node:http").ServerResponse>();
+  let eventSeq = 0;
+  let markSseConnected!: () => void;
+  const sseConnected = new Promise<void>((resolve) => (markSseConnected = resolve));
+  const publishEvent = (type: string, data: unknown) => {
+    const id = ++eventSeq;
+    const payload = `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify({ id, type, at: new Date().toISOString(), data })}\n\n`;
+    for (const res of sseClients) res.write(payload);
+  };
+  try {
+    mkdirSync(path.join(home, "app"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "effort-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const chatPath = path.join(webRoot, "src/pages/chat.tsx");
+    const modelPickerPath = path.join(webRoot, "src/pages/model-picker.tsx");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+    const ohmygameCssPath = path.join(webRoot, "src/ohmygame.css");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useLayoutEffect, useRef } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(ohmygameCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { useChat } from ${JSON.stringify(chatPath)};
+import { ModelPicker } from ${JSON.stringify(modelPickerPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const ROOT = "/tmp/effort-project";
+const client = projectClient(ROOT);
+window.__effortFrames = [];
+window.__clearFrames = () => { window.__effortFrames = []; };
+
+function Harness() {
+  const state = useChat(client, ROOT, { fresh: true });
+  const containerRef = useRef(null);
+  window.__chat = state;
+
+  useLayoutEffect(() => {
+    const label = containerRef.current?.querySelector(".model-selector-reasoning-value")?.textContent ?? "";
+    window.__effortFrames.push({
+      current: state.current ?? null,
+      agent: state.agent ?? null,
+      model: state.model ?? null,
+      effort: state.effort ?? null,
+      label,
+    });
+  });
+
+  return h(
+    "div",
+    { ref: containerRef, "data-testid": "harness" },
+    h(ModelPicker, {
+      models: state.picker.models,
+      failed: state.picker.failed,
+      value: state.picker.value,
+      valueAgentListed: state.picker.valueAgentListed,
+      effort: state.effort,
+      speed: state.speed,
+      onOpen: state.loadModels,
+      onPick: state.pick,
+      onEffort: (level) => state.chooseEffort(level === state.picker.value?.defaultEffort ? "default" : level),
+      onSpeed: state.chooseSpeed,
+    }),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/effort-entry.js"></script></body></html>`,
+    );
+
+    const ROOT = "/tmp/effort-project";
+    const agents = [
+      { name: "antigravity", title: "Antigravity", installed: true, default: true },
+      { name: "pi", title: "OhMyGame", installed: true },
+    ];
+    const modelsByAgent: Record<string, ChatModel[]> = {
+      antigravity: [
+        { id: "gemini-neon", title: "Gemini Neon", default: true, efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+        { id: "ohmygame/shared", title: "Shared Model", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+      ],
+      pi: [
+        { id: "ohmygame/shared", title: "Shared Model", default: true, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+      ],
+    };
+    const chatsMap = new Map<string, ChatSummary>();
+    const startCalls: Record<string, unknown>[] = [];
+    const sendCalls: Record<string, unknown>[] = [];
+    let holdNextSend: { resolve: () => void; started: Promise<void>; markStarted: () => void } | undefined;
+    let holdNextChatsList: { resolve: (chats: ChatSummary[]) => void; started: Promise<void>; markStarted: () => void } | undefined;
+    let holdModels = false;
+    let releaseModels: (() => void) | undefined;
+    let jobSeq = 0;
+
+    const readBody = (req: import("node:http").IncomingMessage) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+          try {
+            resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    server = createHttpServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/events") {
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+          connection: "keep-alive",
+          "x-omg-events-boot": "test-boot",
+          "x-omg-events-oldest": "0",
+          "x-omg-events-latest": String(eventSeq),
+        });
+        res.flushHeaders?.();
+        sseClients.add(res);
+        markSseConnected();
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/ui")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ values: {} }));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/call/")) {
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const input = await readBody(req);
+        const ok = (data: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "", data } }));
+        };
+        if (entryName === "account_whoami") return ok({ user: null });
+        if (entryName === "chat_commands") return ok({ commands: [] });
+        if (entryName === "chat_limits") return ok({ agents: [{ limits: [] }] });
+        if (entryName === "chat_models") {
+          const agent = String(input.agent ?? "antigravity");
+          if (holdModels) await new Promise<void>((resolve) => (releaseModels = resolve));
+          return ok({ agent, models: modelsByAgent[agent] ?? [] });
+        }
+        if (entryName === "chats") {
+          if (holdNextChatsList) {
+            const gate = holdNextChatsList;
+            holdNextChatsList = undefined;
+            const snapshot = [...chatsMap.values()].map((c) => ({ ...c }));
+            gate.markStarted();
+            const override = await new Promise<ChatSummary[]>((resolve) => (gate.resolve = resolve));
+            return ok({ chats: override.length ? override : snapshot, agents, defaultPermission: "auto" });
+          }
+          return ok({ chats: [...chatsMap.values()], agents, defaultPermission: "auto" });
+        }
+        if (entryName === "chat_show") {
+          const chat = chatsMap.get(String(input.chat));
+          return ok({ chat, items: [], later: [] });
+        }
+        if (entryName === "chat_start") {
+          startCalls.push(input);
+          const id = `c${chatsMap.size + 1}`;
+          const now = new Date().toISOString();
+          const summary: ChatSummary = {
+            id,
+            project: ROOT,
+            agent: String(input.agent ?? "antigravity"),
+            ...(typeof input.model === "string" ? { model: input.model } : {}),
+            ...(typeof input.effort === "string" && input.effort !== "default" ? { effort: input.effort } : {}),
+            ...(typeof input.speed === "string" && input.speed !== "default" ? { speed: input.speed } : {}),
+            title: "",
+            createdAt: now,
+            updatedAt: now,
+            status: "idle",
+            permission: "auto",
+            auto: true,
+          };
+          chatsMap.set(id, summary);
+          publishEvent("chat.changed", { project: ROOT, chat: id, summary });
+          publishEvent("chat.status", { project: ROOT, chat: id, status: "idle" });
+          return ok(summary);
+        }
+        if (entryName === "chat_send") {
+          sendCalls.push(input);
+          const id = String(input.chat);
+          const jobId = `job-${++jobSeq}`;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, job: { id: jobId, entry: "chat_send", status: "running", createdAt: new Date().toISOString() } }));
+          const chat = chatsMap.get(id)!;
+          if (holdNextSend) {
+            const gate = holdNextSend;
+            holdNextSend = undefined;
+            gate.markStarted();
+            await new Promise<void>((resolve) => (gate.resolve = resolve));
+          }
+          const isBusy = chat.status === "working";
+          if (isBusy) {
+            if (input.now && !input.agent && !input.model && !input.effort && !input.speed) {
+              publishEvent("chat.item", { project: ROOT, chat: id, item: { id: String(jobSeq), kind: "user", text: String(input.text), steered: true, at: new Date().toISOString() } });
+              return;
+            }
+            const nextQueued = [
+              ...(chat.queued ?? []),
+              {
+                id: `q${jobSeq}`,
+                text: String(input.text),
+                ...(typeof input.agent === "string" ? { agent: input.agent } : {}),
+                ...(typeof input.model === "string" ? { model: input.model } : {}),
+                ...(typeof input.effort === "string" ? { effort: input.effort } : {}),
+                ...(typeof input.speed === "string" ? { speed: input.speed } : {}),
+                at: new Date().toISOString(),
+              },
+            ];
+            chatsMap.set(id, { ...chat, queued: nextQueued });
+            publishEvent("chat.queue", { project: ROOT, chat: id, queued: nextQueued });
+            return;
+          }
+          const prevKey = `${chat.agent}\0${chat.model ?? ""}\0${chat.effort ?? ""}\0${chat.speed ?? ""}`;
+          const nextAgent = typeof input.agent === "string" ? input.agent : chat.agent;
+          const nextModel = typeof input.model === "string" ? input.model : typeof input.agent === "string" ? undefined : chat.model;
+          const nextEffort = input.effort === "default" ? undefined : typeof input.effort === "string" ? input.effort : (nextModel !== chat.model || nextAgent !== chat.agent ? undefined : chat.effort);
+          const nextSpeed = input.speed === "default" ? undefined : typeof input.speed === "string" ? input.speed : (nextModel !== chat.model || nextAgent !== chat.agent ? undefined : chat.speed);
+          const updated: ChatSummary = {
+            ...chat,
+            agent: nextAgent,
+            ...(nextModel !== undefined ? { model: nextModel } : {}),
+            ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
+            ...(nextSpeed !== undefined ? { speed: nextSpeed } : {}),
+            status: "working",
+          };
+          if (nextModel === undefined) delete updated.model;
+          if (nextEffort === undefined) delete updated.effort;
+          if (nextSpeed === undefined) delete updated.speed;
+          chatsMap.set(id, updated);
+          const nextKey = `${updated.agent}\0${updated.model ?? ""}\0${updated.effort ?? ""}\0${updated.speed ?? ""}`;
+          if (nextKey !== prevKey) publishEvent("chat.changed", { project: ROOT, chat: id, summary: updated });
+          publishEvent("chat.item", { project: ROOT, chat: id, item: { id: String(jobSeq), kind: "user", text: String(input.text), at: new Date().toISOString() } });
+          publishEvent("chat.status", { project: ROOT, chat: id, status: "working" });
+          return;
+        }
+        return ok({});
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const assetPath = path.join(home, "app", url.pathname);
+        if (existsSync(assetPath)) {
+          res.writeHead(200, { "content-type": assetPath.endsWith(".css") ? "text/css" : "text/javascript" });
+          res.end(readFileSync(assetPath));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    // 7a. Cold start with models held pending: pickerFallback still renders an active remembered effort immediately.
+    holdModels = true;
+    await page.addInitScript({
+      content: `localStorage.setItem("ohmygame:model-recents", JSON.stringify([{ agent: "antigravity", id: "gemini-neon", effort: "xhigh" }]));`,
+    });
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".model-selector-trigger");
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    holdModels = false;
+    releaseModels?.();
+    await expect.poll(() => page.locator(".model-selector-name").textContent()).toBe("Gemini Neon");
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    // Wait until `engine.ts`'s deferred `pageSettled` SSE stream has connected before driving live SSE races.
+    await sseConnected;
+
+    // 1. New chat with non-default effort ("xhigh"): sending delays chat_send while chat_start emits chat.status: "idle" + chat_show runs.
+    // Every single React render frame must keep "xHigh" (never flicker to default "High" or blank).
+    let markSendStarted!: () => void;
+    const sendGate1 = {
+      resolve: () => {},
+      started: new Promise<void>((resolve) => (markSendStarted = resolve)),
+      markStarted: () => markSendStarted(),
+    };
+    holdNextSend = sendGate1;
+    await page.evaluate("window.__clearFrames()");
+    const firstSend = page.evaluate(`window.__chat.send("hello from new chat")`);
+    await sendGate1.started;
+    await page.waitForTimeout(40);
+    sendGate1.resolve();
+    const chatId = (await firstSend) as string;
+    expect(startCalls[0]).toMatchObject({ agent: "antigravity", model: "gemini-neon", effort: "xhigh" });
+    const frames1 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames1.length).toBeGreaterThan(0);
+    expect(frames1.every((frame) => frame.label === "xHigh")).toBe(true);
+
+    // Finish Turn 1 while holding the `chats` refresh so we can simulate a stale pre-change `loadList()` resolving after Turn 2 starts.
+    let markListStarted!: () => void;
+    const listGate = {
+      resolve: (_chats: ChatSummary[]) => {},
+      started: new Promise<void>((resolve) => (markListStarted = resolve)),
+      markStarted: () => markListStarted(),
+    };
+    holdNextChatsList = listGate;
+    chatsMap.set(chatId, { ...chatsMap.get(chatId)!, status: "idle" });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await listGate.started;
+
+    // 2. Existing chat resetting effort from "xhigh" back to default ("high") while stale loadList() (`effort: "xhigh"`) is in flight.
+    // Also verifies ModelPicker.selectLevel normalizes defaultEffort in localStorage recents (no explicit "high" pinned).
+    await page.locator(".model-selector-trigger").click();
+    await page.locator('.model-picker-thinking button[role="radio"]', { hasText: /^High$/ }).click();
+    const recentsAfterDefault = JSON.parse((await page.evaluate(`localStorage.getItem("ohmygame:model-recents")`)) as string) as { effort?: string }[];
+    expect(recentsAfterDefault[0]?.effort).toBeUndefined();
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("High");
+
+    await page.evaluate("window.__clearFrames()");
+    await page.evaluate(`window.__chat.send("back to default effort")`);
+    // Now resolve the stale pre-send loadList() (which still had effort: "xhigh"). Replayed chat.changed must prevent flicker back to "xHigh".
+    listGate.resolve([{ ...chatsMap.get(chatId)!, effort: "xhigh", status: "idle" }]);
+    await page.waitForTimeout(40);
+    const frames2 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames2.every((frame) => frame.label === "High")).toBe(true);
+
+    // 3. Queued message while Turn 2 is "working" (at default "High"): pick "xHigh", queue Message 3, then verify:
+    //    (a) a subsequent Send Now (steer) does NOT inherit Message 3's effort override (picked was cleared cleanly),
+    //    (b) Turn 2 ending (`idle` + `loadList` with Turn 2's effort + queued q) stays "xHigh",
+    //    (c) Turn 3 handoff (`chat.changed` before `chat.queue: []`) keeps every single frame on "xHigh".
+    await page.evaluate(`window.__chat.chooseEffort("xhigh")`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    await page.evaluate("window.__clearFrames()");
+    await page.evaluate(`window.__chat.send("queued at xhigh")`);
+    await page.evaluate(`window.__chat.send("steered follow-up", [], undefined, [], false, false, [], { now: true })`);
+    expect(sendCalls.at(-1)).toMatchObject({ text: "steered follow-up", now: true });
+    expect(sendCalls.at(-1)?.effort).toBeUndefined();
+    // Queueing a second override ("low") and unqueuing it cleanly reverts back to Message 3's queued "xHigh".
+    const prevQueue = chatsMap.get(chatId)!.queued ?? [];
+    await page.evaluate(`window.__chat.chooseEffort("low")`);
+    await page.evaluate(`window.__chat.send("queued temp low")`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("Low");
+    chatsMap.set(chatId, { ...chatsMap.get(chatId)!, queued: prevQueue });
+    publishEvent("chat.queue", { project: ROOT, chat: chatId, queued: prevQueue });
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    await page.evaluate("window.__clearFrames()");
+    // Turn 2 finishes while Message 3 sits queued; loadList() returns Turn 2's effort (undefined) alongside queued effort "xhigh". Display must stay "xHigh".
+    chatsMap.set(chatId, { ...chatsMap.get(chatId)!, status: "idle" });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await page.waitForTimeout(40);
+    // Turn 3 starts: engine emits chat.changed with effort: "xhigh" FIRST, then clears chat.queue, then working.
+    const { queued: _droppedQ, ...turn3Base } = chatsMap.get(chatId)!;
+    const turn3Chat: ChatSummary = { ...turn3Base, effort: "xhigh", status: "working" };
+    chatsMap.set(chatId, turn3Chat);
+    publishEvent("chat.changed", { project: ROOT, chat: chatId, summary: turn3Chat });
+    publishEvent("chat.queue", { project: ROOT, chat: chatId, queued: [] });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "working" });
+    await page.waitForTimeout(40);
+    const frames3 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames3.every((frame) => frame.label === "xHigh")).toBe(true);
+
+    // Finish Turn 3 so chat is idle at effort: "xhigh".
+    chatsMap.set(chatId, { ...turn3Chat, status: "idle" });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await page.waitForTimeout(30);
+
+    // 4. Mid-flight user effort change while send() is awaiting admission must not be clobbered when send() settles.
+    await page.evaluate(`window.__chat.chooseEffort("low")`);
+    let markMidSendStarted!: () => void;
+    const midSendGate = {
+      resolve: () => {},
+      started: new Promise<void>((resolve) => (markMidSendStarted = resolve)),
+      markStarted: () => markMidSendStarted(),
+    };
+    holdNextSend = midSendGate;
+    const midSend = page.evaluate(`window.__chat.send("sent at low")`);
+    await midSendGate.started;
+    // User changes mind to "medium" for the NEXT message before admission completes.
+    await page.evaluate(`window.__chat.chooseEffort("medium")`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("Medium");
+    midSendGate.resolve();
+    await midSend;
+    await page.waitForTimeout(30);
+    expect(await page.locator(".model-selector-reasoning-value").textContent()).toBe("Medium");
+
+    // 5. Cross-agent switch to the SAME model ID (`antigravity` "ohmygame/shared" at "xhigh" -> `pi` "ohmygame/shared" default "medium"):
+    // Must NOT leak old agent's effort before send, and must pass effort: "default" to reset any stored agent stay.
+    const sharedChat: ChatSummary = { ...chatsMap.get(chatId)!, agent: "antigravity", model: "ohmygame/shared", effort: "xhigh", status: "idle" };
+    chatsMap.set(chatId, sharedChat);
+    publishEvent("chat.changed", { project: ROOT, chat: chatId, summary: sharedChat });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await page.evaluate(`window.__chat.chooseEffort("xhigh")`);
+    await page.evaluate(`window.__chat.loadModels()`);
+    await expect.poll(() => page.evaluate(`Boolean(window.__chat.picker.models?.some((m) => m.agent === "pi" && m.id === "ohmygame/shared"))`)).toBe(true);
+    await page.evaluate(`window.__chat.pick(window.__chat.picker.models.find((m) => m.agent === "pi" && m.id === "ohmygame/shared"))`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("Medium");
+    await page.evaluate("window.__clearFrames()");
+    await page.evaluate(`window.__chat.send("move to pi on shared model")`);
+    expect(sendCalls.at(-1)).toMatchObject({ agent: "pi", model: "ohmygame/shared", effort: "default" });
+    const frames5 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames5.every((frame) => frame.label === "Medium")).toBe(true);
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    for (const res of sseClients) res.end();
+    sseClients.clear();
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);

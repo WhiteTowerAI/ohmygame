@@ -243,13 +243,18 @@ export async function serveApp(
   response: ServerResponse,
   acceptEncoding = "",
   request?: IncomingMessage,
+  packaged = false,
 ): Promise<void> {
   const sendText = (status: number, text: string, extra?: Record<string, string>) => {
     if (responseGone(response, request)) return;
     response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...extra });
     response.end(text);
   };
-  if (!folder) return sendText(503, "The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame checkout.");
+  if (!folder) {
+    return packaged
+      ? sendText(503, "The web UI is temporarily unavailable. Wait a moment and reload, or reinstall OhMyGame.", { "retry-after": "1" })
+      : sendText(503, "The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame checkout.");
+  }
   let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);

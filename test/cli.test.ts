@@ -2200,6 +2200,14 @@ describe("with the engine", () => {
     const original = (JSON.parse(run({ home, cwd: game }, ["chat", "list", "--json"]).stdout).result.data.chats as { id: string; title: string }[]).find((chat) => chat.title === "use a tool")!.id;
     expect(run({ home, cwd: game }, ["chat", "undo", item, "--chat", original])).toMatchObject({ code: 1, stderr: expect.stringContaining("no longer kept") });
     expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
+    // `chat start --effort` validates against cached models and persists effort from creation before the first turn.
+    expect(run({ home, cwd: game }, ["chat", "start", "--model", "fake-small", "--effort", "high"])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("Fake Small has no effort levels to choose from."),
+    });
+    const startedEffort = JSON.parse(run({ home, cwd: game }, ["chat", "start", "--model", "fake-large", "--effort", "high", "--json"]).stdout).result.data as { id: string; model?: string; effort?: string };
+    expect(startedEffort).toMatchObject({ model: "fake-large", effort: "high" });
+    expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--chat", startedEffort.id])).toMatchObject({ code: 0, stdout: "Fake agent: Effort: high" });
   });
 
   test("omg search asks Exa or Parallel, the other when one fails, or a custom MCP server; keys stay secret", async () => {
@@ -2678,6 +2686,17 @@ describe("with the engine", () => {
         readmeFile: "README.zh-CN.md",
         readme: "# 复古特效\n\n中文指南。\n",
       });
+      // `omg skill show` falls back to `README.en.md` when `README.md` is absent and ignores non-locale README filenames.
+      const enFallbackSrc = path.join(pluginHome, "en-fallback");
+      mkdirSync(enFallbackSrc, { recursive: true });
+      writeFileSync(path.join(enFallbackSrc, "SKILL.md"), "---\nname: en-fallback\ndescription: English README fallback\n---\nSteps.\n");
+      writeFileSync(path.join(enFallbackSrc, "README.draft.md"), "# Draft\n");
+      writeFileSync(path.join(enFallbackSrc, "README.en.md"), "# English Fallback\n");
+      expect(there("skill", "add", enFallbackSrc, "--yes").code).toBe(0);
+      expect(JSON.parse(inGame("skill", "show", "en-fallback", "--locale", "ja", "--json").stdout).result.data).toMatchObject({
+        readmeFile: "README.en.md",
+        readme: "# English Fallback\n",
+      });
 
       // Market README CLI e2e: `omg skill readme <id> --kind collection --locale zh-CN` reads through the engine.
       const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -3075,6 +3094,22 @@ describe("installed as `bun run package` lays it out", () => {
       expect(refused.code).not.toBe(0);
       expect(refused.stderr).toContain("later needs OhMyGame 9.0.0 or newer; this is 0.1.0. Update OhMyGame first.");
       expect(refused.stderr).toContain("omg update");
+
+      // A packaged install missing its bundled Node refuses to fall back to system `node` on PATH (e.g. mid-update).
+      const incomplete = path.join(home, "incomplete-installed");
+      mkdirSync(path.join(incomplete, "bin"), { recursive: true });
+      mkdirSync(path.join(incomplete, "lib/omg/engine"), { recursive: true });
+      const incompleteOmg = path.join(incomplete, windows ? "bin/omg.exe" : "bin/omg");
+      copyFileSync(path.join(installed, windows ? "bin/omg.exe" : "bin/omg"), incompleteOmg);
+      writeFileSync(path.join(incomplete, "lib/omg/engine/main.mjs"), "// bundle\n");
+      const withSystemNode = spawnSync(incompleteOmg, ["status"], {
+        cwd: home,
+        encoding: "utf8",
+        env: { ...process.env, OMG_HOME: path.join(home, "incomplete-home"), NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...own.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${own.env.PATH}` },
+        timeout: 30_000,
+      });
+      expect(withSystemNode.status).toBe(3);
+      expect(withSystemNode.stderr).toContain("bundled runtime is missing or still updating");
     } finally {
       omgThere("stop", "--no-start");
     }

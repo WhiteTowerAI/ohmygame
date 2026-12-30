@@ -333,7 +333,9 @@ async function handle(record: Message): Promise<Message> {
         session.effort = params.value;
       }
       save(session);
-      return { configOptions: configOptions(session) };
+      const nextConfig = configOptions(session);
+      if (process.env.FAKE_ACP_ECHO_CONFIG) update(session.id, { sessionUpdate: "config_option_update", configOptions: nextConfig });
+      return { configOptions: nextConfig };
     }
     case "session/set_model": {
       const session = sessions.get(params.sessionId)!;

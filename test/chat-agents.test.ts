@@ -2527,9 +2527,14 @@ describe("ACP agent", () => {
         { id: "fake-fast", title: "Fake Fast", description: "Quick" },
         { id: "fake-smart", title: "Fake Smart", default: true, efforts: ["low", "high"], defaultEffort: "low" },
       ]);
+      // Server-echoed config_option_update after setting thought_level must not overwrite the model's original default (#ownThought).
+      process.env.FAKE_ACP_ECHO_CONFIG = "1";
       const started = (await client.run("chat_start", { agent: "fake", model: "fake-smart" })).data as ChatSummary;
       const high = (await client.run("chat_send", { chat: started.id, text: "what effort", effort: "high" })).data as Turn;
       expect(texts(high.items).at(-1)).toBe("agent:Effort: high");
+      const reset = (await client.run("chat_send", { chat: started.id, text: "what effort", effort: "default" })).data as Turn;
+      expect(texts(reset.items).at(-1)).toBe("agent:Effort: low");
+      expect(reset.chat.effort).toBeUndefined();
       // Switching to fake-fast (which has no thought_level option) clears effort and never sends an invalid thought_level config option.
       const switched = (await client.run("chat_send", { chat: started.id, text: "which model", model: "fake-fast" })).data as Turn;
       expect(texts(switched.items).at(-1)).toBe("agent:Model: fake-fast");
@@ -2542,6 +2547,7 @@ describe("ACP agent", () => {
       expect(texts(resumed.items).at(-1)).toBe("agent:Model: fake-fast");
     } finally {
       delete process.env.FAKE_ACP_MODEL_LEVELS;
+      delete process.env.FAKE_ACP_ECHO_CONFIG;
     }
   });
 

@@ -5,13 +5,13 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
 import { copyText } from "../clipboard.ts";
 import { engine, pluginTitle } from "../engine.ts";
-import { t, type Words } from "../i18n.ts";
+import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { Check, Copy, RefreshCw, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SegmentedControl, type useConfirm } from "../ui/index.ts";
+import { cleanSkillReadme, stripSkillFrontmatter } from "./skill-docs.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
-const stripFrontmatter = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 
 type DownloadSource = "auto" | "mirror" | "github";
 const STANDARD_REFRESH = new Set(["5", "30", "0"]);
@@ -282,27 +282,37 @@ export function PluginLogsDialog({
   );
 }
 
-/** Preview a Skill bundled by a plugin (`skill_show --scope plugin --plugin <plugin>`). */
+/** Preview a Skill bundled by a plugin (`skill_show --scope plugin --plugin <plugin> --locale <lang>`). */
 export function PluginSkillDialog({ plugin, skill, onClose }: { plugin: string; skill: string; onClose: () => void }) {
-  const [text, setText] = useState<string>();
+  const [shown, setShown] = useState<{ title: string; markdown: string }>();
   const [failed, setFailed] = useState<string>();
+  const locale = language();
 
   useEffect(() => {
     let active = true;
-    engine.run("skill_show", { name: skill, scope: "plugin", plugin }).then(
-      (result) => active && setText((result.data as { text: string }).text),
+    setShown(undefined);
+    setFailed(undefined);
+    engine.run("skill_show", { name: skill, scope: "plugin", plugin, locale }).then(
+      (result) => {
+        if (!active) return;
+        const data = result.data as { skill?: { displayName?: Record<string, string> }; text?: string; readme?: string };
+        const title = (data.skill?.displayName ? wordsIn(data.skill.displayName) : "") || skill;
+        const readme = data.readme ? cleanSkillReadme(data.readme) : "";
+        const markdown = readme || cleanSkillReadme(stripSkillFrontmatter(data.text ?? ""));
+        setShown({ title, markdown });
+      },
       (cause: unknown) => active && setFailed(failure(cause)),
     );
     return () => {
       active = false;
     };
-  }, [plugin, skill]);
+  }, [plugin, skill, locale]);
 
   return (
     <Dialog
       open
       size="lg"
-      title={skill}
+      title={shown?.title ?? skill}
       onClose={onClose}
       footer={
         <Button onClick={onClose}>
@@ -311,12 +321,16 @@ export function PluginSkillDialog({ plugin, skill, onClose }: { plugin: string; 
       }
     >
       {failed ? <Alert tone="danger" title={failed} /> : null}
-      {text === undefined && !failed ? (
+      {shown === undefined && !failed ? (
         <Loading />
-      ) : text !== undefined ? (
-        <div className="plugin-skill-preview">
-          <Markdown text={stripFrontmatter(text)} levels />
-        </div>
+      ) : shown !== undefined ? (
+        shown.markdown ? (
+          <div className="plugin-skill-preview">
+            <Markdown text={shown.markdown} levels />
+          </div>
+        ) : (
+          <p className="skill-files-none">{t("skills.noPreview")}</p>
+        )
       ) : null}
     </Dialog>
   );

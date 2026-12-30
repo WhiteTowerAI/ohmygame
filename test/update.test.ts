@@ -234,6 +234,31 @@ describe("applying an update", () => {
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$INSTDIR\\lib\\omg"');
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\omg"');
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\ohmygame-updater"');
+    // Install mutex aborts on acquisition failure, guards PREINSTALL (before stopping, unlinking bin\omg.exe,
+    // and clearing lib\omg), releases in POSTINSTALL before PATH/restart, never runs in PREUNINSTALL, and
+    // OMG_STOP_RUNNING falls back from `--maintenance` only on Exit::Usage (2).
+    const macroBody = (name: string) => {
+      const match = new RegExp(`!macro\\s+${name}\\b[\\s\\S]*?\\r?\\n([\\s\\S]*?)!macroend`).exec(hooks);
+      expect(match, `missing macro ${name}`).not.toBeNull();
+      return match![1]!;
+    };
+    const acquireMutex = macroBody("OMG_ACQUIRE_INSTALL_MUTEX");
+    const stopRunning = macroBody("OMG_STOP_RUNNING");
+    const preinstall = macroBody("NSIS_HOOK_PREINSTALL");
+    const postinstall = macroBody("NSIS_HOOK_POSTINSTALL");
+    const preuninstall = macroBody("NSIS_HOOK_PREUNINSTALL");
+    expect(acquireMutex).toContain("Local\\OhMyGameInstall");
+    expect(acquireMutex.match(/\bAbort\b/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(preinstall.indexOf("!insertmacro OMG_ACQUIRE_INSTALL_MUTEX")).toBeGreaterThanOrEqual(0);
+    expect(preinstall.indexOf("!insertmacro OMG_ACQUIRE_INSTALL_MUTEX")).toBeLessThan(preinstall.indexOf('!insertmacro OMG_STOP_RUNNING "$INSTDIR"'));
+    expect(preinstall.indexOf('!insertmacro OMG_STOP_RUNNING "$INSTDIR"')).toBeLessThan(preinstall.indexOf('Delete "$INSTDIR\\bin\\omg.exe"'));
+    expect(preinstall.indexOf('Delete "$INSTDIR\\bin\\omg.exe"')).toBeLessThan(preinstall.indexOf('!insertmacro OMG_RMDIR_RETRY "$INSTDIR\\lib\\omg"'));
+    expect(postinstall.indexOf("!insertmacro OMG_RELEASE_INSTALL_MUTEX")).toBeGreaterThanOrEqual(0);
+    expect(postinstall.indexOf("!insertmacro OMG_RELEASE_INSTALL_MUTEX")).toBeLessThan(postinstall.indexOf('!insertmacro OMG_EDIT_PATH "add"'));
+    expect(postinstall.indexOf("!insertmacro OMG_RELEASE_INSTALL_MUTEX")).toBeLessThan(postinstall.indexOf('"/OMG_RESTART"'));
+    expect(preuninstall).not.toContain("OMG_ACQUIRE_INSTALL_MUTEX");
+    expect(stopRunning).toMatch(/\$\{If\}\s+\$0\s+==\s+"2"\r?\n\s+nsExec::ExecToLog\s+'"\$\{DIR\}\\bin\\omg\.exe" stop --no-start'/);
+    expect(stopRunning).not.toMatch(/\$\{If\}\s+\$0\s+!=\s+"0"\r?\n\s+nsExec::ExecToLog\s+'"\$\{DIR\}\\bin\\omg\.exe" stop --no-start'/);
     if (process.platform === "win32") {
       for (const command of commands) {
         const ps = /-Command\s+"([\s\S]*)"$/.exec(command);

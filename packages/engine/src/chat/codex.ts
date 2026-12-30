@@ -1122,6 +1122,7 @@ class CodexSession {
       this.#workspaceSandbox = fresh.sandbox as Message;
     }
     if (typeof fresh.model === "string") this.#model = fresh.model;
+    this.#ownEffort = typeof fresh.reasoningEffort === "string" ? fresh.reasoningEffort : undefined;
     this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     this.#base = this.#total;
     this.#context = undefined;

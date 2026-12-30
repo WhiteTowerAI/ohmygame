@@ -344,6 +344,7 @@ class AcpSession {
     this.#resolveCommands = undefined;
     this.#checkResumedModel = false;
     this.#modelConfirmed = false;
+    this.#ownThought = undefined;
     this.#effort = undefined;
   }
 
@@ -399,11 +400,17 @@ class AcpSession {
     return this.#option("model")?.currentValue ?? this.#models?.currentModelId ?? this.#start.model;
   }
 
-  /** Syncs `#ownThought` and drops any persisted `#effort` that the current model's `thought_level` option no longer offers (#1249). */
-  #syncThought(): void {
+  /**
+   * Syncs `#ownThought` and drops any persisted `#effort` that the current model's `thought_level` option no longer
+   * offers (#1249). When `preserveOwn` is true (an in-place `config_option_update` on the same model), keep the
+   * model's original default thought level so server echoes of `session/set_config_option` don't clobber reset targets.
+   */
+  #syncThought(preserveOwn = false): void {
     const thought = this.#option("thought_level");
     const valid = (value: string | undefined) => Boolean(value && thought?.options.some((each) => each.value === value));
-    this.#ownThought = valid(thought?.currentValue) ? thought!.currentValue : undefined;
+    if (!preserveOwn || !valid(this.#ownThought)) {
+      this.#ownThought = valid(thought?.currentValue) ? thought!.currentValue : undefined;
+    }
     if (this.#effort && !valid(this.#effort)) this.#effort = undefined;
   }
 
@@ -556,9 +563,10 @@ class AcpSession {
   /** An absent answer means cancellation or a resumed agy executor that never started. */
   async #attempt(message: UserMessage, control: boolean, pureControl: boolean, retry?: "retired" | { cause: unknown }): Promise<Message | undefined> {
     if (this.#stopped) return;
+    const prevModel = this.#currentModel();
     if (await this.#choose("model", message.model, Boolean(retry))) {
       this.#modelConfirmed = true;
-      this.#syncThought();
+      this.#syncThought(this.#currentModel() === prevModel);
     } else if (retry) {
       if (retry === "retired") return;
       throw retry.cause;
@@ -868,8 +876,10 @@ class AcpSession {
     switch (update.sessionUpdate) {
       case "config_option_update":
         if (Array.isArray(update.configOptions)) {
+          const prevModel = this.#option("model")?.currentValue;
           this.#setConfig(update.configOptions);
-          this.#syncThought();
+          const nextModel = this.#option("model")?.currentValue;
+          this.#syncThought(nextModel === prevModel);
         }
         return;
       case "current_mode_update":

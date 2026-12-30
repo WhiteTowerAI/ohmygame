@@ -20,7 +20,6 @@ import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading,
 import { startProject } from "./new-game.tsx";
 import {
   AddSkill,
-  cleanSkillReadme,
   localizedText,
   type Market,
   type MarketCollection,
@@ -32,6 +31,7 @@ import {
   type Target,
   useMarketReadme,
 } from "./skill-discover.tsx";
+import { cleanSkillReadme, stripSkillFrontmatter } from "./skill-docs.ts";
 import { SkillPublish } from "./skill-publish.tsx";
 import { TryProject } from "./plugin-shared.tsx";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
@@ -94,8 +94,6 @@ const sameSkill = (skill: Skill, root: string | undefined, chosen: Chosen | unde
 const samePack = (pack: InstalledPack, chosen: Chosen | undefined) =>
   chosen?.kind === "pack" && chosen.collectionId === pack.collection.id && chosen.scope === pack.scope && chosen.root === pack.root;
 const isGlobalDisabled = (skill: Skill) => skill.scope === "global" && skill.off === "disabled";
-/** The SKILL.md without its front matter, which the head shows as the name and description. */
-const body = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 
 type SkillsTab = "discover" | "installed" | "mine";
 
@@ -1294,7 +1292,7 @@ function SkillPage({
   onMoved: (next: Chosen) => Promise<void>;
   onUpdated: () => Promise<void>;
 }) {
-  const [shown, setShown] = useState<{ skill?: Skill; text: string; readme?: string; readmeFile?: string; files: string[] }>();
+  const [shown, setShown] = useState<{ skill?: Skill; text?: string; readme?: string; readmeFile?: string; files: string[] }>();
   const [failed, setFailed] = useState<string>();
   const [tab, setTab] = useState<"about" | "files">("about");
   const [descExpanded, setDescExpanded] = useState(false);
@@ -1366,7 +1364,7 @@ function SkillPage({
   useEffect(() => {
     let current = true;
     client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), locale }).then(
-      (result) => current && setShown(result.data as { skill?: Skill; text: string; readme?: string; readmeFile?: string; files: string[] }),
+      (result) => current && setShown(result.data as { skill?: Skill; text?: string; readme?: string; readmeFile?: string; files: string[] }),
       (cause: unknown) => current && setFailed(failure(cause)),
     );
     return () => {
@@ -1432,8 +1430,11 @@ function SkillPage({
   const source = detailed.id ? `${t("skills.sourceMarket")} · ${detailed.id}` : detailed.source;
   const sourceHref = githubRepoUrl(detailed.source);
   const globallyDisabled = isGlobalDisabled(skill);
-  const marketReadme = useMarketReadme(shown && !shown.readme?.trim() ? marketReadmeTarget : undefined);
-  const aboutMarkdown = shown ? cleanSkillReadme(shown.readme?.trim() || marketReadme.text || body(shown.text)) : "";
+  const localReadme = shown?.readme ? cleanSkillReadme(shown.readme) : "";
+  const marketReadme = useMarketReadme(shown && !localReadme ? marketReadmeTarget : undefined);
+  const aboutMarkdown = shown
+    ? localReadme || cleanSkillReadme(marketReadme.text || "") || cleanSkillReadme(stripSkillFrontmatter(shown.text ?? ""))
+    : "";
   const activeMode = skill.mode ?? "always";
 
   const summaryText = displaySummary || t("skills.noDescription");
@@ -1584,9 +1585,13 @@ function SkillPage({
               <MarketCover cover={cover} motion={motion} categories={categories} large />
             </div>
           ) : null}
-          <div className="skill-markdown">
-            <Markdown text={aboutMarkdown} levels />
-          </div>
+          {aboutMarkdown ? (
+            <div className="skill-markdown">
+              <Markdown text={aboutMarkdown} levels />
+            </div>
+          ) : (
+            <p className="skill-files-none">{t("skills.noPreview")}</p>
+          )}
         </div>
       ) : null}
       {shown && tab === "files" ? (
@@ -1775,7 +1780,7 @@ function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Sk
           <p className="skill-files-none">{t("skills.noPreview")}</p>
         ) : /\.(?:md|markdown)$/i.test(activeFile) ? (
           <div className="skill-markdown">
-            <Markdown text={activeFile === "SKILL.md" ? body(view.text) : view.text} levels />
+            <Markdown text={activeFile === "SKILL.md" ? stripSkillFrontmatter(view.text) : view.text} levels />
           </div>
         ) : (
           <pre className="skill-files-text">{view.text}</pre>
