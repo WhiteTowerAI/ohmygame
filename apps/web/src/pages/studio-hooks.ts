@@ -187,6 +187,7 @@ export interface StudioSkill {
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
   categories?: string[];
+  displayVersion?: string;
   cover?: string;
   coverVersion?: string;
   descriptionChars: number;
@@ -211,7 +212,7 @@ export interface ProjectSkillStudio {
   errors: string[];
   warnings: string[];
   skills: StudioSkill[];
-  collection?: { repository?: string; title?: string; description?: string };
+  collection?: { repository?: string; title?: string; description?: string; skills?: string[] };
   labCases: SkillLabCase[];
   sandbox: { files: number; hasGame: boolean };
 }

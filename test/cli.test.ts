@@ -2718,6 +2718,7 @@ describe("with the engine", () => {
       const marketRoutes: Record<string, { body: Buffer | string; contentType?: string }> = {
         "/skills/v2/assets/pack.md": { body: "# Retro Pack\n\nEnglish pack.\n", contentType: "text/markdown; charset=utf-8" },
         "/skills/v2/assets/pack.zh.md": { body: "# 复古合集\n\n中文合集文档。\n", contentType: "text/markdown; charset=utf-8" },
+        "/skills/packages/retro-fx.zip": { body: zipBytes },
       };
       const marketServer = createServer((req, res) => {
         const hit = marketRoutes[req.url ?? ""];
@@ -2753,6 +2754,37 @@ describe("with the engine", () => {
             locale: "zh-CN",
             readme: "# 复古合集\n\n中文合集文档。",
           });
+          // End-to-end Rust CLI <-> TS engine: install market Skill, set on-demand mode, publish v2 index, preview with reviewId, and update preserving mode.
+          expect((await runAsync({ home: marketHome, env: marketEnv }, ["skill", "add", "ada/retro-fx", "--yes"])).code).toBe(0);
+          expect((await runAsync({ home: marketHome, env: marketEnv }, ["skill", "mode", "retro-fx", "on-demand"])).code).toBe(0);
+          const v2Src = path.join(pluginHome, "retro-fx-v2");
+          mkdirSync(path.join(v2Src, "retro-fx"), { recursive: true });
+          writeFileSync(path.join(v2Src, "retro-fx", "SKILL.md"), '---\nname: retro-fx\ndescription: Retro shader tips v2\nmetadata:\n  version: "2.0.0"\n---\nUse CRT v2.\n');
+          const v2ZipPath = path.join(pluginHome, "retro-fx-v2.zip");
+          await writeZip(v2Src, [{ path: "retro-fx/SKILL.md", bytes: readFileSync(path.join(v2Src, "retro-fx", "SKILL.md")).length }], v2ZipPath);
+          const v2Zip = readFileSync(v2ZipPath);
+          const v2Sha = createHash("sha256").update(v2Zip).digest("hex");
+          const v2Sig = sign(null, Buffer.from(`ohmygame-skill-release:2\nada/retro-fx\nfedcba9876543210\n${v2Sha}`), privateKey).toString("base64");
+          marketRoutes["/skills/packages/retro-fx-v2.zip"] = { body: v2Zip };
+          const v2Index = Buffer.from(JSON.stringify({
+            schemaVersion: 2,
+            categories: [],
+            publishers: {},
+            collections: [],
+            skills: [{ id: "ada/retro-fx", name: "retro-fx", publisher: "ada", description: "Retro shader tips v2", displayVersion: "2.0.0", updatedAt: "2026-12-30T10:00:00Z", categories: ["art-style"], scripts: false, size: v2Zip.length, release: { id: "ada/retro-fx", version: "fedcba9876543210", url: `${marketOrigin}/skills/packages/retro-fx-v2.zip`, size: v2Zip.length, sha256: v2Sha, key: "cli-1", signature: v2Sig } }],
+          }));
+          const v2IndexSha = createHash("sha256").update(v2Index).digest("hex");
+          marketRoutes[`/skills/v2/index.${v2IndexSha}.json`] = { body: v2Index, contentType: "application/json" };
+          marketRoutes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${v2IndexSha}.json`, sha256: v2IndexSha }), contentType: "application/json" };
+          expect((await runAsync({ home: marketHome, env: marketEnv }, ["skill", "market", "--refresh"])).code).toBe(0);
+          const previewRes = await runAsync({ home: marketHome, env: marketEnv }, ["skill", "update", "retro-fx", "--json"]);
+          expect(previewRes.code).toBe(7);
+          const reviewId = (JSON.parse(previewRes.stdout).confirm.data as { reviewId?: string }).reviewId;
+          expect(reviewId).toBeTruthy();
+          const updateRes = await runAsync({ home: marketHome, env: marketEnv }, ["skill", "update", "retro-fx", "--review-id", reviewId!, "--yes", "--json"]);
+          expect(updateRes.code).toBe(0);
+          const listedAfter = JSON.parse((await runAsync({ home: marketHome, env: marketEnv }, ["skill", "list", "--json"])).stdout).result.data.skills as { name: string; scope: string; mode?: string; displayVersion?: string }[];
+          expect(listedAfter.find((each) => each.scope === "global" && each.name === "retro-fx")).toMatchObject({ mode: "on-demand", displayVersion: "2.0.0" });
         } finally {
           await runAsync({ home: marketHome, env: marketEnv }, ["stop", "--no-start"]);
         }

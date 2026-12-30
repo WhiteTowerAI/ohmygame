@@ -9,6 +9,7 @@ import {
   isShowcaseRelativePath,
   MAX_DISPLAY_NAME,
   MAX_SUMMARY,
+  MAX_VERSION,
   parseFrontMatter,
   readSkillText,
   SKILL_COVER_FILE,
@@ -96,6 +97,7 @@ export interface CheckedSkill {
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
   categories?: string[];
+  displayVersion?: string;
   cover?: string;
   descriptionChars: number;
   estimatedTokens: number;
@@ -183,6 +185,9 @@ function checkOhMyGameMetadata(metadata: Record<string, string>, warnings: strin
         if (!SKILL_LOCALE_TAG.test(locale)) warnings.push(`metadata.${key} uses an invalid locale tag "${locale}".`);
       }
       if (value.length > MAX_SUMMARY) warnings.push(`metadata.${key} is ${value.length} characters (truncated at ${MAX_SUMMARY}).`);
+    } else if (key === "version") {
+      if (/[\r\n]/.test(value)) warnings.push("metadata.version must be a single-line string.");
+      else if (value.length > MAX_VERSION) warnings.push(`metadata.version is ${value.length} characters (truncated at ${MAX_VERSION}).`);
     } else if (key === "ohmygame-icon") {
       warnings.push('Skills do not use metadata.ohmygame-icon; use an optional root cover.webp/cover.png and metadata.ohmygame-categories instead.');
     }
@@ -390,6 +395,7 @@ export function checkSkillFolder(root: string): SkillCheckResult {
       ...(parsed?.displayName ? { displayName: parsed.displayName } : {}),
       ...(parsed?.summary ? { summary: parsed.summary } : {}),
       ...(parsed?.categories?.length ? { categories: parsed.categories } : {}),
+      ...(parsed?.displayVersion ? { displayVersion: parsed.displayVersion } : {}),
       ...(cover ? { cover } : {}),
       descriptionChars: description.length,
       estimatedTokens,

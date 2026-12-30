@@ -4331,7 +4331,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }>("../apps/web/src/markdown.tsx");
     const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
     const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
-    const { isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+    const { formatSkillDate, formatSkillVersion, isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+      formatSkillDate: (iso: string | undefined) => string | undefined;
+      formatSkillVersion: (version: string) => string;
       isMotionVideo: (url: string) => boolean;
       MarketCover: (props: { cover?: string; motion?: string; large?: boolean }) => unknown;
       publisherHandle: (publisher: string) => string;
@@ -4434,6 +4436,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
     expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
     expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+    expect(formatSkillVersion("1.2.0")).toBe("v1.2.0");
+    expect(formatSkillVersion("v2.0.0")).toBe("v2.0.0");
+    expect(formatSkillVersion("beta-1")).toBe("beta-1");
+    expect(formatSkillDate("2026-12-30T10:00:00Z")).toBeTruthy();
+    expect(formatSkillDate("not-a-date")).toBeUndefined();
+    expect(formatSkillDate(undefined)).toBeUndefined();
 
     // SkillPublish falls back to canonical Discover categories when offline, preserves per-skill collection tags unless edited, and requires >= 1 valid category.
     const uncategorized = resolvePublishCategories({ chosen: ["solo"], categoriesBySkill: { solo: ["audio"] } });

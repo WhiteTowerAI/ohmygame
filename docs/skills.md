@@ -29,13 +29,14 @@ For human-facing overview documentation, a Skill (or collection repository) may 
 
 ```yaml
 metadata:
+  version: "1.2.0"
   ohmygame-title: Hit Feel
   ohmygame-title-zh-CN: 打击感
   ohmygame-description-zh-CN: 通过震屏、顿帧与闪白强化命中反馈。
   ohmygame-categories: feel art-style
 ```
 
-The marketplace index (`skill_market`) also accepts optional `displayName` and `summary` locale maps on Skills and collections, falling back to canonical `name`/`title` and `description` when absent. Search in Discover and Installed matches localized text, category names, and raw slugs alike.
+`metadata.version` (per the [Agent Skills](https://agentskills.io) spec) is optional and display-only—never required to publish, never auto-bumped, and separate from marketplace update detection (which compares per-Skill content hashes). The marketplace index (`skill_market`) also accepts optional `displayName` and `summary` locale maps on Skills and collections, plus optional `displayVersion`, `updatedAt`, and `releaseTag` metadata, falling back cleanly when absent. Search in Discover and Installed matches localized text, category names, and raw slugs alike.
 
 ## How agents receive Skills
 
@@ -54,7 +55,7 @@ OhMyGame stages active Skills when starting an agent process for a chat and remo
   - A marketplace id `publisher/name` (installed together with any sibling Skills it links to);
   - GitHub: `owner/repo[@tag]` (when no marketplace entry matches that id), `github:owner/repo` (latest Release tarball, falling back to the repository's default branch), or `https://github.com/owner/repo/tree/<branch>/<folder>`.
 - `omg skill remove <name> [--project]`.
-- `omg skill update [name] [--project]`: checks for and applies updates to marketplace-installed Skills, warning in the preview if local files were modified since installation.
+- `omg skill update [name] [--project] [--review-id <id>]`: checks for and applies updates to marketplace-installed Skills (and any newly linked dependencies), preserving global `on-demand` activation mode, binding preview approval via `reviewId`, and warning in the preview if local files were modified since installation.
 - `omg skill enable <name> --enabled/--no-enabled [--global]`: enables or disables a shared Skill (global, plugin, or built-in) in the current project's `ohmygame.json`, or with `--global`, toggles a global Skill across all projects in `<home>/skills.json`.
 - `omg skill mode <name> always|on-demand`: sets whether a global Skill is always active in every project (`always`) or costs 0 tokens by default (`on-demand`, loading only when enabled per project or `@`-mentioned in chat).
 - `omg skill new <folder> [--name <name>] [--description <text>]`: scaffolds a starter Skill folder with `SKILL.md`.
@@ -115,7 +116,7 @@ Matching the legacy app's **Publish to Discover**: Skills you authored (created 
 - **Single Skill**: publishes to `<login>/<name>` with files at the repository root and marketplace id `<lowercase-login>/<name>`, optionally attaching a root cover image (`--cover`, PNG/JPEG/WebP up to 5 MB).
 - **Collection (multiple Skills)**: publishes to a user-named repository (`--repository`), placing each Skill under `skills/<name>/`, generating a root `README.md` (title, summary, and one line per Skill), and optionally attaching a root cover image (`--cover`).
 - **Categories (`--categories`)**: sets `metadata.ohmygame-categories` in the published `SKILL.md` copy without mutating local files on disk (1–3 standard Discover category slugs from `genres`, `levels`, `story`, `art-style`, `assets`, `engines`, `feel`, `testing`, `publishing`; the web UI requires at least 1 valid Discover category across the published Skill or collection so published Skills do not fall into "More").
-- Adds the `ohmygame-skill` repository topic and creates a Release tagged by content hash: re-publishing unchanged content is a no-op; removed Skill files are deleted from the repository while unrelated files added by the author (such as `LICENSE` or GitHub workflows) are left intact.
+- Adds the `ohmygame-skill` repository topic and creates a human-readable UTC date-based Release (`YYYY.MM.DD`, or `YYYY.MM.DD-2` on same-day republish) titled `<Name> · <tag>` (including optional `metadata.version` when declared) with deterministic change notes and a Compare link. Idempotency compares the repository's managed Git tree directly rather than coupling to tags—so re-publishing unchanged content (including legacy hash tags or retained remote covers) is always a no-op, interrupted Release creation resumes without a duplicate commit, and removed Skill files are deleted while unrelated files added by the author (such as `LICENSE` or GitHub workflows) are left intact.
 - Validates marketplace rules before pushing: `SKILL.md`'s `name` must match its folder name, `description` is required (up to 1,024 characters), each Skill is at most 20 MB and 5,000 files, and any relative links pointing into a sibling Skill require publishing that sibling in the same collection. An existing repository with the same name that does not belong to this Skill is left untouched.
 - Publishing is a `public` action: without `--yes` it previews what will be published and where; when invoked by an agent inside a chat, the chat prompts for confirmation first.
 - **Web UI**: own Skills under **Skills › Installed** include **Publish to Discover** in their menu—prompting for GitHub device sign-in first if needed ("Copy code and open GitHub"), then allowing sibling Skills from the same scope to be checked and published together as a collection.

@@ -1,12 +1,13 @@
 // "Publish to Discover" on a Skill's page, as OhMyGame's: the person's own Skills go to a public repository of their
 // GitHub account (`skill_publish`), one as itself or several as a collection. Signing in is `github_login`.
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ConfirmRequired } from "@omg/client";
 import { SKILL_CATEGORIES, toggleCategoryChip } from "@omg/protocol";
 import { copyText } from "../clipboard.ts";
 import type { projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Spinner } from "../icons.ts";
-import { Alert, Avatar, Button, Checkbox, Dialog, Field, Input, Textarea } from "../ui/index.ts";
+import { Alert, Avatar, Button, Checkbox, Dialog, Field, Input, Textarea, useConfirm } from "../ui/index.ts";
 import { localizedText } from "./skill-discover.tsx";
 
 interface Account {
@@ -18,8 +19,10 @@ interface Account {
 interface Published {
   id: string;
   repository: string;
+  tag?: string;
   release?: string;
   unchanged?: true;
+  warning?: string;
 }
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
@@ -92,7 +95,7 @@ export function SkillPublish({
   name: string;
   project: boolean;
   folder?: string;
-  initialCollection?: { repository?: string; title?: string; description?: string };
+  initialCollection?: { repository?: string; title?: string; description?: string; skills?: string[] };
   choices: string[];
   categories?: { id: string; name: Record<string, string> }[];
   categoriesBySkill?: Record<string, readonly string[] | undefined>;
@@ -103,17 +106,32 @@ export function SkillPublish({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const [published, setPublished] = useState<Published>();
-  const [chosen, setChosen] = useState<string[]>(() => (choices.length > 1 && initialCollection?.repository ? choices : [name]));
+  const [chosen, setChosen] = useState<string[]>(() => {
+    if (choices.length > 1 && initialCollection?.repository) {
+      const remembered = (initialCollection.skills ?? []).filter((each) => choices.includes(each));
+      return remembered.length > 1 ? remembered : choices;
+    }
+    return [name];
+  });
   const [customCategories, setCustomCategories] = useState<string[]>();
   const [repository, setRepository] = useState(initialCollection?.repository || "skills");
   const [title, setTitle] = useState(initialCollection?.title || "");
   const [description, setDescription] = useState(initialCollection?.description || "");
   const [cover, setCover] = useState<File>();
   const coverInput = useRef<HTMLInputElement>(null);
+  const [confirm, confirmDialog] = useConfirm();
   const login = account?.login;
   const waiting = Boolean(account?.signIn);
   const many = chosen.length > 1;
   const target = many ? repository.trim() : chosen[0]!;
+  const sameCollectionRepo = Boolean(
+    initialCollection?.repository &&
+      initialCollection.repository.trim().toLowerCase() === repository.trim().toLowerCase(),
+  );
+  const collectionBaseline = initialCollection?.skills?.length ? initialCollection.skills : choices;
+  const removedFromCollection =
+    many && sameCollectionRepo ? collectionBaseline.filter((each) => !chosen.includes(each)) : [];
+  const switchedToStandalone = Boolean(!many && chosen.length === 1 && initialCollection?.repository);
   const resolvedCategories = resolvePublishCategories({
     chosen,
     categoriesBySkill,
@@ -178,7 +196,28 @@ export function SkillPublish({
       const input = many
         ? { names: chosen, repository: target, title: title.trim(), description: description.trim(), ...common }
         : { names: chosen, ...common };
-      setPublished((await client.run("skill_publish", { ...input, ...(folder ? { folder } : {}), ...(project ? { project: true } : {}) }, { yes: true })).data as Published);
+      const payload = { ...input, ...(folder ? { folder } : {}), ...(project ? { project: true } : {}) };
+      if (many) {
+        try {
+          setPublished((await client.run("skill_publish", payload)).data as Published);
+          return;
+        } catch (cause) {
+          if (!(cause instanceof ConfirmRequired)) throw cause;
+          const removing = (cause.confirm.data as { removing?: string[] } | undefined)?.removing ?? [];
+          if (
+            removing.length &&
+            !(await confirm({
+              title: t("skillPublish.title"),
+              description: t("skillPublish.collectionRemoveWarning", { names: removing.join(", ") }),
+              confirmLabel: t("skillPublish.publish"),
+              danger: true,
+            }))
+          ) {
+            return;
+          }
+        }
+      }
+      setPublished((await client.run("skill_publish", payload, { yes: true })).data as Published);
     });
 
   const footer = published ? (
@@ -219,8 +258,15 @@ export function SkillPublish({
         {published ? (
           <div className="plugin-publish-done">
             <CircleCheck size="lg" className="skill-publish-done-icon" />
-            <strong>{published.unchanged ? t("skillPublish.unchanged") : t("skillPublish.published", { name: many ? title.trim() : chosen[0]! })}</strong>
+            <strong>
+              {published.unchanged
+                ? t("skillPublish.unchanged")
+                : published.tag
+                  ? t("skillPublish.publishedWithTag", { name: many ? title.trim() : chosen[0]!, tag: published.tag })
+                  : t("skillPublish.published", { name: many ? title.trim() : chosen[0]! })}
+            </strong>
             <p>{published.unchanged ? t("skillPublish.unchangedHint", { id: published.id }) : t("skillPublish.publishedHint", { id: published.id })}</p>
+            {published.warning ? <Alert tone="info" title={published.warning} /> : null}
           </div>
         ) : !account ? (
           failed ? null : (
@@ -271,6 +317,18 @@ export function SkillPublish({
                 </div>
               </dl>
             )}
+            {removedFromCollection.length > 0 ? (
+              <Alert tone="danger" title={t("skillPublish.collectionRemoveWarning", { names: removedFromCollection.join(", ") })} />
+            ) : null}
+            {switchedToStandalone ? (
+              <Alert
+                tone="info"
+                title={t("skillPublish.standaloneSwitchNote", {
+                  repo: `github.com/${login}/${target}`,
+                  collection: `github.com/${login}/${initialCollection!.repository}`,
+                })}
+              />
+            ) : null}
             <fieldset className="skill-publish-skills">
               <legend>
                 {t("skillPublish.categories")} · {t("skillPublish.categoriesHint")}
@@ -319,6 +377,7 @@ export function SkillPublish({
         )}
         {(failed ?? account?.problem) ? <Alert tone="danger" title={failed ?? account?.problem} /> : null}
       </div>
+      {confirmDialog}
     </Dialog>
   );
 }

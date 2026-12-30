@@ -14,7 +14,9 @@ export interface FakeRepo {
   html_url: string;
   head?: string;
   files: Map<string, Buffer>;
-  releases: { tag: string; commit?: string; draft?: boolean; assets: { id?: number; name: string; type: string; bytes: Buffer; state?: string }[] }[];
+  /** Tag refs created via `POST /git/refs` or `POST /releases`, mapping tag name → commit SHA. */
+  tags?: Map<string, string>;
+  releases: { tag: string; name?: string; body?: string; commit?: string; draft?: boolean; assets: { id?: number; name: string; type: string; bytes: Buffer; state?: string }[] }[];
 }
 
 /**
@@ -25,6 +27,7 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
   const repos = new Map<string, FakeRepo>();
   const starred = new Set<string>();
   const objects = new Map<string, unknown>();
+  const treeModes = new Map<string, Map<string, string>>();
   let token = "gho_valid";
   // Right after an empty repository's first commit, GitHub still says it is empty.
   let settling = false;
@@ -86,8 +89,23 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     if (method === "GET" && part.startsWith("git/ref/") && !repo.head) return json(409, { message: "Git Repository is empty." });
     if (part === `git/ref/heads/${repo.default_branch}`) return json(200, { object: { sha: repo.head } });
     if (method === "GET" && part.startsWith("git/ref/tags/")) {
-      const tagged = repo.releases.find((release) => !release.draft && release.tag === part.slice("git/ref/tags/".length));
-      return tagged ? json(200, { object: { sha: tagged.commit ?? "tagged" } }) : json(404, { message: "Not Found" });
+      const tagName = decodeURIComponent(part.slice("git/ref/tags/".length));
+      const directSha = repo.tags?.get(tagName);
+      if (directSha) return json(200, { object: { type: "commit", sha: directSha } });
+      const tagged = repo.releases.find((release) => !release.draft && release.tag === tagName);
+      return tagged ? json(200, { object: { type: "commit", sha: tagged.commit ?? repo.head ?? "tagged" } }) : json(404, { message: "Not Found" });
+    }
+    if (method === "POST" && part === "git/refs") {
+      const ref = String(body.ref ?? "");
+      if (ref.startsWith("refs/tags/")) {
+        const tagName = ref.slice("refs/tags/".length);
+        repo.tags ??= new Map();
+        const exists = repo.tags.has(tagName) || repo.releases.some((each) => !each.draft && each.tag === tagName);
+        if (exists) return json(422, { message: "Reference already exists" });
+        const targetSha = String(body.sha ?? repo.head ?? "tagged");
+        repo.tags.set(tagName, targetSha);
+        return json(201, { ref, object: { type: "commit", sha: targetSha } });
+      }
     }
     if (part.startsWith("contents/")) {
       const file = decodeURIComponent(part.slice("contents/".length));
@@ -113,20 +131,32 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     // A tree is the files it holds: its base tree's, then its own, by blob or as text.
     if (route.endsWith("/git/trees")) {
       const files = new Map(body.base_tree ? (objects.get(body.base_tree) as Map<string, Buffer>) : []);
-      for (const item of body.tree as { path: string; sha?: string | null; content?: string }[])
-        if (item.sha === null) files.delete(item.path);
-        else files.set(item.path, item.content === undefined ? (objects.get(item.sha!) as Buffer) : Buffer.from(item.content, "utf8"));
-      return made(files);
+      const modes = new Map(body.base_tree ? (treeModes.get(body.base_tree) ?? new Map<string, string>()) : []);
+      for (const item of body.tree as { path: string; mode?: string; sha?: string | null; content?: string }[]) {
+        if (item.sha === null) {
+          files.delete(item.path);
+          modes.delete(item.path);
+        } else {
+          files.set(item.path, item.content === undefined ? (objects.get(item.sha!) as Buffer) : Buffer.from(item.content, "utf8"));
+          modes.set(item.path, item.mode ?? "100644");
+        }
+      }
+      const created = made(files);
+      treeModes.set((created.data as { sha: string }).sha, modes);
+      return created;
     }
-    if (method === "GET" && part.startsWith("git/trees/"))
+    if (method === "GET" && part.startsWith("git/trees/")) {
+      const treeSha = part.slice("git/trees/".length);
+      const modes = treeModes.get(treeSha);
       return json(200, {
-        tree: [...(objects.get(part.slice("git/trees/".length)) as Map<string, Buffer>)].map(([file, bytes]) => ({
+        tree: [...(objects.get(treeSha) as Map<string, Buffer>)].map(([file, bytes]) => ({
           path: file,
           type: "blob",
-          mode: "100644",
+          mode: modes?.get(file) ?? "100644",
           sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
         })),
       });
+    }
     if (method === "GET" && part.startsWith("git/commits/")) return json(200, { tree: { sha: objects.get(part.slice("git/commits/".length)) } });
     if (route.endsWith("/git/commits")) return body.parents[0] === repo.head ? made(body.tree) : json(422, { message: "stale parent" });
     if (method === "PATCH" && part === `git/refs/heads/${repo.default_branch}`) {
@@ -167,7 +197,21 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     }
     if (method === "POST" && part === "releases") {
       if (repo.releases.some((each) => each.tag === body.tag_name)) return json(422, { message: "Validation Failed", errors: [{ resource: "Release", code: "already_exists", field: "tag_name" }] });
-      repo.releases.push({ tag: body.tag_name, commit: body.target_commitish, draft: body.draft === true, assets: [] });
+      // Mirror GitHub: if the tag ref already exists, its commit wins over `target_commitish`.
+      const existingTagSha = repo.tags?.get(body.tag_name);
+      const effectiveCommit = existingTagSha ?? body.target_commitish;
+      if (!body.draft && effectiveCommit) {
+        repo.tags ??= new Map();
+        if (!repo.tags.has(body.tag_name)) repo.tags.set(body.tag_name, effectiveCommit);
+      }
+      repo.releases.push({
+        tag: body.tag_name,
+        ...(typeof body.name === "string" ? { name: body.name } : {}),
+        ...(typeof body.body === "string" ? { body: body.body } : {}),
+        commit: effectiveCommit,
+        draft: body.draft === true,
+        assets: [],
+      });
       return json(201, release(repo, repo.releases.length - 1));
     }
     return json(500, { message: `Unexpected request: ${route}` });
@@ -185,6 +229,9 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
   const release = (repo: FakeRepo, id: number) => ({
     id,
     tag_name: repo.releases[id]!.tag,
+    ...(repo.releases[id]!.name !== undefined ? { name: repo.releases[id]!.name } : {}),
+    ...(repo.releases[id]!.body !== undefined ? { body: repo.releases[id]!.body } : {}),
+    ...(repo.releases[id]!.commit !== undefined ? { target_commitish: repo.releases[id]!.commit } : {}),
     draft: Boolean(repo.releases[id]!.draft),
     html_url: `${repo.html_url}/releases/tag/${repo.releases[id]!.tag}`,
     upload_url: `${origin}/uploads/repos/${repo.full_name}/releases/${id}/assets{?name,label}`,
