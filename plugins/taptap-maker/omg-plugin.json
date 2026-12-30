@@ -11,7 +11,7 @@
   "homepage": "https://maker.taptap.cn",
   "try": [{"en": "Help me connect this folder to my TapTap Maker project and run it in Maker Runtime.", "zh-CN": "帮我把这个文件夹关联到我的 TapTap Maker 项目，并在 Maker Runtime 里运行试玩。"}],
   "icon": "assets/icon.svg",
-  "categories": ["engine", "publishing"],
+  "categories": ["publishing", "engine"],
   "programs": {
     "node": { "about": {"en": "The Node that runs OhMyGame, for Maker's CLI (downloaded by omg taptap-maker prepare)", "zh-CN": "运行 OhMyGame 的 Node，用于 Maker 的 CLI（由 omg taptap-maker prepare 下载）"}, "find": ["@node"] },
     "python3": { "about": {"en": "Python 3.8 or later, from python.org, for Maker's Lua checks", "zh-CN": "Python 3.8 或更新版本，从 python.org 下载，用于 Maker 的 Lua 检查"}, "find": ["python3", "python", "py", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] },

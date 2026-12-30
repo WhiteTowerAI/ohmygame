@@ -1095,7 +1095,8 @@ describe("with the engine", () => {
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
     expect(listed.plugins.find((plugin) => plugin.name === "fal")).toMatchObject({ keys: { apiKey: false }, keyNotes: { apiKey: both }, categories: ["gateway"], provides: ["image", "video", "audio", "3d"] });
     expect(listed.plugins.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", homepage: "https://antigravity.google/docs/cli/install", categories: ["agent"], agents: ["antigravity"], keys: {} });
-    expect(listed.plugins.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
+    expect(listed.plugins.find((plugin) => plugin.name === "openai")).toMatchObject({ categories: ["model", "art"], provides: ["image"] });
+    expect(listed.plugins.find((plugin) => plugin.name === "fish-audio")).toMatchObject({ categories: ["model", "audio"], provides: ["audio"] });
     // Each says what it is, and what to try it with (Try it on the plugins page), in English and Chinese; one that adds an
     // agent is tried in a chat with it.
     for (const plugin of listed.plugins) {
@@ -2659,7 +2660,10 @@ describe("with the engine", () => {
       expect(forked).toMatchObject({ source: "spark", name: "spark-fork", folder: forkedDir });
       expect(forked.files).toEqual(expect.arrayContaining(["omg-plugin.json", "entries.mjs"]));
       expect(JSON.parse(readFileSync(path.join(forkedDir, "omg-plugin.json"), "utf8")).name).toBe("spark-fork");
-      expect(there("plugin", "check", forkedDir).code).toBe(0);
+      const checkedFork = there("plugin", "check", forkedDir);
+      expect(checkedFork.code).toBe(0);
+      expect(checkedFork.stdout).toContain("Note: Add 1–3 categories in omg-plugin.json");
+      expect(there("plugin", "publish", "--help").stdout).toContain("--categories");
       expect(there("plugin", "fork", "spark", forkedDir).code).not.toBe(0);
 
       // Skills CLI e2e: install global Skill, toggle per-project with `omg skill enable`, preview PNG, and move to project.

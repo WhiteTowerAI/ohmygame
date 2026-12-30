@@ -7,6 +7,7 @@ import { type CSSProperties, Fragment, type PointerEvent as ReactPointerEvent, t
 import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
+import { pluginCategoryGroup, pluginCategoryName, type PluginCategoryGroup } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
@@ -225,20 +226,19 @@ const isOfficial = (source: string | undefined, name: string, builtIn?: boolean,
   official !== undefined ? official : Boolean(builtIn || !source || source === name || source.replace(/^market:/, "").startsWith("ohmygame/"));
 
 /**
- * Creator-first Discover taxonomy: creative tools and engines lead ahead of publishing platforms, built-in AI models,
- * and coding agents. Plugins tagged with both `engine` and `publishing` (mini-game publishers, Maker) group under
- * Platforms & publishing rather than mixing with standalone game engines.
+ * Creator-first Discover taxonomy: 6 live groups backed by the 15 canonical categories in `@omg/protocol`.
+ * Plugins carry 1–3 categories (primary first): `All` deduplicates each plugin to its primary group, while
+ * clicking a group or section pill matches every declared category so multi-domain plugins stay discoverable.
  */
 const GROUPS = [
-  { id: "create", sections: ["art", "3d", "audio", "video", "design", "story", "templates"] },
+  { id: "create", sections: ["art", "3d", "audio", "video", "design", "story"] },
   { id: "engine", sections: [] },
-  { id: "ship", sections: ["testing", "publishing", "online"] },
+  { id: "ship", sections: ["publishing", "online"] },
   { id: "models", sections: ["gateway", "image", "video", "audio", "3d"] },
   { id: "agents", sections: [] },
-  { id: "connect", sections: ["workflow", "integration"] },
-  { id: "more", sections: ["theme", "learning"] },
-] as const satisfies readonly { id: string; sections: readonly string[] }[];
-type GroupId = (typeof GROUPS)[number]["id"];
+  { id: "connect", sections: ["workflow", "testing", "integration"] },
+] as const satisfies readonly { id: PluginCategoryGroup; sections: readonly string[] }[];
+type GroupId = PluginCategoryGroup | "more";
 /** All, Featured, a group, or one of its sections (`<group>:<section>`). */
 type Shelf = "all" | "featured" | GroupId | `${GroupId}:${string}`;
 
@@ -264,7 +264,7 @@ interface MarketMeta {
 
 const EMPTY_MARKET: MarketMeta = { featured: [], stars: {}, repos: {} };
 
-const KNOWN_PLUGIN_CATEGORIES = new Set(["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"]);
+const MODEL_MEDIA_TAGS = new Set(["art", "3d", "audio", "video"]);
 
 export interface PluginSearchable {
   id?: string;
@@ -275,12 +275,14 @@ export interface PluginSearchable {
   source?: string;
   repository?: string;
   categories?: string[];
+  provides?: string[];
+  agents?: string[];
 }
 
 /** Flattens a localized `Words` value across every locale so English queries still match on localized UIs. */
 const everyWord = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
 
-/** Matches a plugin search query against id, name, title/description, repository/source, and categories. */
+/** Matches a plugin search query against id, name, title/description, repository/source, categories, groups, and media kinds. */
 export function matchesPluginQuery(plugin: PluginSearchable, query: string): boolean {
   const words = query.trim().toLowerCase();
   if (!words) return true;
@@ -292,7 +294,14 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
       ? githubSource.split("/")[0]
       : undefined;
   const repoOwner = plugin.repository?.includes("/") ? plugin.repository.split("/")[0] : undefined;
-  const categoryTerms = (plugin.categories ?? []).flatMap((category) => (KNOWN_PLUGIN_CATEGORIES.has(category) ? [category, t(`plugins.categories.${category}`)] : [category]));
+  const facts: Facts = { categories: plugin.categories, keys: 0, provides: plugin.provides, agents: plugin.agents };
+  const categoryTerms = (plugin.categories ?? []).flatMap((category) => {
+    const name = pluginCategoryName(category);
+    return name ? [category, everyWord(name)] : [category];
+  });
+  const modelSections = isModelPlugin(facts) ? sectionsOf(facts, "models").filter((section) => section !== "gateway") : [];
+  const provideTerms = [...new Set([...(plugin.provides ?? []), ...modelSections])].flatMap((kind) => [kind, t(`settings.providerKinds.${kind}`)]);
+  const groupTerms = groupsOf(facts).flatMap((group) => [group, groupLabel(group)]);
   const haystack = [
     plugin.id,
     marketId,
@@ -305,6 +314,8 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
     repoOwner,
     sourceOwner,
     ...categoryTerms,
+    ...provideTerms,
+    ...groupTerms,
   ]
     .filter(Boolean)
     .join(" ")
@@ -313,7 +324,7 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
 }
 
 /** What places a plugin on Discover. */
-interface Facts {
+export interface Facts {
   categories?: string[];
   keys: number;
   provides?: string[];
@@ -321,29 +332,117 @@ interface Facts {
 }
 
 const KINDS = ["image", "video", "audio", "3d"];
-const toolGroup = (categories: string[]) => GROUPS.find((group) => group.id !== "models" && (group.sections as readonly string[]).some((section) => categories.includes(section)))?.id;
 
-/** A plugin's group: publishing platforms before engines, then agents, model services, or creative/workflow tools. */
-function groupOf(plugin: Facts): GroupId {
+function isModelPlugin(plugin: Facts): boolean {
   const categories = plugin.categories ?? [];
-  if (categories.includes("publishing") || categories.includes("testing") || categories.includes("online")) return "ship";
-  if (categories.includes("engine")) return "engine";
-  if (plugin.agents?.length || categories.includes("agent")) return "agents";
-  if (plugin.provides?.length || categories.includes("gateway")) return "models";
-  if (plugin.keys && !toolGroup(categories)) return "models";
-  return toolGroup(categories) ?? "more";
+  if (plugin.provides?.length || categories.includes("model") || categories.includes("gateway")) return true;
+  const hasNonModelCategory = categories.some((category) => {
+    const group = pluginCategoryGroup(category);
+    return group !== undefined && group !== "models";
+  });
+  return Boolean(plugin.keys && !hasNonModelCategory);
 }
 
-/** The sections of its group a plugin is in; a model service in the index makes the kinds its categories name. */
-function sectionsOf(plugin: Facts, group: GroupId): string[] {
+/** Every Discover group a plugin belongs to, ordered by manifest `categories` (primary first). */
+export function groupsOf(plugin: Facts): PluginCategoryGroup[] {
   const categories = plugin.categories ?? [];
-  if (group !== "models") return (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => categories.includes(section));
-  const kinds = plugin.provides?.length ? plugin.provides : categories.map((category) => (category === "art" ? "image" : category)).filter((kind) => KINDS.includes(kind));
-  return [...(categories.includes("gateway") ? ["gateway"] : []), ...KINDS.filter((kind) => kinds.includes(kind))];
+  const model = isModelPlugin(plugin);
+  const agent = Boolean(plugin.agents?.length || categories.includes("agent"));
+  const groups: PluginCategoryGroup[] = [];
+  const add = (group: PluginCategoryGroup | undefined) => {
+    if (group && !groups.includes(group)) groups.push(group);
+  };
+  for (const category of categories) {
+    const group = pluginCategoryGroup(category);
+    if (!group) continue;
+    // AI model plugins use media tags (art/3d/audio/video) as model sub-sections rather than Creative tools.
+    add(model && MODEL_MEDIA_TAGS.has(category) ? "models" : group);
+  }
+  if (agent) add("agents");
+  if (model) add("models");
+  return groups;
+}
+
+/** The primary Discover group for `All` shelves and modal breadcrumbs (`categories[0]` wins). */
+export function primaryGroupOf(plugin: Facts): GroupId {
+  return groupsOf(plugin)[0] ?? "more";
+}
+
+/** The sections of `group` a plugin belongs to, preserving manifest order for non-model groups. */
+export function sectionsOf(plugin: Facts, group: GroupId): string[] {
+  const categories = plugin.categories ?? [];
+  if (group === "models") {
+    const kinds = plugin.provides?.length ? plugin.provides : categories.map((category) => (category === "art" ? "image" : category)).filter((kind) => KINDS.includes(kind));
+    return [...(categories.includes("gateway") ? ["gateway"] : []), ...KINDS.filter((kind) => kinds.includes(kind))];
+  }
+  const spec = GROUPS.find((each) => each.id === group);
+  if (!spec?.sections.length) return [];
+  const allowed = new Set<string>(spec.sections);
+  const model = isModelPlugin(plugin);
+  const seen = new Set<string>();
+  const matched: string[] = [];
+  for (const category of categories) {
+    if (group === "create" && model && MODEL_MEDIA_TAGS.has(category)) continue;
+    if (!allowed.has(category) || seen.has(category)) continue;
+    seen.add(category);
+    matched.push(category);
+  }
+  return matched;
 }
 
 const groupLabel = (group: GroupId) => t(`plugins.groups.${group}`);
-const sectionLabel = (group: GroupId, section: string) => (group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : t(`plugins.categories.${section}`));
+const categoryLabel = (id: string) => {
+  const name = pluginCategoryName(id);
+  return name ? wordsIn(name) : id;
+};
+const sectionLabel = (group: GroupId, section: string) =>
+  group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : categoryLabel(section);
+
+/** Deduplicated category labels shown in the detail Information rail across all groups. */
+export function informationCategoriesOf(plugin: Facts): string[] {
+  const categories = plugin.categories ?? [];
+  const model = isModelPlugin(plugin);
+  const agent = Boolean(plugin.agents?.length || categories.includes("agent"));
+  const labels: string[] = [];
+  const add = (label: string) => {
+    if (label && !labels.includes(label)) labels.push(label);
+  };
+  for (const category of categories) {
+    if (model && MODEL_MEDIA_TAGS.has(category)) continue;
+    const name = pluginCategoryName(category);
+    if (name) add(wordsIn(name));
+  }
+  if (model) {
+    if (!categories.includes("model") && !categories.includes("gateway")) add(groupLabel("models"));
+    for (const section of sectionsOf(plugin, "models")) {
+      if (section === "gateway") add(categoryLabel("gateway"));
+      else add(t(`settings.providerKinds.${section}`));
+    }
+  }
+  if (agent && !categories.includes("agent")) add(groupLabel("agents"));
+  if (!labels.length) add(groupLabel(primaryGroupOf(plugin)));
+  return labels;
+}
+
+/** Ranks candidate related plugins by shared categories and groups, preserving existing list order on ties. */
+export function rankRelatedPlugins<T extends Facts & { name: string }>(viewing: Facts & { name: string }, candidates: readonly T[], limit = 3): T[] {
+  const ownCats = new Set(viewing.categories ?? []);
+  const ownGroups = new Set(groupsOf(viewing));
+  const ownPrimary = primaryGroupOf(viewing);
+  return candidates
+    .filter((item) => item.name !== viewing.name)
+    .map((item, index) => {
+      let score = 0;
+      for (const category of item.categories ?? []) if (ownCats.has(category)) score += 2;
+      for (const group of groupsOf(item)) if (ownGroups.has(group)) score += 1;
+      if (primaryGroupOf(item) === ownPrimary) score += 1;
+      return { item, score, index };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
 
 /** Discover's All shows this many of a group before linking into the full group. */
 const SHELF = 6;
@@ -712,6 +811,7 @@ export function Plugins({ selected }: { selected?: string }) {
       description: wordsIn(plugin.description),
       categories: plugin.categories,
       keys: Object.keys(plugin.keyNotes).length,
+      agents: plugin.agents,
       available: plugin,
     })),
   ]).sort((left, right) => {
@@ -814,28 +914,35 @@ export function Plugins({ selected }: { selected?: string }) {
     };
     const featuredRows = (rows = shown) => rows.filter(isFeatured);
     const hasFeatured = featuredRows(listed).length > 0;
-    const inGroup = (group: GroupId, rows = shown) => rows.filter((plugin) => groupOf(plugin) === group);
+    const inPrimaryGroup = (group: GroupId, rows = shown) => rows.filter((plugin) => primaryGroupOf(plugin) === group);
+    const inGroup = (group: GroupId, rows = shown) =>
+      rows.filter((plugin) => (group === "more" ? primaryGroupOf(plugin) === "more" : groupsOf(plugin).includes(group)));
     const gateway = (plugin: Listed) => (plugin.categories?.includes("gateway") ? 1 : 0);
     const inSection = (group: GroupId, section: string, rows = shown) =>
       inGroup(group, rows)
         .filter((plugin) => sectionsOf(plugin, group).includes(section))
         .sort((left, right) => (section === "gateway" ? 0 : gateway(left) - gateway(right)));
     const present = GROUPS.filter((group) => inGroup(group.id, listed).length);
-    const sectionsHere = (group: GroupId) => (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => inSection(group, section, listed).length);
+    const hasMoreGroup = inPrimaryGroup("more", listed).length > 0;
+    const sectionsHere = (group: GroupId) => {
+      const spec = GROUPS.find((each) => each.id === group);
+      return spec ? (spec.sections as readonly string[]).filter((section) => inSection(group, section, listed).length) : [];
+    };
     const count = (id: Shelf) => {
       if (id === "all") return shown.length;
       if (id === "featured") return featuredRows().length;
       const [group, section] = id.split(":") as [GroupId, string | undefined];
       return (section ? inSection(group, section) : inGroup(group)).length;
     };
-    const resolvedShelf: Shelf = shelf === "featured" && !hasFeatured ? "all" : shelf;
+    const resolvedShelf: Shelf = shelf === "featured" && !hasFeatured ? "all" : shelf === "more" && !hasMoreGroup ? "all" : shelf;
     const activeShelf: Shelf = words && count(resolvedShelf) === 0 && shown.length > 0 ? "all" : resolvedShelf;
     const [picked, pickedSection] = activeShelf.split(":") as [Shelf, string | undefined];
     const blocks: { id: string; title: string; plugins: Listed[]; more?: Shelf }[] =
       picked === "all"
         ? [
             ...(hasFeatured && !words ? [{ id: "featured", title: t("plugins.groups.featured"), plugins: featuredRows(), more: "featured" as Shelf }] : []),
-            ...present.map((group) => ({ id: group.id, title: groupLabel(group.id), plugins: inGroup(group.id), more: group.id })),
+            ...present.map((group) => ({ id: group.id, title: groupLabel(group.id), plugins: inPrimaryGroup(group.id), more: group.id as Shelf })),
+            ...(hasMoreGroup ? [{ id: "more", title: groupLabel("more"), plugins: inPrimaryGroup("more"), more: "more" as Shelf }] : []),
           ]
         : picked === "featured"
           ? [{ id: "featured", title: t("plugins.groups.featured"), plugins: featuredRows() }]
@@ -843,12 +950,11 @@ export function Plugins({ selected }: { selected?: string }) {
             ? [{ id: activeShelf, title: sectionLabel(picked as GroupId, pickedSection), plugins: inSection(picked as GroupId, pickedSection) }]
             : sectionsHere(picked as GroupId).length > 1
               ? [
-                  ...((seen) =>
-                    sectionsHere(picked as GroupId).map((section) => ({
-                      id: `${picked}:${section}`,
-                      title: sectionLabel(picked as GroupId, section),
-                      plugins: inSection(picked as GroupId, section).filter((plugin) => !seen.has(plugin.name) && seen.add(plugin.name)),
-                    })))(new Set<string>()),
+                  ...sectionsHere(picked as GroupId).map((section) => ({
+                    id: `${picked}:${section}`,
+                    title: sectionLabel(picked as GroupId, section),
+                    plugins: inSection(picked as GroupId, section).filter((plugin) => sectionsOf(plugin, picked as GroupId)[0] === section),
+                  })),
                   { id: `${picked}:`, title: t("plugins.groups.more"), plugins: inGroup(picked as GroupId).filter((plugin) => !sectionsOf(plugin, picked as GroupId).length) },
                 ]
               : [{ id: picked, title: groupLabel(picked as GroupId), plugins: inGroup(picked as GroupId) }];
@@ -864,7 +970,7 @@ export function Plugins({ selected }: { selected?: string }) {
         }
       }
     }
-    return { hasFeatured, present, sectionsHere, count, activeShelf, picked, pickedSection, sections, order };
+    return { hasFeatured, hasMoreGroup, present, sectionsHere, count, activeShelf, picked, pickedSection, sections, order };
   })();
 
   // Installed grouped directory: Updates first, then user-added plugins, then collapsible Built-in models & agents.
@@ -881,7 +987,7 @@ export function Plugins({ selected }: { selected?: string }) {
 
   // Discover: clean horizontal category pills + clickable section headings + borderless 2-column store rows.
   const discover = () => {
-    const { hasFeatured, present, sectionsHere, count, picked, pickedSection, sections } = discoverView;
+    const { hasFeatured, hasMoreGroup, present, sectionsHere, count, picked, pickedSection, sections } = discoverView;
     const activeGroup = picked !== "all" && picked !== "featured" ? (picked as GroupId) : undefined;
     const subSections = activeGroup ? sectionsHere(activeGroup) : [];
 
@@ -1012,6 +1118,7 @@ export function Plugins({ selected }: { selected?: string }) {
           {catPill("all", t("plugins.groups.all"))}
           {hasFeatured ? catPill("featured", t("plugins.groups.featured")) : null}
           {present.map((group) => catPill(group.id, groupLabel(group.id)))}
+          {hasMoreGroup ? catPill("more", groupLabel("more")) : null}
         </nav>
         {marketNotice}
         {sections.length ? (
@@ -1047,7 +1154,7 @@ export function Plugins({ selected }: { selected?: string }) {
             <div className="plugins-sections-stack">
               {sections.map((block) => {
                 const items = picked === "all" && !words ? block.plugins.slice(0, SHELF) : block.plugins;
-                const hasMore = Boolean(block.more && items.length < block.plugins.length);
+                const hasMore = Boolean(block.more && items.length < count(block.more));
                 return (
                   <section key={block.id} className="plugins-section" aria-label={block.title}>
                     {hasMore ? (
@@ -1394,7 +1501,7 @@ export function Plugins({ selected }: { selected?: string }) {
     const facts: Facts = currentInstalled
       ? { categories: currentInstalled.categories, keys: Object.keys(currentInstalled.keys).length, provides: currentInstalled.provides, agents: currentInstalled.agents }
       : { categories: currentAvailable!.categories, keys: Object.keys(currentAvailable!.keyNotes).length, agents: currentAvailable!.agents };
-    const currentGroup = groupOf(facts);
+    const currentGroup = primaryGroupOf(facts);
 
     const headerLeft = (
       <div className="discover-dialog-crumb">
@@ -1420,7 +1527,7 @@ export function Plugins({ selected }: { selected?: string }) {
     const onPrev = idx > 0 ? () => stepTo(idx - 1) : undefined;
     const onNext = idx >= 0 && idx < stepOrder.length - 1 ? () => stepTo(idx + 1) : undefined;
 
-    const related = listed.filter((item) => item.name !== viewing.name && groupOf(item) === currentGroup).slice(0, 3);
+    const related = rankRelatedPlugins({ ...facts, name: viewing.name }, listed, 3);
 
     if (currentAvailable) {
       return (
@@ -1816,9 +1923,7 @@ function InformationRail({
   asks?: ReactNode;
   actions?: ReactNode;
 }) {
-  const group = groupOf(facts);
-  const sections = sectionsOf(facts, group);
-  const shown = [groupLabel(group), ...sections.map((section) => sectionLabel(group, section))];
+  const shown = informationCategoriesOf(facts);
   const link = homepageLink(homepage, repository);
   const repoHref = repository ? `https://github.com/${repository}` : undefined;
   const starCount =

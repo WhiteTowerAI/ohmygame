@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseJson } from "../core/stored.ts";
-import { TOOL_MEDIA, type Tool } from "@omg/protocol";
+import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORY_IDS, TOOL_MEDIA, type Tool } from "@omg/protocol";
 import { schemaPatternProblem } from "../core/catalog.ts";
 import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
@@ -172,8 +172,66 @@ export function words(value: unknown, max: number): Words | undefined {
 /** A name in `language`, else in English. */
 export const wordsIn = (value: Words, language = "en"): string => (typeof value === "string" ? value : (value[language] ?? value.en!));
 
-/** OhMyGame's plugin categories, the same words its plugins use; others are left out, so newer ones don't break a plugin. */
-export const CATEGORIES = ["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"];
+/** OhMyGame's plugin categories (single source of truth in `@omg/protocol`); unknown tags are ignored on read. */
+export const CATEGORIES: readonly string[] = PLUGIN_CATEGORY_IDS;
+
+/** Validates and deduplicates 1–3 canonical plugin categories (for publish overrides). */
+export function validatePluginCategories(raw: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const id = item.trim();
+    if (!CATEGORIES.includes(id)) throw new EngineError("invalid_input", `Unknown plugin category "${item}". Valid categories: ${CATEGORIES.join(", ")}.`);
+    seen.add(id);
+  }
+  const unique = [...seen];
+  if (!unique.length || unique.length > MAX_PLUGIN_CATEGORIES) {
+    throw new EngineError("invalid_input", `Choose 1 to ${MAX_PLUGIN_CATEGORIES} categories (primary first). Valid categories: ${CATEGORIES.join(", ")}.`);
+  }
+  return unique;
+}
+
+/** Non-blocking advisory messages for a raw `omg-plugin.json` `categories` field (used by `plugin_check` and Studio). */
+export function categoryAdvisories(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw.filter((each): each is string => typeof each === "string") : [];
+  if (!list.length) {
+    return [`Add 1–${MAX_PLUGIN_CATEGORIES} categories in ${MANIFEST} (primary first) so Discover places this plugin accurately (${CATEGORIES.join(", ")}).`];
+  }
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  const unknown: string[] = [];
+  for (const item of list) {
+    if (!CATEGORIES.includes(item)) {
+      if (!unknown.includes(item)) unknown.push(item);
+      continue;
+    }
+    if (seen.has(item)) {
+      if (!duplicates.includes(item)) duplicates.push(item);
+    } else {
+      seen.add(item);
+    }
+  }
+  if (unknown.length) {
+    notes.push(`Unrecognized ${unknown.length === 1 ? "category" : "categories"} in ${MANIFEST}: ${unknown.join(", ")}. Valid categories: ${CATEGORIES.join(", ")}.`);
+  }
+  if (duplicates.length) {
+    notes.push(`Duplicate ${duplicates.length === 1 ? "category" : "categories"} in ${MANIFEST}: ${duplicates.join(", ")}.`);
+  }
+  if (seen.size > MAX_PLUGIN_CATEGORIES) {
+    notes.push(`${MANIFEST} lists ${seen.size} categories; keep 1–${MAX_PLUGIN_CATEGORIES} (primary first).`);
+  }
+  return notes;
+}
+
+/** Reads the raw manifest's `categories` field and returns non-blocking Discover taxonomy advisories. */
+export async function categoryNotes(root: string): Promise<string[]> {
+  try {
+    const raw = parseJson(await readFile(path.join(root, MANIFEST), "utf8")) as Record<string, unknown>;
+    return categoryAdvisories(raw?.categories);
+  } catch {
+    return [];
+  }
+}
 
 export interface Program {
   /** What it is and where to get it. */
@@ -319,7 +377,7 @@ export function parseManifest(raw: Record<string, unknown>, folder: string): Man
   }
   const categories = raw.categories ?? [];
   if (!Array.isArray(categories) || !categories.every((category) => typeof category === "string")) throw bad(`${MANIFEST} "categories" must list words, such as "engine" or "art"`);
-  const known = categories.filter((category) => CATEGORIES.includes(category));
+  const known = [...new Set(categories.filter((category) => CATEGORIES.includes(category)))];
   const displayName = raw.displayName === undefined ? undefined : words(raw.displayName, 60);
   if (raw.displayName !== undefined && !displayName) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters, or language → name with "en"`);
   const description = words(raw.description, 500);

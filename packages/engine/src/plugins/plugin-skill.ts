@@ -4,11 +4,28 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, type PluginCategoryGroup } from "@omg/protocol";
 import { PROJECT_SKILLS } from "../skills/library.ts";
+
+const CATEGORY_GROUP_LABELS: Record<PluginCategoryGroup, string> = {
+  create: "Creative tools",
+  engine: "Game engines",
+  ship: "Platforms & publishing",
+  models: "AI models",
+  agents: "Agents",
+  connect: "Workflow & testing",
+};
+
+const CATEGORY_GUIDE = (["create", "engine", "ship", "models", "agents", "connect"] as const)
+  .map((group) => {
+    const ids = PLUGIN_CATEGORIES.filter((category) => category.group === group).map((category) => `\`${category.id}\``);
+    return `${CATEGORY_GROUP_LABELS[group]} (${ids.join(", ")})`;
+  })
+  .join("; ");
 
 /** Workspace instructions written to `AGENTS.md` at the root of every plugin project. */
 export const PLUGIN_PROJECT_NOTES =
-  'This project builds a standalone OhMyGame plugin inside `plugin/`. Treat it like a shippable mini-app or indie web tool—not a bare form or quick demo: craft its UI like a polished web product, design a crisp full-bleed `64×64` app-icon `plugin/assets/icon.svg`, write clear bilingual (`en` + `zh-CN`) manifest copy, and visually inspect light and dark renders before finishing. Follow `.agents/skills/ohmygame-plugin/SKILL.md` and its `references/` to reshape starter files to fit the plugin, run `omg plugin check plugin` after changes, `omg plugin dev plugin --yes` once if unlinked, `omg plugin shot <name>` whenever it has a page, and `omg plugin publish plugin` only when asked. Keep all plugin files inside `plugin/`.';
+  `This project builds a standalone OhMyGame plugin inside \`plugin/\`. Treat it like a shippable mini-app or indie web tool—not a bare form or quick demo: craft its UI like a polished web product, design a crisp full-bleed \`64×64\` app-icon \`plugin/assets/icon.svg\`, write clear bilingual (\`en\` + \`zh-CN\`) manifest copy, set 1–${MAX_PLUGIN_CATEGORIES} Discover \`categories\` (primary first), and visually inspect light and dark renders before finishing. Follow \`.agents/skills/ohmygame-plugin/SKILL.md\` and its \`references/\` to reshape starter files to fit the plugin, run \`omg plugin check plugin\` after changes, \`omg plugin dev plugin --yes\` once if unlinked, \`omg plugin shot <name>\` whenever it has a page, and \`omg plugin publish plugin\` only when asked. Keep all plugin files inside \`plugin/\`.`;
 
 /** The folder path inside a plugin project where the meta-skill lives. */
 export const PLUGIN_SKILL_DIR = path.join(PROJECT_SKILLS, "ohmygame-plugin");
@@ -48,7 +65,7 @@ Build every plugin inside \`plugin/\` as a **shippable mini-software or indie we
 1. **Web-app grade UI**: Treat the iframe as a full creative viewport with a clear visual centerpiece, clean hierarchy, responsive narrow + wide layouts, an alive first-open state, and native light/dark harmony. Default to \`<omg-panel flush>\` or custom body layout—no forced fixed header/footer bars.
 2. **App-icon grade mark**: Craft \`plugin/assets/icon.svg\` on a full-bleed \`64×64\` rounded tile with layered filled shapes that read cleanly at both \`16px\` (Dock tabs / sidebar) and \`56px\` (Discover / Builder headers).
 3. **Deep OhMyGame integration**: Persist durable state in \`omg.store\` (theme/language switches reload the iframe), publish live selection via \`omg.state(...)\` so chat agents inspect it with \`omg panels\`, react to \`omg.subscribe(...)\`, and support \`omg.drag\` / \`omg.attach\` / \`omg.copy\` when moving assets or snippets to chat.
-4. **Storefront-ready packaging**: Write concise, user-benefit bilingual (\`en\` + \`zh-CN\`) copy in \`omg-plugin.json\`, include \`about\` for rich plugins and \`try\` prompts for agent-facing plugins, keep \`uses\` / \`secrets\` / \`programs\` minimal, and add \`examples\` in \`entries.mjs\`.
+4. **Storefront-ready packaging**: Write concise, user-benefit bilingual (\`en\` + \`zh-CN\`) copy in \`omg-plugin.json\`, set **1–${MAX_PLUGIN_CATEGORIES} \`categories\`** (primary first), include \`about\` for rich plugins and \`try\` prompts for agent-facing plugins, keep \`uses\` / \`secrets\` / \`programs\` minimal, and add \`examples\` in \`entries.mjs\`.
 
 ## Reference Guides (Load On Demand)
 
@@ -80,7 +97,7 @@ Reshape or delete starter files that do not fit:
 
 ### 2. Implement Cleanly Inside \`plugin/\`
 
-- Bundle third-party runtime dependencies inside \`plugin/\` (\`node_modules/\` is excluded on publish; total archive ≤ **50 MB**, unpacked ≤ **250 MB** / **10,000 files**).
+- Bundle third-party runtime dependencies inside \`plugin/\` (\`node_modules/\` is excluded on publish; total publishable files and packed archive ≤ **50 MB** and ≤ **5,000 files and folders**).
 - Author \`plugin/assets/icon.svg\` using the 64×64 icon rules in [references/ui-design.md](references/ui-design.md).
 - Keep stylesheets consolidated—edit existing rules cleanly instead of appending overriding \`<style>\` blocks across iterations.
 
@@ -109,7 +126,7 @@ ${JSON.stringify(SAMPLE_MANIFEST, null, 2)}
 - \`version\`, optional \`minAppVersion\` (semver when relying on newer host capabilities).
 - Localized human-facing text (\`displayName\` ≤ 60, \`description\` ≤ 500, \`about\` ≤ 1,500, \`try\` ≤ 3 × 200, page \`title\` ≤ 40, \`secrets[].title\` ≤ 60, secret/program \`about\` ≤ 400): plain English string or \`{ "en": "...", "zh-CN": "..." }\` (\`en\` required).
 - \`icon\`: relative \`.svg\`, \`.png\`, or \`.webp\` (≤ 64 KB). \`homepage\`: optional \`https://\` URL (≤ 300 chars).
-- \`categories\`: \`engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online, workflow, integration, agent, theme, learning\`.
+- \`categories\`: pick **1–${MAX_PLUGIN_CATEGORIES}** canonical IDs with the **primary category first** (determines the plugin's shelf on Discover \`All\`; secondary tags make it discoverable under other groups and sections). Groups: ${CATEGORY_GUIDE}. For single-vendor AI model plugins, put \`"model"\` first plus a media tag if applicable (e.g. \`["model", "audio"]\`); for multi-provider model routers, use \`["gateway"]\`.
 - \`entries\`: relative \`.mjs\`/\`.js\` path. \`uses\`: up to 50 catalog entry names invoked via \`host.call\` or \`omg.call\`.
 - \`pages\`: up to 8 \`{ id, place, file, title?, area? }\` (\`area\`: \`left | center | right | bottom\`, only on \`place: "project"\`).
 - \`secrets\`: \`{ apiKey: { title?, about, hosts: ["api.example.com"] } }\`. \`programs\`: \`{ id: { about, find: ["bin", "@node", "@data/tool"] } }\`. \`skills\`: folder of \`<name>/SKILL.md\`. \`templates\`: folder of \`<id>/template.json\`. \`web\`: \`{ when, match?: { file?, json?, prefix }, build, folder }\` (\`build\` is this plugin's local \`snake_case\` entry \`name\`). \`agents\`: up to 5 ACP agent declarations.

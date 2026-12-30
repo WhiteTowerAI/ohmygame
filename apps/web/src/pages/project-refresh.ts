@@ -169,6 +169,17 @@ export function shouldReloadSkillContent(
   return files.some((file) => pathsOverlap(file, skillFilePath));
 }
 
+/** Whether a `project.changed` event can affect Plugin Studio metadata (`ohmygame.json` or `<relative>/omg-plugin.json`). */
+export function shouldReloadPluginStudio(
+  changed: Pick<ProjectChangedEvent, "files" | "truncated">,
+  pluginRelative: string | undefined,
+): boolean {
+  const files = changed.files ?? [];
+  if (changed.truncated || !files.length || !pluginRelative) return true;
+  const manifestPath = pluginRelative === "." ? "omg-plugin.json" : `${pluginRelative.replace(/\/+$/, "")}/omg-plugin.json`;
+  return files.some((file) => file === "ohmygame.json" || pathsOverlap(file, manifestPath));
+}
+
 /** Whether a `plugin.changed` event is relevant to the current Plugin Studio project. */
 export function shouldReloadPluginBuilder(
   event: { name?: string; startup?: boolean; installed?: boolean },

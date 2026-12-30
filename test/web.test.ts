@@ -25,7 +25,7 @@ import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, reset
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import { isDedicatedAudioRelayModel, relayModelKind, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatModel, type ChatSummary } from "../packages/protocol/src/index.ts";
+import { isDedicatedAudioRelayModel, relayModelKind, toggleCategoryChip, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatModel, type ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, prepareSnapContext, remapNodeRefs, SNAP_THRESHOLD, snapNodeWithContext, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
@@ -4276,7 +4276,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
       SkillThumb: (props: { cover?: string; motion?: string; categories?: readonly string[]; variant?: "wide" | "square" }) => unknown;
     }>("../apps/web/src/pages/skill-discover.tsx");
-    const { resolvePublishCategories, togglePublishCategory } = await loadTsx<{
+    const { resolvePublishCategories } = await loadTsx<{
       resolvePublishCategories: (args: {
         chosen: readonly string[];
         categoriesBySkill?: Record<string, readonly string[] | undefined>;
@@ -4288,7 +4288,6 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         override?: string[];
         valid: boolean;
       };
-      togglePublishCategory: (selected: readonly string[], id: string, max?: number) => string[];
     }>("../apps/web/src/pages/skill-publish.tsx");
     const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
@@ -4400,11 +4399,11 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(mergedMarket.options.map((each) => each.id)).toContain("audio");
     expect(mergedMarket.options.find((each) => each.id === "feel")?.name.en).toBe("Feel Custom");
     expect(mergedMarket.selected).toEqual(["genres", "assets", "feel"]);
-    expect(togglePublishCategory(mergedMarket.selected, "audio")).toEqual(["genres", "assets", "feel"]);
-    expect(togglePublishCategory(mergedMarket.selected, "feel")).toEqual(["genres", "assets"]);
+    expect(toggleCategoryChip(mergedMarket.selected, "audio")).toEqual(["genres", "assets", "feel"]);
+    expect(toggleCategoryChip(mergedMarket.selected, "feel")).toEqual(["genres", "assets"]);
     const afterMarketDrop = resolvePublishCategories({ chosen: ["solo"], customCategories: ["removed-a", "removed-b", "removed-c"] });
     expect(afterMarketDrop.selected).toEqual([]);
-    expect(togglePublishCategory(afterMarketDrop.selected, "feel")).toEqual(["feel"]);
+    expect(toggleCategoryChip(afterMarketDrop.selected, "feel")).toEqual(["feel"]);
 
     // Four inherited categories stay visible without silent truncation until explicitly edited.
     const fourInherited = resolvePublishCategories({
@@ -4414,7 +4413,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(fourInherited.selected).toEqual(["feel", "levels", "story", "testing"]);
     expect(fourInherited.valid).toBe(true);
     expect(fourInherited.override).toBeUndefined();
-    expect(togglePublishCategory(fourInherited.selected, "testing")).toEqual(["feel", "levels", "story"]);
+    expect(toggleCategoryChip(fourInherited.selected, "testing")).toEqual(["feel", "levels", "story"]);
 
     const collectionInherited = resolvePublishCategories({
       chosen: ["a", "b"],
@@ -4470,7 +4469,100 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "3d")).toBe(true);
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
+    expect(matchesPluginQuery({ name: "volcengine", categories: ["model"], provides: ["image", "video", "audio"] }, "video")).toBe(true);
+    expect(matchesPluginQuery({ name: "openai", categories: ["model", "art"] }, "image")).toBe(true);
+    expect(matchesPluginQuery({ name: "godot", categories: ["engine"] }, "游戏引擎")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Multi-category Discover helpers: primary-first grouping, section order, InformationRail dedup, and overlap-ranked Related plugins.
+    const pluginsMod = await loadTsx<{
+      groupsOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string[];
+      primaryGroupOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string;
+      sectionsOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }, group: string) => string[];
+      informationCategoriesOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string[];
+      rankRelatedPlugins: <T extends { name: string; categories?: string[]; keys: number; provides?: string[]; agents?: string[] }>(viewing: T, candidates: readonly T[], limit?: number) => T[];
+    }>("../apps/web/src/pages/plugins.tsx");
+    const pluginBuilderMod = await loadTsx<{
+      resolvePluginPublishCategories: (args: { manifestCategories?: readonly string[]; customCategories?: readonly string[] }) => {
+        selected: string[];
+        override?: string[];
+        valid: boolean;
+      };
+    }>("../apps/web/src/pages/plugin-builder.tsx");
+    const refreshMod = await loadTsx<{
+      shouldReloadPluginStudio: (changed: { files?: string[]; truncated?: boolean }, pluginRelative: string | undefined) => boolean;
+    }>("../apps/web/src/pages/project-refresh.ts");
+
+    const galgame = { name: "galgame", categories: ["engine", "story"], keys: 0 };
+    const roblox = { name: "roblox", categories: ["engine", "testing"], keys: 0 };
+    const maker = { name: "taptap-maker", categories: ["publishing", "engine"], keys: 0 };
+    const polypizza = { name: "polypizza", categories: ["3d", "art"], keys: 1 };
+    const excalidraw = { name: "excalidraw", categories: ["design", "workflow"], keys: 0 };
+    const mdReader = { name: "md-reader", categories: ["workflow"], keys: 0 };
+    const elevenlabs = { name: "elevenlabs", categories: ["model", "audio"], keys: 1 };
+    const hybridModel = { name: "ai-level", categories: ["model", "art", "design"], keys: 1 };
+    const volcengine = { name: "volcengine", categories: ["model"], keys: 3, provides: ["image", "video", "audio"] };
+    const fal = { name: "fal", categories: ["gateway"], keys: 1, provides: ["image", "video", "audio", "3d"] };
+    const cfWorkers = { name: "cloudflare-workers-ai", categories: [], keys: 2 };
+
+    expect(pluginsMod.groupsOf(galgame)).toEqual(["engine", "create"]);
+    expect(pluginsMod.primaryGroupOf(galgame)).toBe("engine");
+    expect(pluginsMod.sectionsOf(galgame, "create")).toEqual(["story"]);
+    expect(pluginsMod.groupsOf(roblox)).toEqual(["engine", "connect"]);
+    expect(pluginsMod.primaryGroupOf(roblox)).toBe("engine");
+    expect(pluginsMod.sectionsOf(roblox, "connect")).toEqual(["testing"]);
+    expect(pluginsMod.groupsOf(maker)).toEqual(["ship", "engine"]);
+    expect(pluginsMod.primaryGroupOf(maker)).toBe("ship");
+    expect(pluginsMod.groupsOf(polypizza)).toEqual(["create"]);
+    expect(pluginsMod.sectionsOf(polypizza, "create")).toEqual(["3d", "art"]);
+    expect(pluginsMod.groupsOf(excalidraw)).toEqual(["create", "connect"]);
+    expect(pluginsMod.groupsOf(elevenlabs)).toEqual(["models"]);
+    expect(pluginsMod.sectionsOf(elevenlabs, "models")).toEqual(["audio"]);
+    expect(pluginsMod.sectionsOf(elevenlabs, "create")).toEqual([]);
+    expect(pluginsMod.groupsOf(hybridModel)).toEqual(["models", "create"]);
+    expect(pluginsMod.sectionsOf(hybridModel, "models")).toEqual(["image"]);
+    expect(pluginsMod.sectionsOf(hybridModel, "create")).toEqual(["design"]);
+    expect(pluginsMod.groupsOf(volcengine)).toEqual(["models"]);
+    expect(pluginsMod.sectionsOf(volcengine, "models")).toEqual(["image", "video", "audio"]);
+    expect(pluginsMod.sectionsOf(fal, "models")).toEqual(["gateway", "image", "video", "audio", "3d"]);
+    expect(pluginsMod.groupsOf(cfWorkers)).toEqual(["models"]);
+
+    expect(pluginsMod.informationCategoriesOf(galgame)).toEqual(["Game engines", "Story & text"]);
+    expect(pluginsMod.informationCategoriesOf(mdReader)).toEqual(["Workflow"]);
+    expect(pluginsMod.informationCategoriesOf(polypizza)).toEqual(["3D", "Art"]);
+    expect(pluginsMod.informationCategoriesOf(elevenlabs)).toEqual(["AI models", "settings.providerKinds.audio"]);
+    expect(pluginsMod.informationCategoriesOf(fal)).toEqual(["Model gateways", "settings.providerKinds.image", "settings.providerKinds.video", "settings.providerKinds.audio", "settings.providerKinds.3d"]);
+
+    expect(pluginsMod.rankRelatedPlugins(galgame, [mdReader, roblox, maker, polypizza], 3).map((each) => each.name)).toEqual(["roblox", "taptap-maker", "polypizza"]);
+
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: [] })).toEqual({ selected: [], override: undefined, valid: false });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: ["engine", "story"] })).toEqual({
+      selected: ["engine", "story"],
+      override: undefined,
+      valid: true,
+    });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: ["engine", "story", "theme"] })).toEqual({
+      selected: ["engine", "story"],
+      override: ["engine", "story"],
+      valid: true,
+    });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: ["engine", "story", "art", "workflow"] })).toEqual({
+      selected: ["engine", "story", "art"],
+      override: ["engine", "story", "art"],
+      valid: true,
+    });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: [], customCategories: ["3d", "art", "workflow", "testing"] })).toEqual({
+      selected: ["3d", "art", "workflow"],
+      override: ["3d", "art", "workflow"],
+      valid: true,
+    });
+
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["plugin/pages/panel.html"] }, "plugin")).toBe(false);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["plugin/omg-plugin.json"] }, "plugin")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["ohmygame.json"] }, "plugin")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["plugin"] }, "plugin")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["omg-plugin.json"] }, ".")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ truncated: true }, "plugin")).toBe(true);
 
     // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
     const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;

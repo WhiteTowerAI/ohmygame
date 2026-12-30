@@ -7,10 +7,7 @@
     {"en": "Check the Bilibili account and version, upload this mini game as a dev build, and give me the test link.", "zh-CN": "核对 B 站账号和版本号后，把这个小游戏上传为开发版，给我手机测试链接。"}
   ],
   "icon": "assets/icon.svg",
-  "categories": [
-    "engine",
-    "publishing"
-  ],
+  "categories": ["publishing"],
   "programs": {
     "node": {
       "about": {"en": "The Node that runs OhMyGame, which runs bili-sgame-cli: so it works when no Node of yours is on the app's PATH", "zh-CN": "运行 OhMyGame 的 Node，用来运行 bili-sgame-cli：这样应用的 PATH 上没有你自己的 Node 也能用"},
