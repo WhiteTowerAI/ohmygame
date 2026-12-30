@@ -5,7 +5,7 @@ import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouse
 import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
 import { inShell } from "./appearance.ts";
-import { keepChoice, readChoice, useChoice } from "./choices.ts";
+import { keepChoice, PROJECT_CHOICE_PREFIXES, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
 import { cachedChatList, cancelChatPrefetch, loadProjectChatList, scheduleChatPrefetch, subscribeChatListInvalidation } from "./chat-cache.ts";
 import { ago, isGameProject, isLocal, type Project, projectClient, projectDisplayName } from "./engine.ts";
@@ -95,7 +95,7 @@ export function renameProjectChoices(from: string, to: string): void {
       current.map((root) => (root === from ? to : root)),
     );
   }
-  for (const prefix of ["ohmygame:layout:", "design-document:"]) {
+  for (const prefix of PROJECT_CHOICE_PREFIXES) {
     const saved = readChoice(`${prefix}${from}`);
     if (saved !== null) {
       keepChoice(`${prefix}${to}`, saved);

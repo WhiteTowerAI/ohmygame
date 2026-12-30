@@ -4404,6 +4404,75 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     choices.keepChoice(panels.ASSETS_SORT_KEY, null);
     expect(panels.parseAssetSort(choices.readChoice(panels.ASSETS_SORT_KEY))).toBe("newest");
 
+    // Missing-plugins header pill pure helpers: persistent dismiss set, pill copy state, batch action selection, and project rename choice migration.
+    const projectPluginsMod = await loadTsx<{
+      parseDismissedPlugins: (raw: string | null | undefined) => ReadonlySet<string>;
+      serializeDismissedPlugins: (names: Iterable<string>) => string | null;
+      hasUndismissedPlugins: (needed: readonly { name: string }[], dismissed: ReadonlySet<string>) => boolean;
+      pluginPillSummary: (needed: readonly { kind: "missing" | "disabled"; title: string }[]) => { mode: "missing" | "disabled"; count: number; singleName?: string } | undefined;
+      batchActionKind: (needed: readonly { kind: "missing" | "disabled"; source?: string }[]) => "install" | "enable" | "both" | undefined;
+      resolveNeededPlugins: (
+        starred: readonly string[],
+        installedByName: ReadonlyMap<string, { name: string; disabled?: boolean; displayName?: string; description?: string; icon?: string }>,
+        availableByName: ReadonlyMap<string, { name: string; source?: string; displayName?: string; description?: string; icon?: string }>,
+        marketByName: ReadonlyMap<string, { id: string; name: string; displayName?: string; description?: string; icon?: string }>,
+      ) => { kind: "missing" | "disabled"; name: string; title: string; description?: string; icon?: string; source?: string }[];
+    }>("../apps/web/src/pages/project-plugins-dialog.tsx");
+    const choicesFull = await loadTsx<{
+      PLUGIN_NOTICE_DISMISSED_PREFIX: string;
+      keepChoice: (key: string, value: string | null) => void;
+      readChoice: (key: string) => string | null;
+    }>("../apps/web/src/choices.ts");
+    const projectListMod = await loadTsx<{
+      renameProjectChoices: (from: string, to: string) => void;
+    }>("../apps/web/src/project-list.tsx");
+
+    expect(projectPluginsMod.serializeDismissedPlugins([])).toBeNull();
+    const serialized = projectPluginsMod.serializeDismissedPlugins(["tiled", "galgame", "tiled"]);
+    expect(serialized).toBe("galgame,tiled");
+    const dismissedSet = projectPluginsMod.parseDismissedPlugins(serialized);
+    expect(projectPluginsMod.hasUndismissedPlugins([{ name: "galgame" }, { name: "tiled" }], dismissedSet)).toBe(false);
+    // Installing one previously dismissed plugin never re-surfaces the remaining dismissed plugin, while a brand-new plugin does.
+    expect(projectPluginsMod.hasUndismissedPlugins([{ name: "tiled" }], dismissedSet)).toBe(false);
+    expect(projectPluginsMod.hasUndismissedPlugins([{ name: "tiled" }, { name: "blender" }], dismissedSet)).toBe(true);
+
+    expect(projectPluginsMod.pluginPillSummary([])).toBeUndefined();
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "missing", title: "Galgame" }])).toEqual({ mode: "missing", count: 1, singleName: "Galgame" });
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "disabled", title: "Pixel Sprites" }])).toEqual({ mode: "disabled", count: 1, singleName: "Pixel Sprites" });
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "missing", title: "Galgame" }, { kind: "disabled", title: "Pixel Sprites" }])).toEqual({ mode: "missing", count: 2 });
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "disabled", title: "A" }, { kind: "disabled", title: "B" }])).toEqual({ mode: "disabled", count: 2 });
+
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing", source: "galgame" }])).toBeUndefined();
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing", source: "galgame" }, { kind: "missing", source: "market:ohmygame/tiled" }])).toBe("install");
+    expect(projectPluginsMod.batchActionKind([{ kind: "disabled" }, { kind: "disabled" }])).toBe("enable");
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing", source: "galgame" }, { kind: "disabled" }])).toBe("both");
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing" }, { kind: "missing", source: "galgame" }])).toBeUndefined();
+
+    expect(
+      projectPluginsMod.resolveNeededPlugins(
+        ["installed-ok", "disabled-one", "bundled-one", "market-one", "ghost-one"],
+        new Map([
+          ["installed-ok", { name: "installed-ok" }],
+          ["disabled-one", { name: "disabled-one", disabled: true, displayName: "Disabled One", description: "Paused tool" }],
+        ]),
+        new Map([["bundled-one", { name: "bundled-one", displayName: "Galgame", description: "VN studio" }]]),
+        new Map([["market-one", { id: "ohmygame/market-one", name: "market-one", displayName: "Tiled", description: "Map editor" }]]),
+      ),
+    ).toEqual([
+      { kind: "disabled", name: "disabled-one", title: "Disabled One", description: "Paused tool", icon: undefined },
+      { kind: "missing", name: "bundled-one", title: "Galgame", description: "VN studio", icon: undefined, source: "bundled-one" },
+      { kind: "missing", name: "market-one", title: "Tiled", description: "Map editor", icon: undefined, source: "market:ohmygame/market-one" },
+      { kind: "missing", name: "ghost-one", title: "ghost-one" },
+    ]);
+
+    const oldRoot = "/tmp/old-project";
+    const newRoot = "/tmp/new-project";
+    choicesFull.keepChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${oldRoot}`, "galgame");
+    projectListMod.renameProjectChoices(oldRoot, newRoot);
+    expect(choicesFull.readChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${oldRoot}`)).toBeNull();
+    expect(choicesFull.readChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${newRoot}`)).toBe("galgame");
+    choicesFull.keepChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${newRoot}`, null);
+
     const sameTime = "2026-12-10T12:00:00.000Z";
     const assetItems: AssetLike[] = [
       { path: "z/sprite-10.png", size: 500, modifiedAt: sameTime },

@@ -21,7 +21,7 @@ import { gitEntries, gitIgnored } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
 import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, SHARE_STATE_FILE, startFrom, streamTempArchive } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot, readProjectSettings } from "./paths.ts";
+import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectPluginsFrom, projectRoot, readProjectSettings } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
 import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
@@ -509,8 +509,15 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
               throw cause;
             }
-            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) await writeFile(path.join(root, PROJECT_FILE), projectFileText({ title: example.name }));
-            else if (example.name) await changeSettings(root, (settings) => { if (!settings.title) settings.title = example.name; }).catch(() => {});
+            const examplePlugins = projectPluginsFrom({ plugins: example.plugins });
+            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) {
+              await writeFile(path.join(root, PROJECT_FILE), projectFileText({ title: example.name, ...(examplePlugins.length ? { plugins: examplePlugins } : {}) }));
+            } else if (example.name || examplePlugins.length) {
+              await changeSettings(root, (settings) => {
+                if (example.name && !settings.title) settings.title = example.name;
+                if (examplePlugins.length) settings.plugins = [...new Set([...projectPluginsFrom(settings), ...examplePlugins])];
+              }).catch(() => {});
+            }
             await settleExample(example, root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);

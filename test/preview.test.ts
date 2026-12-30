@@ -706,11 +706,12 @@ describe("projects", () => {
         JSON.stringify({
           version: 1,
           examples: [
-            { id: "local-chess", type: "web-game", name: "Local Chess", description: "Glass board", path: "web-game/local-chess", cover: "covers/local-chess.webp" },
-            { id: "local-out", type: "web-game", name: "Local Out", description: "Custom build dir", path: "web-game/local-out" },
+            { id: "local-chess", type: "web-game", name: "Local Chess", description: "Glass board", path: "web-game/local-chess", cover: "covers/local-chess.webp", plugins: ["galgame", "galgame", "INVALID!"] },
+            { id: "local-out", type: "web-game", name: "Local Out", description: "Custom build dir", path: "web-game/local-out", plugins: ["galgame", "tiled"] },
           ],
         }),
       );
+      writeFileSync(path.join(localRepo, "web-game/local-out/ohmygame.json"), JSON.stringify({ title: "Custom Out", plugins: ["tiled"] }));
       writeFileSync(path.join(localRepo, "covers/local-chess.webp"), "RIFFwebp");
       writeFileSync(path.join(localRepo, "web-game/local-chess/package.json"), JSON.stringify({ scripts: { build: "node -e 0" } }));
       writeFileSync(path.join(localRepo, "web-game/local-chess/src/main.ts"), "board()");
@@ -734,15 +735,17 @@ describe("projects", () => {
       expect(await (await fetch(new URL("/manifest.json", playedLocal.url))).json()).toEqual({ name: "Local Chess" });
       const remixed = path.join(home, "remixed-chess");
       await client(home).run("project_new", { folder: remixed, example: "local-chess" });
+      expect(JSON.parse(readFileSync(path.join(remixed, "ohmygame.json"), "utf8"))).toEqual({ title: "Local Chess", plugins: ["galgame"] });
       expect(existsSync(path.join(remixed, "node_modules"))).toBe(false);
       expect(readFileSync(path.join(remixed, "dist/index.html"), "utf8")).toBe("<h1>local-chess-dist</h1>");
       const remixedPreviewUrl = (await client(remixed).run("preview", {})).text;
       expect(await (await fetch(remixedPreviewUrl)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-chess-dist</h1>');
       expect(await (await fetch(new URL("/manifest.json", remixedPreviewUrl))).json()).toMatchObject({ name: "Local Chess", cloud: { gameId: expect.stringMatching(/^local-/) } });
 
-      // Non-dist build folder (build/) is copied and marked fresh on remix without triggering a rebuild.
+      // Non-dist build folder (build/) is copied and marked fresh on remix without triggering a rebuild; existing ohmygame.json keeps its title and merges declared plugins without duplicates.
       const remixedOut = path.join(home, "remixed-out");
       await client(home).run("project_new", { folder: remixedOut, example: "local-out" });
+      expect(JSON.parse(readFileSync(path.join(remixedOut, "ohmygame.json"), "utf8"))).toEqual({ title: "Custom Out", plugins: ["tiled", "galgame"] });
       expect(readFileSync(path.join(remixedOut, "build/index.html"), "utf8")).toBe("<h1>local-build-folder</h1>");
       expect(await (await fetch((await client(remixedOut).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-build-folder</h1>');
     } finally {

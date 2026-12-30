@@ -45,12 +45,13 @@ const NAMES = new Set([
 ]);
 /** Monotonic SemVer keys written via conditional `ifValues` so stale tabs never regress them. */
 const MONOTONIC_VERSION_KEYS = new Set(["omg.whatsNew.lastSeenVersion"]);
-/** One per project: its layout, the design document shown. */
-const PREFIXES = ["ohmygame:layout:", "design-document:"];
+/** One per project: its layout, the design document shown, and dismissed missing-plugin notices. */
+export const PLUGIN_NOTICE_DISMISSED_PREFIX = "ohmygame:plugin-notice-dismissed:";
+export const PROJECT_CHOICE_PREFIXES = ["ohmygame:layout:", "design-document:", PLUGIN_NOTICE_DISMISSED_PREFIX] as const;
 /** In the engine once this browser's choices went there, so a later browser takes the engine's instead of its own. */
 const MOVED = "omg.choicesMoved";
 
-const isChoice = (key: string) => NAMES.has(key) || PREFIXES.some((prefix) => key.startsWith(prefix));
+const isChoice = (key: string) => NAMES.has(key) || PROJECT_CHOICE_PREFIXES.some((prefix) => key.startsWith(prefix));
 /** In-memory fallback for pages where localStorage is blocked (private windows). */
 const unstored = new Map<string, string | null>();
 const watchers = new Set<() => void>();

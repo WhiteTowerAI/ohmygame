@@ -8,7 +8,8 @@
     {
       "id": "suzu-no-ne",
       "name": "Under One Roof, Sound of Bells",
-      "description": "A heartwarming Japanese-Chinese bilingual visual novel at a mountain-foot shrine: help Koharu, Mameta and Haku prepare a secret anniversary surprise for the Fox Miko across 21 scenes, 5 Live2D characters, day/dusk/night lighting and 3 endings."
+      "description": "A heartwarming Japanese-Chinese bilingual visual novel at a mountain-foot shrine: help Koharu, Mameta and Haku prepare a secret anniversary surprise for the Fox Miko across 21 scenes, 5 Live2D characters, day/dusk/night lighting and 3 endings.",
+      "plugins": ["galgame"]
     },
     {
       "id": "storm-chasers",

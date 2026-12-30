@@ -11980,29 +11980,274 @@ button.game-subpage-path:hover {
   border-color: var(--color-border-strong);
 }
 
-.project-body {
-  flex-direction: column;
-}
-
-.project-body > .project-plugin-notice {
+/* Top-bar missing/disabled project plugins pill & action-list Popover. */
+.project-plugins-pill {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  max-width: 240px;
+  height: 26px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  transition: border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
-.project-plugin-notice {
+.project-plugins-pill:hover,
+.project-plugins-pill.is-open {
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.project-plugins-pill-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px 0 5px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.project-plugins-pill-trigger:hover,
+:where(:root[data-focus-modality="keyboard"]) .project-plugins-pill-trigger:focus-visible {
+  background: var(--color-hover);
+  color: var(--color-text);
+  outline: none;
+}
+
+.project-plugins-pill-icons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.project-plugins-pill-icons > .plugin-tile {
+  border-radius: 5px;
+}
+
+.project-plugins-pill-icons > .plugin-tile + .plugin-tile {
+  margin-left: -5px;
+  box-shadow: 0 0 0 1.5px var(--color-surface);
+}
+
+.project-plugins-pill-label {
+  overflow: hidden;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-plugins-pill-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.project-plugins-pill-close:hover,
+:where(:root[data-focus-modality="keyboard"]) .project-plugins-pill-close:focus-visible {
+  background: var(--color-hover);
+  color: var(--color-text);
+  outline: none;
+}
+
+.project-plugins-popover {
+  display: flex;
+  flex-direction: column;
+  width: 344px;
+  max-width: calc(100vw - 16px);
+  padding: 0;
+  overflow: hidden;
+}
+
+.project-plugins-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.project-plugins-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.project-plugins-popover-count {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-fill);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+
+.project-plugins-popover-note {
+  padding: 8px 12px 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.project-plugins-popover-alert {
+  padding: 8px 12px 0;
+}
+
+.project-plugins-popover-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 312px;
+  padding: 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.project-plugins-popover-list.is-single {
+  padding: 10px 10px 8px;
+}
+
+.project-plugins-popover-row {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: 0 var(--space-2) var(--space-2) 0;
-  padding: 4px var(--space-2) 4px var(--space-3);
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: var(--radius-md);
+}
+
+.project-plugins-popover-row:hover {
+  background: var(--color-hover);
+}
+
+.project-plugins-popover-info {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.project-plugins-popover-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.project-plugins-popover-text strong {
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-plugins-popover-text small {
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-plugins-popover-row .project-plugin-actions {
+  gap: 4px;
+}
+
+.project-plugins-popover-row .project-plugin-star {
+  width: 24px;
+  height: 24px;
+}
+
+.project-plugins-popover-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  border-top: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-fill) 45%, transparent);
+}
+
+.project-plugins-popover-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.project-plugins-popover-link:hover,
+:where(:root[data-focus-modality="keyboard"]) .project-plugins-popover-link:focus-visible {
+  background: var(--color-hover);
+  color: var(--color-text);
+  outline: none;
+}
+
+.project-plugins-popover-link.is-forward {
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-medium);
+}
+
+.project-plugin-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.project-plugin-review-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
 }
 
-.project-frame.is-rail-hidden .project-plugin-notice {
-  margin-left: var(--space-2);
+.project-plugin-review-card > .plugin-update-line:first-child {
+  color: var(--color-text);
+  font-weight: var(--weight-semibold);
+}
+
+.project-plugin-review-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
 }
 
 .project-workspace {
@@ -12232,17 +12477,9 @@ button.game-subpage-path:hover {
 }
 
 @media (max-width: 760px) {
-  .project-plugin-notice {
-    margin-left: var(--space-2);
+  .project-plugins-pill {
+    max-width: 170px;
   }
-}
-
-.project-plugin-notice-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* The beta.6 letter (update-letter.tsx); goes with it at beta.8. */
