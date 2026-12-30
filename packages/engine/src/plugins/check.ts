@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { MAX_PLUGIN_CATEGORIES } from "@omg/protocol";
 import { SEMVER_TAG } from "./archive.ts";
 import { CATEGORIES, MANIFEST, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
 import { type IndexedPlugin, MAX_ARCHIVE_BYTES } from "./market.ts";
@@ -77,7 +78,7 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
  * (`WhiteTowerAI/ohmygame-plugins`), keeping every Discover field in lockstep with `market.ts`.
  */
 export async function indexedPlugin(root: string, manifest: Manifest, id: string, icon?: string): Promise<IndexedPlugin> {
-  const categories = manifest.categories?.filter((item) => CATEGORIES.includes(item));
+  const categories = manifest.categories ? [...new Set(manifest.categories.filter((item) => CATEGORIES.includes(item)))].slice(0, MAX_PLUGIN_CATEGORIES) : undefined;
   const pages = manifest.pages?.map(({ id: pageId, place, title }) => ({ id: pageId, place, ...(title ? { title } : {}) }));
   const templates = (await templatesOf(root, manifest)).map(({ name, title }) => ({ name, title }));
   const skills = skillsOf(root, manifest.skills);

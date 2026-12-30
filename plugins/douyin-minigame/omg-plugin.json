@@ -10,10 +10,7 @@
     }
   ],
   "icon": "assets/icon.png",
-  "categories": [
-    "engine",
-    "publishing"
-  ],
+  "categories": ["publishing"],
   "programs": {
     "node": {
       "about": {"en": "The Node that runs OhMyGame, which runs tmg: so tmg works when no Node of yours is on the app's PATH", "zh-CN": "运行 OhMyGame 的 Node，用来运行 tmg：这样应用的 PATH 上没有你自己的 Node 也能用"},

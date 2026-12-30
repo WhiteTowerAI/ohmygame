@@ -12,8 +12,9 @@ import { createTarGz, tarFailure } from "../core/process.ts";
 import type { GitHubApi } from "../github/account.ts";
 import { alreadyExists, commitFiles, isValidRepositoryName, type RepositoryFile } from "../github/commit.ts";
 import { SEMVER_TAG } from "./archive.ts";
-import { type Manifest, MANIFEST, wordsIn } from "./manifest.ts";
+import { type Manifest, MANIFEST, validatePluginCategories, wordsIn } from "./manifest.ts";
 import { MAX_ARCHIVE_BYTES, TOPIC } from "./market.ts";
+import { parseJson } from "../core/stored.ts";
 
 export interface PublishedPlugin {
   /** What the plugin index calls it: `<login>/<name>`. */
@@ -25,12 +26,19 @@ export interface PublishedPlugin {
   asset: string;
 }
 
-function readSnapshot(root: string, files: readonly string[]): RepositoryFile[] {
-  return files.map((file) => ({
-    path: file,
-    bytes: readFileSync(path.join(root, file)),
-    mode: statSync(path.join(root, file)).mode & 0o111 ? "100755" : "100644",
-  }));
+function readSnapshot(root: string, files: readonly string[], categories?: readonly string[]): RepositoryFile[] {
+  return files.map((file) => {
+    let bytes = readFileSync(path.join(root, file));
+    if (file === MANIFEST && categories) {
+      const parsed = parseJson(bytes.toString("utf8")) as Record<string, unknown>;
+      bytes = Buffer.from(`${JSON.stringify({ ...parsed, categories }, null, 2)}\n`);
+    }
+    return {
+      path: file,
+      bytes,
+      mode: statSync(path.join(root, file)).mode & 0o111 ? "100755" : "100644",
+    };
+  });
 }
 
 async function packSnapshot(name: string, files: readonly RepositoryFile[]): Promise<Buffer> {
@@ -60,10 +68,19 @@ export async function packPlugin(root: string, name: string, files: readonly str
  * Publishes the plugin at `root` (checked: `files` are what it is made of) to `<login>/<repository>`. Refuses a
  * version that is already released there, before changing anything.
  */
-export async function publishPlugin(github: GitHubApi, root: string, manifest: Manifest, files: readonly string[], repository = manifest.name, wait?: (ms: number) => Promise<unknown>): Promise<PublishedPlugin> {
+export async function publishPlugin(
+  github: GitHubApi,
+  root: string,
+  manifest: Manifest,
+  files: readonly string[],
+  repository = manifest.name,
+  wait?: (ms: number) => Promise<unknown>,
+  categories?: readonly string[],
+): Promise<PublishedPlugin> {
   if (!isValidRepositoryName(repository)) throw new EngineError("invalid_input", "A repository's name has letters, digits, '.', '-' and '_' (and cannot be '.' or '..')");
   if (!SEMVER_TAG.test(manifest.version)) throw new EngineError("invalid_input", `${MANIFEST} "version" (${manifest.version}) must be a semantic version, such as "0.1.0"`);
-  const committed = readSnapshot(root, files);
+  const validatedCategories = categories !== undefined ? validatePluginCategories(categories) : undefined;
+  const committed = readSnapshot(root, files, validatedCategories);
   const first = committed.find((file) => file.path === MANIFEST);
   if (!first) throw new EngineError("invalid_input", `${MANIFEST} must be a regular file at the top of the plugin folder`);
   const archive = await packSnapshot(manifest.name, committed);
