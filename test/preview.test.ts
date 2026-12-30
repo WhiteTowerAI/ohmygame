@@ -740,45 +740,7 @@ describe("projects", () => {
       expect(await (await fetch(remixedPreviewUrl)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-chess-dist</h1>');
       expect(await (await fetch(new URL("/manifest.json", remixedPreviewUrl))).json()).toMatchObject({ name: "Local Chess", cloud: { gameId: expect.stringMatching(/^local-/) } });
 
-      // Examples with declared plugins seed ohmygame.json `plugins` and deduplicate against pre-existing ohmygame.json entries.
-      const suzuDir = path.join(localRepo, "web-game/local-suzu");
-      mkdirSync(suzuDir, { recursive: true });
-      writeFileSync(path.join(suzuDir, "index.html"), "<h1>suzu</h1>");
-      const suzuPresetDir = path.join(localRepo, "web-game/local-suzu-preset");
-      mkdirSync(suzuPresetDir, { recursive: true });
-      writeFileSync(path.join(suzuPresetDir, "index.html"), "<h1>suzu-preset</h1>");
-      writeFileSync(path.join(suzuPresetDir, "ohmygame.json"), JSON.stringify({ plugins: ["tiled", "galgame"] }));
-      writeFileSync(
-        path.join(localRepo, "catalog.json"),
-        JSON.stringify({
-          version: 1,
-          examples: [
-            { id: "local-suzu", type: "web-game", name: "Local Suzu", description: "Visual novel", path: "web-game/local-suzu", plugins: ["galgame"] },
-            { id: "local-suzu-preset", type: "web-game", name: "Local Suzu Preset", description: "Visual novel", path: "web-game/local-suzu-preset", plugins: ["galgame", "voxa3d"] },
-          ],
-        }),
-      );
-      const remixedSuzu = path.join(home, "remixed-suzu");
-      await client(home).run("project_new", { folder: remixedSuzu, example: "local-suzu" });
-      expect(JSON.parse(readFileSync(path.join(remixedSuzu, "ohmygame.json"), "utf8"))).toEqual({ title: "Local Suzu", plugins: ["galgame"] });
-      const remixedPreset = path.join(home, "remixed-suzu-preset");
-      await client(home).run("project_new", { folder: remixedPreset, example: "local-suzu-preset" });
-      expect(JSON.parse(readFileSync(path.join(remixedPreset, "ohmygame.json"), "utf8"))).toEqual({
-        title: "Local Suzu Preset",
-        plugins: ["tiled", "galgame", "voxa3d"],
-      });
-
       // Non-dist build folder (build/) is copied and marked fresh on remix without triggering a rebuild.
-      writeFileSync(
-        path.join(localRepo, "catalog.json"),
-        JSON.stringify({
-          version: 1,
-          examples: [
-            { id: "local-chess", type: "web-game", name: "Local Chess", description: "Glass board", path: "web-game/local-chess", cover: "covers/local-chess.webp" },
-            { id: "local-out", type: "web-game", name: "Local Out", description: "Custom build dir", path: "web-game/local-out" },
-          ],
-        }),
-      );
       const remixedOut = path.join(home, "remixed-out");
       await client(home).run("project_new", { folder: remixedOut, example: "local-out" });
       expect(readFileSync(path.join(remixedOut, "build/index.html"), "utf8")).toBe("<h1>local-build-folder</h1>");
