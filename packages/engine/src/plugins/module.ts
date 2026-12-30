@@ -8,7 +8,7 @@ import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, r
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import type { PluginEventData } from "@omg/protocol";
+import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, type PluginEventData } from "@omg/protocol";
 import { type CallContext, defineEntry, requireLocal, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
@@ -21,8 +21,8 @@ import { isOfficialSource, officialMarketSource, officialSharedProvider, PROVIDE
 import { Secret } from "../core/secrets.ts";
 import { parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored } from "../core/stored.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
-import { BUNDLED_NAME, bundledFolder, bundledPluginsSync } from "./seeds.ts";
-import { checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
+import { BUNDLED_NAME, bundledFolder, bundledPluginsSync, providerMediaKinds } from "./seeds.ts";
+import { categoryNotes, checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, readManifest, tooNew, validatePluginCategories, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
 import { ManagedProcesses } from "./processes.ts";
 import { agentPrograms, invalidatePluginAgents, pluginAgents, pluginProgram, pluginPrograms, setProgram } from "../chat/agents.ts";
@@ -88,7 +88,7 @@ const comesInstalled = (manifest: Manifest, provides?: readonly MediaKind[]) =>
   Boolean(provides?.length) ||
   PROVIDERS.some((provider) => provider.plugin?.name === manifest.name);
 
-const TOOL_CATEGORIES = new Set(["engine", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "theme", "learning"]);
+const TOOL_CATEGORIES = new Set(PLUGIN_CATEGORIES.filter((category) => category.group !== "models" && category.group !== "agents").map((category) => category.id));
 
 /** Whether a plugin is a project tool, panel, or engine (rather than a global coding agent or AI model service). */
 function isProjectTool(manifest: Manifest | undefined, provides: readonly string[] = []): boolean {
@@ -97,7 +97,7 @@ function isProjectTool(manifest: Manifest | undefined, provides: readonly string
   const categories = manifest.categories ?? [];
   if (categories.includes("engine")) return true;
   if (manifest.agents?.length || categories.includes("agent")) return false;
-  if (provides.length || categories.includes("gateway")) return false;
+  if (provides.length || categories.includes("gateway") || categories.includes("model")) return false;
   if (Object.keys(manifest.secrets).length && !categories.some((category) => TOOL_CATEGORIES.has(category))) return false;
   return true;
 }
@@ -1954,7 +1954,7 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const { root, manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
           const pages = manifest.pages?.length ?? 0;
-          const notes: string[] = [];
+          const notes: string[] = [...(await categoryNotes(root))];
           if (pages) {
             for (const file of files) {
               if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
@@ -2003,20 +2003,44 @@ export function pluginsModule(): EngineModule {
         input: Type.Object({
           folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }),
           repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: REPOSITORY_NAME_PATTERN, description: "The repository's name; the plugin's by default" })),
+          categories: Type.Optional(
+            Type.Array(Type.String({ minLength: 1 }), {
+              minItems: 1,
+              maxItems: MAX_PLUGIN_CATEGORIES,
+              description: "1–3 Discover categories (primary first), written into the published omg-plugin.json without editing local files",
+            }),
+          ),
         }),
         preview: async (input, context) => {
           const login = GitHubAccount.for(home).view().login;
           if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
-          const { manifest, files, size } = await checked(input.folder, context);
+          const override = input.categories ? validatePluginCategories(input.categories) : undefined;
+          const { root, manifest, files, size } = await checked(input.folder, context);
+          const effectiveCategories = override ?? manifest.categories ?? [];
           const repository = `github.com/${login}/${input.repository ?? manifest.name}`;
+          const warnings = override ? [] : await categoryNotes(root);
           return {
-            text: `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and OhMyGame's plugin index lists it as ${login.toLowerCase()}/${manifest.name}.`,
-            data: { login, repository: `https://${repository}`, id: `${login.toLowerCase()}/${manifest.name}`, name: manifest.name, version: manifest.version, files: files.length },
+            text: [
+              `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and OhMyGame's plugin index lists it as ${login.toLowerCase()}/${manifest.name}.`,
+              ...(effectiveCategories.length ? [`Categories: ${effectiveCategories.join(", ")}`] : []),
+              ...warnings.map((warning) => `Warning: ${warning}`),
+            ].join("\n"),
+            data: {
+              login,
+              repository: `https://${repository}`,
+              id: `${login.toLowerCase()}/${manifest.name}`,
+              name: manifest.name,
+              version: manifest.version,
+              files: files.length,
+              ...(effectiveCategories.length ? { categories: effectiveCategories } : {}),
+              ...(warnings.length ? { warnings } : {}),
+            },
           };
         },
         run: async (input, context) => {
+          const override = input.categories ? validatePluginCategories(input.categories) : undefined;
           const { root, manifest, files } = await checked(input.folder, context);
-          const published = await GitHubAccount.for(home).session((github) => publishPlugin(github, root, manifest, files, input.repository));
+          const published = await GitHubAccount.for(home).session((github) => publishPlugin(github, root, manifest, files, input.repository, undefined, override));
           return { text: `Published ${manifest.name} ${manifest.version}: ${published.release} (${published.asset}).`, data: published };
         },
       }),
@@ -2054,6 +2078,7 @@ export function pluginsModule(): EngineModule {
               ? loaded.get(previousName)
               : undefined;
           const icon = await iconOf(found, manifest);
+          const warnings = await categoryNotes(found);
           const setKeys = readKeys()[manifest.name] ?? {};
           const plugin = {
             folder: found,
@@ -2062,6 +2087,8 @@ export function pluginsModule(): EngineModule {
             ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
             version: manifest.version,
             description: manifest.description,
+            categories: manifest.categories ?? [],
+            ...(warnings.length ? { warnings } : {}),
             ...(icon ? { icon } : {}),
             keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[key])])),
             ...keyFacts(manifest),
@@ -2317,7 +2344,8 @@ export function pluginsModule(): EngineModule {
             const current = loaded.get(name);
             const manifest = manifests.get(name);
             const liveProvides = madeBy(current?.entries ?? []);
-            const provides = liveProvides.length ? liveProvides : installed.disabled ? (installed.provides ?? []) : [];
+            const providerKinds = isOfficialSource(name, installed.source) ? (providerMediaKinds(name) ?? []) : [];
+            const provides = liveProvides.length ? liveProvides : installed.disabled ? (installed.provides?.length ? installed.provides : providerKinds) : providerKinds;
             const hasCommands = (current?.entries ?? []).some((entryName) => {
               const descriptor = catalog.get(entryName)?.descriptor;
               return Boolean(descriptor && !descriptor.provides && descriptor.agents !== false && descriptor.risk !== "secret");
@@ -2394,7 +2422,7 @@ export function pluginsModule(): EngineModule {
             (input.all ? bundled : [])
               .filter(({ manifest, provides }) => !state.plugins[manifest.name] && comesInstalled(manifest, provides))
               .map(async ({ folder: shippedFolder, manifest, provides: seedProvides }) => {
-              const made = seedProvides?.length ? seedProvides : (PROVIDERS.find((provider) => provider.plugin?.name === manifest.name)?.plugin?.kinds ?? []);
+              const made = seedProvides?.length ? seedProvides : (providerMediaKinds(manifest.name) ?? []);
               const icon = await iconOf(shippedFolder, manifest);
               const incompatible = tooNew(manifest, release);
               return {

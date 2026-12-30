@@ -36,7 +36,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
   // Plugins' settings pages, after the app's own sections.
   const pluginPages = usePluginPages("settings") ?? [];
   const pluginShown = pluginPages.find((page) => pluginSection(page) === shown);
-  const hasSubpage = Boolean(detail) && (shown === "agents" || shown === "providers" || (shown === "account" && detail === "plans"));
+  const hasSubpage = Boolean(detail) && (shown === "agents" || shown === "providers");
   return (
     <div className="page-frame is-bare">
       {/* In the desktop shell, the page's top edge drags the window across both section and narrow list views. */}
@@ -103,7 +103,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
               {shown === "mcp" ? <McpConnections /> : null}
               {shown === "mcpServer" ? <McpServer /> : null}
               {shown === "network" ? <Network /> : null}
-              {shown === "account" ? <Account detail={detail} /> : null}
+              {shown === "account" ? <Account /> : null}
               {shown === "usage" ? <TokenUsage /> : null}
               {shown === "about" ? <About /> : null}
               {isPluginSection(shown) ? (

@@ -12,7 +12,8 @@ import { EngineError } from "../core/errors.ts";
 import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
-import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PACKAGED_BUNDLE, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
+import { MAX_PLUGIN_CATEGORIES } from "@omg/protocol";
+import { AGENT_ID, APP_VERSION, CATEGORIES, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PACKAGED_BUNDLE, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
@@ -221,9 +222,12 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
     if (tooNew(plugin, appRelease)) continue;
     const kept = newest.get(plugin.id);
     if (kept && !newer(version.version, kept.version)) continue;
-    const { about: rawAbout, homepage: rawHomepage, try: rawTry, pages: rawPages, templates: rawTemplates, skills: rawSkills, agents: rawAgents, ...base } = plugin;
+    const { about: rawAbout, homepage: rawHomepage, categories: rawCategories, try: rawTry, pages: rawPages, templates: rawTemplates, skills: rawSkills, agents: rawAgents, ...base } = plugin;
     const about = words(rawAbout, MAX_ABOUT);
     const homepage = httpsUrl(rawHomepage);
+    const categories = Array.isArray(rawCategories)
+      ? [...new Set(rawCategories.filter((each): each is string => typeof each === "string" && CATEGORIES.includes(each)))].slice(0, MAX_PLUGIN_CATEGORIES)
+      : [];
     const tries = Array.isArray(rawTry) ? rawTry.slice(0, MAX_TRIES).map((each) => words(each, 200)).filter((each): each is Words => Boolean(each)) : [];
     const seenPages = new Set<string>();
     const pages = Array.isArray(rawPages)
@@ -255,6 +259,7 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
       ...base,
       ...(about ? { about } : {}),
       ...(homepage ? { homepage } : {}),
+      ...(categories.length ? { categories } : {}),
       ...(tries.length ? { try: tries } : {}),
       ...(pages.length ? { pages } : {}),
       ...(templates.length ? { templates } : {}),

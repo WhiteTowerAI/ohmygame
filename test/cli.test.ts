@@ -125,13 +125,15 @@ describe("before the engine runs", () => {
         path.join(localCheckout, "catalog.json"),
         JSON.stringify({
           version: 1,
-          examples: [{ id: "mini-chess", type: "web-game", name: "Mini Chess", description: "Crystal chess", path: "web-game/mini-chess" }],
+          examples: [{ id: "mini-chess", type: "web-game", name: "Mini Chess", description: "Crystal chess", path: "web-game/mini-chess", plugins: ["galgame"] }],
         }),
       );
       writeFileSync(path.join(localCheckout, "web-game/mini-chess/index.html"), "<title>Mini Chess</title>");
       expect(run({ home: other }, ["config", "set", "examples.url", localCheckout])).toMatchObject({ code: 0 });
       expect(run({ home: other }, ["examples"]).stdout).toContain("mini-chess  Mini Chess  Crystal chess");
       expect(run({ home: other }, ["new", "my-chess", "--example", "mini-chess"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made my-chess from the example Mini Chess") });
+      expect(JSON.parse(readFileSync(path.join(other, "my-chess", "ohmygame.json"), "utf8"))).toEqual({ title: "Mini Chess", plugins: ["galgame"] });
+      expect(JSON.parse(run({ home: other, cwd: path.join(other, "my-chess") }, ["plugin", "list", "--json"]).stdout).result.data.starred).toEqual(["galgame"]);
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await examples.close();
@@ -1093,7 +1095,8 @@ describe("with the engine", () => {
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
     expect(listed.plugins.find((plugin) => plugin.name === "fal")).toMatchObject({ keys: { apiKey: false }, keyNotes: { apiKey: both }, categories: ["gateway"], provides: ["image", "video", "audio", "3d"] });
     expect(listed.plugins.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", homepage: "https://antigravity.google/docs/cli/install", categories: ["agent"], agents: ["antigravity"], keys: {} });
-    expect(listed.plugins.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
+    expect(listed.plugins.find((plugin) => plugin.name === "openai")).toMatchObject({ categories: ["model", "art"], provides: ["image"] });
+    expect(listed.plugins.find((plugin) => plugin.name === "fish-audio")).toMatchObject({ categories: ["model", "audio"], provides: ["audio"] });
     // Each says what it is, and what to try it with (Try it on the plugins page), in English and Chinese; one that adds an
     // agent is tried in a chat with it.
     for (const plugin of listed.plugins) {
@@ -2657,7 +2660,10 @@ describe("with the engine", () => {
       expect(forked).toMatchObject({ source: "spark", name: "spark-fork", folder: forkedDir });
       expect(forked.files).toEqual(expect.arrayContaining(["omg-plugin.json", "entries.mjs"]));
       expect(JSON.parse(readFileSync(path.join(forkedDir, "omg-plugin.json"), "utf8")).name).toBe("spark-fork");
-      expect(there("plugin", "check", forkedDir).code).toBe(0);
+      const checkedFork = there("plugin", "check", forkedDir);
+      expect(checkedFork.code).toBe(0);
+      expect(checkedFork.stdout).toContain("Note: Add 1–3 categories in omg-plugin.json");
+      expect(there("plugin", "publish", "--help").stdout).toContain("--categories");
       expect(there("plugin", "fork", "spark", forkedDir).code).not.toBe(0);
 
       // Skills CLI e2e: install global Skill, toggle per-project with `omg skill enable`, preview PNG, and move to project.
@@ -3094,6 +3100,22 @@ describe("installed as `bun run package` lays it out", () => {
       expect(refused.code).not.toBe(0);
       expect(refused.stderr).toContain("later needs OhMyGame 9.0.0 or newer; this is 0.1.0. Update OhMyGame first.");
       expect(refused.stderr).toContain("omg update");
+
+      // A packaged install missing its bundled Node refuses to fall back to system `node` on PATH (e.g. mid-update).
+      const incomplete = path.join(home, "incomplete-installed");
+      mkdirSync(path.join(incomplete, "bin"), { recursive: true });
+      mkdirSync(path.join(incomplete, "lib/omg/engine"), { recursive: true });
+      const incompleteOmg = path.join(incomplete, windows ? "bin/omg.exe" : "bin/omg");
+      copyFileSync(path.join(installed, windows ? "bin/omg.exe" : "bin/omg"), incompleteOmg);
+      writeFileSync(path.join(incomplete, "lib/omg/engine/main.mjs"), "// bundle\n");
+      const withSystemNode = spawnSync(incompleteOmg, ["status"], {
+        cwd: home,
+        encoding: "utf8",
+        env: { ...process.env, OMG_HOME: path.join(home, "incomplete-home"), NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...own.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${own.env.PATH}` },
+        timeout: 30_000,
+      });
+      expect(withSystemNode.status).toBe(3);
+      expect(withSystemNode.stderr).toContain("bundled runtime is missing or still updating");
     } finally {
       omgThere("stop", "--no-start");
     }
@@ -3570,6 +3592,53 @@ describe("omg mcp", () => {
     expect(detailedData.result.data.releases[0]!.notesZhCN).toBeTruthy();
 
     expect(omg("release", "notes", "--since", "bad-version")).toMatchObject({ code: 2, stderr: expect.stringContaining("Invalid version") });
+    expect(omg("release", "notes", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("--include-available") });
+
+    // End-to-end Rust CLI -> engine `--include-available` hydrates a known newer version's release-notes.json.
+    const updateFeed = path.join(home, "release-notes-feed");
+    mkdirSync(updateFeed, { recursive: true });
+    writeFileSync(path.join(updateFeed, `${packageName()}.version`), "99.0.0\n");
+    writeFileSync(
+      path.join(updateFeed, "release-notes.json"),
+      JSON.stringify({
+        version: 2,
+        appVersion: "99.0.0",
+        releases: [
+          {
+            version: "99.0.0",
+            date: "2026-12-30",
+            highlightItems: [{ title: { en: "Future release", "zh-CN": "未来版本" }, body: { en: "Preview notes before updating.", "zh-CN": "更新前预览日志。" } }],
+            notes: "### Added\n- Pre-install notes from feed \x1b[31msafe\x1b[0m.",
+            notesZhCN: "### 新增\n- 更新前可读日志。",
+          },
+        ],
+      }),
+    );
+    expect(omg("config", "set", "update.url", updateFeed).code).toBe(0);
+    try {
+      expect(omg("update", "--check").code).toBe(0);
+      const localOnly = JSON.parse(omg("release", "notes", "--limit", "2", "--details", "--json").stdout) as {
+        result: { data: { releases: { version: string }[] } };
+      };
+      expect(localOnly.result.data.releases.some((r) => r.version === "99.0.0")).toBe(false);
+
+      const withAvailableJson = JSON.parse(omg("release", "notes", "--limit", "2", "--details", "--include-available", "--json").stdout) as {
+        result: { data: { releases: { version: string; notes?: string; notesZhCN?: string }[] } };
+      };
+      expect(withAvailableJson.result.data.releases[0]).toMatchObject({
+        version: "99.0.0",
+        notes: expect.stringContaining("Pre-install notes from feed"),
+        notesZhCN: expect.stringContaining("更新前可读日志"),
+      });
+
+      const withAvailableText = omg("release", "notes", "--limit", "1", "--details", "--include-available");
+      expect(withAvailableText.code).toBe(0);
+      expect(withAvailableText.stdout).toContain("OhMyGame 99.0.0");
+      expect(withAvailableText.stdout).toContain("Pre-install notes from feed safe.");
+      expect(withAvailableText.stdout).not.toContain("\x1b");
+    } finally {
+      omg("config", "unset", "update.url");
+    }
 
     // `agents: false`: excluded from default MCP tools/list.
     const mcp = await session({ OMG_HOME: home });
@@ -3610,9 +3679,84 @@ describe("omg mcp", () => {
       expect(names.has("chat_send")).toBe(false);
       expect(names.has("chat_answer")).toBe(false);
       expect(names.has("chat_mode")).toBe(false);
+      expect(names.has("github_star")).toBe(false);
     } finally {
       mcp.child.stdin!.end();
       await new Promise((resolve) => mcp.child.once("exit", resolve));
+    }
+  });
+
+  test("github star previews publicly, stars via OAuth or local gh CLI, and degrades cleanly when unavailable", async () => {
+    const starHome = mkdtempSync(path.join(home, "github-star-"));
+    const bin = path.join(starHome, "bin");
+    const emptyBin = path.join(starHome, "empty-bin");
+    mkdirSync(emptyBin, { recursive: true });
+    const ghLog = path.join(starHome, "gh-args.json");
+    writeProgram(
+      path.join(bin, "gh"),
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ghLog)}, JSON.stringify(process.argv.slice(2)));\n`,
+    );
+    const github = await startFakeGitHub("Octo", [{ access_token: "gho_valid" }], 0);
+    const baseEnv = {
+      OMG_GITHUB_API: github.origin,
+      OMG_GITHUB_LOGIN: github.origin,
+      OMG_KEYCHAIN: "file",
+      OMG_PATH_PROBE: "1",
+    };
+    try {
+      // 1. Public entry requires --yes confirmation first.
+      const preview = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star"]);
+      expect(preview).toMatchObject({ code: 7, stdout: expect.stringContaining("WhiteTowerAI/ohmygame") });
+
+      // 2. Signed-in OhMyGame GitHub OAuth stars via REST API directly without invoking gh.
+      expect((await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "login"])).code).toBe(0);
+      const viaOauth = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star", "--yes", "--json"]);
+      expect(viaOauth.code, viaOauth.stderr).toBe(0);
+      expect(JSON.parse(viaOauth.stdout)).toMatchObject({
+        result: { data: { starred: true, via: "oauth", url: "https://github.com/WhiteTowerAI/ohmygame" } },
+      });
+      expect(github.starred.has("whitetowerai/ohmygame")).toBe(true);
+      expect(existsSync(ghLog)).toBe(false);
+
+      // 3. Revoked OAuth returns browser fallback without silently switching to a different gh CLI login.
+      github.revoke();
+      const revoked = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star", "--yes", "--json"]);
+      expect(revoked.code, revoked.stderr).toBe(0);
+      expect(JSON.parse(revoked.stdout)).toMatchObject({
+        result: { data: { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" } },
+      });
+      expect(existsSync(ghLog)).toBe(false);
+
+      // 4. Signed out from OhMyGame GitHub: falls back to local `gh api --hostname github.com -X PUT user/starred/WhiteTowerAI/ohmygame`.
+      const viaGh = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star", "--yes", "--json"]);
+      expect(viaGh.code, viaGh.stderr).toBe(0);
+      expect(JSON.parse(viaGh.stdout)).toMatchObject({
+        result: { data: { starred: true, via: "gh", url: "https://github.com/WhiteTowerAI/ohmygame" } },
+      });
+      expect(JSON.parse(readFileSync(ghLog, "utf8"))).toEqual(["api", "--hostname", "github.com", "-X", "PUT", "user/starred/WhiteTowerAI/ohmygame"]);
+
+      // 5. Unreadable stored OhMyGame GitHub credential does not silently fall through to ambient gh CLI.
+      rmSync(ghLog, { force: true });
+      writeFileSync(path.join(starHome, "github.json"), "{corrupt", { mode: 0o600 });
+      const corruptOauth = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star", "--yes", "--json"]);
+      expect(corruptOauth.code, corruptOauth.stderr).toBe(0);
+      expect(JSON.parse(corruptOauth.stdout)).toMatchObject({
+        result: { data: { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" } },
+      });
+      expect(existsSync(ghLog)).toBe(false);
+      rmSync(path.join(starHome, "github.json"), { force: true });
+
+      // 6. Neither OAuth nor gh on PATH: degrades gracefully with browser URL.
+      run({ home: starHome }, ["stop"]);
+      const noGh = await runAsync({ home: starHome, env: { ...baseEnv, PATH: emptyBin } }, ["github", "star", "--yes", "--json"]);
+      expect(noGh.code, noGh.stderr).toBe(0);
+      expect(JSON.parse(noGh.stdout)).toMatchObject({
+        result: { data: { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" } },
+      });
+    } finally {
+      run({ home: starHome }, ["stop"]);
+      await github.close();
+      rmSync(starHome, { recursive: true, force: true });
     }
   });
 });

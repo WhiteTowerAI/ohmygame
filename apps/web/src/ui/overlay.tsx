@@ -150,7 +150,13 @@ function useDismiss(
         event.stopPropagation();
         const focused = refs.some((ref) => ref.current?.contains(document.activeElement));
         closeRef.current();
-        if (focused) refs[0]?.current?.focus();
+        if (focused) {
+          const anchorEl = refs[0]?.current;
+          if (anchorEl) {
+            const target = anchorEl.tabIndex >= 0 ? anchorEl : anchorEl.querySelector<HTMLElement>("button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])");
+            (target ?? anchorEl).focus();
+          }
+        }
       }
     };
     document.addEventListener("pointerdown", onPointer, true);

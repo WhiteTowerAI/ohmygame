@@ -20,6 +20,7 @@ import { unzipFile } from "../core/zip.ts";
 import { buildGame, builtFolder } from "../share/pack.ts";
 import { createArchiveTempDir, startFrom } from "./archive.ts";
 import { projectFiles } from "./contents.ts";
+import { projectPluginsFrom } from "./paths.ts";
 
 export const EXAMPLES = path.join(import.meta.dirname, "examples");
 export const DEFAULT_EXAMPLES_URL = "https://updates.ohmygame.ai/desktop/examples-v1/";
@@ -35,6 +36,8 @@ export interface Example {
   description: string;
   /** Built with Vite: comes with its built game for dist/. */
   build?: boolean;
+  /** Plugins to star in ohmygame.json when starting a project from this example. */
+  plugins?: string[];
 }
 
 interface Catalog {
@@ -69,14 +72,15 @@ function readLocalCheckout(source: string): { root: string; examples: LocalExamp
   const examples: LocalExample[] = [];
   for (const item of raw.examples as Record<string, unknown>[]) {
     if (!item || typeof item !== "object") continue;
-    const { id, type, name, description, path: relPath, cover: relCover } = item;
+    const { id, type, name, description, path: relPath, cover: relCover, plugins: rawPlugins } = item;
     if (typeof id !== "string" || !id || (type !== undefined && type !== "web-game") || typeof name !== "string" || !name || typeof description !== "string" || typeof relPath !== "string" || !relPath) continue;
     const folder = path.resolve(root, relPath);
     if (!isInsidePath(root, folder) || !existsSync(folder)) continue;
     const build = hasBuildScript(folder);
+    const plugins = projectPluginsFrom({ plugins: rawPlugins });
     const coverCandidate = typeof relCover === "string" && relCover ? path.resolve(root, relCover) : undefined;
     const cover = coverCandidate && isInsidePath(root, coverCandidate) && existsSync(coverCandidate) ? coverCandidate : undefined;
-    examples.push({ id, name, description, ...(build ? { build: true } : {}), folder, ...(cover ? { cover } : {}) });
+    examples.push({ id, name, description, ...(build ? { build: true } : {}), ...(plugins.length ? { plugins } : {}), folder, ...(cover ? { cover } : {}) });
   }
   return { root, examples };
 }
@@ -87,7 +91,7 @@ export function exampleCatalog(source?: string): Catalog {
     const local = readLocalCheckout(source);
     return {
       source: { repository: local.root, commit: "local" },
-      examples: local.examples.map(({ id, name, description, build }) => ({ id, name, description, ...(build ? { build } : {}) })),
+      examples: local.examples.map(({ id, name, description, build, plugins }) => ({ id, name, description, ...(build ? { build } : {}), ...(plugins?.length ? { plugins } : {}) })),
     };
   }
   try {

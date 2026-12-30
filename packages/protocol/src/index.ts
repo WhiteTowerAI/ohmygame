@@ -1313,6 +1313,41 @@ export const SKILL_CATEGORIES: readonly { id: string; name: LocalizedText }[] = 
 ];
 export const SKILL_CATEGORY_IDS: readonly string[] = SKILL_CATEGORIES.map((category) => category.id);
 
+/** Top-level Discover shelf groups for OhMyGame plugins. */
+export type PluginCategoryGroup = "create" | "engine" | "ship" | "models" | "agents" | "connect";
+
+/** Recommended and publish-enforced maximum number of categories per plugin (primary first). */
+export const MAX_PLUGIN_CATEGORIES = 3;
+
+/** Standard Plugins marketplace categories (primary category first; 1–3 per plugin). */
+export const PLUGIN_CATEGORIES: readonly { id: string; group: PluginCategoryGroup; name: LocalizedText }[] = [
+  { id: "art", group: "create", name: { en: "Art", "zh-CN": "美术" } },
+  { id: "3d", group: "create", name: { en: "3D", "zh-CN": "3D" } },
+  { id: "audio", group: "create", name: { en: "Audio", "zh-CN": "音频" } },
+  { id: "video", group: "create", name: { en: "Video", "zh-CN": "视频" } },
+  { id: "design", group: "create", name: { en: "Game design", "zh-CN": "玩法与关卡" } },
+  { id: "story", group: "create", name: { en: "Story & text", "zh-CN": "剧情与文本" } },
+  { id: "engine", group: "engine", name: { en: "Game engines", "zh-CN": "游戏引擎" } },
+  { id: "publishing", group: "ship", name: { en: "Publishing", "zh-CN": "发布" } },
+  { id: "online", group: "ship", name: { en: "Online & live ops", "zh-CN": "联机和运营" } },
+  { id: "model", group: "models", name: { en: "AI models", "zh-CN": "AI 模型" } },
+  { id: "gateway", group: "models", name: { en: "Model gateways", "zh-CN": "模型网关" } },
+  { id: "agent", group: "agents", name: { en: "Agents", "zh-CN": "Agent" } },
+  { id: "workflow", group: "connect", name: { en: "Workflow", "zh-CN": "工作流" } },
+  { id: "testing", group: "connect", name: { en: "Testing", "zh-CN": "测试" } },
+  { id: "integration", group: "connect", name: { en: "Services", "zh-CN": "服务集成" } },
+];
+export const PLUGIN_CATEGORY_IDS: readonly string[] = PLUGIN_CATEGORIES.map((category) => category.id);
+const PLUGIN_CATEGORY_BY_ID = new Map(PLUGIN_CATEGORIES.map((category) => [category.id, category]));
+export const pluginCategoryGroup = (id: string): PluginCategoryGroup | undefined => PLUGIN_CATEGORY_BY_ID.get(id)?.group;
+export const pluginCategoryName = (id: string): LocalizedText | undefined => PLUGIN_CATEGORY_BY_ID.get(id)?.name;
+
+/** Toggles a Discover category chip against a bounded multi-select list while preserving primary-first order. */
+export function toggleCategoryChip(selected: readonly string[], id: string, max = MAX_PLUGIN_CATEGORIES): string[] {
+  if (selected.includes(id)) return selected.filter((each) => each !== id);
+  return selected.length < max ? [...selected, id] : [...selected];
+}
+
 /** How big a canvas table can be. */
 export const TABLE_LIMITS = { rows: 1000, columns: 100, cell: 10_000 } as const;
 

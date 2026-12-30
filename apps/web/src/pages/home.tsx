@@ -3,7 +3,7 @@
 // playable Templates shelf (expandable in place until the Templates Market ships), and borderless 2-column
 // Featured Skills and Engines & Plugins shelves. Recent projects live in Sidebar Quick Access and /projects.
 // Recent release highlights sit quietly inside the top-right Updates slide-over drawer.
-import { compareVersion, isReleaseVersion, type ReleaseNoteEntry, type ReleaseNotesResult } from "@omg/protocol";
+import { compareVersion, isReleaseVersion, pluginCategoryGroup, type ReleaseNoteEntry, type ReleaseNotesResult } from "@omg/protocol";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
@@ -620,16 +620,17 @@ interface HomePluginItem {
 }
 
 const FEATURED_PLUGIN_ORDER = ["godot", "tiled", "blender", "aseprite", "unity", "unreal", "cocos-creator", "sketchfab", "pixel-sprites", "dora-ssr"];
-// Aligned with KNOWN_PLUGIN_CATEGORIES in plugins.tsx (creator & engine tools, excluding model gateways and agents).
-const ENGINE_TOOL_CATEGORIES = new Set(["engine", "art", "3d", "design", "story", "templates", "publishing"]);
 const MAX_CACHED_PLUGIN_ICON_CHARS = 32_000;
 
 function isEngineOrCreativeTool(plugin: HomePluginItem): boolean {
   if (plugin.provides?.length || plugin.agents?.length) return false;
   const categories = plugin.categories ?? [];
-  if (categories.includes("gateway") || categories.includes("agent")) return false;
+  if (categories.includes("model") || categories.includes("gateway") || categories.includes("agent")) return false;
   if (FEATURED_PLUGIN_ORDER.includes(plugin.name)) return true;
-  return categories.some((category) => ENGINE_TOOL_CATEGORIES.has(category));
+  return categories.some((category) => {
+    const group = pluginCategoryGroup(category);
+    return group !== undefined && group !== "models" && group !== "agents";
+  });
 }
 
 function selectFeaturedPlugins(

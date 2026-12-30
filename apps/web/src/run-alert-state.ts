@@ -16,6 +16,8 @@ export interface StatusOutcome {
   /** Non-empty when this window should alert/notify the user. */
   kind?: AlertKind;
   where?: string;
+  /** True when a live, non-historical turn finished cleanly (including while the user was watching it). */
+  completed?: true;
   /** Set when this focused window directly observed the alert, so background windows can clear their badge too. */
   readBroadcast?: ReadBroadcast;
 }
@@ -119,6 +121,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
   const last = new Map<string, string>();
   const planned = new Set<string>();
   const failed = new Set<string>();
+  const stopped = new Set<string>();
   const working = new Map<string, string>();
   const waiting = new Map<string, string>();
   const waitingEventId = new Map<string, number>();
@@ -218,6 +221,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     const id = alertChatKey(project, chat);
     if (item.kind === "plan") planned.add(id);
     if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) failed.add(id);
+    if (item.kind === "note" && item.about === "stopped") stopped.add(id);
   };
 
   const onStatus = (
@@ -257,9 +261,11 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
             : finished
               ? "finished"
               : undefined;
+    const wasStopped = stopped.has(id);
     if (status === "idle" || status === "off") {
       planned.delete(id);
       failed.delete(id);
+      stopped.delete(id);
     }
     if (!kind) {
       // Only a fresh turn or a resolved question supersedes an unread completion; an idle `off` shutdown must not erase it.
@@ -269,6 +275,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
       return {};
     }
 
+    const completed = (kind === "finished" || kind === "plan") && !wasStopped ? (true as const) : undefined;
     const watermark = watermarkFor(where, chat, project);
     const alreadyRead = options.eventId !== undefined && watermark !== undefined && options.eventId <= watermark;
     if (lookingHere || alreadyRead) {
@@ -279,6 +286,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
       if (lookingHere) recordWatermark(where, options.eventId, viewedChat, viewedProject);
       return {
         where,
+        ...(completed ? { completed } : {}),
         ...(lookingHere
           ? {
               readBroadcast: {
@@ -299,7 +307,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     } else {
       unread.set(id, { where, project, ...(options.eventId !== undefined ? { eventId: options.eventId } : {}) });
     }
-    return { kind, where };
+    return { kind, where, ...(completed ? { completed } : {}) };
   };
 
   const onProjectRenamed = (from: string, to: string, lookingAt?: string, viewingChat?: string | null, viewingProject?: string): boolean => {

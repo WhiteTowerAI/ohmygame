@@ -266,7 +266,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       jobTelemetry.delete(finished.id);
       activeTelemetry.recordEntryFinished(finished.entry, finished.status, meta);
     });
-    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls, resolveProject: chatOwnerProjectSync };
+    let resolvedWebDirectory: string | undefined;
+    const resolveWebDirectory = () => (resolvedWebDirectory ??= webDirectory());
+    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: resolveWebDirectory, packaged: Boolean(root), routes, files, askInChat, onChatFiles, pageCalls, resolveProject: chatOwnerProjectSync };
     const cloud = new CloudClient({ config, account, ...(options.fetch ? { fetch: options.fetch } : {}) });
     const credentials = new RelayCredentials({ home, cloud });
     const accountState = new AccountState({

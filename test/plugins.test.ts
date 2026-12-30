@@ -211,9 +211,9 @@ describe("installing", () => {
 
   test("categories keep the words OhMyGame knows and must be a list", async () => {
     await start();
-    writePlugin(path.join(home, "sorted"), { ...manifest, name: "sorted", categories: ["art", "someday-new"] });
+    writePlugin(path.join(home, "sorted"), { ...manifest, name: "sorted", categories: ["3d", "art", "art", "model", "templates", "theme", "learning", "someday-new"] });
     await client().run("plugin_add", { source: path.join(home, "sorted") }, { yes: true });
-    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "sorted", categories: ["art"] }] });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "sorted", categories: ["3d", "art", "model"] }] });
     writePlugin(path.join(home, "unsorted"), { ...manifest, name: "unsorted", categories: "art" });
     await expect(client().run("plugin_add", { source: path.join(home, "unsorted") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"categories"') } });
   });
@@ -1371,6 +1371,17 @@ describe("working on a plugin", () => {
     await expect(client(home).run("plugin_new", { folder: "My Plugin" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client(home).run("plugin_new", { folder: "x", name: "plugin" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
 
+    const checkedMissingCat = await client(home).run("plugin_check", { folder: "tinter" });
+    expect(checkedMissingCat.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page, 1 Skill");
+    expect(checkedMissingCat.text).toContain("Note: Add 1–3 categories in omg-plugin.json");
+    const tinterManifestFile = path.join(folder, "omg-plugin.json");
+    const tinterBase = JSON.parse(readFileSync(tinterManifestFile, "utf8")) as Record<string, unknown>;
+    writeFileSync(tinterManifestFile, JSON.stringify({ ...tinterBase, categories: ["art", "art", "bogus", "design", "workflow", "testing"] }));
+    const checkedBadCats = await client(home).run("plugin_check", { folder: "tinter" });
+    expect(checkedBadCats.text).toContain("Unrecognized category in omg-plugin.json: bogus");
+    expect(checkedBadCats.text).toContain("Duplicate category in omg-plugin.json: art");
+    expect(checkedBadCats.text).toContain("lists 4 categories; keep 1–3");
+    writeFileSync(tinterManifestFile, JSON.stringify({ ...tinterBase, categories: ["art", "design"] }));
     const checked = await client(home).run("plugin_check", { folder: "tinter" });
     expect(checked.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page, 1 Skill");
     expect(checked.text).not.toContain("Note:");
@@ -1462,16 +1473,43 @@ describe("working on a plugin", () => {
       await client().run("github_login", {});
 
       const preview = await client(home).call("plugin_publish", { folder: "tinter" });
-      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 6 } } });
+      expect(preview).toMatchObject({
+        confirm: {
+          text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"),
+          data: { id: "octo/tinter", files: 6, warnings: [expect.stringContaining("Add 1–3 categories")] },
+        },
+      });
+      // Excess/unknown categories in manifest surface the same category advisories in publish preview.
+      const tinterManifest = path.join(folder, "omg-plugin.json");
+      const savedManifestText = readFileSync(tinterManifest, "utf8");
+      writeFileSync(tinterManifest, JSON.stringify({ ...JSON.parse(savedManifestText), categories: ["art", "art", "bogus", "design", "workflow", "testing"] }));
+      expect(await client(home).call("plugin_publish", { folder: "tinter" })).toMatchObject({
+        confirm: {
+          data: {
+            warnings: [
+              expect.stringContaining("Unrecognized category"),
+              expect.stringContaining("Duplicate category"),
+              expect.stringContaining("lists 4 categories; keep 1–3"),
+            ],
+          },
+        },
+      });
+      writeFileSync(tinterManifest, savedManifestText);
+      expect(await client(home).call("plugin_publish", { folder: "tinter", categories: ["not-a-category"] })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      expect(await client(home).call("plugin_publish", { folder: "tinter", categories: ["art", "design"] })).toMatchObject({
+        confirm: { text: expect.stringContaining("Categories: art, design"), data: { categories: ["art", "design"] } },
+      });
       expect(await client(home).call("plugin_publish", { folder: "tinter", repository: "." })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
       expect(await client(home).call("plugin_publish", { folder: "tinter", repository: ".." })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
       expect(await client(home).call("plugin_publish", { folder: "tinter", repository: ".github" })).toMatchObject({ confirm: { text: expect.stringContaining("github.com/Octo/.github") } });
       expect(checkEntry({ name: "bad", summary: "Bad regex", risk: "read", input: { type: "object", properties: { repo: { type: "string", pattern: "^(?!\\.\\.?$)[a-z]+$" } } } })).toMatch(/lookahead.*RE2/);
-      const published = await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
+      const published = await client(home).run("plugin_publish", { folder: "tinter", categories: ["art", "design"] }, { yes: true });
       expect(published.data).toEqual({ id: "octo/tinter", repository: "https://github.com/Octo/tinter", tag: "v0.1.0", release: "https://github.com/Octo/tinter/releases/tag/v0.1.0", asset: "tinter-0.1.0.tar.gz" });
       const repo = fake.repos.get("octo/tinter")!;
       expect(repo.topics).toEqual(["ohmygame-plugin"]);
       expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/dot.png", "pages/panel.html", "pages/panel.js"]);
+      expect(JSON.parse(repo.files.get("omg-plugin.json")!.toString("utf8")).categories).toEqual(["art", "design"]);
+      expect(JSON.parse(readFileSync(path.join(folder, "omg-plugin.json"), "utf8")).categories).toBeUndefined();
       expect(repo.files.get("pages/dot.png")).toEqual(dot);
       expect(repo.files.get("pages/panel.js")).toEqual(readFileSync(path.join(folder, "pages/panel.js")));
       expect(repo.releases.map((release) => [release.tag, release.assets.map((asset) => asset.name)])).toEqual([["v0.1.0", ["tinter-0.1.0.tar.gz"]]]);
@@ -1556,7 +1594,19 @@ describe("working on a plugin", () => {
     expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain(PLUGIN_PROJECT_NOTES);
 
     // Newly created plugin projects start in Studio-only mode: previewable & testable inside their Studio while invisible to global `plugin_list`, game projects, and boot autoload.
-    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: true, scope: "studio", entries: ["lamp_maker_hello"], problems: [], pages: [{ id: "panel", place: "project" }] } });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({
+      plugin: {
+        relative: "plugin",
+        name: "lamp-maker",
+        categories: [],
+        warnings: [expect.stringContaining("Add 1–3 categories")],
+        linked: true,
+        scope: "studio",
+        entries: ["lamp_maker_hello"],
+        problems: [],
+        pages: [{ id: "panel", place: "project" }],
+      },
+    });
     expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
     expect((await client(root).run("plugin_ui", { plugin: "lamp-maker", page: "panel" })).data).toMatchObject({ page: "panel", place: "project" });
     await client(root).run("plugin_check", { folder: "plugin" });
@@ -2115,7 +2165,7 @@ describe("the plugin index", () => {
     });
     const { icon: _projectedIcon, ...projectedFields } = projected;
     index.add("ada/rich", "0.1.0", "Rich plugin", projectedFields, "ada/rich-plugin");
-    index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" } }, "ada/badurl-plugin");
+    index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" }, categories: ["art", "art", "theme", "3d", "workflow", "testing"] }, "ada/badurl-plugin");
     const richMarket = (await client().run("plugin_market", { refresh: true })).data as { plugins: Record<string, unknown>[] };
     expect(richMarket.plugins.find((plugin) => plugin.id === "ada/rich")).toMatchObject({
       about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
@@ -2129,6 +2179,7 @@ describe("the plugin index", () => {
     const badUrlPlugin = richMarket.plugins.find((plugin) => plugin.id === "ada/badurl");
     expect(badUrlPlugin).toBeDefined();
     expect(badUrlPlugin).not.toHaveProperty("homepage");
+    expect(badUrlPlugin?.categories).toEqual(["art", "3d", "workflow"]);
     expect(badUrlPlugin).not.toHaveProperty("about");
   });
 

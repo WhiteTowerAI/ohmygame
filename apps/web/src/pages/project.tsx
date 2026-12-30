@@ -46,7 +46,7 @@ import { framelessWindow, inShell, macWindow, windowsWindow } from "../appearanc
 import { follow, PageFrame, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
-import { useProjectPlugins } from "./project-plugins-dialog.tsx";
+import { ProjectPluginsPill, useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
 import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { useCopied } from "../clipboard.ts";
@@ -802,14 +802,6 @@ function Workspace({
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
   const projectPlugins = useProjectPlugins(project.root, true);
-  const noticeKey = `${project.root}:${projectPlugins.missing.join(",")}:${projectPlugins.disabled.join(",")}`;
-  const [pluginNoticeDismissed, setPluginNoticeDismissed] = useState<string | undefined>(() => {
-    try {
-      return sessionStorage.getItem(`omg:plugin-notice-dismissed:${project.root}`) ?? undefined;
-    } catch {
-      return undefined;
-    }
-  });
   const makerPage = pluginPages?.find((page) => page.plugin === "taptap-maker");
   const makerPanel = makerPage && (`plugin:${makerPage.plugin}:${makerPage.id}` as const);
   // Maker supplies the game files only after the person creates or connects a project in its panel.
@@ -1633,6 +1625,7 @@ function Workspace({
                 {failed}
               </span>
             )}
+            <ProjectPluginsPill projectRoot={project.root} projectPlugins={projectPlugins} onManageAll={projectMenu.openPlugins} />
             {chatNotice && chatNoticeLabel ? (
               <Button
                 size="sm"
@@ -1699,42 +1692,6 @@ function Workspace({
         </Suspense>
       ) : null}
       <div className="project-body">
-        {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
-          ? (() => {
-              const allNeeded = [...projectPlugins.missing, ...projectPlugins.disabled].join(", ");
-              const noticeText =
-                projectPlugins.missing.length > 0 && projectPlugins.disabled.length > 0
-                  ? t("projectPlugins.noticeBoth", { names: allNeeded })
-                  : projectPlugins.missing.length > 0
-                    ? t("projectPlugins.noticeMissing", { names: projectPlugins.missing.join(", ") })
-                    : t("projectPlugins.noticeDisabled", { names: projectPlugins.disabled.join(", ") });
-              return (
-                <div className="project-plugin-notice" role="status">
-                  <Plug size="sm" aria-hidden="true" />
-                  <span className="project-plugin-notice-text" title={noticeText}>
-                    {noticeText}
-                  </span>
-                  <Button size="sm" variant="ghost" onClick={projectMenu.openPlugins}>
-                    {t("projectPlugins.review")}
-                  </Button>
-                  <IconButton
-                    size="sm"
-                    label={t("common.close")}
-                    onClick={() => {
-                      setPluginNoticeDismissed(noticeKey);
-                      try {
-                        sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
-                      } catch {
-                        // Ignore storage errors in restricted browsing modes.
-                      }
-                    }}
-                  >
-                    <X size="sm" />
-                  </IconButton>
-                </div>
-              );
-            })()
-          : null}
         <div className={`project-workspace${showSessionsSidebar ? " has-sessions" : ""}`}>
           {showSessionsSidebar ? (
             <ChatSessionsSidebar

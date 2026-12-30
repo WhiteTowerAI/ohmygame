@@ -125,8 +125,9 @@ runtime whitelist.
    matches all four version files, packages macOS DMGs and update archives
    (arm64 and x64), Linux (arm64 and x64), and Windows (x64, plus the NSIS
    installer `OhMyGame-<version>-win-x64-setup.exe`), and puts them,
-   `macos-update.json`, `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft
-   release, and copies them to the mirror's `desktop/omg/v<version>/` on R2
+   `macos-update.json`, `release-notes.json`, `install.sh`, `install.ps1`, and
+   `SHA256SUMS` on a draft release, and copies them to the mirror's
+   `desktop/omg/v<version>/` on R2
    (the DMGs and the Windows installer also to the CNB mirror for mainland
    China, in a job of its own: if it fails, re-run it, or run the Release
    workflow by hand with the tag). Install the draft's packages on macOS and Windows before going on.

@@ -2,6 +2,7 @@
 
 use crate::output::{CliError, Exit};
 use crate::protocol::{Endpoint, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION};
+use std::ffi::OsStr;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -9,6 +10,10 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(windows)]
+const INSTALL_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(windows)]
+const WINDOWS_INSTALL_MUTEX: &str = r"Local\OhMyGameInstall";
 const MAX_LOCK_RESPAWNS: u32 = 3;
 /// An engine the CLI started stops itself after this many idle minutes.
 const AUTOSTART_IDLE_MINUTES: &str = "30";
@@ -209,10 +214,16 @@ pub fn healthy(endpoint: &Endpoint) -> bool {
 
 /// The running engine's endpoint, starting the engine first when `start` is set.
 pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
-    connect_with(home, start, START_TIMEOUT, || spawn(home))
+    connect_with(home, start, START_TIMEOUT, acquire_install_lock, || spawn(home))
 }
 
-fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: impl FnMut() -> Result<Child, CliError>) -> Result<Endpoint, CliError> {
+fn connect_with(
+    home: &Path,
+    start: bool,
+    timeout: Duration,
+    mut lock_install: impl FnMut() -> Result<InstallLock, CliError>,
+    mut start_engine: impl FnMut() -> Result<Child, CliError>,
+) -> Result<Endpoint, CliError> {
     if let Some(endpoint) = read_endpoint(home) {
         if healthy(&endpoint) {
             return Ok(endpoint);
@@ -227,10 +238,23 @@ fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: i
         return Err(CliError::new(Exit::Unavailable, "OhMyGame can't be reached from this sandbox.").next("the ohmygame MCP tools in this chat"));
     }
     let log_path = home.join("run/engine.log");
-    let mut log_offset = log_file_len(&log_path);
-    let mut child = Some(start_engine()?);
+    let mut log_offset;
+    // Coordinate with any in-flight Windows packaged install before starting the engine or its startup clock,
+    // holding ownership across spawn so an installer cannot delete lib\omg mid-launch.
+    let mut child = {
+        let lock = lock_install()?;
+        if lock.waited {
+            if let Some(endpoint) = read_endpoint(home) {
+                if healthy(&endpoint) {
+                    return Ok(endpoint);
+                }
+            }
+        }
+        log_offset = log_file_len(&log_path);
+        Some(start_engine()?)
+    };
     let mut respawns = 0u32;
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Some(endpoint) = read_endpoint(home) {
             if healthy(&endpoint) {
@@ -258,6 +282,15 @@ fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: i
             }
         } else if !home.join(LOCK_FILE).exists() && respawns < MAX_LOCK_RESPAWNS {
             respawns += 1;
+            let lock = lock_install()?;
+            if lock.waited {
+                if let Some(endpoint) = read_endpoint(home) {
+                    if healthy(&endpoint) {
+                        return Ok(endpoint);
+                    }
+                }
+                deadline = Instant::now() + timeout;
+            }
             log_offset = log_file_len(&log_path);
             child = Some(start_engine()?);
             continue;
@@ -400,10 +433,54 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 /// Hidden headless console + own process group: detaches the background engine from the caller's terminal
-/// (closing it or Ctrl-C leaves the engine running) while giving console children that omit `windowsHide`
-/// (such as Playwright's `chrome-headless-shell.exe`) a hidden console to inherit instead of popping up a window.
+/// (closing it or Ctrl-C leaves the engine running) while giving inheriting console children (such as
+/// Playwright's `chrome-headless-shell.exe`) a hidden console instead of allocating a visible window.
 #[cfg(windows)]
 const WINDOWS_ENGINE_CREATION_FLAGS: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+
+/// Whether this process is attached to a Windows console (visible, ConPTY, or hidden `CREATE_NO_WINDOW`).
+#[cfg(windows)]
+pub(crate) fn has_console() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid 1-element buffer matching `count = 1`; Win32 returns the total attached
+    // process count (>= 1) without writing past `count`, or 0 when no console is attached.
+    unsafe { GetConsoleProcessList(&mut pid, 1) > 0 }
+}
+
+/// Applies the Windows creation flags for the autostarted background engine.
+#[cfg(windows)]
+fn configure_engine_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(WINDOWS_ENGINE_CREATION_FLAGS);
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn console_state() -> (Vec<u32>, bool) {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
+        fn GetConsoleWindow() -> *mut c_void;
+    }
+    let mut pids = vec![0u32; 64];
+    // SAFETY: `pids` provides `pids.len()` writable DWORDs.
+    let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), u32::try_from(pids.len()).unwrap_or(u32::MAX)) } as usize;
+    if count > pids.len() {
+        pids.resize(count, 0);
+        // SAFETY: `pids` was resized to hold `count` writable DWORDs.
+        let reread = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), u32::try_from(pids.len()).unwrap_or(u32::MAX)) } as usize;
+        pids.truncate(reread.min(pids.len()));
+    } else {
+        pids.truncate(count);
+    }
+    // SAFETY: `GetConsoleWindow` takes no arguments and returns an HWND or null.
+    let has_window = !unsafe { GetConsoleWindow() }.is_null();
+    (pids, has_window)
+}
 
 #[cfg(windows)]
 fn codex_store_dirs() -> Vec<PathBuf> {
@@ -507,55 +584,247 @@ pub fn find_agent(agent: &str, user_home: &Path) -> Option<PathBuf> {
     bundled.into_iter().find_map(|folder| program_file(&folder.join(name)))
 }
 
-/// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), found from
-/// this binary's real location (`bin/omg` or `~/.local/bin/omg` may be a symlink).
-fn installed(relative: &str) -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    let exe = real_path(&exe).unwrap_or(exe);
+/// Locates the bundled runtime directory (`lib/omg` or macOS `Contents/Resources/omg`) when `exe` lives inside
+/// a packaged installation, even if `lib/omg` is currently absent mid-update on Windows.
+fn detect_install_runtime(exe: &Path, windows: bool, macos: bool) -> Option<PathBuf> {
     let bin = exe.parent()?;
     let base = bin.parent()?;
-    // OhMyGame.app keeps lib/omg as Contents/Resources/omg.
-    let path = if cfg!(target_os = "macos") && bin.ends_with("MacOS") && base.ends_with("Contents") {
-        base.join("Resources/omg").join(relative.strip_prefix("lib/omg/")?)
-    } else {
-        base.join(relative)
-    };
-    path.exists().then_some(path)
+    // OhMyGame.app keeps its runtime under Contents/Resources/omg beside Contents/MacOS/omg.
+    if macos && bin.ends_with("MacOS") && base.ends_with("Contents") {
+        return Some(base.join("Resources/omg"));
+    }
+    if bin.file_name().is_some_and(|name| name.eq_ignore_ascii_case("bin")) {
+        let runtime = base.join("lib/omg");
+        let packaged = runtime.exists()
+            || (windows
+                && (base.join("uninstall.exe").is_file()
+                    || base.join("ohmygame-desktop.exe").is_file()
+                    || bin.join("omg-desktop.exe").is_file()));
+        if packaged {
+            return Some(runtime);
+        }
+    }
+    None
 }
 
-/// The engine program: `OMG_ENGINE`, the copy installed next to this binary, or the repository's source.
-pub fn engine_entry() -> Option<PathBuf> {
-    if let Some(path) = env::var_os("OMG_ENGINE").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(path));
+fn current_install_runtime() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let exe = real_path(&exe).unwrap_or(exe);
+    detect_install_runtime(&exe, cfg!(windows), cfg!(target_os = "macos"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct EngineLaunch {
+    node: String,
+    entry: PathBuf,
+    bundled_node: bool,
+}
+
+/// Resolves the Node binary and engine entry together so a packaged installation never silently falls back to a
+/// system `node` on `PATH` (or a repository checkout) while its bundled runtime is missing or mid-update.
+fn resolve_launch(
+    install_runtime: Option<&Path>,
+    env_engine: Option<&OsStr>,
+    env_node: Option<&OsStr>,
+    source_entry: Option<&Path>,
+    windows: bool,
+) -> Result<EngineLaunch, CliError> {
+    let node_name = if windows { "node.exe" } else { "node" };
+    let explicit_node = env_node.filter(|value| !value.is_empty()).map(|value| value.to_string_lossy().into_owned());
+    if let Some(engine) = env_engine.filter(|value| !value.is_empty()) {
+        let (node, bundled_node) = match explicit_node {
+            Some(node) => (node, false),
+            None => match install_runtime.map(|dir| dir.join(node_name)).filter(|path| path.is_file()) {
+                Some(bundled) => (bundled.to_string_lossy().into_owned(), true),
+                None => ("node".to_owned(), false),
+            },
+        };
+        return Ok(EngineLaunch { node, entry: PathBuf::from(engine), bundled_node });
     }
-    if let Some(path) = installed("lib/omg/engine/main.mjs") {
-        return Some(path);
+    if let Some(runtime) = install_runtime {
+        let entry = runtime.join("engine/main.mjs");
+        if !entry.is_file() {
+            return Err(CliError::new(Exit::Unavailable, "OhMyGame's installation is incomplete or still updating.")
+                .next("Wait a moment and try again, or reinstall OhMyGame"));
+        }
+        let (node, bundled_node) = match explicit_node {
+            Some(node) => (node, false),
+            None => {
+                let bundled = runtime.join(node_name);
+                if bundled.is_file() {
+                    (bundled.to_string_lossy().into_owned(), true)
+                } else {
+                    return Err(CliError::new(Exit::Unavailable, "OhMyGame's bundled runtime is missing or still updating.")
+                        .next("Wait a moment and try again, or reinstall OhMyGame"));
+                }
+            }
+        };
+        return Ok(EngineLaunch { node, entry, bundled_node });
     }
+    let entry = source_entry
+        .filter(|path| path.is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| CliError::new(Exit::Unavailable, "Could not find the engine. Set OMG_ENGINE to its main file."))?;
+    let node = explicit_node.unwrap_or_else(|| "node".to_owned());
+    Ok(EngineLaunch { node, entry, bundled_node: false })
+}
+
+#[cfg(windows)]
+mod win_mutex {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn CreateMutexW(attrs: *const c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+        pub fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        pub fn ReleaseMutex(handle: *mut c_void) -> i32;
+        pub fn CloseHandle(handle: *mut c_void) -> i32;
+        pub fn GetLastError() -> u32;
+    }
+}
+
+/// Holds the Windows session-local install mutex (`Local\OhMyGameInstall`) across packaged engine resolution and
+/// process creation so an NSIS upgrade cannot delete `lib\omg` mid-launch, releasing it immediately after spawn.
+#[derive(Debug)]
+pub struct InstallLock {
+    #[cfg(windows)]
+    handle: *mut std::ffi::c_void,
+    waited: bool,
+}
+
+impl InstallLock {
+    fn none() -> Self {
+        Self {
+            #[cfg(windows)]
+            handle: std::ptr::null_mut(),
+            waited: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn stub(waited: bool) -> Self {
+        Self {
+            #[cfg(windows)]
+            handle: std::ptr::null_mut(),
+            waited,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` is an owned Win32 mutex handle acquired on this thread by `acquire_install_mutex_named`.
+            unsafe {
+                win_mutex::ReleaseMutex(self.handle);
+                win_mutex::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_install_mutex_named(name: &str, timeout: Duration) -> Result<InstallLock, CliError> {
+    use std::os::windows::ffi::OsStrExt;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    const WAIT_ABANDONED: u32 = 0x0000_0080;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+
+    let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(std::iter::once(0)).collect();
+    let deadline = Instant::now() + timeout;
+    let mut waited = false;
+    loop {
+        // SAFETY: `wide` is NUL-terminated UTF-16 valid for the call; returned handle is null-checked and closed.
+        let handle = unsafe { win_mutex::CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        if handle.is_null() {
+            let err = unsafe { win_mutex::GetLastError() };
+            if err == ERROR_ACCESS_DENIED {
+                // An elevated installer in this session may own the mutex with a stricter DACL; poll until it exits.
+                if Instant::now() >= deadline {
+                    return Err(CliError::new(Exit::Unavailable, "OhMyGame is currently updating. Wait a moment and try again."));
+                }
+                waited = true;
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            return Err(CliError::new(Exit::Unavailable, format!("Could not coordinate with the OhMyGame installer (Windows error {err}).")));
+        }
+        // SAFETY: `handle` is non-null; ownership is released via `InstallLock::drop` on success or closed on error.
+        let immediate = unsafe { win_mutex::WaitForSingleObject(handle, 0) };
+        if immediate == WAIT_OBJECT_0 || immediate == WAIT_ABANDONED {
+            return Ok(InstallLock { handle, waited });
+        }
+        if immediate != WAIT_TIMEOUT {
+            let err = unsafe { win_mutex::GetLastError() };
+            unsafe { win_mutex::CloseHandle(handle) };
+            return Err(CliError::new(
+                Exit::Unavailable,
+                format!("Could not wait for the OhMyGame installer (wait {immediate}, Windows error {err})."),
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let wait_ms = remaining.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        // SAFETY: `handle` is non-null; owned handle is transferred to `InstallLock` on `WAIT_OBJECT_0` / `WAIT_ABANDONED`.
+        let result = unsafe { win_mutex::WaitForSingleObject(handle, wait_ms) };
+        if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED {
+            return Ok(InstallLock { handle, waited: true });
+        }
+        let err = unsafe { win_mutex::GetLastError() };
+        unsafe { win_mutex::CloseHandle(handle) };
+        if result == WAIT_TIMEOUT {
+            return Err(CliError::new(Exit::Unavailable, "OhMyGame is currently updating. Wait a moment and try again."));
+        }
+        return Err(CliError::new(
+            Exit::Unavailable,
+            format!("Could not wait for the OhMyGame installer (wait {result}, Windows error {err})."),
+        ));
+    }
+}
+
+/// Acquires the Windows NSIS install mutex for packaged starts so the CLI waits for an active update and holds
+/// ownership across engine launch. Never called on `--no-start` commands (such as installer maintenance stops).
+pub fn acquire_install_lock() -> Result<InstallLock, CliError> {
+    #[cfg(windows)]
+    {
+        if env::var_os("OMG_ENGINE").is_none_or(|value| value.is_empty()) && current_install_runtime().is_some() {
+            return acquire_install_mutex_named(WINDOWS_INSTALL_MUTEX, INSTALL_WAIT_TIMEOUT);
+        }
+    }
+    Ok(InstallLock::none())
+}
+
+pub struct EngineCommand {
+    pub command: Command,
+    bundled_node: bool,
+}
+
+impl EngineCommand {
+    pub fn spawn_error(&self, verb: &str, cause: std::io::Error) -> CliError {
+        let next = if self.bundled_node {
+            "Wait a moment and try again, or reinstall OhMyGame"
+        } else {
+            "Install Node.js 22 or later, or set OMG_NODE"
+        };
+        let node = self.command.get_program().to_string_lossy();
+        CliError::new(Exit::Unavailable, format!("Could not {verb} the engine with {node}: {cause}")).next(next)
+    }
+}
+
+pub fn engine_command(home: &Path) -> Result<EngineCommand, CliError> {
+    let install_runtime = current_install_runtime();
+    let env_engine = env::var_os("OMG_ENGINE");
+    let env_node = env::var_os("OMG_NODE");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/engine/src/main.ts");
-    source.exists().then_some(source)
-}
-
-/// The Node that runs the engine: `OMG_NODE`, the one installed next to this binary, or `node` on the PATH.
-pub fn node() -> String {
-    if let Some(node) = env::var("OMG_NODE").ok().filter(|value| !value.is_empty()) {
-        return node;
-    }
-    let name = if cfg!(windows) { "lib/omg/node.exe" } else { "lib/omg/node" };
-    installed(name).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| "node".to_owned())
-}
-
-pub fn engine_command(home: &Path) -> Result<Command, CliError> {
-    let entry = engine_entry().ok_or_else(|| {
-        CliError::new(Exit::Unavailable, "Could not find the engine. Set OMG_ENGINE to its main file.")
-    })?;
-    let mut command = Command::new(node());
+    let launch = resolve_launch(install_runtime.as_deref(), env_engine.as_deref(), env_node.as_deref(), Some(&source), cfg!(windows))?;
+    let mut command = Command::new(&launch.node);
     // node:sqlite (the game service's rooms) says it is experimental at every start; that's for developers, not players.
-    command.arg("--disable-warning=ExperimentalWarning").arg(entry).arg("serve").arg("--home").arg(home);
+    command.arg("--disable-warning=ExperimentalWarning").arg(&launch.entry).arg("serve").arg("--home").arg(home);
     // Agents the engine runs in chats call this same omg, whatever their PATH says.
     if let Ok(exe) = env::current_exe().and_then(|exe| real_path(&exe)) {
         command.env("OMG_CLI", exe);
     }
-    Ok(command)
+    Ok(EngineCommand { command, bundled_node: launch.bundled_node })
 }
 
 /// Windows gives a new process every handle this one may pass on, not only the three it is told to: the engine would
@@ -611,35 +880,30 @@ fn spawn(home: &Path) -> Result<Child, CliError> {
     let absolute_home = std::path::absolute(home).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not resolve {}: {cause}", home.display())))?;
     #[cfg(windows)]
     let home = absolute_home.as_path();
-    let mut command = engine_command(home)?;
+    let mut launch = engine_command(home)?;
     keep_own_handles();
-    command.arg("--idle-timeout").arg(AUTOSTART_IDLE_MINUTES).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    launch.command.arg("--idle-timeout").arg(AUTOSTART_IDLE_MINUTES).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     // Not in the folder this command ran in, nor in the home: Windows won't rename or delete a folder a program works
     // in, and keeps the home busy a moment after the engine has exited, so `omg stop` then deleting it would fail.
     // Every call says its own folder. On Windows resolve even relative homes before choosing a working directory.
     #[cfg(windows)]
     {
         let cwd = engine_working_dir(home).ok_or_else(|| CliError::new(Exit::Unavailable, format!("Could not find a working directory outside {}.", home.display())))?;
-        command.current_dir(cwd);
+        launch.command.current_dir(cwd);
     }
     #[cfg(not(windows))]
     if home.is_absolute() {
-        command.current_dir(user_dir().filter(|dir| dir.is_absolute() && dir.is_dir()).unwrap_or_else(|| home.to_path_buf()));
+        launch.command.current_dir(user_dir().filter(|dir| dir.is_absolute() && dir.is_dir()).unwrap_or_else(|| home.to_path_buf()));
     }
     #[cfg(unix)]
     {
         // Its own process group, so Ctrl-C in this terminal leaves the engine running.
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        launch.command.process_group(0);
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(WINDOWS_ENGINE_CREATION_FLAGS);
-    }
-    command.spawn().map_err(|cause| {
-        CliError::new(Exit::Unavailable, format!("Could not start the engine with {}: {cause}", node())).next("Install Node.js 22 or later, or set OMG_NODE")
-    })
+    configure_engine_console(&mut launch.command);
+    launch.command.spawn().map_err(|cause| launch.spawn_error("start", cause))
 }
 
 #[cfg(test)]
@@ -676,7 +940,7 @@ mod tests {
     fn connect_detects_immediate_boot_failure_without_stalling() {
         let home = temp_home("fail-fast");
         let started = Instant::now();
-        let result = connect_with(&home, true, Duration::from_secs(10), || Ok(exit_child(1)));
+        let result = connect_with(&home, true, Duration::from_secs(10), || Ok(InstallLock::none()), || Ok(exit_child(1)));
         let err = result.unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(2), "stalled for {:?}", started.elapsed());
         assert!(err.message.contains("exited before starting (code 1)"), "unexpected error: {}", err.message);
@@ -705,19 +969,30 @@ mod tests {
             let _ = fs::remove_file(lock_to_clear);
         });
 
+        let mut locks = 0u32;
         let mut attempts = 0u32;
         let endpoint_file = home.join(ENDPOINT_FILE);
-        let result = connect_with(&home, true, Duration::from_secs(5), || {
-            attempts += 1;
-            if attempts == 1 {
-                Ok(exit_child(3))
-            } else {
-                let endpoint = format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"url":"http://127.0.0.1:{port}","token":"tok","pid":1,"startedAt":"2026-01-01T00:00:00Z"}}"#);
-                fs::write(&endpoint_file, endpoint).unwrap();
-                Ok(stay_alive_child())
-            }
-        });
+        let result = connect_with(
+            &home,
+            true,
+            Duration::from_secs(5),
+            || {
+                locks += 1;
+                Ok(InstallLock::none())
+            },
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Ok(exit_child(3))
+                } else {
+                    let endpoint = format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"url":"http://127.0.0.1:{port}","token":"tok","pid":1,"startedAt":"2026-01-01T00:00:00Z"}}"#);
+                    fs::write(&endpoint_file, endpoint).unwrap();
+                    Ok(stay_alive_child())
+                }
+            },
+        );
         let endpoint = result.expect("expected connect_with to respawn and connect");
+        assert_eq!(locks, 2, "both initial spawn and exit-3 respawn must acquire the install lock");
         assert_eq!(attempts, 2);
         assert_eq!(endpoint.url, format!("http://127.0.0.1:{port}"));
         let _ = cleaner.join();
@@ -825,7 +1100,7 @@ HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
         let home = temp_home("fail-log-tail");
         let log_path = home.join("run/engine.log");
         fs::write(&log_path, "previous session line\n").unwrap();
-        let err = connect_with(&home, true, Duration::from_secs(5), || {
+        let err = connect_with(&home, true, Duration::from_secs(5), || Ok(InstallLock::none()), || {
             let mut file = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
             writeln!(file, "SyntaxError: broken engine boot").unwrap();
             Ok(exit_child(1))
@@ -837,28 +1112,254 @@ HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
         let _ = fs::remove_dir_all(&home);
     }
 
+    #[test]
+    fn connect_waits_for_install_only_when_starting_and_reuses_ready_endpoint() {
+        let home = temp_home("install-wait");
+        let mut waited = 0u32;
+        let err = connect_with(
+            &home,
+            false,
+            Duration::from_secs(2),
+            || {
+                waited += 1;
+                Ok(InstallLock::none())
+            },
+            || unreachable!("--no-start must never spawn"),
+        )
+        .unwrap_err();
+        assert_eq!(err.exit, Exit::Unavailable);
+        assert_eq!(waited, 0, "--no-start must skip install mutex wait");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        let endpoint_file = home.join(ENDPOINT_FILE);
+        let mut spawned = 0u32;
+        let endpoint = connect_with(
+            &home,
+            true,
+            Duration::from_secs(2),
+            || {
+                waited += 1;
+                let text = format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"url":"http://127.0.0.1:{port}","token":"tok","pid":1,"startedAt":"2026-01-01T00:00:00Z"}}"#);
+                fs::write(&endpoint_file, text).unwrap();
+                Ok(InstallLock::stub(true))
+            },
+            || {
+                spawned += 1;
+                Ok(stay_alive_child())
+            },
+        )
+        .expect("should reuse endpoint that became healthy while waiting for install");
+        assert_eq!(waited, 1);
+        assert_eq!(spawned, 0);
+        assert_eq!(endpoint.url, format!("http://127.0.0.1:{port}"));
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn resolve_launch_refuses_path_node_for_incomplete_packaged_installs() {
+        let dir = temp_home("packaged-launch");
+        let source = dir.join("repo/packages/engine/src/main.ts");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "// source").unwrap();
+
+        // Windows NSIS install detected via uninstall.exe even while lib/omg is absent mid-update.
+        let win_root = dir.join("win-nsis");
+        fs::create_dir_all(win_root.join("bin")).unwrap();
+        fs::write(win_root.join("uninstall.exe"), "").unwrap();
+        let win_runtime = detect_install_runtime(&win_root.join("bin/omg.exe"), true, false).expect("NSIS install should be detected");
+        assert_eq!(win_runtime, win_root.join("lib/omg"));
+
+        // Missing main.mjs fails closed instead of falling back to repository source.
+        let missing_entry = resolve_launch(Some(&win_runtime), None, None, Some(&source), true).unwrap_err();
+        assert_eq!(missing_entry.exit, Exit::Unavailable);
+        assert!(missing_entry.message.contains("incomplete or still updating"));
+
+        // Present main.mjs without bundled node.exe fails closed instead of falling back to system PATH `node`.
+        fs::create_dir_all(win_runtime.join("engine")).unwrap();
+        fs::write(win_runtime.join("engine/main.mjs"), "// bundle").unwrap();
+        let missing_node = resolve_launch(Some(&win_runtime), None, None, Some(&source), true).unwrap_err();
+        assert_eq!(missing_node.exit, Exit::Unavailable);
+        assert!(missing_node.message.contains("bundled runtime is missing"));
+
+        // Explicit OMG_NODE override still works (and keeps Node/OMG_NODE recovery hints), while complete packaged layout uses bundled node.exe.
+        let explicit = resolve_launch(Some(&win_runtime), None, Some(OsStr::new("C:\\custom\\node.exe")), Some(&source), true).unwrap();
+        assert_eq!(explicit.node, "C:\\custom\\node.exe");
+        assert!(!explicit.bundled_node);
+        let override_cmd = EngineCommand { command: Command::new(&explicit.node), bundled_node: explicit.bundled_node };
+        assert!(override_cmd.spawn_error("start", std::io::Error::other("missing")).next.unwrap().contains("OMG_NODE"));
+
+        fs::write(win_runtime.join("node.exe"), "").unwrap();
+        let complete = resolve_launch(Some(&win_runtime), None, None, Some(&source), true).unwrap();
+        assert_eq!(complete.node, win_runtime.join("node.exe").to_string_lossy());
+        assert_eq!(complete.entry, win_runtime.join("engine/main.mjs"));
+        assert!(complete.bundled_node);
+        let bundled_cmd = EngineCommand { command: Command::new(&complete.node), bundled_node: complete.bundled_node };
+        assert!(bundled_cmd.spawn_error("start", std::io::Error::other("missing")).next.unwrap().contains("reinstall OhMyGame"));
+
+        // macOS .app bundle always resolves Contents/Resources/omg and refuses PATH fallback when node is absent.
+        let mac_cli = dir.join("OhMyGame.app/Contents/MacOS/omg");
+        fs::create_dir_all(mac_cli.parent().unwrap()).unwrap();
+        let mac_runtime = detect_install_runtime(&mac_cli, false, true).expect("macOS bundle should be detected");
+        assert_eq!(mac_runtime, dir.join("OhMyGame.app/Contents/Resources/omg"));
+        fs::create_dir_all(mac_runtime.join("engine")).unwrap();
+        fs::write(mac_runtime.join("engine/main.mjs"), "// bundle").unwrap();
+        assert!(resolve_launch(Some(&mac_runtime), None, None, Some(&source), false).is_err());
+
+        // Source checkout (not under bin/ or Contents/MacOS) retains source entry + PATH node.
+        let dev_cli = dir.join("crates/omg/target/debug/omg");
+        assert_eq!(detect_install_runtime(&dev_cli, false, true), None);
+        let dev = resolve_launch(None, None, None, Some(&source), false).unwrap();
+        assert_eq!(dev, EngineLaunch { node: "node".to_owned(), entry: source.clone(), bundled_node: false });
+
+        // Explicit OMG_ENGINE override bypasses packaged guard.
+        let override_launch = resolve_launch(Some(&mac_runtime), Some(source.as_os_str()), None, None, false).unwrap();
+        assert_eq!(override_launch, EngineLaunch { node: "node".to_owned(), entry: source, bundled_node: false });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     #[test]
-    fn windows_engine_spawn_uses_hidden_console_so_unhidden_children_do_not_allocate_a_window() {
-        use std::os::windows::process::CommandExt;
+    fn windows_install_mutex_waits_for_release_handles_abandoned_and_times_out() {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!(r"Local\OhMyGameInstallTest_{stamp}");
+        let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain(std::iter::once(0)).collect();
+
+        // Uncontested mutex acquires immediately without waiting and releases on drop.
+        {
+            let lock = acquire_install_mutex_named(&name, Duration::from_secs(1)).expect("uncontested acquire");
+            assert!(!lock.waited);
+        }
+
+        // Held mutex times out when held past timeout, and blocks waiter until released.
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder_wide = wide.clone();
+        let holder = std::thread::spawn(move || {
+            let handle = unsafe { win_mutex::CreateMutexW(std::ptr::null(), 1, holder_wide.as_ptr()) };
+            assert!(!handle.is_null());
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            unsafe {
+                win_mutex::ReleaseMutex(handle);
+                win_mutex::CloseHandle(handle);
+            }
+        });
+        held_rx.recv().unwrap();
+        let timed_out = acquire_install_mutex_named(&name, Duration::from_millis(80)).unwrap_err();
+        assert_eq!(timed_out.exit, Exit::Unavailable);
+        assert!(timed_out.message.contains("currently updating"));
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiter_name = name.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            started_tx.send(()).unwrap();
+            let lock = acquire_install_mutex_named(&waiter_name, Duration::from_secs(5))?;
+            let waited = lock.waited;
+            drop(lock);
+            Ok::<(bool, Duration), CliError>((waited, started.elapsed()))
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        release_tx.send(()).unwrap();
+        let (waited, elapsed) = waiter.join().unwrap().expect("waiter should acquire after release");
+        assert!(waited, "waiter should observe held mutex before acquiring");
+        assert!(elapsed >= Duration::from_millis(50), "waiter returned too early: {elapsed:?}");
+        holder.join().unwrap();
+
+        // Abandoned mutex (holder thread exits without releasing while handle stays open) acquires cleanly.
+        let (handle_tx, handle_rx) = std::sync::mpsc::channel();
+        let abandoned_wide = wide;
+        let crashed = std::thread::spawn(move || {
+            let handle = unsafe { win_mutex::CreateMutexW(std::ptr::null(), 1, abandoned_wide.as_ptr()) };
+            assert!(!handle.is_null());
+            handle_tx.send(handle as usize).unwrap();
+            // Exit thread without calling ReleaseMutex to simulate installer crash/abort.
+        });
+        let leaked_handle = handle_rx.recv().unwrap();
+        crashed.join().unwrap();
+        let abandoned = acquire_install_mutex_named(&name, Duration::from_secs(5)).expect("abandoned mutex should be acquired");
+        drop(abandoned);
+        unsafe { win_mutex::CloseHandle(leaked_handle as *mut c_void) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_console_probe() {
+        let Ok(role) = env::var("OMG_TEST_ENGINE_CONSOLE_PROBE") else {
+            return;
+        };
+        let out = PathBuf::from(env::var_os("OMG_TEST_CONSOLE_OUT").expect("probe output path"));
+        if role == "parent" {
+            let exe = env::current_exe().expect("test binary path");
+            let status = Command::new(exe)
+                .args(["--exact", "engine::tests::windows_console_probe", "--nocapture"])
+                .env("OMG_TEST_ENGINE_CONSOLE_PROBE", "child")
+                .env("OMG_TEST_CONSOLE_PARENT_PID", std::process::id().to_string())
+                .env("OMG_TEST_CONSOLE_OUT", &out)
+                .status()
+                .expect("unhidden grandchild should run");
+            assert!(status.success(), "grandchild failed: {status}");
+            return;
+        }
+        if role == "child" {
+            let parent: u32 = env::var("OMG_TEST_CONSOLE_PARENT_PID").expect("parent pid").parse().expect("u32 pid");
+            let (pids, has_window) = console_state();
+            let payload = serde_json::json!({
+                "parent": parent,
+                "self": std::process::id(),
+                "hasConsole": has_console(),
+                "hasWindow": has_window,
+                "pids": pids,
+            });
+            fs::write(&out, payload.to_string()).expect("write probe output");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_engine_spawn_gives_unhidden_children_a_shared_hidden_console() {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & CREATE_NO_WINDOW, CREATE_NO_WINDOW);
         assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & CREATE_NEW_PROCESS_GROUP, CREATE_NEW_PROCESS_GROUP);
         assert_eq!(WINDOWS_ENGINE_CREATION_FLAGS & DETACHED_PROCESS, 0);
 
-        // Spawn a parent console process with `WINDOWS_ENGINE_CREATION_FLAGS` that spawns a child without
-        // `CREATE_NO_WINDOW`: the grandchild inherits the hidden console (`GetConsoleWindow() == 0`).
-        let ps = env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let probe = "Add-Type -Name W -Namespace OmgTest -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern IntPtr GetConsoleWindow();'; [OmgTest.W]::GetConsoleWindow().ToInt64()";
-        let output = Command::new("cmd")
-            .args(["/d", "/c", &ps.to_string_lossy(), "-NoProfile", "-NonInteractive", "-Command", probe])
-            .creation_flags(WINDOWS_ENGINE_CREATION_FLAGS)
-            .output()
-            .expect("hidden-console cmd child should run");
-        assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let out = env::temp_dir().join(format!("omg-engine-console-probe-{}-{stamp}.json", std::process::id()));
+        let exe = env::current_exe().expect("test binary path");
+        let mut cmd = Command::new(exe);
+        cmd.args(["--exact", "engine::tests::windows_console_probe", "--nocapture"])
+            .env("OMG_TEST_ENGINE_CONSOLE_PROBE", "parent")
+            .env("OMG_TEST_CONSOLE_OUT", &out);
+        configure_engine_console(&mut cmd);
+        let output = cmd.output().expect("engine-configured parent should run");
+        let body = fs::read_to_string(&out);
+        let _ = fs::remove_file(&out);
+        assert!(
+            output.status.success(),
+            "parent failed ({}): stdout={} stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let report: serde_json::Value = serde_json::from_str(&body.expect("probe output missing")).expect("valid probe json");
+        let parent_pid = report["parent"].as_u64().expect("parent pid");
+        let self_pid = report["self"].as_u64().expect("self pid");
+        let pids: Vec<u64> = report["pids"].as_array().expect("pids array").iter().filter_map(serde_json::Value::as_u64).collect();
+        assert_eq!(report["hasConsole"].as_bool(), Some(true), "grandchild must be attached to a console: {report}");
+        assert_eq!(report["hasWindow"].as_bool(), Some(false), "grandchild must not have a visible console window: {report}");
+        assert!(pids.contains(&self_pid), "grandchild PID missing from its own console list: {report}");
+        assert!(pids.contains(&parent_pid), "grandchild should inherit the parent's hidden console: {report}");
     }
 }

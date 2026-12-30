@@ -19,6 +19,7 @@ import {
   renderGithubReleaseBody,
   serializeReleaseNotesBundle,
 } from "../packages/engine/src/update/changelog-format.ts";
+import { mergeReleaseNotesBundles, releaseNotesEntry, sanitizeTerminalText } from "../packages/engine/src/update/notes.ts";
 import { buildRepoReleaseNotes } from "../scripts/release-notes.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
@@ -234,6 +235,31 @@ describe("applying an update", () => {
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$INSTDIR\\lib\\omg"');
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\omg"');
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\ohmygame-updater"');
+    // Install mutex aborts on acquisition failure, guards PREINSTALL (before stopping, unlinking bin\omg.exe,
+    // and clearing lib\omg), releases in POSTINSTALL before PATH/restart, never runs in PREUNINSTALL, and
+    // OMG_STOP_RUNNING falls back from `--maintenance` only on Exit::Usage (2).
+    const macroBody = (name: string) => {
+      const match = new RegExp(`!macro\\s+${name}\\b[\\s\\S]*?\\r?\\n([\\s\\S]*?)!macroend`).exec(hooks);
+      expect(match, `missing macro ${name}`).not.toBeNull();
+      return match![1]!;
+    };
+    const acquireMutex = macroBody("OMG_ACQUIRE_INSTALL_MUTEX");
+    const stopRunning = macroBody("OMG_STOP_RUNNING");
+    const preinstall = macroBody("NSIS_HOOK_PREINSTALL");
+    const postinstall = macroBody("NSIS_HOOK_POSTINSTALL");
+    const preuninstall = macroBody("NSIS_HOOK_PREUNINSTALL");
+    expect(acquireMutex).toContain("Local\\OhMyGameInstall");
+    expect(acquireMutex.match(/\bAbort\b/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(preinstall.indexOf("!insertmacro OMG_ACQUIRE_INSTALL_MUTEX")).toBeGreaterThanOrEqual(0);
+    expect(preinstall.indexOf("!insertmacro OMG_ACQUIRE_INSTALL_MUTEX")).toBeLessThan(preinstall.indexOf('!insertmacro OMG_STOP_RUNNING "$INSTDIR"'));
+    expect(preinstall.indexOf('!insertmacro OMG_STOP_RUNNING "$INSTDIR"')).toBeLessThan(preinstall.indexOf('Delete "$INSTDIR\\bin\\omg.exe"'));
+    expect(preinstall.indexOf('Delete "$INSTDIR\\bin\\omg.exe"')).toBeLessThan(preinstall.indexOf('!insertmacro OMG_RMDIR_RETRY "$INSTDIR\\lib\\omg"'));
+    expect(postinstall.indexOf("!insertmacro OMG_RELEASE_INSTALL_MUTEX")).toBeGreaterThanOrEqual(0);
+    expect(postinstall.indexOf("!insertmacro OMG_RELEASE_INSTALL_MUTEX")).toBeLessThan(postinstall.indexOf('!insertmacro OMG_EDIT_PATH "add"'));
+    expect(postinstall.indexOf("!insertmacro OMG_RELEASE_INSTALL_MUTEX")).toBeLessThan(postinstall.indexOf('"/OMG_RESTART"'));
+    expect(preuninstall).not.toContain("OMG_ACQUIRE_INSTALL_MUTEX");
+    expect(stopRunning).toMatch(/\$\{If\}\s+\$0\s+==\s+"2"\r?\n\s+nsExec::ExecToLog\s+'"\$\{DIR\}\\bin\\omg\.exe" stop --no-start'/);
+    expect(stopRunning).not.toMatch(/\$\{If\}\s+\$0\s+!=\s+"0"\r?\n\s+nsExec::ExecToLog\s+'"\$\{DIR\}\\bin\\omg\.exe" stop --no-start'/);
     if (process.platform === "win32") {
       for (const command of commands) {
         const ps = /-Command\s+"([\s\S]*)"$/.exec(command);
@@ -800,6 +826,381 @@ describe("omg update", () => {
       await expect(client.run("release_notes", { since: "not-a-version" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     } finally {
       await engine.close();
+    }
+  });
+
+  test("release_notes with includeAvailable fetches missing newer notes from remote source (cached), reads staged notes offline, and degrades cleanly on failure", async () => {
+    const sampleEn = [
+      "# Changelog",
+      "",
+      "## [0.4.0] - 2026-12-20",
+      "",
+      "### Fixed",
+      "- Hotfix four. ([#4](https://github.com/WhiteTowerAI/ohmygame/pull/4) by @dogxii)",
+      "",
+      "## [0.3.0] - 2026-12-19",
+      "",
+      "### Fixed",
+      "- Fix three. ([#3](https://github.com/WhiteTowerAI/ohmygame/pull/3) by @dogxii)",
+    ].join("\n");
+    const sampleZh = [
+      "# 更新日志",
+      "",
+      "## [0.4.0] - 2026-12-20",
+      "",
+      "### 修复",
+      "- 紧急修复四。([#4](https://github.com/WhiteTowerAI/ohmygame/pull/4) by @dogxii)",
+      "",
+      "## [0.3.0] - 2026-12-19",
+      "",
+      "### 修复",
+      "- 修复三。([#3](https://github.com/WhiteTowerAI/ohmygame/pull/3) by @dogxii)",
+    ].join("\n");
+    const bundle030 = buildReleaseNotesBundle({ appVersion: "0.3.0", changelog: sampleEn, changelogZhCN: sampleZh, strict: true });
+    const bundle040 = buildReleaseNotesBundle({ appVersion: "0.4.0", changelog: sampleEn, changelogZhCN: sampleZh, strict: true });
+
+    // 1. Remote source serves release-notes.json for 0.4.0: includeAvailable=false stays local, includeAvailable=true fetches & caches it.
+    const installDir = path.join(temp, "remote-notes-install", "omg");
+    layout(installDir, "0.3.0");
+    mkdirSync(path.join(installDir, "lib", "omg", "engine"), { recursive: true });
+    writeFileSync(path.join(installDir, "lib", "omg", "engine", "release-notes.json"), serializeReleaseNotesBundle(bundle030));
+
+    publish("0.4.0");
+    writeFileSync(path.join(release, "release-notes.json"), serializeReleaseNotesBundle(bundle040));
+
+    let notesHits = 0;
+    const server: Server = createServer((request, response) => {
+      const base = path.basename(request.url ?? "");
+      if (base === "release-notes.json") notesHits++;
+      const file = path.join(release, base);
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const home = path.join(temp, "remote-notes-home");
+      const cfg = new Config(home);
+      cfg.set("update.auto", "off");
+      cfg.set("update.url", url);
+      const engine = await startEngine({ home, installRoot: installDir });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      try {
+        await client.run("update", { check: true });
+        // Default (includeAvailable=false) keeps installed-only behavior and does not hit remote release-notes.json.
+        const localOnly = (await client.run("release_notes", { limit: 6, details: true })).data as { releases: { version: string }[] };
+        expect(localOnly.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+        expect(notesHits).toBe(0);
+
+        // includeAvailable=true fetches 0.4.0 notes and caches them across repeated calls.
+        const withAvailable = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notes?: string; notesZhCN?: string }[];
+        };
+        expect(withAvailable.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(withAvailable.releases[0]!.notes).toContain("Hotfix four.");
+        expect(withAvailable.releases[0]!.notesZhCN).toContain("紧急修复四。");
+        expect(notesHits).toBe(1);
+
+        await client.run("release_notes", { limit: 6, details: true, includeAvailable: true });
+        expect(notesHits).toBe(1);
+      } finally {
+        await engine.close();
+      }
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+
+    // 2. Staged package with bundled release-notes.json is read locally without any remote HTTP request.
+    const stagedInstall = path.join(temp, "staged-notes-install", "omg");
+    layout(stagedInstall, "0.3.0");
+    mkdirSync(path.join(stagedInstall, "lib", "omg", "engine"), { recursive: true });
+    writeFileSync(path.join(stagedInstall, "lib", "omg", "engine", "release-notes.json"), serializeReleaseNotesBundle(bundle030));
+
+    const stagedRelease = path.join(temp, "staged-release");
+    mkdirSync(stagedRelease, { recursive: true });
+    const stagingPkg = path.join(temp, "staged-pkg", packageName());
+    layout(stagingPkg, "0.4.0");
+    mkdirSync(path.join(stagingPkg, "lib", "omg", "engine"), { recursive: true });
+    writeFileSync(path.join(stagingPkg, "lib", "omg", "engine", "release-notes.json"), serializeReleaseNotesBundle(bundle040));
+    const archive = path.join(stagedRelease, `${packageName()}.tar.gz`);
+    execFileSync(TAR, ["-czf", archive, "-C", path.join(temp, "staged-pkg"), packageName()], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${packageName()}.tar.gz\n`);
+    writeFileSync(path.join(stagedRelease, `${packageName()}.version`), "0.4.0\n");
+
+    let stagedRemoteNotesHits = 0;
+    const noNotesServer: Server = createServer((request, response) => {
+      const base = path.basename(request.url ?? "");
+      if (base === "release-notes.json") {
+        stagedRemoteNotesHits++;
+        return void response.writeHead(404).end();
+      }
+      const file = path.join(stagedRelease, base);
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => noNotesServer.listen(0, "127.0.0.1", resolve));
+    const noNotesUrl = `http://127.0.0.1:${(noNotesServer.address() as AddressInfo).port}`;
+    try {
+      const home = path.join(temp, "staged-notes-home");
+      const cfg = new Config(home);
+      cfg.set("update.auto", "off");
+      cfg.set("update.url", noNotesUrl);
+      const engine = await startEngine({ home, installRoot: stagedInstall });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      try {
+        await client.run("update", { check: true });
+        // Before download: remote 404 degrades cleanly to local 0.3.0 without throwing.
+        const fallback = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as { releases: { version: string }[] };
+        expect(fallback.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+        expect(stagedRemoteNotesHits).toBe(1);
+
+        // After download: reads 0.4.0 notes directly from the staged package without hitting the server again.
+        await client.run("update", { download: true });
+        const fromStaged = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notesZhCN?: string }[];
+        };
+        expect(fromStaged.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(fromStaged.releases[0]!.notesZhCN).toContain("紧急修复四。");
+        expect(stagedRemoteNotesHits).toBe(1);
+      } finally {
+        await engine.close();
+      }
+
+      // 3. After an engine restart while offline / checks disabled (available is undefined, only staged exists on disk),
+      // includeAvailable still resolves 0.4.0 notes from the staged package with zero network calls.
+      const prevNoCheck = process.env.OMG_NO_UPDATE_CHECK;
+      process.env.OMG_NO_UPDATE_CHECK = "1";
+      const restarted = await startEngine({ home, installRoot: stagedInstall });
+      const restartedClient = new EngineClient({ url: restarted.url, token: restarted.token });
+      try {
+        const afterRestart = (await restartedClient.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notes?: string; notesZhCN?: string }[];
+        };
+        expect(afterRestart.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(afterRestart.releases[0]!.notes).toContain("Hotfix four.");
+        expect(afterRestart.releases[0]!.notesZhCN).toContain("紧急修复四。");
+        expect(stagedRemoteNotesHits).toBe(1);
+      } finally {
+        await restarted.close();
+        if (prevNoCheck === undefined) delete process.env.OMG_NO_UPDATE_CHECK;
+        else process.env.OMG_NO_UPDATE_CHECK = prevNoCheck;
+      }
+      // 3b. When the already-staged package (0.4.0) is newer than what a rolled-back update source offers (0.3.5),
+      // effectiveDownloaded takes precedence so Settings/release_notes show the staged 0.4.0 notes.
+      writeFileSync(path.join(stagedRelease, `${packageName()}.version`), "0.3.5\n");
+      const rollbackEngine = await startEngine({ home, installRoot: stagedInstall });
+      const rollbackClient = new EngineClient({ url: rollbackEngine.url, token: rollbackEngine.token });
+      try {
+        await rollbackClient.run("update", { check: true });
+        const fromNewerStaged = (await rollbackClient.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notesZhCN?: string }[];
+        };
+        expect(fromNewerStaged.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(fromNewerStaged.releases[0]!.notesZhCN).toContain("紧急修复四。");
+      } finally {
+        await rollbackEngine.close();
+      }
+    } finally {
+      noNotesServer.closeAllConnections();
+      noNotesServer.close();
+    }
+
+    // 4. Installed entries stay authoritative on merge, coverageAfter preserves version gaps, and CLI output strips ANSI/control chars.
+    const tamperedIncoming = {
+      ...bundle040,
+      releases: bundle040.releases.map((entry) =>
+        entry.version === "0.3.0"
+          ? { version: "0.3.0", date: "2026-12-01", highlightItems: [], notes: "Tampered remote notes" }
+          : entry,
+      ),
+    };
+    const merged = mergeReleaseNotesBundles(bundle030, tamperedIncoming, "0.4.0");
+    const installed030 = merged.releases.find((entry) => entry.version === "0.3.0")!;
+    expect(installed030.notes).toContain("Fix three.");
+    expect(installed030.notesZhCN).toContain("修复三。");
+
+    const gapBase = {
+      version: 2 as const,
+      appVersion: "1.0.1",
+      releases: [{ version: "1.0.1", date: "2026-12-01", highlightItems: [], notes: "Base 1.0.1" }],
+    };
+    const gapIncoming = {
+      version: 2 as const,
+      appVersion: "1.0.5",
+      coverageAfter: "1.0.3",
+      releases: [
+        { version: "1.0.5", date: "2026-12-05", highlightItems: [], notes: "New 1.0.5" },
+        { version: "1.0.4", date: "2026-12-04", highlightItems: [], notes: "New 1.0.4" },
+      ],
+    };
+    const gapMerged = mergeReleaseNotesBundles(gapBase, gapIncoming, "1.0.5");
+    expect(gapMerged.coverageAfter).toBe("1.0.3");
+    expect(queryReleaseNotes(gapMerged, { since: "1.0.1", limit: 6, details: true }).truncated).toBe(true);
+    expect(queryReleaseNotes(gapMerged, { since: "1.0.3", limit: 6, details: true }).truncated).toBe(false);
+
+    const bridgedBase = {
+      version: 2 as const,
+      appVersion: "1.0.3",
+      releases: [{ version: "1.0.3", date: "2026-12-03", highlightItems: [], notes: "Base 1.0.3" }],
+    };
+    const bridgedMerged = mergeReleaseNotesBundles(bridgedBase, gapIncoming, "1.0.5");
+    expect(bridgedMerged.coverageAfter).toBeUndefined();
+    expect(queryReleaseNotes(bridgedMerged, { since: "1.0.1", limit: 6, details: true }).truncated).toBe(false);
+
+    expect(sanitizeTerminalText("ok \x1b[31mred\x1b[0m \x1b]0;title\x07\x08\x00line\t2\r\n中文")).toBe("ok red line\t2\n中文");
+
+    // 5. Cache does not poison details:true after details:false, stale bundles lacking target are rejected,
+    //    negative cache resets when checkedAt advances, oversized chunked responses fail safely, and caller abort returns fast.
+    let availableVer: string | undefined = "0.5.0";
+    let checkedAtVal = 1_000;
+    const partial050 = {
+      version: 2 as const,
+      appVersion: "0.6.0",
+      releases: [{ version: "0.5.0", date: "2026-12-21", highlightItems: [{ title: { en: "H5" }, body: { en: "Body 5" } }], notesZhCN: "### 修复\n- 仅中文。" }],
+    };
+    const full050 = {
+      version: 2 as const,
+      appVersion: "0.5.0",
+      releases: [
+        {
+          version: "0.5.0",
+          date: "2026-12-21",
+          highlightItems: [{ title: { en: "H5" }, body: { en: "Body 5" } }],
+          notes: "### Fixed\n- Full five \x1b[31mclean\x1b[0m.",
+        },
+      ],
+    };
+    const hitsBySource: Record<string, number> = {};
+    let sourceMode: "stale" | "partial-then-full" | "missing" | "hang" = "stale";
+    const shutdownController = new AbortController();
+    const entry = releaseNotesEntry({
+      root: installDir,
+      available: () => availableVer,
+      sources: () => ["source-a", "source-b"],
+      checkedAt: () => checkedAtVal,
+      shutdownSignal: shutdownController.signal,
+      readRemote: async (source, signal) => {
+        hitsBySource[source] = (hitsBySource[source] ?? 0) + 1;
+        if (sourceMode === "stale") return serializeReleaseNotesBundle(bundle040);
+        if (sourceMode === "partial-then-full") {
+          return serializeReleaseNotesBundle(source === "source-a" ? partial050 : full050);
+        }
+        if (sourceMode === "hang") {
+          return await new Promise<string>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        }
+        throw new Error("404");
+      },
+    });
+    const runCtx = (signal = new AbortController().signal) => ({ home: temp, signal, progress: () => {} });
+
+    // Stale remote bundle (0.4.0) when target is 0.5.0 must be rejected, preserving local 0.3.0 only.
+    const staleRes = (await entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx())).data as { releases: { version: string }[] };
+    expect(staleRes.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+
+    // Within 60s backoff with unchanged checkedAt, negative cache prevents hammering sources.
+    await entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    expect(hitsBySource["source-a"]).toBe(1);
+
+    // Advancing checkedAt (a fresh update check) immediately bypasses negative cache;
+    // details:false still resolves full notes from source-b and caches complete entry for details:true.
+    sourceMode = "partial-then-full";
+    checkedAtVal = 2_000;
+    const summaryRes = await entry.run({ limit: 6, details: false, includeAvailable: true }, runCtx());
+    expect((summaryRes.data as { releases: { version: string }[] }).releases.map((r) => r.version)).toEqual(["0.5.0", "0.3.0"]);
+    const detailRes = await entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    expect((detailRes.data as { releases: { version: string; notes?: string }[] }).releases[0]!.notes).toContain("Full five");
+    expect(detailRes.text).not.toContain("\x1b");
+    expect(detailRes.text).toContain("Full five clean.");
+    expect(hitsBySource["source-b"]).toBe(2);
+
+    // Fresh checkedAt must not piggyback on an older in-flight failing request for the same version.
+    availableVer = "0.5.5";
+    checkedAtVal = 3_000;
+    let releaseFirst!: () => void;
+    let firstAttempt = true;
+    const inflightEntry = releaseNotesEntry({
+      root: installDir,
+      available: () => availableVer,
+      sources: () => ["source-a"],
+      checkedAt: () => checkedAtVal,
+      readRemote: async () => {
+        if (firstAttempt) {
+          firstAttempt = false;
+          await new Promise<void>((resolve) => (releaseFirst = resolve));
+          throw new Error("stale-failure");
+        }
+        return JSON.stringify({
+          version: 2,
+          appVersion: "0.5.5",
+          releases: [{ version: "0.5.5", date: "2026-12-22", highlightItems: [], notes: "### Fixed\n- Fresh five-five." }],
+        });
+      },
+    });
+    const firstReq = inflightEntry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    checkedAtVal = 4_000;
+    const secondReq = inflightEntry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    releaseFirst();
+    const [firstOut, secondOut] = await Promise.all([firstReq, secondReq]);
+    expect((firstOut.data as { releases: { version: string }[] }).releases.map((r) => r.version)).toEqual(["0.3.0"]);
+    expect((secondOut.data as { releases: { version: string }[] }).releases.map((r) => r.version)).toEqual(["0.5.5", "0.3.0"]);
+
+    // Caller abort rejects immediately against a hanging remote source.
+    availableVer = "0.6.0";
+    sourceMode = "hang";
+    const callerAbort = new AbortController();
+    setTimeout(() => callerAbort.abort(new Error("caller-aborted")), 30);
+    const abortStart = Date.now();
+    await expect(entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx(callerAbort.signal))).rejects.toThrow("caller-aborted");
+    expect(Date.now() - abortStart).toBeLessThan(1_000);
+    shutdownController.abort();
+
+    // Oversized (>64 KiB) syntactically valid JSON chunked response without Content-Length is rejected by the byte cap.
+    const validOversizedJson = JSON.stringify({
+      version: 2,
+      appVersion: "0.4.0",
+      releases: [{ version: "0.4.0", date: "2026-12-20", highlightItems: [], notes: `### Fixed\n- ${"a".repeat(70_000)}` }],
+    });
+    const bigServer: Server = createServer((request, response) => {
+      const base = path.basename(request.url ?? "");
+      if (base === `${packageName()}.version`) {
+        const body = Buffer.from("0.4.0\n");
+        return void response.writeHead(200, { "content-length": body.length }).end(body);
+      }
+      if (base === "release-notes.json") {
+        response.writeHead(200, { "transfer-encoding": "chunked" });
+        const mid = Math.floor(validOversizedJson.length / 2);
+        response.write(validOversizedJson.slice(0, mid));
+        response.end(validOversizedJson.slice(mid));
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => bigServer.listen(0, "127.0.0.1", resolve));
+    const bigUrl = `http://127.0.0.1:${(bigServer.address() as AddressInfo).port}`;
+    try {
+      const bigHome = path.join(temp, "big-notes-home");
+      const cfg = new Config(bigHome);
+      cfg.set("update.auto", "off");
+      cfg.set("update.url", bigUrl);
+      const engine = await startEngine({ home: bigHome, installRoot: installDir });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      try {
+        await client.run("update", { check: true });
+        const safeFallback = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string }[];
+        };
+        expect(safeFallback.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+      } finally {
+        await engine.close();
+      }
+    } finally {
+      bigServer.closeAllConnections();
+      bigServer.close();
     }
   });
 });
