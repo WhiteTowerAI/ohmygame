@@ -286,14 +286,17 @@ async function listModels(
 }
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
-async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
-  const listed: Message[] = (await initialize(program, first, start, "commands")).commands ?? [];
-  return listed
+function parseClaudeCommands(listed: Message[] | undefined): ChatCommand[] {
+  return (listed ?? [])
     .filter((command) => typeof command.name === "string" && command.name && (!command.builtin || CLAUDE_BUILT_INS.has(command.name)))
     .map((command) => {
       const description = typeof command.menuDescription === "string" && command.menuDescription ? command.menuDescription : command.description;
       return { name: command.name, ...(typeof description === "string" && description ? { description } : {}), ...(typeof command.argumentHint === "string" && command.argumentHint ? { argument: command.argumentHint } : {}) };
     });
+}
+
+async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+  return parseClaudeCommands((await initialize(program, first, start, "commands")).commands);
 }
 
 /**
@@ -574,6 +577,11 @@ class ClaudeSession {
   readonly #streamed = new Set<string>();
   /** Pending `"manual"` permission-mode probes, so `"manual"` can fall back to `"default"` before sending a turn. */
   readonly #modeRequests = new Map<string, { mode: string; done: () => void }>();
+  /** Request id of the startup `initialize` control request and its cached slash commands. */
+  #initId: string | undefined;
+  #commands: ChatCommand[] | undefined;
+  #commandsWaiters: ((commands: ChatCommand[] | undefined) => void)[] = [];
+  #commandsSettled = false;
   /** Resolved ask mode for this process; flips to `"default"` once `"manual"` is rejected by an older Claude CLI. */
   #askMode: "manual" | "default" = "manual";
   #modeReady: Promise<void> | undefined;
@@ -590,6 +598,8 @@ class ClaudeSession {
   #busy = false;
   /** The session's cost so far (`costTotals`); undefined while it isn't known. */
   #costBefore: number | undefined;
+  /** Last assistant message UUID seen in the current turn, for per-checkpoint cost baselines on fork. */
+  #lastMark: string | undefined;
   #stopping = false;
   /** Messages sent, for the to-do list's item: one a turn. */
   #sends = 0;
@@ -620,8 +630,14 @@ class ClaudeSession {
     this.#model = start.model;
     this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
     this.#mode = this.#permission === "ask" ? "" : claudePermissionMode(this.#permission);
-    const from = start.fork?.session ?? start.resume;
-    this.#costBefore = from === undefined ? 0 : costTotals.get(from);
+    // Reuse a known cumulative session cost on plain resume or fork (keyed by checkpoint UUID when `through` is set);
+    // unknown checkpoints or post-restart resumes keep baseline unknown rather than subtracting a wrong session total.
+    const key = start.fork?.through
+      ? `${start.fork.session}\0${start.fork.through}`
+      : start.fork?.before
+        ? undefined
+        : (start.fork?.session ?? start.resume);
+    this.#costBefore = !start.fork && !start.resume ? 0 : key ? costTotals.get(key) : undefined;
     this.#process = new AgentProcess(child, {
       title: "Claude Code",
       notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"),
@@ -630,12 +646,39 @@ class ClaudeSession {
         this.#gone = true;
         for (const pending of this.#modeRequests.values()) pending.done();
         this.#modeRequests.clear();
+        this.#resolveCommands(undefined);
         sink.exited(why);
       },
     });
-    this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
+    this.#initId = this.#id();
+    this.#process.write({ type: "control_request", request_id: this.#initId, request: { subtype: "initialize" } });
     // Explicitly enforce Ask mode immediately after initialize so a user's global Claude defaultMode (e.g. auto/bypass) can't leak in.
     if (this.#permission === "ask") this.#setMode(this.#claudeMode("ask"));
+  }
+
+  #resolveCommands(commands: ChatCommand[] | undefined): void {
+    if (this.#commandsSettled) return;
+    this.#commandsSettled = true;
+    this.#commands = commands;
+    const waiters = this.#commandsWaiters.splice(0);
+    for (const resolve of waiters) resolve(commands?.slice());
+  }
+
+  commands(): Promise<ChatCommand[] | undefined> {
+    if (this.#commandsSettled || this.#gone) return Promise.resolve(this.#commands?.slice());
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const index = this.#commandsWaiters.indexOf(onReady);
+        if (index >= 0) this.#commandsWaiters.splice(index, 1);
+        resolve(this.#commands?.slice());
+      }, 2_000);
+      timer.unref();
+      const onReady = (commands: ChatCommand[] | undefined) => {
+        clearTimeout(timer);
+        resolve(commands);
+      };
+      this.#commandsWaiters.push(onReady);
+    });
   }
 
   #claudeMode(mode: ChatPermissionMode): string {
@@ -653,6 +696,7 @@ class ClaudeSession {
     this.#lastErrorStatus = undefined;
     this.#lastErrorCode = undefined;
     this.#lastErrorModel = undefined;
+    this.#lastMark = undefined;
     this.#pendingPlanWrites.clear();
     this.#pendingTasks.clear();
     this.#helpers.clear();
@@ -823,7 +867,10 @@ class ClaudeSession {
         }
         // The turn's last reply is where a fork goes through to.
         this.#finishCompaction("done");
-        if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
+        if (typeof message.uuid === "string") {
+          this.#lastMark = message.uuid;
+          this.#sink.mark?.(message.uuid);
+        }
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         content.forEach((block, index) => {
           // Without partial messages, the whole text arrives here only.
@@ -932,6 +979,11 @@ class ClaudeSession {
       case "control_response": {
         const response = message.response ?? {};
         const id = typeof response.request_id === "string" ? response.request_id : undefined;
+        if (id && id === this.#initId) {
+          const answer: Message = response.response ?? {};
+          this.#resolveCommands(response.subtype === "success" && Array.isArray(answer.commands) ? parseClaudeCommands(answer.commands) : undefined);
+          return;
+        }
         const pending = id ? this.#modeRequests.get(id) : undefined;
         if (pending) {
           this.#modeRequests.delete(id!);
@@ -961,8 +1013,12 @@ class ClaudeSession {
         if (total) {
           this.#costBefore = total;
           if (typeof message.session_id === "string") {
-            costTotals.delete(message.session_id);
-            costTotals.set(message.session_id, total);
+            const remember = (k: string) => {
+              costTotals.delete(k);
+              costTotals.set(k, total);
+            };
+            remember(message.session_id);
+            if (this.#lastMark) remember(`${message.session_id}\0${this.#lastMark}`);
             while (costTotals.size > 1_000) {
               const oldest = costTotals.keys().next().value;
               if (!oldest) break;

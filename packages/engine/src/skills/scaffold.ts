@@ -1,26 +1,51 @@
-// Scaffolding, authoring meta-skill, and static validation for Agent Skills (`omg skill new`, `omg skill check`, and
+// Scaffolding and static validation for Agent Skills (`omg skill new`, `omg skill check`, and
 // Skill Studio workspaces `omg new --kind skill`). Follows agentskills.io and OhMyGame's Skills guide (docs/skills.md).
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { SKILL_CATEGORY_IDS } from "@omg/protocol";
 import { isInsidePath, isWithinPath, relativePath } from "../core/relative.ts";
-import { readSkillText, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import {
+  findLocalCover,
+  isShowcaseRelativePath,
+  LOCALE_TAG,
+  MAX_DISPLAY_NAME,
+  MAX_SUMMARY,
+  parseFrontMatter,
+  readSkillText,
+  SKILL_COVER_FILE,
+  SKILL_COVER_MAX_BYTES,
+  SKILL_NAME,
+  SKILL_NAME_MAX,
+} from "./library.ts";
 
 const SCRIPT_FILE = /\.(sh|py|js|mjs|cjs|ts|rb|ps1|bat)$/i;
+const SCANNABLE_TEXT_FILE = /\.(?:md|markdown|txt|json|ya?ml|toml|sh|py|js|mjs|cjs|ts|rb|ps1|bat)$/i;
 const LEFT_OUT = new Set(["__MACOSX", "node_modules"]);
 const SKILL_MAX_BYTES = 20 * 1024 * 1024;
 const SKILL_MAX_FILES = 5_000;
+const SCAN_MAX_BYTES = 512 * 1024;
 export const DESCRIPTION_RECOMMENDED = 300;
 export const DESCRIPTION_MAX = 1024;
+export const BODY_TOKENS_RECOMMENDED = 4_000;
 
 const ABSOLUTE_PATH = /(?:^|[\s`"'(=])(?:\/Users\/[A-Za-z0-9._-]+|\/home\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)/;
 const SECRET_PATTERN = /\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/;
 const PLACEHOLDER_DESCRIPTION = /^What .+ does, and when agents should use it\.$/i;
+const STARTER_BOILERPLATE = /Describe the concrete situation or user request where an agent should apply this Skill\./;
+const YAML_PLAIN_UNSAFE = /(?:^[\s&*!|>'"%@`?,-]|[\s]$|:\s|:\s*$|\s#|\t|\r|\n|[{}[\]])|^(?:true|false|yes|no|on|off|null|~)$/i;
 
 const titleCase = (name: string) =>
   name
     .split("-")
     .map((word) => (word ? word[0]!.toUpperCase() + word.slice(1) : ""))
     .join(" ");
+
+/** Formats a single-line YAML scalar safely so colons, hashes, quotes, or indicator chars stay valid in strict YAML parsers. */
+export function yamlScalar(value: string): string {
+  const cleaned = value.replace(/\r?\n/g, " ").trim();
+  if (!cleaned) return '""';
+  return YAML_PLAIN_UNSAFE.test(cleaned) ? JSON.stringify(cleaned) : cleaned;
+}
 
 /** Rough token estimate for a Skill description or body (accounts for CJK and ASCII text). */
 export function estimateTokens(text: string): number {
@@ -43,7 +68,7 @@ export function scaffoldSkillFiles(name: string, options: { description?: string
   return {
     "SKILL.md": `---
 name: ${name}
-description: ${description}
+description: ${yamlScalar(description)}
 ---
 
 # ${title}
@@ -64,45 +89,15 @@ description: ${description}
   };
 }
 
-/**
- * The meta-skill placed in `.agents/skills/ohmygame-skill/SKILL.md` inside a Skill Studio workspace, teaching agents
- * how to craft, check, test in a clean sandbox, and publish high-quality Agent Skills.
- */
-export function skillAuthoringSkill(): string {
-  return `---
-name: ohmygame-skill
-description: Author, check, refine, and publish Agent Skills for OhMyGame (skills/<name>/SKILL.md, references, scripts, and collections). Use when working inside a Skill Studio workspace or creating/polishing a Skill.
----
-
-# Authoring an OhMyGame Skill
-
-This workspace builds one or more standard Agent Skills inside \`skills/<name>/\` (each folder contains \`SKILL.md\` and any supporting files).
-
-## Structure
-
-- \`skills/<name>/SKILL.md\`: required entry file with YAML frontmatter (\`name\` must exactly match the folder name \`<name>\`: lowercase letters, digits, hyphens, up to 64 chars).
-- Keep \`description\` concise (1–2 sentences, **under 300 characters**, max 1,024). Agents pay the token cost of every active Skill's \`name\` and \`description\` on every turn, while reading the full body only when triggered.
-- Write \`description\` so an agent knows **both what it does and when to trigger it** without being prompted by name.
-- Put long examples, style guides, reference images, templates, or helper scripts beside \`SKILL.md\` (e.g., \`references/\`, \`assets/\`, \`scripts/\`) and link them by relative path (\`references/palette.md\`).
-- To author a **Skill Collection**, add sibling folders under \`skills/<other-name>/SKILL.md\`. Sibling Skills may link to each other via \`../<other-name>/...\`.
-- Keep all experimental outputs, test games, and generated scratch media outside \`skills/\` (in \`sandbox/\` or \`.ohmygame/\`)—only \`skills/\` is linked or published.
-
-## Quality rules
-
-1. **No secrets or local paths**: Never embed API keys, tokens, or machine-specific absolute paths (\`/Users/...\`, \`C:\\Users\\...\`).
-2. **No symlinks inside a Skill folder**: Every file inside \`skills/<name>/\` must be a regular file.
-3. **Actionable over vague**: Prefer concrete steps, exact parameters, checklists, and explicit anti-patterns over generic prose.
-4. **Verify after every change**: Run \`omg skill check skills\` and fix all errors and relevant warnings.
-5. **Iterate from clean experiments**: When the user shares feedback from the Sandbox Lab (natural trigger miss, wrong output, or baseline comparison), tighten the \`description\` trigger phrasing or add concrete guardrails in \`SKILL.md\` rather than bloating it.
-6. **Enable & publish only when asked**: \`omg skill dev skills --yes\` links the Skill(s) globally with hot reload; \`omg skill publish\` publishes to GitHub Discover.
-`;
-}
-
 export interface CheckedSkill {
   name: string;
   folder: string;
   relative: string;
   description: string;
+  displayName?: Record<string, string>;
+  summary?: Record<string, string>;
+  categories?: string[];
+  cover?: string;
   descriptionChars: number;
   estimatedTokens: number;
   bodyTokens: number;
@@ -119,6 +114,80 @@ export interface SkillCheckResult {
   skills: CheckedSkill[];
   errors: string[];
   warnings: string[];
+}
+
+/** Reads up to `maxBytes` of UTF-8 text from a file so oversized text files are still scanned instead of skipped. */
+function readHeadText(file: string, size: number, maxBytes = SCAN_MAX_BYTES): string | undefined {
+  if (size <= maxBytes) {
+    const raw = readFileSync(file);
+    return raw.includes(0) ? undefined : raw.toString("utf8");
+  }
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const read = readSync(fd, buf, 0, maxBytes, 0);
+    const slice = buf.subarray(0, read);
+    return slice.includes(0) ? undefined : slice.toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Detects unquoted single-line YAML scalars containing `: ` or ` #` which break strict YAML parsers. */
+function checkFrontMatterYamlHazards(raw: string, warnings: string[]): void {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  if (!match) return;
+  for (const line of match[1]!.split(/\r?\n/)) {
+    const field = /^([ \t]*)([A-Za-z0-9_.-]+):[ \t]+(.+)$/.exec(line);
+    if (!field) continue;
+    const key = field[2]!;
+    const value = field[3]!.trim();
+    if (!value || /^[>|][+-]?$/.test(value) || /^["']/.test(value) || value.startsWith("#")) continue;
+    if (/(?::\s|\s#)/.test(value)) {
+      warnings.push(`SKILL.md frontmatter "${key}" contains unquoted ": " or " #"; wrap the value in double quotes for strict YAML parsers.`);
+    }
+  }
+}
+
+const KNOWN_SKILL_CATEGORIES = new Set(SKILL_CATEGORY_IDS);
+
+/** Validates optional OhMyGame UI metadata entries in SKILL.md frontmatter. */
+function checkOhMyGameMetadata(metadata: Record<string, string>, warnings: string[]): void {
+  const rawCats = metadata["ohmygame-categories"]?.trim();
+  if (!rawCats) {
+    warnings.push(`metadata.ohmygame-categories is missing; set 1–3 space-separated Discover categories (${SKILL_CATEGORY_IDS.join(", ")}) so this Skill isn't listed under "More".`);
+  } else {
+    const tokens = rawCats.split(/\s+/);
+    const invalid = tokens.filter((token) => !SKILL_NAME.test(token) || token.length > SKILL_NAME_MAX);
+    if (invalid.length) {
+      warnings.push(`metadata.ohmygame-categories has invalid category slug(s): ${invalid.join(", ")} (use space-separated lowercase slugs).`);
+    }
+    const unknown = tokens.filter((token) => SKILL_NAME.test(token) && token.length <= SKILL_NAME_MAX && !KNOWN_SKILL_CATEGORIES.has(token));
+    if (unknown.length) {
+      warnings.push(`metadata.ohmygame-categories uses unrecognized category slug(s): ${unknown.join(", ")} (known Discover categories: ${SKILL_CATEGORY_IDS.join(", ")}).`);
+    }
+    if (tokens.length > 3) {
+      warnings.push(`metadata.ohmygame-categories lists ${tokens.length} categories (recommended 1–3 for Discover; at most 5 are read).`);
+    }
+  }
+  for (const [key, rawValue] of Object.entries(metadata)) {
+    const value = rawValue.trim();
+    if (key === "ohmygame-title" || key.startsWith("ohmygame-title-")) {
+      if (key !== "ohmygame-title") {
+        const locale = key.slice("ohmygame-title-".length);
+        if (!LOCALE_TAG.test(locale)) warnings.push(`metadata.${key} uses an invalid locale tag "${locale}".`);
+      }
+      if (value.length > MAX_DISPLAY_NAME) warnings.push(`metadata.${key} is ${value.length} characters (truncated at ${MAX_DISPLAY_NAME}).`);
+    } else if (key === "ohmygame-description" || key.startsWith("ohmygame-description-")) {
+      if (key !== "ohmygame-description") {
+        const locale = key.slice("ohmygame-description-".length);
+        if (!LOCALE_TAG.test(locale)) warnings.push(`metadata.${key} uses an invalid locale tag "${locale}".`);
+      }
+      if (value.length > MAX_SUMMARY) warnings.push(`metadata.${key} is ${value.length} characters (truncated at ${MAX_SUMMARY}).`);
+    } else if (key === "ohmygame-icon") {
+      warnings.push('Skills do not use metadata.ohmygame-icon; use an optional root cover.webp/cover.png and metadata.ohmygame-categories instead.');
+    }
+  }
 }
 
 /** Finds Skill directories inside `folder`: either `folder` itself (if it has SKILL.md) or direct/nested children. */
@@ -157,7 +226,7 @@ export function checkSkillFolder(root: string): SkillCheckResult {
       warnings: [],
     };
   }
-  const siblingNames = new Set(dirs.map((dir) => path.basename(dir)));
+  const siblingDirs = new Map(dirs.map((dir) => [path.basename(dir), dir]));
   const skills: CheckedSkill[] = [];
   const topErrors: string[] = [];
   const topWarnings: string[] = [];
@@ -174,6 +243,7 @@ export function checkSkillFolder(root: string): SkillCheckResult {
       errors.push("Could not read SKILL.md.");
     }
     const parsed = raw ? readSkillText(raw) : undefined;
+    const fm = raw ? parseFrontMatter(raw) : undefined;
     const name = parsed?.name || folderName;
     const description = parsed?.description ?? "";
 
@@ -182,6 +252,9 @@ export function checkSkillFolder(root: string): SkillCheckResult {
     } else {
       if (!SKILL_NAME.test(parsed.name) || parsed.name.length > SKILL_NAME_MAX) {
         errors.push(`Skill name "${parsed.name}" must use lowercase letters, digits, and hyphens (max ${SKILL_NAME_MAX} chars).`);
+      }
+      if (parsed.name === "ohmygame") {
+        errors.push('Skill name "ohmygame" is reserved for OhMyGame\'s built-in Skill.');
       }
       if (parsed.name !== folderName) {
         errors.push(`Frontmatter name "${parsed.name}" must match its folder name "${folderName}".`);
@@ -198,11 +271,17 @@ export function checkSkillFolder(root: string): SkillCheckResult {
           warnings.push("Description still uses the starter placeholder text.");
         }
       }
+      if (fm?.hasFrontMatter) {
+        checkFrontMatterYamlHazards(raw, warnings);
+        checkOhMyGameMetadata(fm.metadata, warnings);
+      }
     }
 
     const bodyText = raw.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").trim();
     if (raw && bodyText.length < 30) {
       warnings.push("SKILL.md body is very short; add concrete steps or rules.");
+    } else if (raw && STARTER_BOILERPLATE.test(bodyText)) {
+      warnings.push("SKILL.md body still contains the starter template placeholder.");
     }
 
     let fileCount = 0;
@@ -231,12 +310,21 @@ export function checkSkillFolder(root: string): SkillCheckResult {
         } else if (info.isFile()) {
           fileCount++;
           totalBytes += info.size;
+          if (!rel.includes("/") && /^cover\./i.test(entry.name)) {
+            if (!SKILL_COVER_FILE.test(entry.name)) {
+              warnings.push(`${rel} uses an unsupported cover format (use cover.webp, cover.png, or cover.jpg).`);
+            } else if (info.size > SKILL_COVER_MAX_BYTES) {
+              errors.push(`${rel} is ${(info.size / 1024 / 1024).toFixed(1)} MB (cover images must be at most 5 MB).`);
+            }
+          }
           if (SCRIPT_FILE.test(entry.name) || info.mode & 0o111) scripts = true;
-          if (/\.(?:md|markdown|txt|json)$/i.test(entry.name) && info.size <= 512 * 1024) {
-            const text = readFileSync(full, "utf8");
-            if (/\.(?:md|markdown)$/i.test(entry.name)) mdFiles.push({ relative: rel, text });
-            if (SECRET_PATTERN.test(text)) warnings.push(`${rel} may contain a hardcoded API key or token.`);
-            if (ABSOLUTE_PATH.test(text)) warnings.push(`${rel} contains a machine-specific absolute path.`);
+          if (SCANNABLE_TEXT_FILE.test(entry.name)) {
+            const text = readHeadText(full, info.size);
+            if (text !== undefined) {
+              if (/\.(?:md|markdown)$/i.test(entry.name) && info.size <= SCAN_MAX_BYTES) mdFiles.push({ relative: rel, text });
+              if (SECRET_PATTERN.test(text)) warnings.push(`${rel} may contain a hardcoded API key or token.`);
+              if (ABSOLUTE_PATH.test(text)) warnings.push(`${rel} contains a machine-specific absolute path.`);
+            }
           }
         }
       }
@@ -249,19 +337,37 @@ export function checkSkillFolder(root: string): SkillCheckResult {
 
     // Check relative Markdown links inside the Skill and sibling cross-links (`../other-skill/...`).
     for (const md of mdFiles) {
+      const sourceIsShowcase = isShowcaseRelativePath(md.relative);
       const cleaned = md.text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "");
       for (const match of cleaned.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)/g)) {
         const href = match[1]!.split("#")[0]!.split("?")[0]!;
         if (!href || /^(?:https?:|mailto:|data:|#)/i.test(href) || href.startsWith("/")) continue;
         const resolved = path.resolve(path.dirname(path.join(dir, md.relative)), href);
         if (isWithinPath(dir, resolved)) {
-          if (!existsSync(resolved)) warnings.push(`${md.relative} links to missing file "${href}".`);
+          if (!existsSync(resolved)) {
+            warnings.push(`${md.relative} links to missing file "${href}".`);
+          } else if (!sourceIsShowcase) {
+            const targetRel = relativePath(dir, resolved);
+            const targetIsDir = lstatSync(resolved).isDirectory();
+            if (isShowcaseRelativePath(targetRel, targetIsDir)) {
+              warnings.push(`${md.relative} links to "${href}", which is stripped from agent sessions (keep agent references out of README*.md, cover.*, and preview/).`);
+            }
+          }
         } else {
-          const siblingMatch = /^\.\.\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\/|$)/.exec(href);
+          const siblingMatch = /^\.\.\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\/(.*))?$/.exec(href);
           if (siblingMatch) {
             const other = siblingMatch[1]!;
-            if (other !== folderName && !siblingNames.has(other)) {
-              errors.push(`${md.relative} references sibling Skill "${other}" which is not in this folder.`);
+            const rest = siblingMatch[2];
+            if (other !== folderName) {
+              const siblingDir = siblingDirs.get(other);
+              if (!siblingDir) {
+                errors.push(`${md.relative} references sibling Skill "${other}" which is not in this folder.`);
+              } else if (rest) {
+                const siblingTarget = path.resolve(siblingDir, rest);
+                if (!isWithinPath(siblingDir, siblingTarget) || !existsSync(siblingTarget)) {
+                  warnings.push(`${md.relative} links to missing file "${href}" in sibling Skill "${other}".`);
+                }
+              }
             }
           } else {
             warnings.push(`${md.relative} links outside the Skill folder ("${href}").`);
@@ -272,12 +378,20 @@ export function checkSkillFolder(root: string): SkillCheckResult {
 
     const estimatedTokens = estimateTokens(`${name}: ${description}`);
     const bodyTokens = estimateTokens(bodyText);
+    if (bodyTokens > BODY_TOKENS_RECOMMENDED) {
+      warnings.push(`SKILL.md body is ~${bodyTokens} tokens (recommended under ${BODY_TOKENS_RECOMMENDED}; move detailed tables or examples into references/).`);
+    }
+    const cover = findLocalCover(dir);
     const relative = relativePath(root, dir) || ".";
     skills.push({
       name,
       folder: dir,
       relative,
       description,
+      ...(parsed?.displayName ? { displayName: parsed.displayName } : {}),
+      ...(parsed?.summary ? { summary: parsed.summary } : {}),
+      ...(parsed?.categories?.length ? { categories: parsed.categories } : {}),
+      ...(cover ? { cover } : {}),
       descriptionChars: description.length,
       estimatedTokens,
       bodyTokens,

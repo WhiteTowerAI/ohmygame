@@ -1,6 +1,7 @@
 // /login#<code>: trade the one-time code for the session cookie, then drop it from the address (?then= stays, app.tsx).
 import { WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
+import { trackedFetch } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Gate, WithCommand } from "./parts.tsx";
 
@@ -10,7 +11,7 @@ type Outcome = "ok" | "expired" | "stopped";
 // location.hash, so sharing the promise avoids POSTing an empty code or repeating the probe once settled.
 let inFlight: Promise<Outcome> | undefined;
 
-export async function redeemLogin(code: string, fetcher: typeof fetch = fetch): Promise<Outcome> {
+export async function redeemLogin(code: string, fetcher: typeof fetch = trackedFetch): Promise<Outcome> {
   try {
     if (code) {
       const response = await fetcher("/v1/login", { method: "POST", headers: { "content-type": "application/json", [WEB_HEADER]: "1" }, body: JSON.stringify({ code }) });

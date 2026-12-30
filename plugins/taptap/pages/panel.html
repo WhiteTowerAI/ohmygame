@@ -1,0 +1,826 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
+    <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+    <style>
+      :root {
+        --brand: #15c5ce;
+        --brand-ink: #5eead4;
+        --omg-accent: var(--brand);
+      }
+      :root[data-appearance="light"] {
+        --brand: #0e9aa7;
+        --brand-ink: #0f766e;
+      }
+      .wrap {
+        padding: clamp(12px, 3vw, 20px);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+      }
+      .hero {
+        background: color-mix(in srgb, var(--brand) 10%, var(--color-stage));
+        border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--color-border));
+        border-radius: var(--radius-lg);
+        padding: var(--space-4);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+      }
+      .hero-top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--space-2);
+        flex-wrap: wrap;
+      }
+      .hero-title {
+        margin: 0;
+        font-size: var(--text-lg);
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        overflow-wrap: anywhere;
+      }
+      .meta {
+        margin: 0;
+        color: var(--color-text-secondary);
+        font-size: var(--text-sm);
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+      }
+      .card {
+        background: var(--color-surface-raised);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-lg);
+        padding: var(--space-4);
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+        min-width: 0;
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        flex-wrap: wrap;
+      }
+      .card-title {
+        margin: 0;
+        font-size: var(--text-md);
+        font-weight: 600;
+      }
+      .issue-list {
+        margin: 0;
+        padding-left: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: var(--text-sm);
+        color: var(--color-text-secondary);
+        line-height: 1.45;
+      }
+      .issue-code {
+        font-family: var(--font-mono);
+        font-size: var(--text-xs);
+        color: var(--color-text);
+      }
+      .auth-url {
+        margin: 0;
+        font-family: var(--font-mono);
+        font-size: var(--text-xs);
+        color: var(--brand-ink);
+        overflow-wrap: anywhere;
+      }
+      .wide-grid {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: var(--space-3);
+      }
+      @media (min-width: 780px) {
+        .wide-grid {
+          grid-template-columns: 1.1fr 0.9fr;
+          align-items: start;
+        }
+      }
+      .version-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding: 6px 0;
+        border-bottom: 1px solid var(--color-hairline);
+        font-size: var(--text-sm);
+      }
+      .version-row:last-child {
+        border-bottom: none;
+      }
+      .mono {
+        font-family: var(--font-mono);
+        font-size: var(--text-xs);
+      }
+    </style>
+  </head>
+  <body>
+    <omg-panel flush>
+      <div id="app" class="wrap"></div>
+    </omg-panel>
+    <script type="module">
+      const TEXT = {
+        en: {
+          loading: "Checking TapTap Store status…",
+          failed: "Could not load TapTap status",
+          retry: "Retry",
+          setupTitle: "Connect TapTap Store",
+          setupSub: "Check store readiness, run precheck, and submit approved drafts for TapTap review.",
+          stepCli: "Prepare TapTap CLI",
+          stepCliHint: "Downloads the official @taptap/cli binary for this platform into plugin data (with SHA-512 verification), or reuses a compatible global install.",
+          installCli: "Install CLI",
+          stepAuth: "Sign in to TapTap Developer Center",
+          stepAuthHint: "Authorize in your browser via TapTap's device-code flow. Credentials stay in ~/.taptap-cli.",
+          signIn: "Sign in",
+          openAuth: "Open authorization page",
+          completeSignIn: "Complete sign-in",
+          restartSignIn: "New link",
+          stepLink: "Link TapTap app",
+          stepLinkHint: "Pick your developer account and store game to bind this project (.taptap/project.json).",
+          developer: "Developer account",
+          game: "TapTap game",
+          searchGames: "Filter by name or App ID",
+          search: "Search",
+          linkGame: "Link game",
+          noDevs: "No developer accounts found on this TapTap login.",
+          noGames: "No games found for this developer.",
+          makerHint: (id, hintApp) => `TapTap Maker project ${id} detected${hintApp ? ` (project.json hints App ID ${hintApp})` : ""}.`,
+          refresh: "Refresh",
+          switchApp: "Switch app",
+          cancelSwitch: "Back",
+          openConsole: "Developer Center",
+          readinessTitle: "Store readiness",
+          readinessEmpty: "Run readiness check to inspect draft blockers, qualifications, and packages.",
+          checkReadiness: "Check readiness",
+          noBlockers: "No submission blockers reported",
+          blockersCount: (n) => `${n} blocker${n === 1 ? "" : "s"}`,
+          warningsCount: (n) => `${n} warning${n === 1 ? "" : "s"}`,
+          sparkTitle: "TapTap Maker Spark binding",
+          sparkBound: (id) => `Bound to Maker project ${id}`,
+          sparkUnbound: "Not bound to a Maker project yet",
+          bindSparkProject: "Bind Maker project",
+          sparkVersionLabel: "Ready Spark version",
+          bindSparkVersion: "Bind Spark version",
+          precheckTitle: "Review precheck & submission",
+          schedule: "Release schedule",
+          schedImmediate: "Immediate after approval",
+          schedManual: "Manual release",
+          schedExact: "Scheduled exact time",
+          releaseTimeLabel: "Release time (Unix seconds, >= now + 6h)",
+          runPrecheck: "Run precheck",
+          planReady: (p) => {
+            const sched =
+              p.releaseSchedule?.kind === "scheduled_exact" && p.releaseSchedule.release_time
+                ? `scheduled ${new Date(p.releaseSchedule.release_time * 1000).toISOString()} (${p.releaseSchedule.release_time})`
+                : p.releaseSchedule?.kind || "immediate";
+            return `Plan ${p.planId} · v${p.versionId} (rev ${p.revision}) · ${sched}`;
+          },
+          preauditPassed: "Pre-audit passed",
+          preauditRejected: "Pre-audit rejected",
+          preauditUnavailable: "Pre-audit unavailable",
+          preauditUnknown: "Pre-audit unknown",
+          preauditUnavailableHint: "Machine pre-audit did not run — not a rejection. Retry precheck or allow submission to let TapTap review it directly.",
+          allowWarningsLabel: "Acknowledge warnings / non-passed pre-audit",
+          forceBlockersLabel: "Force submit despite blockers (server decides)",
+          submitReview: "Submit for review",
+          reconcileWarning: "A previous review submission ended with an unknown outcome. Refresh review status to verify before submitting again.",
+          versionsTitle: "Recent versions",
+          checkVersions: "Refresh versions",
+          noVersions: "No versions loaded yet.",
+          submittedOk: (res) => `Submitted v${res.versionId} for review${res.auditId ? ` (audit ${res.auditId})` : ""}.`,
+        },
+        "zh-CN": {
+          loading: "正在检查 TapTap 商店状态…",
+          failed: "无法读取 TapTap 状态",
+          retry: "重试",
+          setupTitle: "连接 TapTap 商店发布",
+          setupSub: "检查上架就绪度、运行提审预检，并在明确确认后提交审核。",
+          stepCli: "准备 TapTap 官方 CLI",
+          stepCliHint: "按本机平台下载 @taptap/cli 到插件本地数据目录（走镜像加速并做官方 SHA-512 校验），或自动复用本机兼容版本。",
+          installCli: "安装 CLI",
+          stepAuth: "登录 TapTap 开发者中心",
+          stepAuthHint: "使用官方设备码流程在浏览器授权，登录凭据仅保存在 ~/.taptap-cli。",
+          signIn: "开始授权登录",
+          openAuth: "打开授权页面",
+          completeSignIn: "完成登录确认",
+          restartSignIn: "重新获取链接",
+          stepLink: "关联 TapTap 游戏",
+          stepLinkHint: "选择厂商和目标游戏，把关联写入当前项目的 .taptap/project.json。",
+          developer: "开发者厂商",
+          game: "商店游戏",
+          searchGames: "按名称或 App ID 搜索",
+          search: "搜索",
+          linkGame: "关联此游戏",
+          noDevs: "当前登录账号下未查到开发者厂商。",
+          noGames: "该厂商下暂未查到游戏。",
+          makerHint: (id, hintApp) => `检测到 TapTap Maker 项目 ${id}${hintApp ? `（project.json 提示 App ID：${hintApp}）` : ""}。`,
+          refresh: "刷新",
+          switchApp: "切换游戏",
+          cancelSwitch: "返回",
+          openConsole: "开发者中心",
+          readinessTitle: "上架就绪度",
+          readinessEmpty: "点击「检查就绪度」查看资料阻塞项、资质进度与当前包体状态。",
+          checkReadiness: "检查就绪度",
+          noBlockers: "当前未发现提审阻塞项",
+          blockersCount: (n) => `${n} 项阻塞`,
+          warningsCount: (n) => `${n} 项提示`,
+          sparkTitle: "TapTap Maker Spark 绑定",
+          sparkBound: (id) => `已绑定 Maker 项目 ${id}`,
+          sparkUnbound: "尚未绑定 Maker 项目",
+          bindSparkProject: "绑定 Maker 项目",
+          sparkVersionLabel: "可用 Spark 版本",
+          bindSparkVersion: "绑定此 Spark 版本",
+          precheckTitle: "提审预检与提交审核",
+          schedule: "过审后上线方式",
+          schedImmediate: "过审立即上线",
+          schedManual: "手动发布",
+          schedExact: "精确定时上线",
+          releaseTimeLabel: "定时时间（Unix 秒，须晚于当前 +6 小时）",
+          runPrecheck: "运行提审预检",
+          planReady: (p) => {
+            const sched =
+              p.releaseSchedule?.kind === "scheduled_exact" && p.releaseSchedule.release_time
+                ? `定时 ${new Date(p.releaseSchedule.release_time * 1000).toISOString()} (${p.releaseSchedule.release_time})`
+                : p.releaseSchedule?.kind === "manual"
+                  ? "手动发布"
+                  : "过审立即上线";
+            return `计划 ${p.planId} · 版本 ${p.versionId}（修订 ${p.revision}）· ${sched}`;
+          },
+          preauditPassed: "机审预检通过",
+          preauditRejected: "机审预检未通过",
+          preauditUnavailable: "机审暂不可用",
+          preauditUnknown: "机审结论未知",
+          preauditUnavailableHint: "本次机审服务未返回结论（并非内容未通过）。可稍后重试预检，或勾选确认后直接提交由正式审核处理。",
+          allowWarningsLabel: "已核对提示 / 非通过机审结论，仍继续提交",
+          forceBlockersLabel: "强制提交（由服务端最终校验）",
+          submitReview: "提交审核",
+          reconcileWarning: "上一次提审结果不确定，请先刷新版本状态确认是否已进入审核中，切勿盲目重复提交。",
+          versionsTitle: "版本与审核记录",
+          checkVersions: "刷新版本",
+          noVersions: "暂无已加载的版本记录。",
+          submittedOk: (res) => `已提交版本 ${res.versionId} 审核${res.auditId ? `（审核单 ${res.auditId}）` : ""}。`,
+        },
+      };
+
+      const t = TEXT[document.documentElement.lang] ?? TEXT.en;
+      const app = document.getElementById("app");
+      const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+      const state = {
+        status: null,
+        pendingAuth: null,
+        developers: null,
+        selectedDev: "",
+        games: null,
+        selectedApp: "",
+        gameQuery: "",
+        switching: false,
+        boundKey: "",
+        readiness: null,
+        plan: null,
+        versions: null,
+        schedule: "immediate",
+        releaseTime: "",
+        allowWarnings: false,
+        forceBlockers: false,
+        selectedSparkVersion: "",
+        busy: "",
+        progress: "",
+        notice: "",
+        error: "",
+      };
+      let refreshSeq = 0;
+
+      function resetAppScopedState() {
+        state.readiness = null;
+        state.versions = null;
+        state.plan = null;
+        state.selectedSparkVersion = "";
+        state.allowWarnings = false;
+        state.forceBlockers = false;
+      }
+
+      function publishPanelState() {
+        const binding = state.status?.project?.binding;
+        const summary = !state.status?.cli
+          ? "TapTap Store panel: CLI not prepared"
+          : !state.status?.auth?.signedIn
+            ? "TapTap Store panel: signed out"
+            : !binding?.appId
+              ? "TapTap Store panel: no TapTap app linked"
+              : `TapTap Store panel: linked app ${binding.appId} (dev ${binding.devId})${state.plan ? `, active precheck plan ${state.plan.planId} (v${state.plan.versionId})` : ""}`;
+        omg.state(summary, {
+          cliReady: Boolean(state.status?.cli),
+          signedIn: Boolean(state.status?.auth?.signedIn),
+          binding: binding ?? null,
+          maker: state.status?.project?.maker ?? null,
+          blockerCount: state.readiness?.blockers?.length ?? null,
+          activePlan: state.plan
+            ? { planId: state.plan.planId, versionId: state.plan.versionId, revision: state.plan.revision, preauditStatus: state.plan.preauditStatus, blockerCount: state.plan.blockers?.length ?? 0 }
+            : null,
+        });
+      }
+
+      async function loadDevelopers() {
+        const res = await omg.call("taptap_apps", {});
+        state.developers = res.data?.developers ?? [];
+        if (!state.selectedDev && state.developers.length) {
+          state.selectedDev = state.developers[0].id;
+        }
+        if (state.selectedDev) {
+          await loadGames(state.selectedDev, state.gameQuery);
+        }
+      }
+
+      async function loadGames(devId, query = "") {
+        const res = await omg.call("taptap_apps", { devId, ...(query ? { query } : {}), pageSize: 30 });
+        state.games = res.data?.apps ?? [];
+        const hintApp = state.status?.project?.makerPublishHint?.appId;
+        if (hintApp && state.games.some((g) => g.id === hintApp)) {
+          state.selectedApp = hintApp;
+        } else if (!state.games.some((g) => g.id === state.selectedApp)) {
+          state.selectedApp = state.games[0]?.id ?? "";
+        }
+      }
+
+      async function refresh({ loadConnectedData = true, preserveError = false } = {}) {
+        const seq = ++refreshSeq;
+        try {
+          const res = await omg.call("taptap_status");
+          if (seq !== refreshSeq) return;
+          state.status = res.data;
+          state.pendingAuth = res.data?.auth?.signedIn ? null : (res.data?.authPending ?? null);
+          if (!preserveError) state.error = "";
+          const ready = Boolean(state.status?.cli && state.status?.auth?.signedIn);
+          const binding = state.status?.project?.binding;
+          const linked = Boolean(binding?.appId && binding?.devId);
+          const nextBoundKey = linked ? `${binding.devId}:${binding.appId}` : "";
+          if (nextBoundKey !== state.boundKey) {
+            state.boundKey = nextBoundKey;
+            resetAppScopedState();
+          }
+
+          // Hydrate any valid saved precheck plan for the active binding so CLI/agent prechecks surface directly in UI.
+          const serverPlan = res.data?.project?.activePlan;
+          if (linked && serverPlan && serverPlan.devId === binding.devId && serverPlan.appId === binding.appId) {
+            if (!state.plan || state.plan.planId !== serverPlan.planId) {
+              state.plan = serverPlan;
+              state.schedule = serverPlan.releaseSchedule?.kind ?? "immediate";
+              state.releaseTime = serverPlan.releaseSchedule?.release_time ? String(serverPlan.releaseSchedule.release_time) : "";
+              state.allowWarnings = false;
+              state.forceBlockers = false;
+            }
+          } else if (state.plan) {
+            state.plan = null;
+          }
+
+          if (ready && (!linked || state.switching) && !state.developers) {
+            await loadDevelopers();
+            if (seq !== refreshSeq) return;
+          }
+          if (ready && linked && !state.switching && loadConnectedData) {
+            const [rRes, vRes] = await Promise.all([
+              omg.call("taptap_readiness", { locale: document.documentElement.lang === "en" ? "en-US" : "zh-CN" }).then(
+                (ok) => ({ ok }),
+                (err) => ({ err }),
+              ),
+              omg.call("taptap_review_status", {}).then(
+                (ok) => ({ ok }),
+                (err) => ({ err }),
+              ),
+            ]);
+            if (seq !== refreshSeq) return;
+            if (rRes.ok?.data) {
+              state.readiness = rRes.ok.data;
+              const sparkList = rRes.ok.data.sparkVersions?.list ?? rRes.ok.data.sparkVersions?.versions ?? [];
+              const codes = Array.isArray(sparkList) ? sparkList.map((v) => String(v.version_code ?? v.versionCode ?? "")).filter(Boolean) : [];
+              if (!codes.includes(state.selectedSparkVersion)) {
+                state.selectedSparkVersion = codes[0] ?? "";
+              }
+            } else if (rRes.err) {
+              state.readiness = null;
+              state.error = rRes.err.message;
+            }
+            if (vRes.ok?.data) {
+              state.versions = vRes.ok.data.versions ?? [];
+            } else if (vRes.err) {
+              state.versions = null;
+              if (!state.error) state.error = vRes.err.message;
+            }
+          }
+        } catch (err) {
+          if (seq !== refreshSeq) return;
+          state.error = err.message;
+        }
+        if (seq !== refreshSeq) return;
+        publishPanelState();
+        draw();
+      }
+
+      async function act(key, fn) {
+        state.busy = key;
+        state.progress = "";
+        state.error = "";
+        state.notice = "";
+        draw();
+        try {
+          await fn((p) => {
+            if (p?.message) {
+              state.progress = p.message.split("\n")[0];
+              draw();
+            }
+          });
+        } catch (err) {
+          state.error = err.message;
+        } finally {
+          state.busy = "";
+          state.progress = "";
+          publishPanelState();
+          draw();
+        }
+      }
+
+      const btn = (key, label, variant = "secondary", disabled = false) =>
+        `<omg-button data-key="${key}" size="sm" variant="${variant}"${state.busy === key ? " busy" : ""}${disabled || (state.busy && state.busy !== key) ? " disabled" : ""}>${esc(label)}</omg-button>`;
+
+      function renderSetup() {
+        const cliReady = Boolean(state.status?.cli);
+        const signedIn = Boolean(state.status?.auth?.signedIn);
+        const pending = !signedIn ? state.pendingAuth : null;
+        const devs = state.developers ?? [];
+        const games = state.games ?? [];
+        const maker = state.status?.project?.maker;
+        const hint = state.status?.project?.makerPublishHint;
+
+        const step = (number, heading, done, current, body) =>
+          `<omg-step number="${number}" heading="${esc(heading)}" state="${done ? "done" : current ? "current" : "pending"}"${current ? " open" : ""}>${current ? body : ""}</omg-step>`;
+
+        const authBody = pending
+          ? `<omg-stack direction="column" gap="2">
+               <p class="auth-url">${esc(pending.verificationUrl)}</p>
+               <omg-stack direction="row" gap="2" wrap>
+                 ${btn("open-auth", t.openAuth, "primary")}
+                 ${btn("finish-login", t.completeSignIn)}
+                 ${btn("login", t.restartSignIn, "ghost")}
+               </omg-stack>
+             </omg-stack>`
+          : `<omg-stack direction="column" gap="2"><p class="meta">${esc(t.stepAuthHint)}</p>${btn("login", t.signIn, "primary")}</omg-stack>`;
+
+        const linkBody = !devs.length
+          ? `<p class="meta">${esc(t.noDevs)}</p>${btn("reload-devs", t.retry)}`
+          : `<omg-stack direction="column" gap="2">
+               <p class="meta">${esc(t.stepLinkHint)}</p>
+               ${maker ? `<omg-banner tone="info">${esc(t.makerHint(maker.projectId, hint?.appId))}</omg-banner>` : ""}
+               <omg-select id="dev-select" label="${esc(t.developer)}" value="${esc(state.selectedDev)}">
+                 ${devs.map((d) => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.id)})</option>`).join("")}
+               </omg-select>
+               <omg-stack direction="row" gap="2" align="end">
+                 <omg-input id="game-query" label="${esc(t.searchGames)}" value="${esc(state.gameQuery)}" size="sm"></omg-input>
+                 ${btn("search-games", t.search)}
+               </omg-stack>
+               ${
+                 games.length
+                   ? `<omg-select id="app-select" label="${esc(t.game)}" value="${esc(state.selectedApp)}">
+                        ${games.map((g) => `<option value="${esc(g.id)}">${esc(g.name)} (${esc(g.id)}) · ${esc(g.status)}</option>`).join("")}
+                      </omg-select>
+                      <omg-stack direction="row" gap="2" wrap>
+                        ${btn("connect", t.linkGame, "primary")}
+                        ${state.switching ? btn("cancel-switch", t.cancelSwitch, "ghost") : ""}
+                      </omg-stack>`
+                   : `<p class="meta">${esc(t.noGames)}</p>${state.switching ? btn("cancel-switch", t.cancelSwitch, "ghost") : ""}`
+               }
+             </omg-stack>`;
+
+        return `
+          <section class="hero">
+            <h1 class="hero-title">${esc(t.setupTitle)}</h1>
+            <p class="meta">${esc(t.setupSub)}</p>
+          </section>
+          ${state.error ? `<omg-banner tone="bad" role="alert">${esc(state.error)}</omg-banner>` : ""}
+          ${state.progress ? `<omg-banner tone="info">${esc(state.progress)}</omg-banner>` : ""}
+          <omg-steps>
+            ${step(1, t.stepCli, cliReady, !cliReady, `<omg-stack direction="column" gap="2"><p class="meta">${esc(t.stepCliHint)}</p>${btn("prepare", t.installCli, "primary")}</omg-stack>`)}
+            ${step(2, t.stepAuth, signedIn, cliReady && !signedIn, authBody)}
+            ${step(3, t.stepLink, false, cliReady && signedIn, linkBody)}
+          </omg-steps>
+        `;
+      }
+
+      function renderConnected() {
+        const binding = state.status.project.binding;
+        const maker = state.status.project.maker;
+        const unknownPlan = state.status.project.unknownPlan;
+        const report = state.readiness?.readiness ?? {};
+        const appName = report.app?.title || state.plan?.appName || `App ${binding.appId}`;
+        const blockers = state.readiness?.blockers ?? [];
+        const warnings = state.readiness?.warnings ?? [];
+        const sparkBinding = state.readiness?.sparkBinding;
+        const sparkVersions = state.readiness?.sparkVersions?.list ?? state.readiness?.sparkVersions?.versions ?? [];
+        const versions = state.versions ?? [];
+
+        const plan = state.plan;
+        const preauditMap = {
+          passed: { tone: "good", label: t.preauditPassed },
+          rejected: { tone: "bad", label: t.preauditRejected },
+          unavailable: { tone: "warning", label: t.preauditUnavailable },
+          unknown: { tone: "warning", label: t.preauditUnknown },
+        };
+        const preauditInfo = plan ? (preauditMap[plan.preauditStatus] ?? preauditMap.unknown) : null;
+
+        const renderIssues = (items) =>
+          items.length ? `<ul class="issue-list">${items.map((x) => `<li>${x.code ? `<span class="issue-code">[${esc(x.code)}]</span> ` : ""}${esc(x.message)}</li>`).join("")}</ul>` : "";
+
+        const sparkSection = maker
+          ? `<section class="card">
+               <div class="card-head">
+                 <h2 class="card-title">${esc(t.sparkTitle)}</h2>
+                 <omg-badge tone="${sparkBinding?.binding_status === 1 ? "good" : "warning"}">${esc(sparkBinding?.binding_status === 1 ? t.sparkBound(sparkBinding.project_id) : t.sparkUnbound)}</omg-badge>
+               </div>
+               ${
+                 sparkBinding?.binding_status !== 1
+                   ? `<omg-stack direction="row" gap="2" wrap>${btn("bind-spark-project", t.bindSparkProject)}</omg-stack>`
+                   : Array.isArray(sparkVersions) && sparkVersions.length
+                     ? `<omg-select id="spark-version" label="${esc(t.sparkVersionLabel)}" value="${esc(state.selectedSparkVersion || String(sparkVersions[0].version_code ?? sparkVersions[0].versionCode ?? ""))}">
+                          ${sparkVersions.map((v) => {
+                            const code = String(v.version_code ?? v.versionCode ?? "");
+                            return `<option value="${esc(code)}">${esc(code)}${v.size ? ` (${esc(v.size)})` : ""}</option>`;
+                          }).join("")}
+                        </omg-select>
+                        <omg-stack direction="row" gap="2" wrap>${btn("bind-spark-version", t.bindSparkVersion)}</omg-stack>`
+                     : `<p class="meta">${esc(t.sparkBound(sparkBinding.project_id))}</p>`
+               }
+             </section>`
+          : "";
+
+        return `
+          <section class="hero">
+            <div class="hero-top">
+              <div>
+                <h1 class="hero-title">${esc(appName)}</h1>
+                <p class="meta mono">Dev ${esc(binding.devId)} · App ${esc(binding.appId)}${report.app?.version_id ? ` · Draft ${esc(report.app.version_id)}` : ""}</p>
+              </div>
+              <omg-stack direction="row" gap="1" wrap>
+                ${btn("refresh", t.refresh, "ghost")}
+                ${btn("switch", t.switchApp, "ghost")}
+                ${btn("open-console", t.openConsole, "ghost")}
+              </omg-stack>
+            </div>
+          </section>
+
+          ${state.error ? `<omg-banner tone="bad" role="alert">${esc(state.error)}</omg-banner>` : ""}
+          ${state.notice ? `<omg-banner tone="good">${esc(state.notice)}</omg-banner>` : ""}
+          ${state.progress ? `<omg-banner tone="info">${esc(state.progress)}</omg-banner>` : ""}
+          ${unknownPlan ? `<omg-banner tone="warning">${esc(t.reconcileWarning)}</omg-banner>` : ""}
+
+          <div class="wide-grid">
+            <omg-stack direction="column" gap="3">
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">${esc(t.readinessTitle)}</h2>
+                  <omg-stack direction="row" gap="1">
+                    ${state.readiness ? `<omg-badge tone="${blockers.length ? "bad" : "good"}">${esc(blockers.length ? t.blockersCount(blockers.length) : t.noBlockers)}</omg-badge>` : ""}
+                    ${warnings.length ? `<omg-badge tone="warning">${esc(t.warningsCount(warnings.length))}</omg-badge>` : ""}
+                  </omg-stack>
+                </div>
+                ${
+                  !state.readiness
+                    ? `<p class="meta">${esc(t.readinessEmpty)}</p>`
+                    : blockers.length
+                      ? renderIssues(blockers)
+                      : warnings.length
+                        ? ""
+                        : `<p class="meta">${esc(t.noBlockers)}</p>`
+                }
+                ${renderIssues(warnings)}
+                <omg-stack direction="row" gap="2" wrap>${btn("readiness", t.checkReadiness)}</omg-stack>
+              </section>
+              ${sparkSection}
+            </omg-stack>
+
+            <omg-stack direction="column" gap="3">
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">${esc(t.precheckTitle)}</h2>
+                  ${preauditInfo ? `<omg-badge tone="${preauditInfo.tone}">${esc(preauditInfo.label)}</omg-badge>` : ""}
+                </div>
+                <omg-select id="schedule" label="${esc(t.schedule)}" value="${esc(state.schedule)}">
+                  <option value="immediate">${esc(t.schedImmediate)}</option>
+                  <option value="manual">${esc(t.schedManual)}</option>
+                  <option value="scheduled_exact">${esc(t.schedExact)}</option>
+                </omg-select>
+                ${
+                  state.schedule === "scheduled_exact"
+                    ? `<omg-input id="release-time" type="number" label="${esc(t.releaseTimeLabel)}" value="${esc(state.releaseTime)}"></omg-input>`
+                    : ""
+                }
+                <omg-stack direction="row" gap="2" wrap>
+                  ${btn("precheck", t.runPrecheck, plan ? "secondary" : "primary")}
+                </omg-stack>
+                ${
+                  plan
+                    ? (() => {
+                        const planBlockers = Array.isArray(plan.blockers) ? plan.blockers : [];
+                        const planWarnings = Array.isArray(plan.warnings) ? plan.warnings : [];
+                        const blockerCount = plan.blockerCount ?? planBlockers.length;
+                        const needsWarn = Boolean(plan.needsWarningApproval ?? (plan.preauditStatus !== "passed" || planWarnings.length > 0));
+                        return `<omg-divider></omg-divider>
+                          <p class="meta mono">${esc(t.planReady(plan))}</p>
+                          ${renderIssues(planBlockers)}
+                          ${renderIssues(planWarnings)}
+                          ${plan.preauditStatus === "unavailable" ? `<p class="meta">${esc(t.preauditUnavailableHint)}</p>` : ""}
+                          ${needsWarn ? `<omg-checkbox id="allow-warnings"${state.allowWarnings ? " checked" : ""} label="${esc(t.allowWarningsLabel)}"></omg-checkbox>` : ""}
+                          ${blockerCount > 0 ? `<omg-checkbox id="force-blockers"${state.forceBlockers ? " checked" : ""} label="${esc(t.forceBlockersLabel)}"></omg-checkbox>` : ""}
+                          <omg-stack direction="row" gap="2" wrap>
+                            ${btn("submit-review", t.submitReview, "primary", Boolean(unknownPlan))}
+                          </omg-stack>`;
+                      })()
+                    : ""
+                }
+              </section>
+
+              <omg-disclosure heading="${esc(t.versionsTitle)}" open>
+                <omg-stack direction="column" gap="2">
+                  ${
+                    versions.length
+                      ? `<div>${versions.slice(0, 8).map((v) => `<div class="version-row"><span class="mono">${esc(v.version)}</span><span>${esc(v.statusLabel || v.status)}</span></div>`).join("")}</div>`
+                      : `<p class="meta">${esc(t.noVersions)}</p>`
+                  }
+                  <omg-stack direction="row" gap="2">${btn("versions", t.checkVersions, "ghost")}</omg-stack>
+                </omg-stack>
+              </omg-disclosure>
+            </omg-stack>
+          </div>
+        `;
+      }
+
+      function draw() {
+        if (!state.status) {
+          app.innerHTML = state.error
+            ? `<omg-banner tone="bad" heading="${esc(t.failed)}">${esc(state.error)}</omg-banner>${btn("retry", t.retry)}`
+            : `<p class="meta">${esc(t.loading)}</p>`;
+          return;
+        }
+        const ready = Boolean(state.status.cli && state.status.auth?.signedIn);
+        const linked = Boolean(state.status.project?.binding?.appId && state.status.project?.binding?.devId);
+        app.innerHTML = ready && linked && !state.switching ? renderConnected() : renderSetup();
+      }
+
+      app.addEventListener("change", (event) => {
+        const el = event.target;
+        if (el.id === "dev-select") {
+          state.selectedDev = el.value;
+          void act("load-games", async () => {
+            await loadGames(state.selectedDev, state.gameQuery);
+          });
+        } else if (el.id === "app-select") {
+          state.selectedApp = el.value;
+        } else if (el.id === "game-query") {
+          state.gameQuery = el.value;
+        } else if (el.id === "schedule") {
+          state.schedule = el.value;
+          state.plan = null;
+          state.allowWarnings = false;
+          state.forceBlockers = false;
+          draw();
+        } else if (el.id === "release-time") {
+          state.releaseTime = el.value;
+          state.plan = null;
+          state.allowWarnings = false;
+          state.forceBlockers = false;
+          draw();
+        } else if (el.id === "allow-warnings") {
+          state.allowWarnings = Boolean(el.checked);
+        } else if (el.id === "force-blockers") {
+          state.forceBlockers = Boolean(el.checked);
+        } else if (el.id === "spark-version") {
+          state.selectedSparkVersion = el.value;
+        }
+      });
+
+      app.addEventListener("click", (event) => {
+        const key = event.target.closest?.("omg-button")?.dataset.key;
+        if (!key || state.busy) return;
+        if (key === "retry" || key === "refresh") return void refresh();
+        if (key === "switch") {
+          state.switching = true;
+          return void refresh({ loadConnectedData: false });
+        }
+        if (key === "cancel-switch") {
+          state.switching = false;
+          return void draw();
+        }
+        if (key === "reload-devs") return void act(key, () => loadDevelopers());
+        if (key === "search-games") {
+          state.gameQuery = (app.querySelector("#game-query")?.value ?? "").trim();
+          return void act(key, () => loadGames(state.selectedDev, state.gameQuery));
+        }
+        if (key === "prepare") return void act(key, async (onP) => { await omg.call("taptap_prepare", { upgrade: false }, onP); await refresh(); });
+        if (key === "login") return void act(key, async (onP) => {
+          const res = await omg.call("taptap_login", {}, onP);
+          state.pendingAuth = res.data;
+          await refresh({ loadConnectedData: false });
+        });
+        if (key === "open-auth" && state.pendingAuth?.verificationUrl) {
+          return void omg.openUrl(state.pendingAuth.verificationUrl).catch((err) => { state.error = err.message; draw(); });
+        }
+        if (key === "finish-login") return void act(key, async (onP) => {
+          try {
+            await omg.call("taptap_login_finish", state.pendingAuth?.attemptId ? { attempt: state.pendingAuth.attemptId } : {}, onP);
+            state.pendingAuth = null;
+            await refresh();
+          } catch (err) {
+            state.error = err.message;
+            await refresh({ loadConnectedData: false, preserveError: true });
+            throw err;
+          }
+        });
+        if (key === "connect") {
+          const devId = app.querySelector("#dev-select")?.value || state.selectedDev;
+          const appId = app.querySelector("#app-select")?.value || state.selectedApp;
+          return void act(key, async (onP) => {
+            await omg.call("taptap_connect", { devId, appId }, onP);
+            state.switching = false;
+            resetAppScopedState();
+            await refresh();
+          });
+        }
+        if (key === "readiness") return void act(key, async (onP) => {
+          const res = await omg.call("taptap_readiness", { locale: document.documentElement.lang === "en" ? "en-US" : "zh-CN" }, onP);
+          state.readiness = res.data;
+        });
+        if (key === "versions") return void act(key, async (onP) => {
+          const res = await omg.call("taptap_review_status", {}, onP);
+          state.versions = res.data?.versions ?? [];
+          await refresh({ loadConnectedData: false });
+        });
+        if (key === "precheck") return void act(key, async (onP) => {
+          const input = { schedule: state.schedule };
+          if (state.schedule === "scheduled_exact") {
+            const parsed = Number.parseInt(String(app.querySelector("#release-time")?.value ?? state.releaseTime), 10);
+            if (!Number.isFinite(parsed)) throw new Error(t.releaseTimeLabel);
+            input.releaseTime = parsed;
+          }
+          const res = await omg.call("taptap_precheck", input, onP);
+          state.plan = res.data;
+          state.allowWarnings = false;
+          state.forceBlockers = false;
+        });
+        if (key === "submit-review" && state.plan) return void act(key, async (onP) => {
+          const p = state.plan;
+          const input = {
+            plan: p.planId,
+            devId: p.devId,
+            appId: p.appId,
+            appName: p.appName,
+            versionId: p.versionId,
+            revision: p.revision,
+            schedule: p.releaseSchedule.kind,
+            ...(p.releaseSchedule.kind === "scheduled_exact" ? { releaseTime: p.releaseSchedule.release_time } : {}),
+            ...(state.allowWarnings ? { allowWarnings: true } : {}),
+            ...(state.forceBlockers ? { forceBlockers: true } : {}),
+          };
+          const res = await omg.call("taptap_submit_review", input, onP);
+          state.plan = null;
+          state.notice = t.submittedOk(res.data);
+          await refresh();
+        });
+        if (key === "bind-spark-project" && state.status?.project?.maker?.projectId) return void act(key, async (onP) => {
+          await omg.call("taptap_bind_spark_project", { projectId: state.status.project.maker.projectId }, onP);
+          await refresh();
+        });
+        if (key === "bind-spark-version") {
+          const code = app.querySelector("#spark-version")?.value || state.selectedSparkVersion;
+          if (!code) return;
+          return void act(key, async (onP) => {
+            await omg.call("taptap_bind_spark_version", { versionCode: code }, onP);
+            await refresh();
+          });
+        }
+        if (key === "open-console") {
+          const binding = state.status?.project?.binding;
+          const base = state.status?.auth?.serverUrl || "https://developer.taptap.cn";
+          const url = binding?.devId && binding?.appId ? `${base.replace(/\/$/, "")}/v3/${binding.devId}/app/${binding.appId}/store/update` : base;
+          return void omg.openUrl(url).catch((err) => { state.error = err.message; draw(); });
+        }
+      });
+
+      omg.subscribe(["job.finished"], ({ data }) => {
+        if (typeof data?.entry === "string" && (data.entry.startsWith("taptap_") || data.entry.startsWith("taptap_maker_"))) {
+          if (!state.busy) void refresh();
+        }
+      });
+
+      draw();
+      refresh();
+    </script>
+  </body>
+</html>

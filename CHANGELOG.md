@@ -4,6 +4,53 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6.5] - 2026-12-30
+
+### Highlights
+
+- **Collapsible project conversations sidebar**: Toggle a conversations sidebar inside any project to switch, search, rename, export, and archive chats instantly without loading flashes.
+- **Waveform audio player & upgraded media viewers**: Scrub audio with interactive waveforms on Canvas and Assets (with Space shortcuts), inspect images in the Code panel and Markdown lightbox, and pan, pause, and inspect 3D models with keyboard shortcuts.
+- **TapTap Developer & modernized TapTap Maker plugins**: Check store readiness, run prechecks, and submit approved drafts with the standalone **TapTap** plugin, alongside a modernized **TapTap Maker** plugin with direct store handoff.
+- **Faster desktop, engine, Canvas & web UI**: Off-thread desktop capture, leaner engine hot paths, isolated Canvas and chat state updates, and smoother asset loading eliminate jank and 3D bitmap leaks.
+- **Plugin settings in detail views & GitHub rate-limit recovery**: Open plugin Settings pages directly inside plugin detail views with guarded external links (`omg.openUrl`), and connect GitHub inline when hitting API rate limits in Plugins or Skills.
+
+### Added
+
+- Added the standalone **TapTap** Developer plugin (`@taptap/cli` readiness checks, prechecks, and store review submission) and modernized **TapTap Maker** (`@taptap/maker-mcp`) with direct store handoff.
+  ([#2180](https://github.com/WhiteTowerAI/ohmygame/pull/2180) by @dogxii)
+- Added a collapsible project conversations sidebar for switching, searching, renaming, exporting, and archiving chats in place.
+  ([#2178](https://github.com/WhiteTowerAI/ohmygame/pull/2178) by @dogxii)
+- Surfaced plugin Settings pages inside plugin detail views, added guarded external link opening (`omg.openUrl`), and linked plugin star counts to their GitHub repositories.
+  ([#2177](https://github.com/WhiteTowerAI/ohmygame/pull/2177), [#2172](https://github.com/WhiteTowerAI/ohmygame/pull/2172) by @dogxii)
+- Redesigned the Canvas and workspace audio player with interactive waveforms, Space playback shortcuts, and polished AudioDialog and Canvas video controls.
+  ([#2160](https://github.com/WhiteTowerAI/ohmygame/pull/2160), [#2163](https://github.com/WhiteTowerAI/ohmygame/pull/2163) by @dogxii)
+- Added a Code-panel image viewer with a shared image context menu, Canvas model icons and reference media previews, and 3D model preview pan, shortcuts, true pause, and inspection controls.
+  ([#2158](https://github.com/WhiteTowerAI/ohmygame/pull/2158), [#2135](https://github.com/WhiteTowerAI/ohmygame/pull/2135), [#2133](https://github.com/WhiteTowerAI/ohmygame/pull/2133) by @dogxii)
+- Unified Skill visual identity, Studio icon ownership, and the built-in Skill authoring guide.
+  ([#2162](https://github.com/WhiteTowerAI/ohmygame/pull/2162) by @dogxii)
+- Detected GitHub API rate limits across Plugins and Skills with inline GitHub sign-in recovery.
+  ([#2057](https://github.com/WhiteTowerAI/ohmygame/pull/2057) by @ShiYioo)
+
+### Changed
+
+- Reduced overhead across the engine, desktop shell, web UI, and Canvas with leaner hot-path I/O and serialization, off-thread JPEG capture and native theme lookup, isolated high-frequency UI and Canvas node state, coalesced SSE reloads, and lazy studio/video bundle splits.
+  ([#2168](https://github.com/WhiteTowerAI/ohmygame/pull/2168), [#2167](https://github.com/WhiteTowerAI/ohmygame/pull/2167), [#2169](https://github.com/WhiteTowerAI/ohmygame/pull/2169) by @dogxii, [#2142](https://github.com/WhiteTowerAI/ohmygame/pull/2142) by @felinae-john)
+- Refined subscription plan cards, quota meters, and provider model listings, and documented live CLI prompt streams during calls and job waits.
+  ([#2143](https://github.com/WhiteTowerAI/ohmygame/pull/2143) by @dogxii, [#2099](https://github.com/WhiteTowerAI/ohmygame/pull/2099) by @jsdhwfmax)
+
+### Fixed
+
+- Eliminated Canvas asset and board loading jank and 3D bitmap leaks, guarded required Canvas settings, classified audio-capable chat models, renamed underlying document files when Canvas document nodes are renamed, and hardened audio player focus rings, scrubbing, and decoding.
+  ([#2179](https://github.com/WhiteTowerAI/ohmygame/pull/2179), [#2174](https://github.com/WhiteTowerAI/ohmygame/pull/2174), [#2164](https://github.com/WhiteTowerAI/ohmygame/pull/2164) by @dogxii, [#2097](https://github.com/WhiteTowerAI/ohmygame/pull/2097) by @JayChauhan2)
+- Eliminated chat-switching loading flashes with a shared SWR cache, deduplicated branch usage while hardening turn accounting and duration, fixed IME corruption in sent-message editing and sibling input guards, and opened Markdown images in the lightbox from Code and Design panels.
+  ([#2159](https://github.com/WhiteTowerAI/ohmygame/pull/2159), [#2170](https://github.com/WhiteTowerAI/ohmygame/pull/2170), [#2161](https://github.com/WhiteTowerAI/ohmygame/pull/2161), [#2165](https://github.com/WhiteTowerAI/ohmygame/pull/2165) by @dogxii)
+- Derived host-management access from the engine header instead of `location.hostname`, hid disabled agents from the model picker, unwrapped OpenCode CodeMode tool calls in ACP, preserved long OAuth URLs and prompt flags in plugin progress, and recovered resumed Antigravity sessions with retired model keys.
+  ([#2157](https://github.com/WhiteTowerAI/ohmygame/pull/2157), [#2156](https://github.com/WhiteTowerAI/ohmygame/pull/2156), [#2155](https://github.com/WhiteTowerAI/ohmygame/pull/2155), [#2153](https://github.com/WhiteTowerAI/ohmygame/pull/2153) by @ShiYioo, [#2146](https://github.com/WhiteTowerAI/ohmygame/pull/2146) by @felinae-john)
+- Hardened Antigravity Image isolation and effort fallback, bounded cancelled plugin runs and reconciled orphaned Canvas jobs, prevented self-triggering preview build/reload loops, enforced valid Skill Discover categories, honored community cache on focus with throttled quota refreshes, and hardened Godot sandbox export, TapTap auth/plans, and pre-release edge cases.
+  ([#2136](https://github.com/WhiteTowerAI/ohmygame/pull/2136), [#2144](https://github.com/WhiteTowerAI/ohmygame/pull/2144), [#2141](https://github.com/WhiteTowerAI/ohmygame/pull/2141), [#2176](https://github.com/WhiteTowerAI/ohmygame/pull/2176), [#2175](https://github.com/WhiteTowerAI/ohmygame/pull/2175), [#2181](https://github.com/WhiteTowerAI/ohmygame/pull/2181) by @dogxii)
+- Auto-downloaded Godot web templates on headless configuration errors, and improved Unity WebGL missing-scene handling, NUnit failure message parsing, and non-zero test run summaries.
+  ([#2166](https://github.com/WhiteTowerAI/ohmygame/pull/2166) by @xinyang6879, [#2139](https://github.com/WhiteTowerAI/ohmygame/pull/2139), [#2138](https://github.com/WhiteTowerAI/ohmygame/pull/2138), [#2137](https://github.com/WhiteTowerAI/ohmygame/pull/2137) by @sangcodex)
+
 ## [0.0.0-beta.6.4] - 2026-12-27
 
 ### Highlights

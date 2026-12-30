@@ -3,15 +3,15 @@
 // the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
 // the game first.
 import { forgetProject, rememberProject } from "../preferences.ts";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
-import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
-import { formatDuration } from "../format.ts";
+import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useCanManageHost, useGenerating } from "../engine.ts";
 import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import {
   ArrowLeft,
   Check,
@@ -48,15 +48,14 @@ import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx"
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, CategoryMark, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { useCopied } from "../clipboard.ts";
-import { download } from "../download.ts";
-import { ImageDialog, RevealFileButton } from "../image-viewer.tsx";
+import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
-import { ChatExportDialog, type ChatExportTarget, currentExportTarget } from "./chat-history.tsx";
+import { ChatExportDialog, type ChatExportTarget, ChatSessionsSidebar, clampSessionsWidth, currentExportTarget, SESSIONS_DEFAULT_WIDTH } from "./chat-history.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -67,11 +66,8 @@ import { addPanel, type AreaId, areaOf, defaultLayout, isOwnPagePanel, isPluginP
 import { BUILT_INS, builtInPanel, Dock, hasOwnLayout, loadLayout, ownPagePanel, type PanelDef, pluginPanel, saveLayout } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, openNewGame, startProject } from "./new-game.tsx";
-import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
-import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
-import { SkillLab } from "./skill-lab.tsx";
-import { VideoDialog } from "../video-trimmer.tsx";
-import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon } from "./project-code.tsx";
+import { useProjectPlugin, useProjectSkill } from "./studio-hooks.ts";
+import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon, isPreviewableMedia } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
@@ -91,6 +87,35 @@ const LazyQr = lazy(async () => ({ default: (await import("./share.tsx")).Qr }))
 const LazyPublishDialog = lazy(async () => ({ default: (await import("./share.tsx")).PublishDialog }));
 // React Flow and the canvas load when the canvas is first opened.
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
+// Plugin/Skill studio panels and video trimmer stay out of regular game project bundles until opened.
+const PluginBuilder = lazy(async () => ({ default: (await import("./plugin-builder.tsx")).PluginBuilder }));
+const SkillBuilder = lazy(async () => ({ default: (await import("./skill-builder.tsx")).SkillBuilder }));
+const SkillLab = lazy(async () => ({ default: (await import("./skill-lab.tsx")).SkillLab }));
+const VideoDialog = lazy(async () => ({ default: (await import("../video-trimmer.tsx")).VideoDialog }));
+
+/** Ref-backed single-value store so high-frequency updates (canvas selection) only re-render subscribers. */
+interface ExternalStore<T> {
+  get: () => T;
+  set: (value: T) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createExternalStore<T>(initial: T): ExternalStore<T> {
+  let current = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set: (value) => {
+      if (Object.is(current, value)) return;
+      current = value;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
 
 const EMPTY_VISIBLE_CHATS = 4;
 
@@ -131,6 +156,8 @@ export interface ProjectFile {
 }
 
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
+const SESSIONS_OPEN_KEY = "ohmygame:project-sessions-open";
+const SESSIONS_WIDTH_KEY = "ohmygame:project-sessions-width";
 
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const { projects, error, retry } = useProjectsState();
@@ -390,31 +417,40 @@ function Workspace({
   const designRename = useRef<(from: string, to: string) => void>(() => {});
   const openPreviewHtmlRef = useRef<(file: string) => (() => void) | undefined>(() => undefined);
   const stablePreviewHtml = useCallback((file: string) => openPreviewHtmlRef.current(file), []);
+  const syncRenamedFile = useCallback((from: string, to: string, syncCode = false) => {
+    if (syncCode) {
+      setCodeFile((current) => {
+        if (!current) return current;
+        if (current === from || current.startsWith(`${from}/`)) return to + current.slice(from.length);
+        return current;
+      });
+    }
+    designRename.current(from, to);
+    setDesignReference((current) => {
+      if (!current) return current;
+      if (current.path === from || current.path.startsWith(`${from}/`)) {
+        const nextPath = to + current.path.slice(from.length);
+        return { path: nextPath, title: documentTitle(nextPath) };
+      }
+      return current;
+    });
+    setPreviewPage((current) => {
+      if (!current) return current;
+      if (current.file === from || current.file.startsWith(`${from}/`)) {
+        const nextFile = to + current.file.slice(from.length);
+        const nextSub = previewPagePath(nextFile, previewServedRef.current);
+        return nextSub ? { file: nextFile, subPath: nextSub } : undefined;
+      }
+      return current;
+    });
+  }, []);
+  const onCanvasRenamed = useCallback((from: string, to: string) => syncRenamedFile(from, to, true), [syncRenamedFile]);
   const fileActions = useFileActions(project.root, {
     selected: codeFile,
     onSelect: setCodeFile,
     onChanged: loadContents,
     previewHtml: stablePreviewHtml,
-    onRenamed: (from, to) => {
-      designRename.current(from, to);
-      setDesignReference((current) => {
-        if (!current) return current;
-        if (current.path === from || current.path.startsWith(`${from}/`)) {
-          const nextPath = to + current.path.slice(from.length);
-          return { path: nextPath, title: documentTitle(nextPath) };
-        }
-        return current;
-      });
-      setPreviewPage((current) => {
-        if (!current) return current;
-        if (current.file === from || current.file.startsWith(`${from}/`)) {
-          const nextFile = to + current.file.slice(from.length);
-          const nextSub = previewPagePath(nextFile, previewServedRef.current);
-          return nextSub ? { file: nextFile, subPath: nextSub } : undefined;
-        }
-        return current;
-      });
-    },
+    onRenamed: syncRenamedFile,
     onDeleted: (deleted) => {
       setPreviewPage((current) => (current && (current.file === deleted || current.file.startsWith(`${deleted}/`)) ? undefined : current));
     },
@@ -426,6 +462,7 @@ function Workspace({
 
   // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
   // wrong shows in the game panel, where the game would be.
+  const host = useCanManageHost();
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
   const activePreview = useMemo(
@@ -720,8 +757,9 @@ function Workspace({
   const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false, fileVersions });
 
   // The canvas board open and what is selected on it, which the chat sends with a message while the canvas is in
-  // sight (as OhMyGame's). On a phone the chat takes the place of what was shown: the canvas just left still counts.
-  const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
+  // sight (as OhMyGame's). Kept in an external store so clicking canvas nodes only re-renders ChatInput, not Workspace.
+  // On a phone the chat takes the place of what was shown: the canvas just left still counts.
+  const canvasFocusStore = useMemo(() => createExternalStore<CanvasFocus | undefined>(undefined), []);
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
   const [docVisible, setDocVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
@@ -872,7 +910,9 @@ function Workspace({
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
-    const escape = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setPicking(false);
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) setPicking(false);
+    };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [picking]);
@@ -986,7 +1026,7 @@ function Workspace({
       void chat.send(text).catch(() => {});
       if (narrow) show("chat");
     },
-    onOpenFile: openCodeFile,
+    onOpenFile: openFile,
     onChanged: loadContents,
     // A reload failing because the folder went is said once, by the page that replaces this one: no toast over it.
     onFailed: (message) =>
@@ -1003,7 +1043,17 @@ function Workspace({
     [design, show],
   );
 
+  const chatArea = areaOf(layout, "chat");
+  const sessionsPreferred = useChoice(SESSIONS_OPEN_KEY) === "1";
+  const sessionsWidth = clampSessionsWidth(Number(useChoice(SESSIONS_WIDTH_KEY)) || SESSIONS_DEFAULT_WIDTH);
+  const setSessionsOpen = useCallback((open: boolean) => keepChoice(SESSIONS_OPEN_KEY, open ? "1" : null), []);
+  const setSessionsWidth = useCallback((width: number | null) => keepChoice(SESSIONS_WIDTH_KEY, width === null ? null : String(clampSessionsWidth(width))), []);
+  const toggleSessionsSidebar = useCallback(() => setSessionsOpen(!sessionsPreferred), [sessionsPreferred, setSessionsOpen]);
+  const showSessionsSidebar = !narrow && sessionsPreferred && (!maximized || maximized === chatArea);
+
   const chatVisible = narrow ? phoneActive === "chat" : visiblePanels(layout, maximized).includes("chat");
+  const chatVisibleRef = useRef(chatVisible);
+  chatVisibleRef.current = chatVisible;
   const alerts = useProjectAlerts();
   useEffect(() => {
     setActiveChatView({ project: project.root, chat: chatVisible && chat.current ? chat.current : null });
@@ -1049,10 +1099,11 @@ function Workspace({
           : t("chat.workingNotice")
     : undefined;
   const chatInputNode = (
-    <ChatInput
+    <WorkspaceChatInput
       state={chat}
       autoFocus={focusChatOnOpen}
-      focus={canvasShown ? canvasFocus : undefined}
+      canvasShown={canvasShown}
+      canvasFocusStore={canvasFocusStore}
       picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
       asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
     />
@@ -1060,33 +1111,39 @@ function Workspace({
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     plugin: () => (
-      <PluginBuilder
-        client={client}
-        state={ownPluginState}
-        onOpenPage={(pageId) => show(`page:${pageId}`)}
-        onPrompt={prefillChat}
-      />
+      <Suspense fallback={<Loading />}>
+        <PluginBuilder
+          client={client}
+          state={ownPluginState}
+          onOpenPage={(pageId) => show(`page:${pageId}`)}
+          onPrompt={prefillChat}
+        />
+      </Suspense>
     ),
     skill: () => (
-      <SkillBuilder
-        client={client}
-        root={project.root}
-        state={ownSkillState}
-        onOpenLab={() => show("lab")}
-        onPrompt={prefillChat}
-        onOpenFile={openFile}
-      />
+      <Suspense fallback={<Loading />}>
+        <SkillBuilder
+          client={client}
+          root={project.root}
+          state={ownSkillState}
+          onOpenLab={() => show("lab")}
+          onPrompt={prefillChat}
+          onOpenFile={openFile}
+        />
+      </Suspense>
     ),
     lab: () => (
-      <SkillLab
-        client={client}
-        root={project.root}
-        studio={ownSkillState.studio}
-        onSendFeedback={prefillChat}
-        onOpenFile={openFile}
-        onOpenGame={() => show("game")}
-        onStudioChanged={() => void ownSkillState.reload()}
-      />
+      <Suspense fallback={<Loading />}>
+        <SkillLab
+          client={client}
+          root={project.root}
+          studio={ownSkillState.studio}
+          onSendFeedback={prefillChat}
+          onOpenFile={openFile}
+          onOpenGame={() => show("game")}
+          onStudioChanged={() => void ownSkillState.reload()}
+        />
+      </Suspense>
     ),
     chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} previewHtml={previewHtmlAction} fileVersions={fileVersions} />,
     game: () => (
@@ -1122,10 +1179,11 @@ function Workspace({
           phone={narrow}
           files={files}
           knownFiles={knownFiles}
-          onFocus={setCanvasFocus}
+          onFocus={canvasFocusStore.set}
           onOpenProjectModels={projectMenu.openModels}
           onOpenDesign={openInDesign}
           onChanged={loadContents}
+          onRenamed={onCanvasRenamed}
           onSaveStyle={() => {
             setStyleAsked((count) => count + 1);
             if (!chatVisible) show("chat");
@@ -1140,6 +1198,7 @@ function Workspace({
         root={project.root}
         cover={project.cover}
         icon={project.icon}
+        canSetProjectMedia={isGameProject(project)}
         assets={assets}
         jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))}
         actions={fileActions}
@@ -1162,6 +1221,7 @@ function Workspace({
         selected={codeFile}
         openTick={codeOpenTick}
         onSelect={setCodeFile}
+        onOpenFile={openFile}
         onRefresh={loadContents}
         narrow={narrow}
         visible={filesShown}
@@ -1173,7 +1233,13 @@ function Workspace({
     ),
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
-    chat: <ChatActions state={chat} />,
+    chat: (
+      <ChatActions
+        state={chat}
+        sessionsSidebarOpen={showSessionsSidebar}
+        onPinSessionsSidebar={narrow ? undefined : () => setSessionsOpen(true)}
+      />
+    ),
     canvas: <CanvasModelsButton project={project} />,
     design: design.toolbar,
     assets: (
@@ -1238,7 +1304,7 @@ function Workspace({
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && hasActivePreview && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
             ...(activePreview ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(activePreview, "_blank", "noreferrer") }] : []),
-            ...(hasActivePreview && (activePreviewLan || isLocal()) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
+            ...(hasActivePreview && (activePreviewLan || host) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
             ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
@@ -1257,7 +1323,12 @@ function Workspace({
   const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files"]);
   const SKILL_PANELS = new Set<PanelId>(["chat", "skill", "lab", "game", "playtest", "design", "canvas", "assets", "files"]);
   const ownPluginTitle = validOwnPlugin ? pluginTitle(validOwnPlugin) : projectDisplayName(project);
-  const ownSkillTitle = ownSkillState.studio?.skills[0]?.name ?? projectDisplayName(project);
+  const ownSkillPrimary = ownSkillState.studio?.skills[0];
+  const ownSkillTitle =
+    (ownSkillState.studio && ownSkillState.studio.skills.length > 1 && ownSkillState.studio.collection?.title) ||
+    (ownSkillPrimary?.displayName ? wordsIn(ownSkillPrimary.displayName) : "") ||
+    ownSkillPrimary?.name ||
+    projectDisplayName(project);
   const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
   const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
   const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
@@ -1355,7 +1426,7 @@ function Workspace({
         // Keep Chat (unsent attachments), Canvas (board/undo state), Skill Lab (active A/B runs), and an actively recording Game alive across close/reopen.
         keepMounted: id === "chat" || id === "canvas" || (id === "lab" && skillProject) || (id === "game" && recording.status !== "idle"),
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
-        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined } : {}),
+        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined && !chat.chat } : {}),
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
@@ -1375,11 +1446,11 @@ function Workspace({
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   const onSelectRailChat = useCallback((id: string) => {
     chatNavRef.current.open(id);
-    chatNavRef.current.show("chat");
+    if (!chatVisibleRef.current) chatNavRef.current.show("chat");
   }, []);
   const onNewRailChat = useCallback(() => {
     chatNavRef.current.startNew();
-    chatNavRef.current.show("chat");
+    if (!chatVisibleRef.current) chatNavRef.current.show("chat");
   }, []);
   const canShare = !pluginProject && !skillProject && noPage !== "taptap-maker";
   const canExport = isGameProject(project);
@@ -1408,6 +1479,18 @@ function Workspace({
         icon: <MessageSquarePlus size={16} />,
         run: onNewRailChat,
       },
+      ...(!narrow
+        ? [
+            {
+              id: "project-toggle-sessions-sidebar",
+              group: t("commandMenu.chats"),
+              label: t(sessionsPreferred ? "chat.hideSidebarCommand" : "chat.showSidebarCommand"),
+              keywords: t("commandMenu.keywords.sessionsSidebar"),
+              icon: <PanelToggle size={16} />,
+              run: toggleSessionsSidebar,
+            },
+          ]
+        : []),
       ...(chat.current
         ? [
             {
@@ -1505,6 +1588,9 @@ function Workspace({
     projectMenu.openExport,
     onSelectRailChat,
     onNewRailChat,
+    narrow,
+    sessionsPreferred,
+    toggleSessionsSidebar,
   ]);
   useCommands(projectCommands);
   useEffect(() => {
@@ -1649,20 +1735,32 @@ function Workspace({
               );
             })()
           : null}
-        <Dock
-          project={project.root}
-          layout={layout}
-          panels={registry}
-          onChange={changeLayout}
-          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : skillProject ? "skill" : front, pluginProject ? ownPageIds : []))}
-          maximized={maximized}
-          onMaximize={setMaximized}
-          phone={narrow}
-          phoneActive={phoneActive}
-          onPhoneSelect={setPhoneActive}
-          starredPlugins={projectPlugins.starred}
-          onToggleStar={projectPlugins.toggleStar}
-        />
+        <div className={`project-workspace${showSessionsSidebar ? " has-sessions" : ""}`}>
+          {showSessionsSidebar ? (
+            <ChatSessionsSidebar
+              state={chat}
+              width={sessionsWidth}
+              onWidthChange={setSessionsWidth}
+              onSelectChat={onSelectRailChat}
+              onNewChat={onNewRailChat}
+              onClose={() => setSessionsOpen(false)}
+            />
+          ) : null}
+          <Dock
+            project={project.root}
+            layout={layout}
+            panels={registry}
+            onChange={changeLayout}
+            onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : skillProject ? "skill" : front, pluginProject ? ownPageIds : []))}
+            maximized={maximized}
+            onMaximize={setMaximized}
+            phone={narrow}
+            phoneActive={phoneActive}
+            onPhoneSelect={setPhoneActive}
+            starredPlugins={projectPlugins.starred}
+            onToggleStar={projectPlugins.toggleStar}
+          />
+        </div>
         {exportChatTarget ? (
           <ChatExportDialog
             target={exportChatTarget}
@@ -1673,6 +1771,19 @@ function Workspace({
       </div>
     </>
   );
+}
+
+/** Isolates canvas focus updates to ChatInput so selecting nodes on the canvas never re-renders Workspace. */
+function WorkspaceChatInput({
+  canvasShown,
+  canvasFocusStore,
+  ...props
+}: Omit<Parameters<typeof ChatInput>[0], "focus"> & {
+  canvasShown: boolean;
+  canvasFocusStore: ExternalStore<CanvasFocus | undefined>;
+}) {
+  const canvasFocus = useSyncExternalStore(canvasFocusStore.subscribe, () => (canvasShown ? canvasFocusStore.get() : undefined));
+  return <ChatInput {...props} focus={canvasFocus} />;
 }
 
 /** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
@@ -1788,13 +1899,13 @@ export function useOpenFile(
   const toast = useToast();
   const openFile = useCallback<OpenFile>(
     (path, details, gallery) => {
-      if (!viewable(path) && !MEDIA[extensionOf(path)]) {
+      if (!isPreviewableMedia(path)) {
         if (onOpenCode) onOpenCode(path);
         else open(fileUrl(root, path), "_blank");
         return;
       }
       if (gallery?.length) {
-        const items = gallery.filter((item) => viewable(item.path) || MEDIA[extensionOf(item.path)]);
+        const items = gallery.filter((item) => isPreviewableMedia(item.path));
         const index = items.findIndex((item) => item.path === path);
         if (index >= 0) {
           setShown({ items, index });
@@ -1834,16 +1945,18 @@ export function useOpenFile(
       <ModelDialog url={fileUrl(root, path, version)} name={name} root={root} path={path} editable={false} details={details} nav={nav} onClose={close} />
     )
   ) : kind === "video" ? (
-    editable ? (
-      <VideoWithToolsDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
-    ) : (
-      <VideoDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
-    )
+    <Suspense fallback={null}>
+      {editable ? (
+        <VideoWithToolsDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
+      ) : (
+        <VideoDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
+      )}
+    </Suspense>
   ) : kind === "image" ? (
     editable ? (
-      <PictureDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={made} />
+      <PictureDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
     ) : (
-      <ImageDialog root={root} path={path} editable={false} details={details} nav={nav} onClose={close} onSaved={made} />
+      <ImageDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
     )
   ) : (
     <AudioDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} />
@@ -1852,7 +1965,7 @@ export function useOpenFile(
 }
 
 /** A project picture in the viewer, with the tools there are for pictures. */
-function PictureDialog(props: { root: string; path: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
+function PictureDialog(props: { root: string; path: string; version?: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
 }
@@ -1869,46 +1982,6 @@ function ModelWithToolsDialog({ version, ...props }: { root: string; path: strin
   return <ModelDialog {...props} url={fileUrl(props.root, props.path, version)} tools={tools.filter((tool) => tool.media.includes("3d"))} />;
 }
 
-/** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
-function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
-  const url = fileUrl(root, path, version);
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const ext = extensionOf(path).toUpperCase();
-  const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
-  const duration = loaded?.url === url ? loaded.seconds : undefined;
-  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatDuration(duration) : undefined].filter(Boolean).join(" · ");
-  return (
-    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
-      <div className="image-viewer">
-        <div className="audio-viewer-stage">
-          <span className="audio-viewer-mark" aria-hidden="true">
-            <CategoryMark category="audio" size={28} />
-          </span>
-          <audio
-            key={url}
-            className="audio-dialog-player"
-            src={url}
-            controls
-            autoPlay
-            onLoadedMetadata={(event) => {
-              const value = event.currentTarget.duration;
-              if (Number.isFinite(value) && value >= 0) setLoaded({ url, seconds: value });
-            }}
-          />
-        </div>
-        <div className="image-viewer-footer">
-          <span className="image-viewer-size">{meta}</span>
-          <RevealFileButton root={root} path={path} />
-          <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
-            <Download size="md" />
-          </IconButton>
-        </div>
-        {details}
-      </div>
-    </Dialog>
-  );
-}
-
 interface PairedDevice {
   id: string;
   name: string;
@@ -1923,7 +1996,7 @@ interface PairingOffer {
 
 /** Local network QR code, phone pairing, and paired-device management for playing the current preview on a phone. */
 function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string | undefined; onRefreshPreview: () => Promise<void>; onClose: () => void }) {
-  const local = isLocal();
+  const local = useCanManageHost();
   const { copied, copy } = useCopied();
   const { copied: codeCopied, copy: copyCode } = useCopied();
   const [devices, setDevices] = useState<PairedDevice[] | undefined>(local ? undefined : []);

@@ -470,6 +470,30 @@ export interface AccountCatalog {
   models: RelayModel[];
 }
 
+/** Whether a relay model is a dedicated audio-generation model (audio-capable chat models stay in language/code). */
+export function isDedicatedAudioRelayModel(endpoints: readonly string[] | undefined): boolean {
+  return Boolean(endpoints && endpoints.length === 1 && endpoints[0] === "audio-generation");
+}
+
+/** Classifies an OhMyGame relay model for provider/account UI lists, matching the engine's catalog projection. */
+export function relayModelKind(
+  model: Pick<RelayModel, "id" | "billing_type" | "modalities" | "endpoints">,
+  gateway?: RelayStateSnapshot,
+): "language" | "image" | "video" | "3d" | "audio" {
+  if (gateway?.media["3d"].includes(model.id) || model.billing_type === "free_daily_credits" || model.modalities.output.includes("3d")) return "3d";
+  if (gateway?.media.image.includes(model.id) || model.modalities.output.includes("image") || model.endpoints.includes("image-generation")) return "image";
+  if (
+    gateway?.media.video.includes(model.id) ||
+    model.modalities.output.includes("video") ||
+    model.endpoints.includes("video-generation") ||
+    model.endpoints.includes("openai-video")
+  ) {
+    return "video";
+  }
+  if (gateway?.media.audio.includes(model.id) || isDedicatedAudioRelayModel(model.endpoints)) return "audio";
+  return "language";
+}
+
 /** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
 export interface ConfigChangedEvent {
   key: string;
@@ -868,15 +892,15 @@ export type ChatItem = { id: string; at: string } & (
    * `generation`: the matched job whose lifecycle determines this step's status, even after the shell returns.
    */
   | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> }; helperProgress?: ChatHelperProgress }
-  /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
-  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
+  /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". `answeredAt`: when it was resolved. */
+  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; answeredAt?: string; step?: ChatStep }
   /**
    * The agent asks the person one or more questions with choices and waits; answer with `chat_answer` (`answers`, or
    * `skip`). Once answered it has `answers`, or `skipped` when the person skipped them or the turn ended first.
    * `answerAt`: when each question's recommended option is picked by itself (the chat.answerAfter setting); `auto`:
-   * it was.
+   * it was; `answeredAt`: when it was resolved; `async`: the agent keeps working while the prompt stays open.
    */
-  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true; answerAt?: string; auto?: true }
+  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true; answerAt?: string; answeredAt?: string; auto?: true; async?: true }
   /** The plan the agent proposed in plan mode (Markdown), for the person to read and then have it carried out. */
   | { kind: "plan"; text: string }
   /** The agent's to-do list for the turn, as it last updated it (one item a turn). */
@@ -921,8 +945,9 @@ export type ChatItem = { id: string; at: string } & (
    * What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none.
    * `agent`: which agent ran the turn (absent in older chats, which fall back to the chat's agent);
    * `model`: the model the chat had picked, by the agent's id; absent for the agent's default and in older chats.
+   * `inherited`: copied from a parent chat on `chat_branch`; kept for per-chat display, skipped by global `usage_stats`.
    */
-  | { kind: "usage"; usage: ChatUsage; agent?: string; model?: string }
+  | { kind: "usage"; usage: ChatUsage; agent?: string; model?: string; inherited?: true }
   /**
    * The chat went back to before user item `from` (`chat_edit`): the items from `from` up to this one are folded, kept
    * to read but no longer the conversation, and their file changes were undone. `edited`: the message was changed;
@@ -1132,6 +1157,8 @@ export const WEB_HEADER = "x-omg-web";
 export const EVENTS_BOOT_HEADER = "x-omg-boot";
 export const EVENTS_OLDEST_HEADER = "x-omg-oldest";
 export const EVENTS_LATEST_HEADER = "x-omg-latest";
+/** On engine HTTP responses: `"local"` on the main host listener (may run `localOnly` entries), `"lan"` on the paired-device listener. */
+export const ACCESS_SCOPE_HEADER = "x-omg-access";
 
 /** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame`). */
 export const ENDPOINT_FILE = "run/endpoint.json";
@@ -1232,6 +1259,20 @@ export function compareVersion(a: string, b: string): number {
   }
   return mine.length === theirs.length ? 0 : mine.length > theirs.length ? 1 : -1;
 }
+
+/** Standard Skills marketplace categories (matching `skills.ohmygame.ai` v2 and Discover's 4 discipline groups). */
+export const SKILL_CATEGORIES: readonly { id: string; name: LocalizedText }[] = [
+  { id: "genres", name: { en: "Genres", "zh-CN": "玩法类型" } },
+  { id: "art-style", name: { en: "Art style", "zh-CN": "美术风格" } },
+  { id: "assets", name: { en: "Assets", "zh-CN": "资产制作" } },
+  { id: "engines", name: { en: "Engines & frameworks", "zh-CN": "引擎与框架" } },
+  { id: "feel", name: { en: "Feel & systems", "zh-CN": "手感与系统" } },
+  { id: "levels", name: { en: "Levels & balance", "zh-CN": "关卡与数值" } },
+  { id: "story", name: { en: "Story & worlds", "zh-CN": "剧情与世界观" } },
+  { id: "testing", name: { en: "Testing", "zh-CN": "测试" } },
+  { id: "publishing", name: { en: "Publishing", "zh-CN": "发布" } },
+];
+export const SKILL_CATEGORY_IDS: readonly string[] = SKILL_CATEGORIES.map((category) => category.id);
 
 /** How big a canvas table can be. */
 export const TABLE_LIMITS = { rows: 1000, columns: 100, cell: 10_000 } as const;

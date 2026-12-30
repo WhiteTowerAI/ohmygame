@@ -1,12 +1,15 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { canvasModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { clearDimensionsCache, readMediaDimensions } from "../packages/engine/src/canvas/dimensions.ts";
+import { engineHomeTag } from "../packages/engine/src/canvas/store.ts";
 import { latestCanvasCover, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
@@ -160,14 +163,17 @@ test("a board's document nodes read project Markdown files directly, follow rena
   expect(long.truncated).toBe(true);
   expect(long.markdown!.length).toBeLessThan(250_000);
 
-  // Main design document lives in ohmygame.json (`project_design`), and file_rename keeps both ohmygame.json and canvas nodes in sync.
+  // Main design document lives in ohmygame.json (`project_design`), and file_rename keeps ohmygame.json and canvas document nodes (including clearing stale titles) in sync.
   expect((await board()).data.mainDocument).toBeUndefined();
+  await edit([{ op: "update", id: "d4", title: "Old plan title" }]);
   await client.run("project_design", { path: "docs/plan.md" });
   expect(file("ohmygame.json").design).toBe("docs/plan.md");
   expect((await board()).data.mainDocument).toBe("docs/plan.md");
   await client.run("file_rename", { path: "docs/plan.md", name: "game-design.md" });
   expect(file("ohmygame.json").design).toBe("docs/game-design.md");
-  expect(file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.path).toBe("docs/game-design.md");
+  const renamedNode = file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4");
+  expect(renamedNode.data.path).toBe("docs/game-design.md");
+  expect(renamedNode.title).toBeUndefined();
   expect((await board()).data.mainDocument).toBe("docs/game-design.md");
   await client.run("project_design", { clear: true });
   expect(file("ohmygame.json").design).toBeUndefined();
@@ -757,9 +763,22 @@ test("cached job record reads reflect added, updated, corrupted, and deleted job
   expect(initial.runs.ship).toEqual({ status: "succeeded", at: "2026-12-04T14:45:00.000Z", by: "agent" });
   expect(initial.versions.ship).toHaveLength(2);
 
-  // Adding a new job file appears immediately on the next read.
-  job("j4", "ship", "running", "2026-12-04T14:50:00.000Z", { jobId: "eng-4" });
-  expect((await board()).data.runs.ship).toEqual({ status: "running", at: "2026-12-04T14:50:00.000Z", jobId: "eng-4" });
+  // Adding a new job file appears immediately on the next read (live jobId exposure is guarded in test/generate.test.ts).
+  job("j4", "ship", "running", "2026-12-04T14:50:00.000Z");
+  expect((await board()).data.runs.ship).toEqual({ status: "running", at: "2026-12-04T14:50:00.000Z" });
+
+  // An orphaned running record with a dead/unknown engine jobId is reconciled to failed on read and persisted to disk.
+  job("j4-orphan", "ship", "running", "2026-12-04T14:50:30.000Z", { jobId: "eng-4" });
+  expect((await board()).data.runs.ship).toEqual({
+    status: "failed",
+    at: "2026-12-04T14:50:30.000Z",
+    error: "Generation was interrupted before it finished.",
+  });
+  expect(JSON.parse(readFileSync(path.join(project, ".ohmygame/jobs/j4-orphan.json"), "utf8"))).toMatchObject({
+    status: "failed",
+    error: "Generation was interrupted before it finished.",
+  });
+  rmSync(path.join(project, ".ohmygame/jobs/j4-orphan.json"));
 
   // Updating an existing job file in place (including transitioning status) invalidates its cache entry.
   job("j4", "ship", "succeeded", "2026-12-04T14:50:00.000Z", { run: { files: [{ assetId: "asset-ship-3", path: "ship3.png" }] } });
@@ -812,21 +831,104 @@ test("cached job record reads reflect added, updated, corrupted, and deleted job
   expect(loaded.tables["t-19"]?.title).toBe("T19");
 });
 
+test("canvas reconciles orphaned running jobs (dead PIDs, same-home PID reuse, legacy jobIds) without touching live foreign engines or newer-version files", async () => {
+  seed();
+  const dead = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  const deadPid = dead.pid!;
+  await new Promise<void>((resolve) => dead.once("exit", () => resolve()));
+
+  const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  const livePid = live.pid!;
+  try {
+    const recent = new Date().toISOString();
+    // 1. Dead PID from a crashed engine reconciles to failed.
+    job("dead-engine", "ship", "running", "2026-12-04T15:00:00.000Z", { jobId: "old-job-1", pid: deadPid });
+    // 2. Live foreign engine (different engine home tag, recent createdAt) stays running AND omits un-cancellable foreign jobId.
+    job("live-peer", "enemy", "running", recent, { jobId: "peer-job-1", pid: livePid, engine: "foreign00000" });
+
+    const data = (await board()).data;
+    expect(data.runs.ship).toEqual({
+      status: "failed",
+      at: "2026-12-04T15:00:00.000Z",
+      error: "Generation was interrupted before it finished.",
+    });
+    expect(data.runs.enemy).toEqual({
+      status: "running",
+      at: recent,
+    });
+
+    // `canvas_read` reflects the reconciled state.
+    const summary = (await client.run("canvas_read", {})).text;
+    expect(summary).toContain("ship image");
+    expect(summary).toContain("[last run failed: Generation was interrupted before it finished.]");
+    expect(summary).toContain("enemy image");
+    expect(summary).toContain("[generating]");
+
+    // 3. Same-home record with a reused live PID still reconciles because engine.lock forbids two engines per home.
+    const ourHomeTag = engineHomeTag(path.join(temp, "home"));
+    job("reused-pid", "ship", "running", recent, { jobId: "old-home-job", pid: livePid, engine: ourHomeTag });
+    expect((await board()).data.runs.ship).toEqual({
+      status: "failed",
+      at: recent,
+      error: "Generation was interrupted before it finished.",
+    });
+
+    // 4. Newer-version (`version: 2`) or malformed (`version: "2"`) records are never overwritten on disk (docs/compatibility.md).
+    const futureFile = path.join(project, ".ohmygame/jobs/future-ver.json");
+    const futurePayload = {
+      version: 2,
+      id: "future-ver",
+      jobId: "future-job",
+      pid: deadPid,
+      status: "running",
+      createdAt: "2099-01-01T00:00:00.000Z",
+      context: { boardId: BOARD, nodeId: "ship" },
+    };
+    const malformedFile = path.join(project, ".ohmygame/jobs/malformed-ver.json");
+    const malformedPayload = {
+      version: "2",
+      id: "malformed-ver",
+      jobId: "malformed-job",
+      pid: deadPid,
+      status: "running",
+      createdAt: "2099-01-01T00:00:00.000Z",
+      context: { boardId: BOARD, nodeId: "ship" },
+    };
+    write(".ohmygame/jobs/future-ver.json", futurePayload);
+    write(".ohmygame/jobs/malformed-ver.json", malformedPayload);
+    await board();
+    expect(JSON.parse(readFileSync(futureFile, "utf8"))).toEqual(futurePayload);
+    expect(JSON.parse(readFileSync(malformedFile, "utf8"))).toEqual(malformedPayload);
+  } finally {
+    live.kill("SIGKILL");
+  }
+});
+
 function pngChunk(type: string, body: Buffer): Buffer {
   const header = Buffer.alloc(8);
   header.writeUInt32BE(body.length, 0);
   header.write(type, 4, "ascii");
-  return Buffer.concat([header, body, Buffer.alloc(4)]);
+  const typeAndBody = Buffer.concat([header.subarray(4, 8), body]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(typeAndBody) >>> 0, 0);
+  return Buffer.concat([header, body, crc]);
 }
 
-function makePng(width: number, height: number, exif?: Buffer): Buffer {
+function makePng(width: number, height: number, exif?: Buffer, options?: { idatChunks?: Buffer[]; trailingExif?: Buffer }): Buffer {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
   ihdr[9] = 6;
-  return Buffer.concat([sig, pngChunk("IHDR", ihdr), ...(exif ? [pngChunk("eXIf", exif)] : []), pngChunk("IEND", Buffer.alloc(0))]);
+  return Buffer.concat([
+    sig,
+    pngChunk("IHDR", ihdr),
+    ...(exif ? [pngChunk("eXIf", exif)] : []),
+    ...(options?.idatChunks ?? []).map((chunk) => pngChunk("IDAT", chunk)),
+    ...(options?.trailingExif ? [pngChunk("eXIf", options.trailingExif)] : []),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
 function makeExifTiff(orientation: number, littleEndian = true, extraPadding = 0): Buffer {
@@ -930,9 +1032,20 @@ function makeMp4(width: number, height: number, options: { rotated?: boolean; vi
 test("readMediaDimensions probes PNG, JPEG, WebP, GIF, MP4/MOV, and SVG headers without decoding and rejects malformed files", async () => {
   const dir = path.join(temp, "media-dims");
   mkdirSync(dir, { recursive: true });
+  const firstIdat = Buffer.alloc(4096, 0x42);
+  const largeIdat = Buffer.alloc(180_000, 0x41);
+  // Put a bogus "eXIf" sequence inside the SECOND IDAT so `tailStart = Math.max(next, size - PNG_TAIL_BYTES)` actually scans it.
+  Buffer.from([0, 0, 0, 26, 0x65, 0x58, 0x49, 0x66]).copy(largeIdat, largeIdat.length - 1024);
+  makeExifTiff(6, false).copy(largeIdat, largeIdat.length - 1016);
+  const oversizedExif = makeExifTiff(6, false, 70_000);
+  const truncatedLargePng = makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat] });
   const cases: [string, Buffer | string, { width: number; height: number } | undefined][] = [
     ["plain.png", makePng(640, 480), { width: 640, height: 480 }],
     ["rotated.png", makePng(640, 480, makeExifTiff(6, false)), { width: 480, height: 640 }],
+    ["large-unrotated.png", makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat] }), { width: 2880, height: 1440 }],
+    ["large-trailing-exif.png", makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat], trailingExif: makeExifTiff(6, false) }), { width: 1440, height: 2880 }],
+    ["large-oversized-exif.png", makePng(2880, 1440, undefined, { idatChunks: [firstIdat, largeIdat], trailingExif: oversizedExif }), { width: 1440, height: 2880 }],
+    ["truncated-large.png", truncatedLargePng.subarray(0, truncatedLargePng.length - 64), undefined],
     ["baseline.jpg", makeJpeg(1280, 720, { sof: 0xc0 }), { width: 1280, height: 720 }],
     ["progressive.jpg", makeJpeg(800, 600, { sof: 0xc2 }), { width: 800, height: 600 }],
     ["rotated-large-exif.jpg", makeJpeg(1600, 900, { orientation: 6, padding: 12_000 }), { width: 900, height: 1600 }],
@@ -968,13 +1081,59 @@ test("readMediaDimensions probes PNG, JPEG, WebP, GIF, MP4/MOV, and SVG headers 
   writeFileSync(mutable, makePng(400, 300, makeExifTiff(1)));
   expect(await readMediaDimensions(mutable)).toEqual({ width: 400, height: 300 });
 
-  // Parse errors are never negatively cached, and clearDimensionsCache evicts cached entries for the folder.
+  // Parse errors are never negatively cached, while definitively recognized non-dimension containers (GLB/WAV/MP3/OGG/FLAC/M4A) are.
   const repairing = path.join(dir, "repairing.png");
   const validPng = makePng(320, 240);
   writeFileSync(repairing, Buffer.alloc(validPng.length));
-  expect(await readMediaDimensions(repairing)).toBeUndefined();
+  const repairingStat = statSync(repairing);
+  expect(await readMediaDimensions(repairing, repairingStat)).toBeUndefined();
   writeFileSync(repairing, validPng);
-  expect(await readMediaDimensions(repairing)).toEqual({ width: 320, height: 240 });
+  expect(await readMediaDimensions(repairing, repairingStat)).toEqual({ width: 320, height: 240 });
+
+  const glbHeader = Buffer.alloc(36);
+  glbHeader.write("glTF", 0, "ascii");
+  glbHeader.writeUInt32LE(2, 4);
+  glbHeader.writeUInt32LE(glbHeader.length, 8);
+  const hdlrBox = (handler: string) => {
+    const body = Buffer.alloc(12);
+    body.write(handler, 8, "ascii");
+    return mp4Box("hdlr", body);
+  };
+  const audioM4a = Buffer.concat([
+    mp4Box("ftyp", Buffer.from("M4A ")),
+    mp4Box("moov", mp4Box("mvhd", Buffer.alloc(100)), mp4Box("trak", mp4Box("tkhd", Buffer.alloc(84)), mp4Box("mdia", hdlrBox("soun")))),
+  ]);
+  const unknownVideoMp4 = Buffer.concat([
+    mp4Box("ftyp", Buffer.from("isom")),
+    mp4Box("moov", mp4Box("mvhd", Buffer.alloc(100)), mp4Box("trak", mp4Box("tkhd", Buffer.alloc(84)), mp4Box("mdia", hdlrBox("vide")))),
+  ]);
+  const unsupported: [string, Buffer][] = [
+    ["mesh.glb", glbHeader],
+    ["hit.wav", Buffer.concat([Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ", "latin1"), Buffer.alloc(24)])],
+    ["bgm.mp3", Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]), Buffer.alloc(24)])],
+    ["voice.ogg", Buffer.concat([Buffer.from("OggS\x00", "latin1"), Buffer.alloc(24)])],
+    ["loop.flac", Buffer.concat([Buffer.from("fLaC", "ascii"), Buffer.alloc(24)])],
+    ["audio-only.m4a", audioM4a],
+  ];
+  for (const [name, bytes] of unsupported) {
+    const full = path.join(dir, name);
+    writeFileSync(full, bytes);
+    const initialStat = statSync(full);
+    expect(await readMediaDimensions(full, initialStat), name).toBeUndefined();
+    // Overwrite with a valid PNG while passing the original stat: a cache hit must return undefined without re-opening.
+    writeFileSync(full, validPng);
+    expect(await readMediaDimensions(full, initialStat), `${name} cached`).toBeUndefined();
+    // Passing fresh stat (or clearing cache) invalidates the negative entry and reads the new file.
+    expect(await readMediaDimensions(full), `${name} invalidated`).toEqual({ width: 320, height: 240 });
+  }
+  // Unrecognized video tracks (hdlr = "vide" without known codec dimensions) are NOT negatively cached.
+  const unknownVideoPath = path.join(dir, "unknown-video.mp4");
+  writeFileSync(unknownVideoPath, unknownVideoMp4);
+  const unknownVideoStat = statSync(unknownVideoPath);
+  expect(await readMediaDimensions(unknownVideoPath, unknownVideoStat)).toBeUndefined();
+  writeFileSync(unknownVideoPath, validPng);
+  expect(await readMediaDimensions(unknownVideoPath, unknownVideoStat)).toEqual({ width: 320, height: 240 });
+
   clearDimensionsCache(dir);
   expect(await readMediaDimensions(repairing)).toEqual({ width: 320, height: 240 });
 });

@@ -1,6 +1,7 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
-import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, memo, type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { claimAudioPlayback, confirmAudioPlayback, releaseAudioElement, releaseAudioPlayback } from "../audio-waveform.ts";
 import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
@@ -11,7 +12,7 @@ import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Globe2, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
-import { Button, CategoryMark, ContextMenu, Empty, IconButton, Loading, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, Empty, IconButton, Loading, MediaTile, MenuAtPoint, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
@@ -494,6 +495,18 @@ function PlaytestVideo({ src, poster, visible }: { src: string; poster?: string;
   );
 }
 
+/** One playtest screenshot using bounded thumbnails so full-res captures don't blow memory while linking to the original. */
+function PlaytestShot({ url }: { url: string }) {
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  const thumb = useMediaThumbnail(linkRef, url, "image", { rootMargin: "200px", trackExit: true });
+  const src = thumb.src ?? (thumb.failed && !thumb.missing ? url : undefined);
+  return (
+    <a ref={linkRef} href={url} target="_blank" rel="noreferrer">
+      {src ? <img src={src} alt="" loading="lazy" decoding="async" /> : null}
+    </a>
+  );
+}
+
 /**
  * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
  * several runs of `omg play`, so each can be looked at; a new one is shown unless the person explicitly selected an older run.
@@ -581,9 +594,7 @@ export function PlaytestPanel({
       )}
       <div className="playtest-shots">
         {playtest.screenshots.map((shot) => (
-          <a key={shot} href={fileUrl(root, shot)} target="_blank" rel="noreferrer">
-            <img src={fileUrl(root, shot)} alt="" />
-          </a>
+          <PlaytestShot key={shot} url={fileUrl(root, shot)} />
         ))}
       </div>
       {(playtest.stoppedAt || problems.length > 0) && (
@@ -635,6 +646,8 @@ type AssetsProps = {
   root: string;
   cover: string | undefined;
   icon: string | undefined;
+  /** False in Plugin and Skill Studios, which own their visual mark outside ohmygame.json. */
+  canSetProjectMedia?: boolean;
   assets: Asset[] | undefined;
   jobs: { id: string; subject: string; startedAt: string }[];
   /** The project's file actions: rename and delete. */
@@ -755,38 +768,68 @@ function AssetFacts({ asset }: { asset: Asset }) {
 }
 
 /** One asset grid tile using bounded image/video WebP thumbnails and cached 3D stills. */
-function AssetTile({
+const AssetTile = memo(function AssetTile({
+  root,
   asset,
   url,
   version,
   folder,
   badge,
-  action,
-  onClick,
-  onPointerDown,
+  listening,
+  scrollRoot,
+  onOpen,
+  onListen,
+  onAttach,
+  onContextMenu,
 }: {
+  root: string;
   asset: Asset;
   url: string;
   version: string;
   folder: string;
   badge?: string;
-  action?: ReactNode;
-  onClick: () => void;
-  onPointerDown: (event: PointerEvent<HTMLButtonElement>) => void;
+  listening: boolean;
+  scrollRoot: RefObject<Element | null>;
+  onOpen: (asset: Asset) => void;
+  onListen: (path: string) => void;
+  onAttach?: (item: ChatDropItem) => void;
+  onContextMenu: (asset: Asset, event: MouseEvent<HTMLElement>) => void;
 }) {
   const tileRef = useRef<HTMLButtonElement>(null);
   const thumbKind = asset.kind === "video" ? "video" : "image";
   const wantsThumb = asset.kind === "image" || asset.kind === "video";
   const thumb = useMediaThumbnail(tileRef, wantsThumb ? url : undefined, thumbKind, {
     bytes: asset.kind === "image" ? asset.size : undefined,
+    root: scrollRoot,
     rootMargin: "160px",
     trackExit: true,
   });
+  const dropItem = (): ChatDropItem =>
+    asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
+  const action =
+    asset.kind === "audio" ? (
+      <IconButton
+        className="asset-tile-action"
+        label={listening ? t("assets.pause") : t("assets.play")}
+        active={listening}
+        onClick={() => onListen(asset.path)}
+      >
+        {listening ? <Pause size="sm" /> : <Play size="sm" />}
+      </IconButton>
+    ) : onAttach ? (
+      <IconButton className="asset-tile-action" label={t("assets.sendToChat")} onClick={() => onAttach(dropItem())}>
+        <MessageCircle size="sm" />
+      </IconButton>
+    ) : undefined;
   return (
     <MediaTile
       ref={tileRef}
       src={wantsThumb ? thumb.src : undefined}
-      preview={asset.kind === "model" && viewable(asset.path) && asset.size <= LARGE_MODEL_BYTES ? <ModelStill url={url} version={version} /> : undefined}
+      preview={
+        asset.kind === "model" && viewable(asset.path) && asset.size <= LARGE_MODEL_BYTES ? (
+          <ModelStill url={url} version={version} scrollRoot={scrollRoot} />
+        ) : undefined
+      }
       category={asset.kind}
       name={nameOf(asset)}
       title={asset.path}
@@ -795,11 +838,12 @@ function AssetTile({
       badge={badge}
       action={action}
       actionReveal={asset.kind !== "audio"}
-      onClick={onClick}
-      onPointerDown={onPointerDown}
+      onClick={() => onOpen(asset)}
+      onPointerDown={(event) => beginPointerDrag(event, dropItem(), root, "assets")}
+      onContextMenu={(event) => onContextMenu(asset, event)}
     />
   );
-}
+});
 
 /** Drag-and-drop and file-picker import into `.ohmygame/media/imported/`, shared by AssetsPanel and its header toolbar. */
 export function useAssetImport(root: string, onImported: () => void) {
@@ -923,17 +967,7 @@ export function useAssetImport(root: string, onImported: () => void) {
   };
 }
 
-/** Pauses an audio element and drops its src/decoder so Chromium/WebKit/Windows release open file handles immediately. */
-function releaseAudio(audio: HTMLAudioElement | null): void {
-  if (!audio) return;
-  audio.pause();
-  if (audio.hasAttribute("src") || audio.currentSrc) {
-    audio.removeAttribute("src");
-    audio.load();
-  }
-}
-
-export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
+export function AssetsPanel({ root, cover, icon, canSetProjectMedia = true, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const assetVersions = useMemo(() => {
     const map = new Map<string, string>();
     for (const asset of assets ?? []) {
@@ -950,6 +984,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const [source, setSource] = useState<"all" | AssetSource>("all");
   const [timeRange, setTimeRange] = useState<AssetTimeRange>("all");
   const [query, setQuery] = useState("");
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; path: string }>();
   const sort = parseAssetSort(useChoice(ASSETS_SORT_KEY));
   const setSort = (next: AssetSort) => keepChoice(ASSETS_SORT_KEY, next);
   const [prevRoot, setPrevRoot] = useState(root);
@@ -959,6 +994,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     setSource("all");
     setTimeRange("all");
     setQuery("");
+    setContextMenu(undefined);
   }
   useFileDrop(paneRef, {
     disabled: importer.importing,
@@ -969,7 +1005,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const player = useRef<HTMLAudioElement | null>(null);
   const setPlayer = useCallback((node: HTMLAudioElement | null) => {
     if (player.current && player.current !== node) {
-      releaseAudio(player.current);
+      releaseAudioElement(player.current);
     }
     player.current = node;
   }, []);
@@ -991,7 +1027,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     }
   };
   const stop = useCallback(() => {
-    releaseAudio(player.current);
+    releaseAudioElement(player.current);
     setPlaying(undefined);
   }, []);
   useEffect(() => {
@@ -1002,20 +1038,28 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       stop();
     }
   }, [assets, playing, stop]);
-  const listen = (path: string) => {
-    const audio = player.current;
-    if (!audio) return;
-    if (playing === path) return stop();
-    releaseAudio(audio);
-    const nextUrl = fileUrl(root, path, assetVersions.get(path));
-    audio.src = nextUrl;
-    setPlaying(path);
-    // A sound picked before this one started is stopped by this one, not the other way round.
-    audio.play().catch(() => {
-      if (audio.getAttribute("src") === nextUrl) releaseAudio(audio);
-      setPlaying((current) => (current === path ? undefined : current));
-    });
-  };
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const assetVersionsRef = useRef(assetVersions);
+  assetVersionsRef.current = assetVersions;
+  const listen = useCallback(
+    (path: string) => {
+      const audio = player.current;
+      if (!audio) return;
+      if (playingRef.current === path) return stop();
+      releaseAudioElement(audio);
+      const nextUrl = fileUrl(root, path, assetVersionsRef.current.get(path));
+      audio.src = nextUrl;
+      claimAudioPlayback(audio);
+      setPlaying(path);
+      // A sound picked before this one started is stopped by this one, not the other way round.
+      audio.play().catch(() => {
+        if (audio.getAttribute("src") === nextUrl) releaseAudioElement(audio);
+        setPlaying((current) => (current === path ? undefined : current));
+      });
+    },
+    [root, stop],
+  );
   // Kinds and sources the project actually has; with only one, there's nothing to pick.
   const kinds = useMemo(() => (assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : []), [assets]);
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
@@ -1049,20 +1093,68 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   };
   const pageKey = `${root}\0${shownKind}\0${shownSource}\0${timeRange}\0${words}\0${sort}`;
   const page = useListPage(shown.length, { batch: 36, root: listRef, resetKey: pageKey });
+  const orderedRef = useRef<{ inGame: Asset[]; generated: Asset[] }>({ inGame: inGameAssets, generated: generatedAssets });
+  orderedRef.current = { inGame: inGameAssets, generated: generatedAssets };
+  const openAsset = useCallback(
+    (asset: Asset) => {
+      stop();
+      const ordered = [...orderedRef.current.inGame, ...orderedRef.current.generated];
+      openFile(
+        asset.path,
+        <AssetFacts asset={asset} />,
+        ordered.map((each) => ({ path: each.path, details: <AssetFacts asset={each} /> })),
+      );
+    },
+    [stop, openFile],
+  );
+  const openTileMenu = useCallback((asset: Asset, event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    let x = event.clientX;
+    let y = event.clientY;
+    // Keyboard context-menu events fire at (0, 0); anchor them to the tile's visual center instead of the viewport corner.
+    if (x === 0 && y === 0) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      x = rect.left + rect.width / 2;
+      y = rect.top + rect.height / 2;
+    }
+    setContextMenu({ x, y, path: asset.path });
+  }, []);
+  const onAttachRef = useRef(onAttach);
+  onAttachRef.current = onAttach;
+  const attachItem = useCallback((item: ChatDropItem) => onAttachRef.current?.(item), []);
+  const tileAttach = onAttach ? attachItem : undefined;
+  const coverPath = canSetProjectMedia && cover ? within(root, cover) : undefined;
+  const iconPath = canSetProjectMedia && icon ? within(root, icon) : undefined;
+  const menuAsset = contextMenu && assets ? assets.find((item) => item.path === contextMenu.path) : undefined;
   if (!assets) return null;
   const uploadButton = (
     <Button variant="secondary" size="sm" icon={importer.importing ? <Spinner size="sm" /> : <Upload size="sm" />} disabled={importer.importing} onClick={importer.pick}>
       {t(importer.importing ? "assets.importing" : "assets.upload")}
     </Button>
   );
-  const openAsset = (asset: Asset) => {
-    stop();
-    const ordered = [...inGameAssets, ...generatedAssets];
-    openFile(
-      asset.path,
-      <AssetFacts asset={asset} />,
-      ordered.map((each) => ({ path: each.path, details: <AssetFacts asset={each} /> })),
-    );
+  const menuItemsFor = (asset: Asset) => {
+    const isCover = coverPath === asset.path;
+    const isIcon = iconPath === asset.path;
+    const canCover = canSetProjectMedia && asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+    const version = fileVersion(asset);
+    const url = fileUrl(root, asset.path, version);
+    const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
+    const target = { path: asset.path, folder: false };
+    return [
+      ...(onAttach ? [{ label: t("assets.sendToChat"), icon: <MessageCircle size="sm" />, onSelect: () => onAttach(dropItem) }, "separator" as const] : []),
+      ...(canCover
+        ? [
+            isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { image: asset.path }) },
+            isIcon ? { label: t("assets.clearIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { clear: true }) } : { label: t("assets.setIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { image: asset.path }) },
+            "separator" as const,
+          ]
+        : []),
+      ...actions.fileItems(target),
+      // Finder opens on the computer running the engine: of no use from a phone.
+      ...(local ? [{ label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void reveal(asset.path) }] : []),
+      "separator" as const,
+      actions.deleteItem(target),
+    ];
   };
   const group = (title: string, items: Asset[], visibleCount: number, inGame: boolean) => {
     if (!items.length || visibleCount <= 0) return null;
@@ -1075,53 +1167,27 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
         </h3>
         <div className="asset-grid">
           {shownItems.map((asset) => {
-            const isCover = !!cover && within(root, cover) === asset.path;
-            const isIcon = !!icon && within(root, icon) === asset.path;
-            const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            const isCover = coverPath === asset.path;
+            const isIcon = iconPath === asset.path;
             const version = fileVersion(asset);
             const url = fileUrl(root, asset.path, version);
-            const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
-            const target = { path: asset.path, folder: false };
-            const items = [
-              ...(onAttach ? [{ label: t("assets.sendToChat"), icon: <MessageCircle size="sm" />, onSelect: () => onAttach(dropItem) }, "separator" as const] : []),
-              ...(canCover
-                ? [
-                    isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { image: asset.path }) },
-                    isIcon ? { label: t("assets.clearIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { clear: true }) } : { label: t("assets.setIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { image: asset.path }) },
-                    "separator" as const,
-                  ]
-                : []),
-              ...actions.fileItems(target),
-              // Finder opens on the computer running the engine: of no use from a phone.
-              ...(local ? [{ label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void reveal(asset.path) }] : []),
-              "separator" as const,
-              actions.deleteItem(target),
-            ];
-            const listening = playing === asset.path;
             const folder = inGame ? folderOf(asset) : "";
             return (
-              <ContextMenu key={asset.path} items={items}>
-                <AssetTile
-                  asset={asset}
-                  url={url}
-                  version={version ?? asset.modifiedAt}
-                  folder={folder}
-                  badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
-                  action={
-                    asset.kind === "audio" ? (
-                      <IconButton className="asset-tile-action" label={listening ? t("assets.pause") : t("assets.play")} active={listening} onClick={() => listen(asset.path)}>
-                        {listening ? <Pause size="sm" /> : <Play size="sm" />}
-                      </IconButton>
-                    ) : onAttach ? (
-                      <IconButton className="asset-tile-action" label={t("assets.sendToChat")} onClick={() => onAttach(dropItem)}>
-                        <MessageCircle size="sm" />
-                      </IconButton>
-                    ) : undefined
-                  }
-                  onClick={() => openAsset(asset)}
-                  onPointerDown={(event) => beginPointerDrag(event, dropItem, root, "assets")}
-                />
-              </ContextMenu>
+              <AssetTile
+                key={asset.path}
+                root={root}
+                asset={asset}
+                url={url}
+                version={version ?? asset.modifiedAt}
+                folder={folder}
+                badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
+                listening={playing === asset.path}
+                scrollRoot={listRef}
+                onOpen={openAsset}
+                onListen={listen}
+                onAttach={tileAttach}
+                onContextMenu={openTileMenu}
+              />
             );
           })}
         </div>
@@ -1219,7 +1285,20 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           )}
         </div>
       )}
-      <audio ref={setPlayer} hidden onEnded={stop} />
+      <audio
+        ref={setPlayer}
+        hidden
+        onPlay={(event) => {
+          if (!confirmAudioPlayback(event.currentTarget)) setPlaying(undefined);
+        }}
+        onPause={(event) => {
+          if (!event.currentTarget.paused) return;
+          releaseAudioPlayback(event.currentTarget);
+          setPlaying(undefined);
+        }}
+        onEnded={stop}
+      />
+      <MenuAtPoint point={menuAsset ? contextMenu : undefined} items={menuAsset ? menuItemsFor(menuAsset) : []} onClose={() => setContextMenu(undefined)} />
       {dialog}
     </div>
   );

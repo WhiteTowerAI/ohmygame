@@ -2,7 +2,7 @@
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -36,6 +36,7 @@ import { McpServers } from "../packages/engine/src/plugins/mcp.ts";
 import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
 import { PROVIDERS, SEEDED_PROVIDER_PLUGINS } from "../packages/engine/src/providers/specs.ts";
 import { GitHubAccount } from "../packages/engine/src/github/account.ts";
+import { githubRateLimitError } from "../packages/engine/src/github/rate-limit.ts";
 import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -529,6 +530,111 @@ describe("installing", () => {
     expect(await commands()).not.toContain("demo echo");
     expect(existsSync(path.join(home, "plugins", "demo"))).toBe(false);
     expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
+  });
+
+  test("githubRateLimitError classifies 403/429 limits, guards reset headers, and distinguishes auth/origin", async () => {
+    const now = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const futureSec = String(Math.floor((now + 15 * 60_000) / 1_000));
+    const res = (status: number, headers: Record<string, string>, body = "") => new Response(body, { status, headers });
+
+    for (const r of [
+      res(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": futureSec }),
+      res(403, { "retry-after": "30" }),
+      res(403, {}, JSON.stringify({ message: "You have exceeded a secondary rate limit." })),
+      res(429, { "retry-after": "10" }),
+    ]) {
+      expect(await githubRateLimitError(r, { authenticated: false, target: "maker/demo", now })).toMatchObject({
+        code: "unavailable", reason: "github_rate_limit", next: "omg github login", retryable: true,
+        message: expect.stringMatching(/60 requests\/hour.*5,000 requests\/hour/),
+      });
+    }
+    expect(await githubRateLimitError(res(403, {}, JSON.stringify({ message: "Resource not accessible by integration" })), { authenticated: false, now })).toBeUndefined();
+    expect(await githubRateLimitError(res(401, { "x-ratelimit-remaining": "0" }), { authenticated: true, now })).toBeUndefined();
+
+    const authed = await githubRateLimitError(res(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": futureSec }), { authenticated: true, target: "maker/demo", now });
+    expect(authed).toMatchObject({ reason: "github_rate_limit", retryable: true, next: undefined });
+    expect(authed?.message).toContain("2026-12-24 12:15:00 UTC");
+    expect(authed?.message).not.toContain("omg github login");
+
+    // Malformed, huge, ms-scale, and past reset values never throw RangeError or print nonsense dates.
+    for (const bad of ["999999999999999", "1766600100000", "1", "abc"]) {
+      const err = await githubRateLimitError(res(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": bad }), { authenticated: true, now });
+      expect(err).toMatchObject({ reason: "github_rate_limit", retryable: true });
+      expect(err?.message).not.toContain("UTC");
+    }
+    // retry-after: 0 falls back to a valid future x-ratelimit-reset; HTTP-date retry-after formats UTC.
+    const fallback = await githubRateLimitError(res(429, { "retry-after": "0", "x-ratelimit-reset": futureSec }), { authenticated: true, now });
+    expect(fallback?.message).toContain("2026-12-24 12:15:00 UTC");
+    const httpDate = await githubRateLimitError(res(429, { "retry-after": new Date(now + 120_000).toUTCString() }), { authenticated: true, now });
+    expect(httpDate?.message).toContain("2026-12-24 12:02:00 UTC");
+    // Non-API origins cannot use GitHub API tokens and must not suggest `omg github login`.
+    const nonApi = await githubRateLimitError(res(429, { "retry-after": "45" }), { authenticated: false, canAuth: false, target: "maker/demo", now });
+    expect(nonApi).toMatchObject({ reason: "github_rate_limit", retryable: true, next: undefined });
+    expect(nonApi?.message).not.toContain("5,000");
+  });
+
+  test("plugin_add handles rate limits, 429 fail-fast, cross-origin redirects, and 401 token invalidation", async () => {
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    const archive = readFileSync(path.join(home, "demo.tar.gz"));
+    let mode: "403" | "429" | "redirect-429" | "redirect-401" | "401-then-tarball-403" | "ok" = "403";
+    let apiHits = 0;
+    const assetAuths: (string | undefined)[] = [];
+    const assetServer = createServer((req, res) => {
+      assetAuths.push(req.headers.authorization);
+      if (mode === "redirect-401") return void res.writeHead(401).end("unauthorized asset");
+      res.writeHead(429, { "retry-after": "30" }).end("slow");
+    });
+    await new Promise<void>((r) => assetServer.listen(0, "127.0.0.1", r));
+    const assetOrigin = `http://127.0.0.1:${(assetServer.address() as AddressInfo).port}`;
+    const apiServer = createServer((req, res) => {
+      apiHits += 1;
+      const url = req.url ?? "";
+      if (mode === "403") return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
+      if (mode === "429") return void res.writeHead(429, { "retry-after": "10" }).end("too many");
+      if (mode === "redirect-429" || mode === "redirect-401") return void res.writeHead(302, { location: `${assetOrigin}/demo.tar.gz` }).end();
+      if (mode === "401-then-tarball-403") {
+        if (url.endsWith("/releases/latest") && req.headers.authorization) return void res.writeHead(401).end('{"message":"Bad credentials"}');
+        if (url.endsWith("/releases/latest")) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1", tarball_url: `${apiOrigin}/tarball` }));
+        return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
+      }
+      if (req.headers.authorization !== "Bearer gho_good") return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end();
+      if (url.endsWith("/releases/latest")) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1", tarball_url: `${apiOrigin}/tarball` }));
+      res.writeHead(200).end(archive);
+    });
+    await new Promise<void>((r) => apiServer.listen(0, "127.0.0.1", r));
+    const apiOrigin = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+    process.env.OMG_GITHUB_API = apiOrigin;
+    try {
+      await start();
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login", retryable: true } });
+      mode = "429"; apiHits = 0;
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login" } });
+      expect(apiHits).toBe(1);
+      // Conditional invalidation keeps a newer token intact; cross-origin redirect strips Authorization and omits next.
+      writeFileSync(path.join(home, "github.json"), JSON.stringify({ token: "gho_fresh", login: "Octo" }));
+      const account = GitHubAccount.for(home);
+      expect(account.invalidateToken("gho_stale")).toBe(false);
+      expect(account.token()).toBe("gho_fresh");
+      mode = "redirect-429";
+      const redir = await client().run("plugin_add", { source: "maker/demo" }, { yes: true }).catch((e) => e);
+      expect(redir).toMatchObject({ body: { reason: "github_rate_limit", retryable: true } });
+      expect(redir.body.next).toBeUndefined();
+      expect(assetAuths).toEqual([undefined]);
+      // Cross-origin 401 after redirect (where Authorization was stripped) must NOT delete the saved GitHub token.
+      mode = "redirect-401";
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { code: "unavailable" } });
+      expect(account.token()).toBe("gho_fresh");
+      // 401 in fetchReleaseMeta clears the revoked token so the chained download stays unauthenticated.
+      mode = "401-then-tarball-403";
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login" } });
+      expect(account.token()).toBeUndefined();
+      // With a valid saved token, plugin_add succeeds and never leaks the token in output.
+      writeFileSync(path.join(home, "github.json"), JSON.stringify({ token: "gho_good", login: "Octo" }));
+      mode = "ok";
+      const installed = await client().run("plugin_add", { source: "maker/demo" }, { yes: true });
+      expect(installed.text).toContain("Installed demo 0.1.0");
+      expect(installed.text).not.toContain("gho_good");
+    } finally { apiServer.close(); assetServer.close(); }
   });
 });
 
@@ -1094,12 +1200,46 @@ describe("running", () => {
         { name: "fetch", summary: "Puts its tool in place and runs it", risk: "write", input: { type: "object", properties: {} },
           run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); const windows = process.platform === "win32"; writeFileSync(host.data + (windows ? "/bin/tool.cmd" : "/bin/tool"), windows ? "@echo tool ran\\r\\n" : "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
         { name: "away", summary: "Looks outside", risk: "read", input: { type: "object", properties: {} }, run: async (_, host) => String(await host.which("away")) },
+        { name: "long_progress", summary: "Emits long OAuth URLs and chunked CLI output as progress", risk: "read", input: { type: "object", properties: { url: { type: "string" }, huge: { type: "string" } }, required: ["url", "huge"] },
+          run: async (input, host) => {
+            host.progress("Open in your browser: " + input.url, { prompt: true, fraction: 0.25 });
+            host.progress(input.huge, 2);
+            const script = "const u = process.argv[1]; process.stdout.write('CLI: ' + u.slice(0, 220)); setTimeout(() => { process.stdout.write(u.slice(220) + String.fromCharCode(10)); }, 40);";
+            const ran = await host.run("self", ["-e", script, input.url]);
+            if (ran.exitCode !== 0) throw new Error(ran.stderr || "exit " + ran.exitCode);
+            return "ok";
+          } },
       ];`,
     );
     await client().run("plugin_add", { source: own }, { yes: true });
     expect(await client().run("own_split", {})).toMatchObject({ text: "out|err", data: expect.stringMatching(/^(outerr|errout)$/) });
     await expect(client().run("own_away", {})).resolves.toMatchObject({ text: "null" });
     expect((await client().run("own_fetch", {})).text).toBe("tool ran");
+    // Long OAuth URLs (>300 chars) stay intact across both `host.progress` (with `{ prompt: true }`) and chunked `host.run` stdout, while oversized messages clamp at 4096 chars.
+    const longUrl = `https://oauth.example.test/oauth2/auth?response_type=code&client_id=${"c".repeat(64)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&state=${"s".repeat(64)}&code_challenge=${"k".repeat(86)}&code_challenge_method=S256&resource=${encodeURIComponent("https://msapi.example.test/mcp")}&scope=${encodeURIComponent("openid offline_access asset:read asset:download asset:upload asset:create asset:edit task:read task:cancel billing:read")}&tail=intact`;
+    expect(longUrl.length).toBeGreaterThan(450);
+    const seenProgress: Array<{ message?: string; fraction?: number; prompt?: boolean }> = [];
+    const stopEvents = new AbortController();
+    const listening = (async () => {
+      for await (const event of client().events({ signal: stopEvents.signal })) {
+        if (event.type === "job.progress") {
+          const payload = event.data as { entry?: string; progress?: { message?: string; fraction?: number; prompt?: boolean } };
+          if (payload.entry === "own_long_progress" && payload.progress) seenProgress.push(payload.progress);
+        }
+      }
+    })().catch(() => {});
+    try {
+      expect((await client().run("own_long_progress", { url: longUrl, huge: `${"x".repeat(4095)}🎮tail` })).text).toBe("ok");
+      for (let tries = 0; tries < 40 && !seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`); tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    } finally {
+      stopEvents.abort();
+      await listening;
+    }
+    expect(seenProgress).toContainEqual({ message: `Open in your browser: ${longUrl}`, fraction: 0.25, prompt: true });
+    expect(seenProgress).toContainEqual({ message: "x".repeat(4095), fraction: 1 });
+    expect(seenProgress.some((entry) => entry.message === `CLI: ${longUrl}`)).toBe(true);
   });
 
   test("a run in a project reads and writes its folder with node:fs; nothing outside it, and not from outside the project", async () => {
@@ -2326,6 +2466,9 @@ describe("the Godot plugin", () => {
     process.env.FAKE_GODOT_NO_TEMPLATES = "1";
     process.env.FAKE_GODOT_VERSION = "4.6.1.stable.custom_build";
     await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("isn't an official Godot build") } });
+    // Godot 4.x headless empty configuration-errors block runs inside the --permission sandbox without touching system dirs.
+    process.env.FAKE_GODOT_NO_TEMPLATES = "empty-config";
+    await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("isn't an official Godot build") } });
     delete process.env.FAKE_GODOT_VERSION;
     // A project without the Web preset gets one; the others stay.
     delete process.env.FAKE_GODOT_NO_TEMPLATES;
@@ -2359,6 +2502,34 @@ describe("the Godot plugin", () => {
     const exported = module.default.find((entry) => entry.name === "export")!.run({}, host);
     await expect(exported).rejects.toThrow("offline");
     expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_export_templates.tpz");
+
+    // Godot 4.x headless omits the template path line and prints an empty configuration-errors block;
+    // download templates only when there is no non-template detail.
+    fetched.length = 0;
+    const makeHeadlessHost = (exportOutput: string) => ({
+      ...host,
+      run: async (_program: string, args: string[]) =>
+        args.includes("--version")
+          ? { exitCode: 0, output: "4.8.stable.official.abc\n" }
+          : args.includes("--export-release")
+            ? { exitCode: 1, output: exportOutput }
+            : { exitCode: 0, output: "" },
+    });
+    await expect(
+      module.default
+        .find((entry) => entry.name === "export")!
+        .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.')),
+    ).rejects.toThrow("offline");
+    expect(fetched[0]).toBe("https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz");
+
+    // Non-empty preset configuration error must not trigger a template download or mask the real error.
+    fetched.length = 0;
+    await expect(
+      module.default
+        .find((entry) => entry.name === "export")!
+        .run({}, makeHeadlessHost('ERROR: Cannot export project with preset "Web" due to configuration errors:\nInvalid icon path.\nERROR: Project export for preset "Web" failed.')),
+    ).rejects.toThrow(/Cannot export project with preset "Web" due to configuration errors/);
+    expect(fetched).toEqual([]);
   });
 
   test("finds Godot executables on Windows across PATH, %LOCALAPPDATA%, WinGet, Scoop, %PROGRAMFILES%, and Steam", async () => {
@@ -2445,6 +2616,8 @@ describe("the Unity plugin", () => {
     delete process.env.FAKE_UNITY_LOG;
     delete process.env.FAKE_UNITY_OPEN;
     delete process.env.FAKE_UNITY_NO_WEBGL;
+    delete process.env.FAKE_UNITY_TEST_MODE;
+    delete process.env.FAKE_UNITY_PLAIN_XML;
   });
   const install = async () => {
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
@@ -2464,6 +2637,18 @@ describe("the Unity plugin", () => {
     const tested = await client(project).run("unity_test", { filter: "Tests.PlayerTests" });
     expect(tested.text).toBe("EditMode: 2 passed, 1 failed of 3.\n✗ Tests.PlayerTests.Lands & stops\n  Expected: 0\n    But was:  3");
     expect(calls().at(-1)).toBe(`-batchmode -nographics -projectPath ${project} -logFile - -runTests -testPlatform EditMode -testResults ${project}/.ohmygame/build/unity-tests.xml -testFilter Tests.PlayerTests`);
+
+    process.env.FAKE_UNITY_TEST_MODE = "runner-error";
+    const runnerFailed = await client(project).run("unity_test", {});
+    expect(runnerFailed.text).toContain("EditMode: 0 passed, 0 failed of 0 (Unity 6000.0.23f1 exited 2).");
+    expect(runnerFailed.text).toContain("Test runner failed before executing test cases.");
+    expect(runnerFailed.data).toMatchObject({ exitCode: 2, failed: 0, total: 0 });
+    delete process.env.FAKE_UNITY_TEST_MODE;
+
+    process.env.FAKE_UNITY_PLAIN_XML = "1";
+    const plainXml = await client(project).run("unity_test", {});
+    expect(plainXml.text).toBe('EditMode: 0 passed, 1 failed of 1.\n✗ Tests.PlayerTests.Throws\n  Expected <1> & "ok"\n  got ]]> &raw');
+    delete process.env.FAKE_UNITY_PLAIN_XML;
 
     process.env.FAKE_UNITY_OPEN = "1";
     await expect(client(project).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("Unity already has this project open. Close the Editor first") } });
@@ -2493,7 +2678,9 @@ describe("the Unity plugin", () => {
     expect(await (await fetch(served.url)).text()).toContain("<title>Unity game</title>");
     expect(builds()).toBe(1);
     expect(calls()[0]).toBe(`-batchmode -projectPath ${project} -logFile - -quit -buildTarget WebGL -executeMethod OhMyGame.WebBuild.Builder.Run -ohmygameOutput ${project}/.ohmygame/build/web`);
-    expect(readFileSync(path.join(project, "Packages/ai.ohmygame.webbuild/Editor/Builder.cs"), "utf8")).toContain("BuildTarget.WebGL");
+    const builder = readFileSync(path.join(project, "Packages/ai.ohmygame.webbuild/Editor/Builder.cs"), "utf8");
+    expect(builder).toContain("BuildTarget.WebGL");
+    expect(builder).toContain("AssetDatabase.LoadAssetAtPath<SceneAsset>(scene.path) != null");
 
     // Unity's own Library changing (it does on every open) isn't the project changing; a script is.
     const later = new Date(Date.now() + 5000);
@@ -3288,6 +3475,512 @@ describe("the Bilibili Toy plugin", () => {
     // Expired session surfaces actionable toy login instructions.
     process.env.FAKE_TOY_FAIL = "login";
     await expect(client(project).run("bilibili_toy_list", {})).rejects.toMatchObject(message(/^Sign in once in a terminal: `toy login`\./));
+  });
+});
+
+describe("the TapTap Developer plugin", () => {
+  let log: string;
+  let stateDir: string;
+  let project: string;
+  let pluginDir: string;
+  let fakeCli: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
+  const message = (text: string | RegExp) => ({ body: { message: typeof text === "string" ? text : expect.stringMatching(text) } });
+
+  const makeCliTgz = (
+    workDir: string,
+    {
+      platform = process.platform,
+      arch = process.arch,
+      binaryContent = "#!/bin/sh\necho ok\n",
+      includeOtherPlatform = true,
+      omitTargetBinary = false,
+      extraEntry,
+    }: {
+      platform?: NodeJS.Platform;
+      arch?: string;
+      binaryContent?: string;
+      includeOtherPlatform?: boolean;
+      omitTargetBinary?: boolean;
+      extraEntry?: { relPath: string; content: string };
+    } = {},
+  ) => {
+    const pkg = path.join(workDir, "package");
+    mkdirSync(path.join(pkg, "bin"), { recursive: true });
+    mkdirSync(path.join(pkg, "skills/taptap-cli"), { recursive: true });
+    writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "@taptap/cli", version: "2026.12.26" }));
+    writeFileSync(path.join(pkg, "skills/taptap-cli/SKILL.md"), "---\nname: taptap-cli\n---\n");
+    const osMap: Record<string, string> = { darwin: "darwin", linux: "linux", win32: "windows" };
+    const archMap: Record<string, string> = { x64: "amd64", arm64: "arm64", riscv64: "riscv64" };
+    const targetName = `taptap-cli-${osMap[platform]}-${archMap[arch]}${platform === "win32" ? ".exe" : ""}`;
+    if (!omitTargetBinary) writeFileSync(path.join(pkg, "bin", targetName), binaryContent, { mode: 0o755 });
+    if (includeOtherPlatform) {
+      const otherName = targetName === "taptap-cli-linux-amd64" ? "taptap-cli-darwin-arm64" : "taptap-cli-linux-amd64";
+      writeFileSync(path.join(pkg, "bin", otherName), "OTHER-PLATFORM-BINARY");
+    }
+    if (extraEntry) {
+      const dest = path.join(pkg, extraEntry.relPath);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      writeFileSync(dest, extraEntry.content);
+    }
+    const tgzPath = path.join(workDir, "cli.tgz");
+    execFileSync(TAR, ["-czf", tgzPath, "-C", workDir, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const bytes = readFileSync(tgzPath);
+    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+    return { bytes, integrity };
+  };
+
+  beforeEach(() => {
+    fakeCli = path.join(home, "bin/fake-taptap.js");
+    mkdirSync(path.dirname(fakeCli), { recursive: true });
+    writeFileSync(path.join(path.dirname(fakeCli), "package.json"), JSON.stringify({ type: "module" }));
+    cpSync(path.resolve("test/fixtures/fake-taptap.mjs"), fakeCli);
+    chmodSync(fakeCli, 0o755);
+
+    pluginDir = path.join(home, "taptap-plugin");
+    cpSync(path.resolve("plugins/taptap"), pluginDir, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(pluginDir, "omg-plugin.json"), "utf8"));
+    manifest.programs["taptap-cli"].find = [fakeCli];
+    writeFileSync(path.join(pluginDir, "omg-plugin.json"), JSON.stringify(manifest));
+
+    stateDir = path.join(home, "taptap-state");
+    mkdirSync(stateDir, { recursive: true });
+    log = path.join(home, "taptap.log");
+    project = path.join(home, "LanternOdyssey");
+    mkdirSync(path.join(project, ".git/info"), { recursive: true });
+    mkdirSync(path.join(project, ".maker-mcp"), { recursive: true });
+    writeFileSync(path.join(project, ".maker-mcp/config.json"), JSON.stringify({ project_id: "mk-500" }));
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+
+    process.env.FAKE_TAPTAP_STATE = stateDir;
+    process.env.FAKE_TAPTAP_LOG = log;
+    delete process.env.FAKE_TAPTAP_VERSION;
+    delete process.env.FAKE_TAPTAP_CONTRACT;
+    delete process.env.FAKE_TAPTAP_MODE;
+    delete process.env.FAKE_TAPTAP_USER;
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_TAPTAP_STATE;
+    delete process.env.FAKE_TAPTAP_LOG;
+    delete process.env.FAKE_TAPTAP_VERSION;
+    delete process.env.FAKE_TAPTAP_CONTRACT;
+    delete process.env.FAKE_TAPTAP_MODE;
+    delete process.env.FAKE_TAPTAP_USER;
+  });
+
+  test("extractCli verifies SHA-512, unpacks only the host platform binary and skills, and validates auth URLs and schedules", async () => {
+    const mod = (await import(path.resolve("plugins/taptap/entries.mjs"))) as {
+      extractCli(tgz: Buffer, integrity: string, folder: string, opts?: { platform?: NodeJS.Platform; arch?: string }): Promise<string>;
+      isTrustedAuthUrl(raw: string): boolean;
+      normalizeReleaseSchedule(kind: string | undefined, releaseTime?: number, nowSec?: number): { kind: string; release_time?: number };
+      compareVersions(a: string, b: string): number;
+      default: { name: string; run(input: unknown, host: unknown): Promise<{ text: string; data?: Record<string, unknown> }> }[];
+    };
+
+    expect(mod.isTrustedAuthUrl("https://developer.taptap.cn/oauth/device?code=1")).toBe(true);
+    expect(mod.isTrustedAuthUrl("https://accounts.xd.com/authorize")).toBe(true);
+    expect(mod.isTrustedAuthUrl("http://developer.taptap.cn/oauth")).toBe(false);
+    expect(mod.isTrustedAuthUrl("https://evil.example.com/oauth")).toBe(false);
+    expect(mod.isTrustedAuthUrl("https://user:pass@developer.taptap.cn/oauth")).toBe(false);
+    expect(mod.isTrustedAuthUrl("https://developer.taptap.cn/oauth\nfoo")).toBe(false);
+
+    const now = 1_800_000_000;
+    expect(mod.normalizeReleaseSchedule("immediate", undefined, now)).toEqual({ kind: "immediate" });
+    expect(mod.normalizeReleaseSchedule("manual", undefined, now)).toEqual({ kind: "manual" });
+    expect(mod.normalizeReleaseSchedule("scheduled_exact", now + 7 * 3600, now)).toEqual({ kind: "scheduled_exact", release_time: now + 7 * 3600 });
+    expect(() => mod.normalizeReleaseSchedule("scheduled_exact", now + 3600, now)).toThrow(/at least 6 hours/);
+    expect(() => mod.normalizeReleaseSchedule("immediate", now + 7 * 3600, now)).toThrow(/only valid when/);
+    expect(mod.compareVersions("2026.12.27", "2026.12.26")).toBeGreaterThan(0);
+
+    // Valid single-platform extraction skips unrelated binaries and preserves skills/.
+    const work = mkdtempSync(path.join(os.tmpdir(), "omg-taptap-extract-"));
+    try {
+      const { bytes, integrity } = makeCliTgz(path.join(work, "src"), { binaryContent: "NATIVE-BIN-BYTES" });
+      const outDir = path.join(work, "out");
+      const binPath = await mod.extractCli(bytes, integrity, outDir);
+      expect(readFileSync(binPath, "utf8")).toBe("NATIVE-BIN-BYTES");
+      expect(existsSync(path.join(outDir, "skills/taptap-cli/SKILL.md"))).toBe(true);
+      expect(existsSync(path.join(outDir, "bin"))).toBe(false);
+
+      // SHA-512 mismatch aborts before writing anything.
+      const badDir = path.join(work, "bad-hash");
+      await expect(mod.extractCli(bytes, "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", badDir)).rejects.toThrow(/SHA-512 verification/);
+      expect(existsSync(badDir)).toBe(false);
+
+      // Missing target platform binary fails and cleans up destination.
+      const missing = makeCliTgz(path.join(work, "missing"), { omitTargetBinary: true });
+      const missingDir = path.join(work, "missing-out");
+      await expect(mod.extractCli(missing.bytes, missing.integrity, missingDir)).rejects.toThrow(/did not include bin\//);
+      expect(existsSync(missingDir)).toBe(false);
+
+      // Tarball with a symlink is refused.
+      if (process.platform !== "win32") {
+        const symWork = path.join(work, "sym");
+        mkdirSync(path.join(symWork, "package"), { recursive: true });
+        symlinkSync("/etc/passwd", path.join(symWork, "package/evil-link"));
+        execFileSync(TAR, ["-czf", path.join(symWork, "sym.tgz"), "-C", symWork, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+        const symBytes = readFileSync(path.join(symWork, "sym.tgz"));
+        const symIntegrity = `sha512-${createHash("sha512").update(symBytes).digest("base64")}`;
+        await expect(mod.extractCli(symBytes, symIntegrity, path.join(work, "sym-out"))).rejects.toThrow(/unexpected link/);
+      }
+
+      // `prepare` fetches authoritative metadata from npmjs, falls back when mirror returns corrupt bytes,
+      // and rolls back atomically if the newly extracted binary fails contract verification.
+      const prepareEntry = mod.default.find((entry) => entry.name === "prepare")!;
+      const dataDir = path.join(work, "plugin-data");
+      const prevDir = path.join(dataDir, "cli/current");
+      const binName = process.platform === "win32" ? "taptap-cli.exe" : "taptap-cli";
+      mkdirSync(prevDir, { recursive: true });
+      writeFileSync(path.join(prevDir, binName), "PREVIOUS-V1");
+
+      const fetchedUrls: string[] = [];
+      let simulateBadContract = true;
+      const fakeHost = {
+        data: dataDir,
+        progress() {},
+        which: async () => (existsSync(path.join(prevDir, binName)) ? [path.join(prevDir, binName)] : []),
+        run: async (_prog: string, args: string[], opts?: { at?: string }) => {
+          if (args[0] === "version") {
+            const content = opts?.at && existsSync(opts.at) ? readFileSync(opts.at, "utf8") : "";
+            if (content === "PREVIOUS-V1") {
+              return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: { version: "2026.12.26", contract: 3 } }), stderr: "" };
+            }
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ ok: true, data: { version: "2026.12.27", contract: simulateBadContract ? 4 : 3 } }),
+              stderr: "",
+            };
+          }
+          return { exitCode: 1, stdout: "", stderr: "" };
+        },
+        fetch: async (url: string) => {
+          fetchedUrls.push(url);
+          if (url.endsWith("/latest")) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                name: "@taptap/cli",
+                version: "2026.12.27",
+                dist: { integrity, tarball: "https://registry.npmjs.org/@taptap/cli/-/cli-2026.12.27.tgz" },
+              }),
+            };
+          }
+          if (url.includes("npmmirror")) {
+            return { ok: true, status: 200, arrayBuffer: async () => Buffer.from("CORRUPT-MIRROR-BYTES") };
+          }
+          return { ok: true, status: 200, arrayBuffer: async () => bytes };
+        },
+      };
+
+      // First upgrade attempt fails contract=4 verification and must restore PREVIOUS-V1 atomically.
+      await expect(prepareEntry.run({ upgrade: true }, fakeHost)).rejects.toThrow(/Incompatible TapTap CLI contract "4"/);
+      expect(readFileSync(path.join(prevDir, binName), "utf8")).toBe("PREVIOUS-V1");
+      expect(fetchedUrls.some((u) => u.startsWith("https://registry.npmjs.org/@taptap/cli/latest"))).toBe(true);
+      expect(fetchedUrls.some((u) => u.startsWith("https://registry.npmjs.org/@taptap/cli/-/cli-2026.12.27.tgz"))).toBe(true);
+
+      // Second upgrade attempt succeeds with contract=3 and replaces the active binary.
+      simulateBadContract = false;
+      const upgraded = await prepareEntry.run({ upgrade: true }, fakeHost);
+      expect(upgraded.data).toMatchObject({ version: "2026.12.27", contract: "3", alreadyReady: false });
+      expect(readFileSync(path.join(prevDir, binName), "utf8")).toBe("NATIVE-BIN-BYTES");
+
+      // Crash recovery: if a prior upgrade died after moving `current` -> `previous`, next `prepare` restores `previous` first.
+      const crashedBackup = path.join(dataDir, "cli/previous");
+      rmSync(crashedBackup, { recursive: true, force: true });
+      mkdirSync(crashedBackup, { recursive: true });
+      writeFileSync(path.join(crashedBackup, binName), "PREVIOUS-V1");
+      rmSync(prevDir, { recursive: true, force: true });
+      const recovered = await prepareEntry.run({ upgrade: false }, fakeHost);
+      expect(recovered.data).toMatchObject({ version: "2026.12.26", alreadyReady: true });
+      expect(readFileSync(path.join(prevDir, binName), "utf8")).toBe("PREVIOUS-V1");
+    } finally {
+      rmSync(work, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("handles device-code auth without leaking secrets, enforces precheck/drift/public gates, reconciles uncertain submits, and binds Spark", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    expect((await client().run("plugin_check", { folder: path.resolve("plugins/taptap") })).text).toContain("taptap");
+    expect((await client().run("plugin_check", { folder: path.resolve("plugins/taptap-maker") })).text).toContain("taptap-maker");
+    await client().run("plugin_add", { source: pluginDir }, { yes: true });
+
+    // Older CLI version and incompatible contract are rejected with actionable upgrade guidance.
+    process.env.FAKE_TAPTAP_VERSION = "2026.11.12";
+    expect((await client(project).run("taptap_status", {})).text).toContain("TapTap CLI needs upgrade");
+    await expect(client().run("taptap_apps", {})).rejects.toMatchObject(message(/older than required 2026\.12\.26/));
+    process.env.FAKE_TAPTAP_VERSION = "2026.12.26";
+    process.env.FAKE_TAPTAP_CONTRACT = "2";
+    await expect(client().run("taptap_apps", {})).rejects.toMatchObject(message(/Incompatible TapTap CLI contract "2"/));
+    delete process.env.FAKE_TAPTAP_CONTRACT;
+
+    // Untrusted auth URL is refused; error messages never leak device_code or Bearer tokens.
+    process.env.FAKE_TAPTAP_MODE = "bad-auth-url";
+    await expect(client().run("taptap_login", {})).rejects.toMatchObject(message(/untrusted authorization URL/));
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    const started = await client().run("taptap_login", {});
+    const oldAttempt = (started.data as { attemptId: string }).attemptId;
+    expect(started.text).toContain("https://developer.taptap.cn/oauth/device?user_code=ABCD-1234");
+    expect(started.text).not.toContain("SECRET-DEVICE-CODE-9999");
+    expect(JSON.stringify(started.data)).not.toContain("SECRET-DEVICE-CODE-9999");
+
+    // Replacing login supersedes the older attempt ID cleanly.
+    const started2 = await client().run("taptap_login", {});
+    expect((started2.data as { attemptId: string }).attemptId).not.toBe(oldAttempt);
+    await expect(client().run("taptap_login_finish", { attempt: oldAttempt })).rejects.toMatchObject(message(/does not match the active attempt/));
+
+    const dataDir = path.join(home, "plugin-data/taptap");
+    const attemptFile = path.join(dataDir, "auth-attempt.json");
+    expect(existsSync(attemptFile)).toBe(true);
+    if (process.platform !== "win32") expect(statSync(attemptFile).mode & 0o777).toBe(0o600);
+    expect(existsSync(path.join(dataDir, "store.json"))).toBe(false);
+
+    process.env.FAKE_TAPTAP_MODE = "auth-fail-leak";
+    let leakMessage = "";
+    try {
+      await client().run("taptap_login_finish", {});
+    } catch (cause) {
+      leakMessage = (cause as { body?: { message?: string } })?.body?.message ?? "";
+    }
+    expect(leakMessage).toBeTruthy();
+    expect(leakMessage).not.toContain("SECRET-DEVICE-CODE-9999");
+    expect(leakMessage).not.toContain("secret-token-xyz");
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    const finished = await client().run("taptap_login_finish", {});
+    expect(finished.text).toContain("Signed in to TapTap Developer Center as DemoDev");
+    expect(existsSync(attemptFile)).toBe(false);
+
+    // List developers & apps, connect project, and verify /.taptap/ is added to Maker's .git/info/exclude.
+    expect((await client().run("taptap_apps", {})).text).toContain("42  Starlight Studio");
+    expect((await client().run("taptap_apps", { devId: "42", query: "Lantern" })).text).toContain("10086  Lantern Odyssey");
+    const connected = await client(project).run("taptap_connect", { devId: "42", appId: "10086", packageType: "spark" });
+    expect(connected.text).toContain('Linked this project to TapTap app "Lantern Odyssey" (10086)');
+    expect(readFileSync(path.join(project, ".git/info/exclude"), "utf8")).toContain("/.taptap/");
+
+    // Readiness surfaces Spark binding + Spark versions when .maker-mcp/config.json exists.
+    const ready = await client(project).run("taptap_readiness", {});
+    expect(ready.text).toContain("Spark project binding: not linked yet (local Maker project: mk-500)");
+    expect((ready.data as { sparkVersions?: { list?: { version_code: string }[] } }).sparkVersions?.list?.[0]?.version_code).toBe("102");
+
+    // Spark project & version bindings are `public` (ConfirmRequired), respect irreversibility, and pass dry-run digest.
+    await expect(client(project).run("taptap_bind_spark_project", { projectId: "mk-500" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("taptap_bind_spark_project", { projectId: "mk-500" }, { yes: true })).text).toContain("Bound Maker/Spark project mk-500");
+    await expect(client(project).run("taptap_bind_spark_project", { projectId: "mk-999" }, { yes: true })).rejects.toMatchObject(
+      message(/already permanently bound to Spark project mk-500/),
+    );
+    await expect(client(project).run("taptap_bind_spark_version", { versionCode: "102" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("taptap_bind_spark_version", { versionCode: "102" }, { yes: true })).text).toContain("Bound Spark version 102");
+    expect(calls().some((line) => line.includes("+bind-spark-version") && line.includes("--payload-digest sha256:ver-102-0"))).toBe(true);
+
+    // Preaudit 3-state handling: `unavailable` is clearly NOT a rejection and gates submit until `--allow-warnings`.
+    process.env.FAKE_TAPTAP_MODE = "preaudit-unavailable";
+    const unavailPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as {
+      planId: string;
+      devId: string;
+      appId: string;
+      appName: string;
+      versionId: string;
+      revision: string;
+      preauditStatus: string;
+    };
+    expect(unavailPlan.preauditStatus).toBe("unavailable");
+    expect(existsSync(path.join(dataDir, "plans", `${unavailPlan.planId}.json`))).toBe(true);
+    expect(existsSync(path.join(project, ".taptap", `${unavailPlan.planId}.json`))).toBe(false);
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: unavailPlan.planId,
+        devId: unavailPlan.devId,
+        appId: unavailPlan.appId,
+        appName: unavailPlan.appName,
+        versionId: unavailPlan.versionId,
+        revision: unavailPlan.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/pre-audit was unavailable \(no verdict returned — not a rejection\)/));
+
+    // Precheck blockers gate submission unless `--force-blockers` is explicitly passed.
+    process.env.FAKE_TAPTAP_MODE = "precheck-blockers";
+    const blockedPlan = (await client(project).run("taptap_precheck", { schedule: "manual" })).data as typeof unavailPlan;
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: blockedPlan.planId,
+        devId: blockedPlan.devId,
+        appId: blockedPlan.appId,
+        appName: blockedPlan.appName,
+        versionId: blockedPlan.versionId,
+        revision: blockedPlan.revision,
+        schedule: "manual",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/Precheck reported 1 blocker\(s\)/));
+
+    // Clean precheck + live revision drift rejects BEFORE invoking `submit-review`.
+    process.env.FAKE_TAPTAP_MODE = "drift-after-precheck";
+    rmSync(path.join(stateDir, "snap-count"), { force: true });
+    const driftPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    const submitInput = {
+      plan: driftPlan.planId,
+      devId: driftPlan.devId,
+      appId: driftPlan.appId,
+      appName: driftPlan.appName,
+      versionId: driftPlan.versionId,
+      revision: driftPlan.revision,
+      schedule: "immediate",
+    };
+    // Without `yes`, `submit_review` raises ConfirmRequired with human-readable targets in its preview.
+    const confirmErr = await client(project).run("taptap_submit_review", submitInput).catch((e: unknown) => e);
+    expect(confirmErr).toBeInstanceOf(ConfirmRequired);
+    expect(JSON.stringify((confirmErr as ConfirmRequired).confirm)).toContain("Lantern Odyssey");
+    expect(JSON.stringify((confirmErr as ConfirmRequired).confirm)).toContain(driftPlan.revision);
+
+    // Mismatched fields are rejected.
+    await expect(client(project).run("taptap_submit_review", { ...submitInput, appName: "Wrong Game" }, { yes: true })).rejects.toMatchObject(
+      message(/do not match the saved precheck plan/),
+    );
+    // Live drift rejects before calling `submit-review`.
+    const beforeDriftCalls = calls().filter((c) => c.includes("submit-review")).length;
+    await expect(client(project).run("taptap_submit_review", submitInput, { yes: true })).rejects.toMatchObject(
+      message(/Draft changed since precheck/),
+    );
+    expect(calls().filter((c) => c.includes("submit-review")).length).toBe(beforeDriftCalls);
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Missing precheck version_id is rejected rather than silently skipping draft match check.
+    process.env.FAKE_TAPTAP_MODE = "missing-precheck-version";
+    await expect(client(project).run("taptap_precheck", { schedule: "immediate" })).rejects.toMatchObject(message(/did not match snapshot version/));
+
+    // Passed pre-audit with ordinary warnings still requires `--allow-warnings`.
+    process.env.FAKE_TAPTAP_MODE = "preaudit-passed-with-warnings";
+    const warnPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan & {
+      canSubmitDirectly: boolean;
+      needsWarningApproval: boolean;
+    };
+    expect(warnPlan.canSubmitDirectly).toBe(false);
+    expect(warnPlan.needsWarningApproval).toBe(true);
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: warnPlan.planId,
+        devId: warnPlan.devId,
+        appId: warnPlan.appId,
+        appName: warnPlan.appName,
+        versionId: warnPlan.versionId,
+        revision: warnPlan.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/Precheck reported 1 warning\(s\)/));
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Two ready plans followed by an ambiguous first submit MUST block the sibling ready plan until reconciled.
+    const ambigPlanA = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    const ambigPlanB = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    process.env.FAKE_TAPTAP_MODE = "submit-ambiguous";
+    writeFileSync(path.join(stateDir, "ambiguous-remote-accepted"), "1");
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: ambigPlanA.planId,
+        devId: ambigPlanA.devId,
+        appId: ambigPlanA.appId,
+        appName: ambigPlanA.appName,
+        versionId: ambigPlanA.versionId,
+        revision: ambigPlanA.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/uncertain outcome[\s\S]*omg taptap review-status/));
+    delete process.env.FAKE_TAPTAP_MODE;
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: ambigPlanB.planId,
+        devId: ambigPlanB.devId,
+        appId: ambigPlanB.appId,
+        appName: ambigPlanB.appName,
+        versionId: ambigPlanB.versionId,
+        revision: ambigPlanB.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/Earlier submission plan[\s\S]*unresolved outcome/));
+    await expect(client(project).run("taptap_precheck", {})).rejects.toMatchObject(message(/ended with an unknown outcome/));
+    const reconciled = await client(project).run("taptap_review_status", {});
+    expect(reconciled.text).toContain(`Reconciled plan ${ambigPlanA.planId}: remote version 1.0.0 is reviewing (submitted)`);
+
+    // Newer-version submission plan files are left untouched by pruning/reconciliation and refused cleanly by submit-review.
+    const futurePlanId = "0123456789abcdef";
+    const futurePlanPath = path.join(dataDir, "plans", `${futurePlanId}.json`);
+    const futurePlanPayload = {
+      version: 2,
+      planId: futurePlanId,
+      devId: "42",
+      appId: "10086",
+      versionId: "1.0.0",
+      state: "ready",
+      expiresAt: 1,
+      createdAt: 1,
+    };
+    writeFileSync(futurePlanPath, JSON.stringify(futurePlanPayload));
+    await expect(
+      client(project).run(
+        "taptap_submit_review",
+        {
+          plan: futurePlanId,
+          devId: "42",
+          appId: "10086",
+          appName: "Lantern Odyssey",
+          versionId: "1.0.0",
+          revision: "rev-1",
+          schedule: "immediate",
+        },
+        { yes: true },
+      ),
+    ).rejects.toMatchObject(message(/unsupported or corrupted format/));
+    expect(JSON.parse(readFileSync(futurePlanPath, "utf8"))).toEqual(futurePlanPayload);
+
+    // Terminal rejected / schedule_cancelled states also reconcile an uncertain plan and unblock future prechecks.
+    rmSync(path.join(stateDir, "submitted"), { force: true });
+    rmSync(path.join(stateDir, "ambiguous-remote-accepted"), { force: true });
+    const cancelPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    process.env.FAKE_TAPTAP_MODE = "submit-ambiguous";
+    await expect(
+      client(project).run("taptap_submit_review", {
+        plan: cancelPlan.planId,
+        devId: cancelPlan.devId,
+        appId: cancelPlan.appId,
+        appName: cancelPlan.appName,
+        versionId: cancelPlan.versionId,
+        revision: cancelPlan.revision,
+        schedule: "immediate",
+      }, { yes: true }),
+    ).rejects.toMatchObject(message(/uncertain outcome/));
+    process.env.FAKE_TAPTAP_MODE = "schedule-cancelled";
+    const reconciledCancel = await client(project).run("taptap_review_status", {});
+    expect(reconciledCancel.text).toContain(`Reconciled plan ${cancelPlan.planId}: remote version 1.0.0 is schedule_cancelled (schedule_cancelled)`);
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Reset remote submitted marker and run a full happy-path precheck -> submit_review (plus idempotent repeat).
+    rmSync(path.join(stateDir, "submitted"), { force: true });
+    const cleanPlan = (await client(project).run("taptap_precheck", { schedule: "immediate" })).data as typeof unavailPlan;
+    const cleanInput = {
+      plan: cleanPlan.planId,
+      devId: cleanPlan.devId,
+      appId: cleanPlan.appId,
+      appName: cleanPlan.appName,
+      versionId: cleanPlan.versionId,
+      revision: cleanPlan.revision,
+      schedule: "immediate",
+    };
+    const submitted = await client(project).run("taptap_submit_review", cleanInput, { yes: true });
+    expect(submitted.text).toContain('Submitted "Lantern Odyssey" (app 10086, version 1.0.0) for TapTap store review (audit audit-777)');
+    expect((await client(project).run("taptap_submit_review", cleanInput, { yes: true })).text).toContain("was already submitted");
+
+    // `schedule_cancelled` is reported distinctly from a review rejection.
+    process.env.FAKE_TAPTAP_MODE = "schedule-cancelled";
+    const cancelled = await client(project).run("taptap_review_status", {});
+    expect(cancelled.text).toContain("schedule cancelled (editable draft)");
+    expect((cancelled.data as { versions: { status: string }[] }).versions[0]?.status).toBe("schedule_cancelled");
+    delete process.env.FAKE_TAPTAP_MODE;
+
+    // Logout clears credentials cleanly.
+    expect((await client().run("taptap_logout", {})).text).toBe("Signed out of TapTap Developer Center.");
   });
 });
 
@@ -5456,6 +6149,170 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       runAborted: true,
     });
     expect(readReceipts(data)).toEqual({});
+  });
+
+  test("PluginProcesses rejects stale cross-run host reuse without deadlocking, force-settles unresponsive cancelled runs, and routes new work off tainted workers", async () => {
+    const folder = realpathSync(mkdtempSync(path.join(home, "stale-host-plugin-")));
+    const data = realpathSync(mkdtempSync(path.join(home, "stale-host-data-")));
+    const project = realpathSync(mkdtempSync(path.join(home, "stale-host-proj-")));
+    const entriesFile = path.join(folder, "entries.mjs");
+    writeFileSync(
+      entriesFile,
+      [
+        "let cachedHost;",
+        "let resumeReuser;",
+        "export default [",
+        "  {",
+        "    name: 'reuser',",
+        "    command: ['reuser'],",
+        "    summary: 'Uses cached host after sibling ends',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      cachedHost = host;",
+        "      const gate = new Promise((resolve) => { resumeReuser = resolve; });",
+        "      host.progress('reuser-ready');",
+        "      await gate;",
+        "      await cachedHost.fetch('https://example.invalid/poll');",
+        "      return { text: 'unexpected' };",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'overwrite',",
+        "    command: ['overwrite'],",
+        "    summary: 'Overwrites cached host and exits quickly',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      cachedHost = host;",
+        "      if (resumeReuser) { const fn = resumeReuser; resumeReuser = undefined; setTimeout(fn, 20); }",
+        "      return { text: 'ok', data: { pid: process.pid } };",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'hang',",
+        "    command: ['hang'],",
+        "    summary: 'Ignores abort signal forever',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      host.progress('hang-started');",
+        "      return new Promise(() => {});",
+        "    },",
+        "  },",
+        "  {",
+        "    name: 'slow_ok',",
+        "    command: ['slow-ok'],",
+        "    summary: 'Completes cleanly while another run hangs on cancel',",
+        "    risk: 'read',",
+        "    scope: 'project',",
+        "    input: { type: 'object', properties: {} },",
+        "    async run(_input, host) {",
+        "      host.progress('sibling-started');",
+        "      await host.fetch('https://example.invalid/barrier');",
+        "      return { text: 'sibling ok', data: { pid: process.pid } };",
+        "    },",
+        "  },",
+        "];",
+      ].join("\n"),
+    );
+
+    const makeHooks = (
+      signal: AbortSignal,
+      overrides?: { progress?: (message: string) => void; fetch?: () => Promise<{ url: string; status: number; headers: Record<string, string>; body: Uint8Array }> },
+    ) => ({
+      signal,
+      project,
+      progress: overrides?.progress ?? (() => {}),
+      fetch: overrides?.fetch ?? (async () => ({ url: "https://example.invalid/poll", status: 200, headers: {}, body: new Uint8Array() })),
+      save: async () => "",
+      read: async () => new Uint8Array(),
+      list: async () => [],
+      write: async () => "",
+      exec: async () => ({ exitCode: 0, output: "", stdout: "", stderr: "" }),
+      which: async () => null,
+      mcp: async () => ({}),
+      processStart: async () => { throw new Error("unused"); },
+      processStop: async () => ({ id: "", stopped: false }),
+      processGet: async () => null,
+      processList: async () => [],
+      call: async () => ({ text: "" }),
+    });
+
+    const runner = new PluginProcesses("reuser-test", folder, entriesFile, data, undefined, { cancelGraceMs: 80 });
+    try {
+      // 1. Reusing a `host` captured from a finished sibling run rejects immediately instead of hanging forever.
+      let markReuserReady!: () => void;
+      const reuserReady = new Promise<void>((resolve) => (markReuserReady = resolve));
+      const firstRun = runner.for(project).run(
+        "reuser",
+        {},
+        makeHooks(new AbortController().signal, {
+          progress: (msg) => {
+            if (msg === "reuser-ready") markReuserReady();
+          },
+        }),
+      );
+      await reuserReady;
+      const over = (await runner.for(project).run("overwrite", {}, makeHooks(new AbortController().signal))) as { data: { pid: number } };
+      const initialPid = over.data.pid;
+      await expect(firstRun).rejects.toThrow(/already ended|do not reuse a host/i);
+      expect(runner.activeRuns()).toBe(0);
+
+      // 2. Cancelling a run that ignores host.signal force-settles after cancelGraceMs without killing a concurrent
+      //    healthy sibling run, routes new work immediately onto a fresh worker, and recycles the tainted worker once the sibling finishes.
+      let markHangStarted!: () => void;
+      let markSiblingStarted!: () => void;
+      let releaseSibling!: () => void;
+      const hangStarted = new Promise<void>((resolve) => (markHangStarted = resolve));
+      const siblingStarted = new Promise<void>((resolve) => (markSiblingStarted = resolve));
+      const siblingBarrier = new Promise<void>((resolve) => (releaseSibling = resolve));
+
+      const hangController = new AbortController();
+      const hung = runner.for(project).run(
+        "hang",
+        {},
+        makeHooks(hangController.signal, {
+          progress: (msg) => {
+            if (msg === "hang-started") markHangStarted();
+          },
+        }),
+      );
+      const sibling = runner.for(project).run(
+        "slow_ok",
+        {},
+        makeHooks(new AbortController().signal, {
+          progress: (msg) => {
+            if (msg === "sibling-started") markSiblingStarted();
+          },
+          fetch: async () => {
+            await siblingBarrier;
+            return { url: "https://example.invalid/barrier", status: 200, headers: {}, body: new Uint8Array() };
+          },
+        }),
+      ) as Promise<{ text: string; data: { pid: number } }>;
+
+      await Promise.all([hangStarted, siblingStarted]);
+      hangController.abort(new EngineError("cancelled", "Cancelled"));
+      await expect(hung).rejects.toMatchObject({ code: "cancelled" });
+      // Draining sibling is still tracked in activeRuns().
+      expect(runner.activeRuns()).toBe(1);
+
+      // A new call arriving WHILE the sibling is still draining runs on a brand-new worker (never enters the tainted process).
+      const freshWhileDraining = (await runner.for(project).run("overwrite", {}, makeHooks(new AbortController().signal))) as { data: { pid: number } };
+      expect(freshWhileDraining.data.pid).not.toBe(initialPid);
+
+      releaseSibling();
+      const siblingResult = await sibling;
+      expect(siblingResult.text).toBe("sibling ok");
+      expect(siblingResult.data.pid).toBe(initialPid);
+      expect(runner.activeRuns()).toBe(0);
+    } finally {
+      runner.stop();
+    }
   });
 
   test("3D post-processing entries (Hyper3D, Meshy, Tripo) persist and resume task receipts and reject mismatched Tripo task IDs", async () => {

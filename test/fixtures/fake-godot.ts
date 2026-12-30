@@ -23,6 +23,10 @@ if (args.includes("--version")) {
   }
   console.log("Godot Engine v4.6.1.stable.official.fake - https://godotengine.org");
 } else if (args.includes("--export-release")) {
+  if (process.env.FAKE_GODOT_NO_TEMPLATES === "empty-config") {
+    console.error(`ERROR: Cannot export project with preset "Web" due to configuration errors:\nERROR: Project export for preset "Web" failed.`);
+    process.exit(1);
+  }
   if (process.env.FAKE_GODOT_NO_TEMPLATES) {
     console.error(`ERROR: Cannot export project with preset "Web" due to configuration errors:\nNo export template found at the expected path:\n/somewhere/export_templates/4.6.1.stable/web_nothreads_release.zip`);
     process.exit(1);

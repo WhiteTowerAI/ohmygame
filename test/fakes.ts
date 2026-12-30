@@ -185,6 +185,7 @@ export interface FakeCloud {
     entitlementRevision: number;
     catalogReads: number;
     catalog304s: number;
+    plans304s: number;
     seen: { method: string; path: string; key?: string; search?: string; headers?: IncomingHttpHeaders; body?: Record<string, any> }[];
     model?: string;
   };
@@ -594,6 +595,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     if (request.method === "GET" && url.pathname === "/api/v1/plans") {
       const etag = `W/"${fake.relay.catalogRevision.slice(0, 16)}"`;
       if (request.headers["if-none-match"] === etag) {
+        fake.relay.plans304s += 1;
         response.writeHead(304, { etag, "x-catalog-revision": fake.relay.catalogRevision });
         return void response.end();
       }
@@ -614,6 +616,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     if (request.method === "GET" && url.pathname === "/api/v1/catalog") {
       const etag = `W/"${fake.relay.catalogRevision.slice(0, 16)}-${fake.relay.healthRevision.slice(0, 16)}"`;
       if (request.headers["if-none-match"] === etag) {
+        fake.relay.plans304s += 1;
         response.writeHead(304, { etag, "x-catalog-revision": fake.relay.catalogRevision });
         return void response.end();
       }
@@ -1008,6 +1011,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
       entitlementRevision: 1,
       catalogReads: 0,
       catalog304s: 0,
+      plans304s: 0,
       seen: [],
     },
     billing: {

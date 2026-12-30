@@ -22,6 +22,7 @@ import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, AgentProcess, CHAT_INTRO, PLAN_ONLY_NOTE, agentQuestions, attachedNote, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
+import { hasSpend } from "./usage.ts";
 
 const PI_COMPACT_COMMAND: ChatCommand = { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "[instructions]" };
 
@@ -995,7 +996,6 @@ class PiSession {
         this.#planning = false;
         this.#planned = "";
         const baseUsage = this.#usage ? { ...this.#usage, ...(this.#cost ? { costUsd: this.#cost } : {}) } : undefined;
-        this.#usage = undefined;
         const failed = this.#failed;
         const failedDiag = this.#failedDiag;
         if (planning && planned.trim() && !record.aborted && !failed) {
@@ -1022,6 +1022,8 @@ class PiSession {
             })
             .catch(() => undefined),
         ]).then(([, context]) => {
+          this.#usage = undefined;
+          this.#cost = 0;
           const usage = baseUsage ? { usage: { ...baseUsage, ...(context ? { context } : {}) } } : {};
           if (record.aborted) return this.#sink.ended({ stopped: true, ...usage });
           if (failed) {
@@ -1094,6 +1096,12 @@ class PiSession {
   /** A tool call's item id: providers' call ids needn't differ between turns. */
   #toolId(call: unknown): string {
     return `${this.#prefix}-${this.#message}-${String(call ?? "")}`;
+  }
+
+  pendingUsage(): ChatUsage | undefined {
+    if (!this.#usage) return undefined;
+    const spent = { ...this.#usage, ...(this.#cost > 0 ? { costUsd: this.#cost } : {}) };
+    return hasSpend(spent) ? spent : undefined;
   }
 
   /** Adds one reply's tokens to the turn's. */

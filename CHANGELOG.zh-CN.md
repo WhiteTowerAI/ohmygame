@@ -3,6 +3,53 @@
 这里记录从 `0.0.0-beta.6` 起每个版本用户可见的变化，更早版本见
 [CHANGELOG.md](CHANGELOG.md) 或 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。
 
+## [0.0.0-beta.6.5] - 2026-12-30
+
+### 重点更新
+
+- **可折叠项目对话侧边栏**：在项目内随时展开或收起对话侧边栏，流畅切换、搜索、重命名、导出和归档对话，告别切对话闪烁。
+- **音频波形播放器与全面升级的媒体预览**：在画布与素材面板使用交互式波形播放和拖拽音频（支持空格快捷控制），在代码面板和 Markdown 灯箱中预览图片，并支持 3D 模型平移、真暂停与快捷键检视。
+- **全新 TapTap 开发者插件与 TapTap 制造升级**：新增独立 **TapTap** 插件，一站完成上架就绪度检查、提审预检与正式提审；同步升级 **TapTap 制造**插件并打通与商店提审的衔接。
+- **桌面端、引擎、画布与界面全面提速**：桌面端截屏改至后台线程并原生读取系统外观，引擎热路径去冗余 I/O，画布与对话高频状态隔离渲染，消除素材加载卡顿与 3D 位图泄漏。
+- **插件详情直达设置页与 GitHub 限流内联登录**：在插件详情页直接打开插件设置面板并安全确认外链跳转（`omg.openUrl`），在插件与技能市场触发 GitHub 限流时可就地完成 GitHub 授权恢复。
+
+### 新增
+
+- 新增独立的 **TapTap** 开发者插件（集成 `@taptap/cli` 就绪度检查、提审预检与提交审核），并将 **TapTap 制造**升级至 `@taptap/maker-mcp` 以打通商店提审交接。
+  ([#2180](https://github.com/WhiteTowerAI/ohmygame/pull/2180) by @dogxii)
+- 新增可折叠的项目对话侧边栏，支持在工作区内直接切换、搜索、重命名、导出与归档对话。
+  ([#2178](https://github.com/WhiteTowerAI/ohmygame/pull/2178) by @dogxii)
+- 在插件详情页中直接展示插件设置页、新增受保护的外链打开能力（`omg.openUrl`），并将插件星标数直链至对应 GitHub 仓库。
+  ([#2177](https://github.com/WhiteTowerAI/ohmygame/pull/2177), [#2172](https://github.com/WhiteTowerAI/ohmygame/pull/2172) by @dogxii)
+- 全新设计画布与工作区音频波形播放器，支持空格播放快捷键并优化音频弹窗与画布视频控制条。
+  ([#2160](https://github.com/WhiteTowerAI/ohmygame/pull/2160), [#2163](https://github.com/WhiteTowerAI/ohmygame/pull/2163) by @dogxii)
+- 新增代码面板图片预览器与共享图片右键菜单、画布模型图标与参考媒体预览，以及 3D 预览平移、快捷键、真暂停与检视控制。
+  ([#2158](https://github.com/WhiteTowerAI/ohmygame/pull/2158), [#2135](https://github.com/WhiteTowerAI/ohmygame/pull/2135), [#2133](https://github.com/WhiteTowerAI/ohmygame/pull/2133) by @dogxii)
+- 统一技能视觉标识、技能工坊图标归属以及内置技能编写指南。
+  ([#2162](https://github.com/WhiteTowerAI/ohmygame/pull/2162) by @dogxii)
+- 在插件与技能模块检测 GitHub API 速率限制，并提供内联 GitHub 授权登录恢复。
+  ([#2057](https://github.com/WhiteTowerAI/ohmygame/pull/2057) by @ShiYioo)
+
+### 变更
+
+- 全面优化引擎、桌面壳、前端界面与画布性能：消除热路径冗余磁盘 I/O 与序列化、桌面截屏后台化与系统主题原生读取、隔离高频 UI 与画布节点状态、合并 SSE 重载并按需拆分工坊与视频模块包体。
+  ([#2168](https://github.com/WhiteTowerAI/ohmygame/pull/2168), [#2167](https://github.com/WhiteTowerAI/ohmygame/pull/2167), [#2169](https://github.com/WhiteTowerAI/ohmygame/pull/2169) by @dogxii, [#2142](https://github.com/WhiteTowerAI/ohmygame/pull/2142) by @felinae-john)
+- 精细化订阅方案卡片、额度进度条与服务商模型界面，并补充 CLI 实时交互提示流文档。
+  ([#2143](https://github.com/WhiteTowerAI/ohmygame/pull/2143) by @dogxii, [#2099](https://github.com/WhiteTowerAI/ohmygame/pull/2099) by @jsdhwfmax)
+
+### 修复
+
+- 消除画布素材与画板加载卡顿及 3D 位图内存泄漏，校验画布必填参数，准确分类音频对话模型，重命名画布文档节点时同步重命名底层文件，并加固音频播放器焦点框、拖拽与解码稳定性。
+  ([#2179](https://github.com/WhiteTowerAI/ohmygame/pull/2179), [#2174](https://github.com/WhiteTowerAI/ohmygame/pull/2174), [#2164](https://github.com/WhiteTowerAI/ohmygame/pull/2164) by @dogxii, [#2097](https://github.com/WhiteTowerAI/ohmygame/pull/2097) by @JayChauhan2)
+- 通过共享 SWR 缓存消除切换对话时的加载闪烁，对分支对话用量去重并加固轮次计费与活跃耗时统计，修复已发送消息编辑中的输入法（IME）损坏及同类输入守卫，并支持从代码和设计面板在灯箱中查看 Markdown 图片。
+  ([#2159](https://github.com/WhiteTowerAI/ohmygame/pull/2159), [#2170](https://github.com/WhiteTowerAI/ohmygame/pull/2170), [#2161](https://github.com/WhiteTowerAI/ohmygame/pull/2161), [#2165](https://github.com/WhiteTowerAI/ohmygame/pull/2165) by @dogxii)
+- 改为根据引擎响应头而非 `location.hostname` 判定本机管理权限，在模型选择器中隐藏已禁用 Agent，解包 OpenCode ACP CodeMode 工具调用，在插件进度中完整保留长 OAuth 链接与提示标记，并修复 Antigravity 恢复已下线模型会话的问题。
+  ([#2157](https://github.com/WhiteTowerAI/ohmygame/pull/2157), [#2156](https://github.com/WhiteTowerAI/ohmygame/pull/2156), [#2155](https://github.com/WhiteTowerAI/ohmygame/pull/2155), [#2153](https://github.com/WhiteTowerAI/ohmygame/pull/2153) by @ShiYioo, [#2146](https://github.com/WhiteTowerAI/ohmygame/pull/2146) by @felinae-john)
+- 加固 Antigravity 生图隔离、推理强度回退与错误处理，限制已取消插件进程存活并自动对账孤儿画布任务，防止预览构建与重载自触发死循环，校验技能发现页合法分类，尊重社区页面聚焦缓存并节流额度刷新，并修复 Godot 沙盒导出、TapTap 鉴权/计划及多项发版前边界问题。
+  ([#2136](https://github.com/WhiteTowerAI/ohmygame/pull/2136), [#2144](https://github.com/WhiteTowerAI/ohmygame/pull/2144), [#2141](https://github.com/WhiteTowerAI/ohmygame/pull/2141), [#2176](https://github.com/WhiteTowerAI/ohmygame/pull/2176), [#2175](https://github.com/WhiteTowerAI/ohmygame/pull/2175), [#2181](https://github.com/WhiteTowerAI/ohmygame/pull/2181) by @dogxii)
+- 在 Godot 无头导出报空配置错误时自动下载 Web 模板，并修复 Unity WebGL 跳过缺失场景、解析 NUnit 失败块消息与格式化非零测试退出汇总。
+  ([#2166](https://github.com/WhiteTowerAI/ohmygame/pull/2166) by @xinyang6879, [#2139](https://github.com/WhiteTowerAI/ohmygame/pull/2139), [#2138](https://github.com/WhiteTowerAI/ohmygame/pull/2138), [#2137](https://github.com/WhiteTowerAI/ohmygame/pull/2137) by @sangcodex)
+
 ## [0.0.0-beta.6.4] - 2026-12-27
 
 ### 重点更新

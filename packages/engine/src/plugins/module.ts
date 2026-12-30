@@ -594,9 +594,8 @@ export function pluginsModule(): EngineModule {
             root = await unpack(await downloadPlugin(listed, config.get("plugins.download").value), dir, listed.id);
             recorded = `market:${listed.id}`;
           } else {
-            const token = GitHubAccount.for(home).token();
             root = await download(ref.owner, ref.repo, ref.tag, dir, {
-              ...(token ? { token } : {}),
+              auth: GitHubAccount.for(home).publicAuth(),
               ...(downloadUrl ? { url: downloadUrl } : {}),
             });
             recorded = ref.tag ? `${ref.owner}/${ref.repo}@${ref.tag}` : `${ref.owner}/${ref.repo}`;
@@ -704,7 +703,7 @@ export function pluginsModule(): EngineModule {
         return;
       }
       const freshMs = refreshIntervalMs(config.get("plugins.refresh").value);
-      const token = GitHubAccount.for(home).token();
+      const auth = GitHubAccount.for(home).publicAuth();
       const next: Record<string, GitHubCachedRelease> = {};
       let dirty = Object.keys(prev).some((key) => !targets.has(key));
       await Promise.all(
@@ -715,7 +714,7 @@ export function pluginsModule(): EngineModule {
             return;
           }
           try {
-            const meta = await fetchReleaseMeta(owner, repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+            const meta = await fetchReleaseMeta(owner, repo, { ...(existing?.etag ? { etag: existing.etag } : {}), auth });
             dirty = true;
             if (meta.status === 304 && existing) {
               next[key] = { ...existing, at: Date.now() };
@@ -837,8 +836,7 @@ export function pluginsModule(): EngineModule {
             let preflightUrl: string | undefined;
             if (githubRepo) {
               const existing = githubCache[githubRepo.key];
-              const token = GitHubAccount.for(home).token();
-              const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+              const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), auth: GitHubAccount.for(home).publicAuth() });
               if (meta.status === 304 && existing) {
                 githubCache[githubRepo.key] = { ...existing, at: Date.now() };
                 githubCacheDirty = true;
@@ -1832,13 +1830,13 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const state = await readState();
           const registry = ProjectRegistry.for(home);
-          const allProjects = await registry.list();
           const installed = Object.hasOwn(state.plugins, input.source) ? state.plugins[input.source] : undefined;
           const localCandidate = folderOf(input.source, context.cwd);
           const isLocalDir = !installed && existsSync(path.join(localCandidate, "omg-plugin.json"));
           const action = input.action ?? (installed?.dev || isLocalDir ? "adopt" : "fork");
 
           if (action === "adopt" && installed?.dev && !input.name) {
+            const allProjects = await registry.list({ visuals: false });
             const existing = allProjects.find((each) => !each.missing && each.kind === "plugin" && isWithinPath(each.root, installed.source));
             if (existing) {
               return {
@@ -2313,6 +2311,7 @@ export function pluginsModule(): EngineModule {
           const madeBy = (entries: string[]) => [...new Set(entries.flatMap((entry) => { const made = catalog.get(entry)?.descriptor.provides; return made ? [made] : []; }))];
           const agentsOf = (manifest: Manifest | undefined) => (manifest?.agents?.length ? { agents: manifest.agents.map((agent) => agent.id) } : {});
           const providerSet = shared.read();
+          const aiAllowed = new Set(state.ai ?? []);
           const updateFromShippedSet = new Set<string>();
           const installedRows = globalEntries.map(([name, installed]) => {
             const current = loaded.get(name);
@@ -2383,7 +2382,7 @@ export function pluginsModule(): EngineModule {
               ),
               ...keyFacts(manifest, shippedOne),
               uses: usesOf(manifest),
-              ...(allowsAi(name) ? { ai: true } : {}),
+              ...(aiAllowed.has(name) ? { ai: true } : {}),
               ...(errorCount ? { errorCount } : {}),
               ...(runningProcesses ? { runningProcesses } : {}),
               problems: installed.disabled ? [] : (current?.problems ?? ["Not loaded"]),

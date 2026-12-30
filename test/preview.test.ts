@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
@@ -1619,6 +1619,7 @@ test("isPreviewSourceFile and webBuildFresh ignore non-game docs, metadata, and 
     "src/main.js.1234.tmp",
     "src/main.js.swp",
     "builds.log",
+    "tsconfig.tsbuildinfo",
     "docs",
   ]) {
     expect(isPreviewSourceFile(ignored, opts), ignored).toBe(false);
@@ -2217,6 +2218,178 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       } finally {
         await previews.closeAll();
       }
+    }
+  }, 30_000);
+
+  test("preview builds that write root outputs, delete build outputs, skip unchanged outputs, or fail after writing never loop", async () => {
+    // 1. A build that writes dist/index.html AND a newer root index.html (plus deletes a pre-existing build artifact
+    //    and creates/deletes a transient temp file) must stay fresh and must not self-trigger preview.changed —
+    //    while later real edits to src/, index.html, or recreating the deleted file still reload once.
+    const mirror = path.join(home, "mirror-output-game");
+    mkdirSync(path.join(mirror, "src"), { recursive: true });
+    writeFileSync(path.join(mirror, "ohmygame.json"), "{}");
+    writeFileSync(path.join(mirror, "package.json"), JSON.stringify({ scripts: { build: "node build.mjs" } }));
+    writeFileSync(path.join(mirror, "src", "main.js"), "export const version = 'v1';\n");
+    writeFileSync(path.join(mirror, "src", "removable.js"), "export const temp = true;\n");
+    writeFileSync(path.join(mirror, "stale-artifact.js"), "// removed by build\n");
+    writeFileSync(
+      path.join(mirror, "build.mjs"),
+      `import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+appendFileSync("builds.log", "1\\n");
+const src = readFileSync("src/main.js", "utf8");
+if (src.includes("BROKEN")) {
+  mkdirSync("dist", { recursive: true });
+  writeFileSync("dist/index.html", "<h1>partial-broken-output</h1>");
+  writeFileSync("generated-before-fail.js", "// partial output " + Date.now() + "\\n");
+  process.exit(1);
+}
+rmSync("stale-artifact.js", { force: true });
+writeFileSync("transient-stage.js", "tmp");
+rmSync("transient-stage.js", { force: true });
+mkdirSync("dist", { recursive: true });
+const html = "<h1>" + src.trim() + "</h1>";
+writeFileSync("dist/index.html", html);
+await new Promise((resolve) => setTimeout(resolve, 40));
+writeFileSync("index.html", html);
+`,
+    );
+
+    const events: PreviewChangedEvent[] = [];
+    const controller = new AbortController();
+    const listening = (async () => {
+      try {
+        for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) {
+          if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+        }
+      } catch {
+        // Aborted.
+      }
+    })();
+
+    const countBuilds = (dir: string) => readFileSync(path.join(dir, "builds.log"), "utf8").trim().split("\n").length;
+
+    try {
+      const first = (await client(mirror).run("preview", {})).data as { url: string };
+      expect(countBuilds(mirror)).toBe(1);
+      expect(await (await fetch(first.url)).text()).toContain("version = 'v1'");
+      // Even though root index.html has a strictly newer mtime than dist/index.html, the build is fresh.
+      expect(await webBuildFresh(mirror, { folder: path.join(mirror, "dist") })).toBe(true);
+      // Let macOS FSEvents drain any pre-watcher setup replay, verifying build-written/deleted outputs never appear.
+      await delay(750);
+      const initialFiles = events.filter((event) => event.project === mirror).flatMap((event) => event.files);
+      expect(initialFiles).not.toContain("index.html");
+      expect(initialFiles).not.toContain("stale-artifact.js");
+      expect(initialFiles).not.toContain("transient-stage.js");
+
+      // Calling preview again (e.g. Reload / onResync / omg play) must not rebuild.
+      await client(mirror).run("preview", {});
+      expect(countBuilds(mirror)).toBe(1);
+
+      // A genuine source edit triggers preview.changed once; rebuilding serves v2 and settles completely silently
+      // (including root index.html, deleted pre-existing artifact, and transient stage file).
+      events.length = 0;
+      writeFileSync(path.join(mirror, "stale-artifact.js"), "// recreated to verify build deletion suppression\n");
+      writeFileSync(path.join(mirror, "src", "main.js"), "export const version = 'v2-updated';\n");
+      for (let tries = 0; tries < 300 && !events.some((event) => event.project === mirror && event.files.includes("src/main.js")); tries++) await delay(10);
+      expect(events.filter((event) => event.project === mirror).flatMap((event) => event.files)).toContain("src/main.js");
+      expect(events.filter((event) => event.project === mirror).flatMap((event) => event.files)).toContain("stale-artifact.js");
+
+      events.length = 0;
+      const second = (await client(mirror).run("preview", {})).data as { url: string };
+      expect(countBuilds(mirror)).toBe(2);
+      expect(await (await fetch(second.url)).text()).toContain("version = 'v2-updated'");
+      await delay(750);
+      expect(events.filter((event) => event.project === mirror)).toEqual([]);
+
+      // Deleting a real source file inside the post-build transient window must still fire preview.changed.
+      events.length = 0;
+      rmSync(path.join(mirror, "src", "removable.js"));
+      for (let tries = 0; tries < 300 && !events.some((event) => event.project === mirror && event.files.includes("src/removable.js")); tries++) await delay(10);
+      expect(events.filter((event) => event.project === mirror).flatMap((event) => event.files)).toContain("src/removable.js");
+
+      // Replacing root index.html with an identical-size, preserved-mtime file (e.g. `mv`) still fires preview.changed.
+      events.length = 0;
+      const origIndex = path.join(mirror, "index.html");
+      const origStat = statSync(origIndex);
+      const replacement = path.join(mirror, ".tmp-replace.html");
+      writeFileSync(replacement, "X".repeat(origStat.size));
+      utimesSync(replacement, origStat.atime, origStat.mtime);
+      renameSync(replacement, origIndex);
+      for (let tries = 0; tries < 300 && !events.some((event) => event.project === mirror && event.files.includes("index.html")); tries++) await delay(10);
+      expect(events.filter((event) => event.project === mirror).flatMap((event) => event.files)).toContain("index.html");
+      expect(await webBuildFresh(mirror, { folder: path.join(mirror, "dist") })).toBe(false);
+
+      // A failing build that wrote a partial dist/index.html and a source-level file before exiting must neither
+      // self-trigger preview.changed nor allow the partial output to pass webBuildFresh.
+      events.length = 0;
+      writeFileSync(path.join(mirror, "src", "main.js"), "export const version = 'BROKEN';\n");
+      for (let tries = 0; tries < 300 && !events.some((event) => event.project === mirror && event.files.includes("src/main.js")); tries++) await delay(10);
+      events.length = 0;
+      await expect(client(mirror).run("preview", {})).rejects.toThrow();
+      expect(countBuilds(mirror)).toBe(3);
+      expect(await webBuildFresh(mirror, { folder: path.join(mirror, "dist") })).toBe(false);
+      await delay(750);
+      expect(events.filter((event) => event.project === mirror)).toEqual([]);
+
+      // 2. An idempotent build that skips rewriting dist/index.html when bytes are unchanged must not stay stale.
+      const idempotent = path.join(home, "idempotent-build-game");
+      mkdirSync(path.join(idempotent, "tests"), { recursive: true });
+      writeFileSync(path.join(idempotent, "ohmygame.json"), "{}");
+      writeFileSync(path.join(idempotent, "package.json"), JSON.stringify({ scripts: { build: "node build.mjs" } }));
+      writeFileSync(path.join(idempotent, "tests", "check.js"), "export const ok = 1;\n");
+      writeFileSync(
+        path.join(idempotent, "build.mjs"),
+        `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+appendFileSync("builds.log", "1\\n");
+mkdirSync("dist", { recursive: true });
+const html = "<h1>stable-output</h1>";
+if (!existsSync("dist/index.html") || readFileSync("dist/index.html", "utf8") !== html) {
+  writeFileSync("dist/index.html", html);
+}
+if (!existsSync("index.html") || readFileSync("index.html", "utf8") !== html) {
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  writeFileSync("index.html", html);
+}
+`,
+      );
+      await client(idempotent).run("preview", {});
+      expect(countBuilds(idempotent)).toBe(1);
+      // Edit a non-bundled file so dist/index.html stays untouched on the next build.
+      await delay(30);
+      writeFileSync(path.join(idempotent, "tests", "check.js"), "export const ok = 222;\n");
+      expect(await webBuildFresh(idempotent, { folder: path.join(idempotent, "dist") })).toBe(false);
+      await client(idempotent).run("preview", {});
+      expect(countBuilds(idempotent)).toBe(2);
+      // Even though dist/index.html kept its original older mtime, the project is now fresh until another file changes.
+      expect(await webBuildFresh(idempotent, { folder: path.join(idempotent, "dist") })).toBe(true);
+      await client(idempotent).run("preview", {});
+      expect(countBuilds(idempotent)).toBe(2);
+
+      // 3. A custom plugin web buildFolder outside dist/build/out is excluded from Previews.#watch while real source edits still fire.
+      const customRoot = path.join(home, "custom-build-folder-game");
+      const customOut = path.join(customRoot, "web-export");
+      mkdirSync(customOut, { recursive: true });
+      mkdirSync(path.join(customRoot, "src"), { recursive: true });
+      writeFileSync(path.join(customOut, "index.html"), "<h1>plugin-out</h1>");
+      const customEvents: { root: string; files: string[] }[] = [];
+      const customPreviews = new Previews(() => {}, undefined, (root, files) => customEvents.push({ root, files }));
+      try {
+        await customPreviews.open(customRoot, customOut, { bridge: false, buildFolder: customOut });
+        await delay(600);
+        customEvents.length = 0;
+        writeFileSync(path.join(customOut, "bundle.js"), "console.log(1);\n");
+        await delay(650);
+        expect(customEvents).toEqual([]);
+        // Positive control: a real source write outside customOut still emits through the same watcher.
+        writeFileSync(path.join(customRoot, "src", "main.js"), "console.log(2);\n");
+        for (let tries = 0; tries < 300 && !customEvents.some((event) => event.files.includes("src/main.js")); tries++) await delay(10);
+        expect(customEvents.flatMap((event) => event.files)).toContain("src/main.js");
+      } finally {
+        await customPreviews.closeAll();
+      }
+    } finally {
+      controller.abort();
+      await listening;
     }
   }, 30_000);
 

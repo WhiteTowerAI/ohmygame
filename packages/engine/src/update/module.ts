@@ -19,7 +19,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import { netFetch, fetchErrorReason } from "../core/network.ts";
-import { TAR, tarFailure, tarPath } from "../core/process.ts";
+import { isProcessAlive, TAR, tarFailure, tarPath } from "../core/process.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
 import { releaseNotesEntry } from "./notes.ts";
@@ -90,16 +90,6 @@ function installTag(root: string): string {
 const stagePrefix = (root: string) => `${UPDATE_PREFIX}${installTag(root)}-`;
 const installLockPath = (root: string) => path.join(path.dirname(root), `${UPDATE_PREFIX}${installTag(root)}.lock`);
 
-function processAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (cause) {
-    return (cause as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /** Serializes installation swaps across multiple engine homes sharing the same installation directory. */
 async function withInstallLock<T>(root: string, work: () => Promise<T>): Promise<T> {
   const lockFile = installLockPath(root);
@@ -121,7 +111,7 @@ async function withInstallLock<T>(root: string, work: () => Promise<T>): Promise
         const raw = readFileSync(lockFile, "utf8");
         const parsed = JSON.parse(raw) as { pid?: number; at?: number };
         const age = typeof parsed.at === "number" ? Date.now() - parsed.at : Infinity;
-        if ((typeof parsed.pid === "number" && !processAlive(parsed.pid)) || age > INSTALL_LOCK_STALE_MS) stale = true;
+        if ((typeof parsed.pid === "number" && !isProcessAlive(parsed.pid)) || age > INSTALL_LOCK_STALE_MS) stale = true;
       } catch {
         try {
           stale = Date.now() - statSync(lockFile).mtimeMs > INSTALL_LOCK_STALE_MS;

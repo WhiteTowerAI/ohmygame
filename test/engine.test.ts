@@ -2419,4 +2419,38 @@ setTimeout(() => {
       rmSync(legacyHome, { recursive: true, force: true, maxRetries: 20 });
     }
   });
+
+  test("EntryCatalog caches serialized documents across mutations and findPrograms short-circuits with firstOnly", () => {
+    const cat = new EntryCatalog("0.0.0-test");
+    const makeEntry = (name: string, cmd: string[]) =>
+      defineEntry({ name, command: cmd, summary: name, risk: "read", scope: "global", input: Type.Object({}), async run() { return { text: name }; } });
+    cat.replaceGroups([
+      { group: "a", entries: [makeEntry("a_one", ["a", "one"])] },
+      { group: "b", entries: [makeEntry("b_two", ["b", "two"])] },
+    ]);
+    expect(cat.size).toBe(2);
+    const first = cat.serialized();
+    expect(cat.serialized()).toBe(first);
+    expect(first.bytes).toBe(Buffer.byteLength(first.json));
+    cat.replaceGroup("b", []);
+    expect(cat.serialized()).not.toBe(first);
+    expect(cat.size).toBe(1);
+    const second = cat.serialized();
+    cat.register(makeEntry("c_three", ["c", "three"]));
+    expect(cat.serialized()).not.toBe(second);
+    expect(cat.size).toBe(2);
+
+    const shortDir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-prog-first-")));
+    try {
+      const binA = path.join(shortDir, process.platform === "win32" ? "a.cmd" : "a");
+      const binB = path.join(shortDir, process.platform === "win32" ? "b.cmd" : "b");
+      writeFileSync(binA, process.platform === "win32" ? "@echo a\r\n" : "#!/bin/sh\necho a\n", { mode: 0o755 });
+      writeFileSync(binB, process.platform === "win32" ? "@echo b\r\n" : "#!/bin/sh\necho b\n", { mode: 0o755 });
+      const spec = { about: "test", find: [binA, binB] };
+      expect(findPluginPrograms(spec, undefined, process.env, process.platform)).toEqual([binA, binB]);
+      expect(findPluginPrograms(spec, undefined, process.env, process.platform, { firstOnly: true })).toEqual([binA]);
+    } finally {
+      rmSync(shortDir, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
 });

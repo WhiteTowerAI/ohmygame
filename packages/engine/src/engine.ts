@@ -21,7 +21,7 @@ import { Jobs } from "./core/jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
 import type { Check, EngineModule } from "./core/module.ts";
 import { networkEntries, useProxy } from "./core/network.ts";
-import { refreshUserPath, stopUserPathProbes } from "./core/process.ts";
+import { isProcessAlive, refreshUserPath, stopUserPathProbes } from "./core/process.ts";
 import { listenHttp, listenSteadily } from "./core/listen.ts";
 import { UiChoices } from "./core/ui.ts";
 import { EngineError } from "./core/errors.ts";
@@ -345,7 +345,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     await relayCatalog.projectCurrent();
     loading(Promise.race([relayCatalog.ensureFresh(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
     if (account.user()) profileSync = account.syncProfile(shutdownAbort.signal).catch(() => {});
-    const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()), 0o600);
+    const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), catalog.serialized().json, 0o600);
     // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
     const holders: {
       release: (root: string, options?: { moving?: boolean }) => Promise<string | undefined> | string | undefined;
@@ -384,6 +384,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           files: (name, handler) => void files.set(name, handler),
           askInChat: (handler) => void (asker = handler),
           chatJob: (owner, id) => jobs.forChat(owner, id),
+          jobStatus: (id) => jobs.status(id),
           onChatFiles: (handler) => void (chatFilesListener = handler),
           pageCalls: (rules) => void (pageRules = rules),
           ask: askInChat,
@@ -423,7 +424,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     writeCatalog();
     catalog.onChange = () => {
       writeCatalog();
-      events.publish("catalog.changed", { entries: catalog.document().entries.length });
+      events.publish("catalog.changed", { entries: catalog.size });
     };
     const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
     writeAtomicSync(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint), 0o600);
@@ -581,7 +582,7 @@ async function acquireLock(home: string): Promise<() => void> {
         if (code !== "EEXIST") throw cause;
         const owner = readLockOwner(file);
         if (owner === "missing") continue;
-        if (owner !== undefined && alive(owner)) {
+        if (owner !== undefined && isProcessAlive(owner)) {
           const state = await isOwnerActiveEngine(home, file, owner);
           if (state === "active") throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
           if (state === "changed") continue;
@@ -599,7 +600,7 @@ async function acquireLock(home: string): Promise<() => void> {
           const reclaimer = readLockOwner(reclaim);
           const reclaimMtime = lockMtimeMs(reclaim);
           const reclaimExpired = reclaimMtime !== undefined && Date.now() - reclaimMtime > LOCK_RECLAIM_STALE_MS;
-          if (reclaimer !== "missing" && (reclaimer === undefined || !alive(reclaimer) || reclaimExpired)) {
+          if (reclaimer !== "missing" && (reclaimer === undefined || !isProcessAlive(reclaimer) || reclaimExpired)) {
             try {
               removeFileWithRetry(reclaim);
             } catch {
@@ -613,7 +614,7 @@ async function acquireLock(home: string): Promise<() => void> {
         try {
           const current = readLockOwner(file);
           if (current !== "missing") {
-            if (current !== undefined && alive(current)) {
+            if (current !== undefined && isProcessAlive(current)) {
               if (current !== owner) {
                 const state = await isOwnerActiveEngine(home, file, current);
                 if (state === "active") throw new EngineRunningError(`An engine is already running for this home (pid ${current}).`);
@@ -771,7 +772,7 @@ async function isOwnerActiveEngine(home: string, lockFile: string, owner: number
     await delay(LOCK_POLL_MS);
     const current = readLockOwner(lockFile);
     if (current === "missing" || current !== owner) return "changed";
-    if (!alive(owner)) return "stale";
+    if (!isProcessAlive(owner)) return "stale";
     const nextMtime = lockMtimeMs(lockFile);
     if (nextMtime === undefined) return "changed";
     if (nextMtime > initialMtime + 5) return "active";
@@ -788,14 +789,4 @@ function readLockOwner(file: string): number | "missing" | undefined {
   if (text === undefined) return "missing";
   const owner = Number(text.trim());
   return Number.isInteger(owner) && owner > 0 ? owner : undefined;
-}
-
-function alive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (cause) {
-    return (cause as NodeJS.ErrnoException).code === "EPERM";
-  }
 }

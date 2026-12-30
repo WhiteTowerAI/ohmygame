@@ -183,38 +183,39 @@ function mergeGuides(guides: AlignmentGuide[]): AlignmentGuide[] {
   return merged;
 }
 
-/**
- * Pure in-memory alignment snapping for a single dragged node against sibling nodes (zero DOM reads).
- * Snaps left/center/right and top/middle/bottom edges within `threshold` flow pixels and returns merged
- * alignment guide spans in flow coordinates.
- */
-export function snapNodeAlignment(active: DragNode, allNodes: readonly DragNode[], threshold = SNAP_THRESHOLD): AlignmentSnap {
-  const byId = new Map(allNodes.map((node) => [node.id, node]));
-  byId.set(active.id, active);
-  const activeLineage = lineageOf(byId, active.id);
-  const activeLeft = activeLineage.x;
-  const activeTop = activeLineage.y;
-  const activeCenterX = activeLeft + active.width / 2;
-  const activeCenterY = activeTop + active.height / 2;
-  const activeRight = activeLeft + active.width;
-  const activeBottom = activeTop + active.height;
-  const activeXAnchors = [activeLeft, activeCenterX, activeRight] as const;
-  const activeYAnchors = [activeTop, activeCenterY, activeBottom] as const;
+interface CandidateBox {
+  left: number;
+  centerX: number;
+  right: number;
+  top: number;
+  centerY: number;
+  bottom: number;
+}
 
-  interface CandidateBox {
-    left: number;
-    centerX: number;
-    right: number;
-    top: number;
-    centerY: number;
-    bottom: number;
-  }
+/** Precomputed sibling bounds and parent offset for one single-node drag session (reused across pointermove frames). */
+export interface SnapContext {
+  activeId: string;
+  parentX: number;
+  parentY: number;
+  candidates: readonly CandidateBox[];
+}
+
+/**
+ * Precomputes sibling alignment boxes and the dragged node's parent-group flow offset once per drag start,
+ * avoiding `Map`/`Set` lineage allocations on every `pointermove` frame.
+ */
+export function prepareSnapContext(activeId: string, allNodes: readonly DragNode[]): SnapContext {
+  const byId = new Map(allNodes.map((node) => [node.id, node]));
+  const active = byId.get(activeId);
+  const activeLineage = lineageOf(byId, activeId);
+  const parentX = active ? activeLineage.x - active.position.x : 0;
+  const parentY = active ? activeLineage.y - active.position.y : 0;
 
   const candidates: CandidateBox[] = [];
   for (const candidate of allNodes) {
-    if (candidate.id === active.id || activeLineage.ancestors.has(candidate.id)) continue;
+    if (candidate.id === activeId || activeLineage.ancestors.has(candidate.id)) continue;
     const info = lineageOf(byId, candidate.id);
-    if (info.ancestors.has(active.id)) continue;
+    if (info.ancestors.has(activeId)) continue;
     if (candidate.width <= 0 || candidate.height <= 0) continue;
     candidates.push({
       left: info.x,
@@ -226,6 +227,20 @@ export function snapNodeAlignment(active: DragNode, allNodes: readonly DragNode[
     });
   }
 
+  return { activeId, parentX, parentY, candidates };
+}
+
+/** Snaps `active` against precomputed sibling bounds in `context` with zero `Map`/`Set` allocations per frame. */
+export function snapNodeWithContext(active: DragNode, context: SnapContext, threshold = SNAP_THRESHOLD): AlignmentSnap {
+  const activeLeft = context.parentX + active.position.x;
+  const activeTop = context.parentY + active.position.y;
+  const activeCenterX = activeLeft + active.width / 2;
+  const activeCenterY = activeTop + active.height / 2;
+  const activeRight = activeLeft + active.width;
+  const activeBottom = activeTop + active.height;
+  const activeXAnchors = [activeLeft, activeCenterX, activeRight] as const;
+  const activeYAnchors = [activeTop, activeCenterY, activeBottom] as const;
+
   let bestDx = 0;
   let bestXDist = threshold + 1;
   let bestXOrtho = Infinity;
@@ -233,7 +248,7 @@ export function snapNodeAlignment(active: DragNode, allNodes: readonly DragNode[
   let bestYDist = threshold + 1;
   let bestYOrtho = Infinity;
 
-  for (const box of candidates) {
+  for (const box of context.candidates) {
     const xAnchors = [box.left, box.centerX, box.right] as const;
     const orthoY = Math.abs(activeCenterY - box.centerY);
     for (let index = 0; index < 3; index++) {
@@ -266,7 +281,7 @@ export function snapNodeAlignment(active: DragNode, allNodes: readonly DragNode[
   const snappedRight = snappedLeft + active.width;
 
   const rawGuides: AlignmentGuide[] = [];
-  for (const box of candidates) {
+  for (const box of context.candidates) {
     const xAnchors = [box.left, box.centerX, box.right] as const;
     for (let index = 0; index < 3; index++) {
       if (Math.abs(snappedXAnchors[index]! - xAnchors[index]!) < 0.5) {

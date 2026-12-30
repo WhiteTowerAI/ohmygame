@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { ACCESS_SCOPE_HEADER, CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
@@ -171,6 +171,7 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
+    response.setHeader(ACCESS_SCOPE_HEADER, options.lan ? "lan" : "local");
     if (request.method === "GET" && parts[1] === "health" && parts.length === 2) {
       options.onActivity?.();
       return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
@@ -221,7 +222,10 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "GET catalog" && parts.length === 2) {
       const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_SETTLE_MS);
       if (settle > 0) await options.settled?.(settle);
-      return send(response, 200, options.catalog.document());
+      const { json, bytes } = options.catalog.serialized();
+      response.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-length": bytes });
+      response.end(json);
+      return;
     }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
     if (route === "GET jobs" && parts.length === 2) {

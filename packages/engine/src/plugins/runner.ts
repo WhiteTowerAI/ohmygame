@@ -8,12 +8,25 @@ import { type ChildProcess, spawn } from "node:child_process";
 import os from "node:os";
 import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
+import { clampProgressMessage, type ProgressDetail } from "../core/jobs.ts";
 import type { EntrySpec } from "./manifest.ts";
 import { McpServers, type McpRequest } from "./mcp.ts";
 import type { ManagedProcessInfo, ProcessStartRequest } from "./processes.ts";
 
 const IDLE_MS = 60_000;
 const START_MS = 15_000;
+/** Grace period after `cancel` before an unresponsive plugin run is force-settled (exceeds the 10 s detached cleanup fetch cap). */
+const CANCEL_GRACE_MS = 12_000;
+const ENDED_RUN_ERROR = "This plugin run has already ended; do not reuse a host object across runs.";
+
+export interface PluginProcessOptions {
+  /** Override post-abort grace window before force-settling an unresponsive run (for tests). */
+  cancelGraceMs?: number;
+  /** Called once when an unresponsive cancelled run taints this worker so callers can route new work to a fresh process. */
+  onTainted?: () => void;
+  /** Called when the child process stops or exits so draining registries can drop it. */
+  onStopped?: () => void;
+}
 
 /**
  * The child's side, as text so it ships inside the engine's bundle. No backticks or `${` in here.
@@ -24,11 +37,14 @@ import { pathToFileURL } from "node:url";
 const runs = new Map();
 const waiting = new Map();
 let asked = 0;
-const ask = (message) => new Promise((resolve, reject) => {
-  const id = ++asked;
-  waiting.set(id, { resolve, reject });
-  process.send({ ...message, id });
-});
+const ask = (message) => {
+  if (!runs.has(message.run)) return Promise.reject(new Error("This plugin run has already ended; do not reuse a host object across runs."));
+  return new Promise((resolve, reject) => {
+    const id = ++asked;
+    waiting.set(id, { resolve, reject });
+    process.send({ ...message, id });
+  });
+};
 const bytes = (body) => {
   if (body === undefined || body === null) return undefined;
   if (typeof body === "string") return new TextEncoder().encode(body);
@@ -75,7 +91,17 @@ process.on("message", async (message) => {
     signal: controller.signal,
     project: message.project,
     data: process.argv[2],
-    progress: (text, fraction) => process.send({ type: "progress", run, message: String(text), ...(typeof fraction === "number" ? { fraction } : {}) }),
+    progress: (text, detail) => {
+      const fraction = typeof detail === "number" ? detail : detail && typeof detail === "object" ? detail.fraction : undefined;
+      const prompt = Boolean(detail && typeof detail === "object" && detail.prompt === true);
+      process.send({
+        type: "progress",
+        run,
+        message: String(text),
+        ...(typeof fraction === "number" && Number.isFinite(fraction) ? { fraction } : {}),
+        ...(prompt ? { prompt: true } : {}),
+      });
+    },
     fetch: async (url, init = {}) => {
       const timeoutMs = typeof init.timeoutMs === "number" && Number.isFinite(init.timeoutMs) ? init.timeoutMs : undefined;
       const retries = typeof init.retries === "number" && Number.isFinite(init.retries) ? init.retries : undefined;
@@ -182,7 +208,7 @@ export interface SaveCredit {
 export interface RunHooks {
   signal: AbortSignal;
   project?: string;
-  progress(message: string, fraction?: number): void;
+  progress(message: string, detail?: ProgressDetail): void;
   fetch(request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer>;
   save(file: string, body: Uint8Array, credit?: SaveCredit): Promise<string>;
   read(file: string): Promise<Uint8Array>;
@@ -207,7 +233,7 @@ type Message =
   | { type: "broken"; message: string }
   | { type: "result"; run: number; result: unknown }
   | { type: "failed"; run: number; message: string }
-  | { type: "progress"; run: number; message: string; fraction?: number }
+  | { type: "progress"; run: number; message: string; fraction?: number; prompt?: boolean }
   | ({ type: "fetch"; run: number; id: number } & FetchRequest)
   | { type: "save"; run: number; id: number; file: string; body?: Uint8Array; credit?: SaveCredit }
   | { type: "read"; run: number; id: number; file: string }
@@ -240,6 +266,7 @@ export class PluginProcess {
   #runs = new Map<number, Running>();
   #admitting = 0;
   #retired = false;
+  #tainted = false;
   #nextRun = 0;
   #idle: NodeJS.Timeout | undefined;
   #stderr = "";
@@ -247,15 +274,32 @@ export class PluginProcess {
   readonly #data: string;
   readonly #project: string | undefined;
   readonly #onLog: ((level: "info" | "error", text: string) => void) | undefined;
+  readonly #cancelGraceMs: number;
+  readonly #onTainted: (() => void) | undefined;
+  readonly #onStopped: (() => void) | undefined;
 
   /** `data` is the plugin's own folder for downloads and caches; `project`, a real path, the project it may also read and write. */
-  constructor(name: string, folder: string, entriesFile: string, data: string, project?: string, onLog?: (level: "info" | "error", text: string) => void) {
+  constructor(
+    name: string,
+    folder: string,
+    entriesFile: string,
+    data: string,
+    project?: string,
+    onLog?: (level: "info" | "error", text: string) => void,
+    options?: PluginProcessOptions,
+  ) {
     this.#name = name;
     this.#data = data;
     this.#folder = folder;
     this.#entriesFile = entriesFile;
     this.#project = project;
     this.#onLog = onLog;
+    this.#cancelGraceMs =
+      typeof options?.cancelGraceMs === "number" && Number.isFinite(options.cancelGraceMs) && options.cancelGraceMs >= 0
+        ? options.cancelGraceMs
+        : CANCEL_GRACE_MS;
+    this.#onTainted = options?.onTainted;
+    this.#onStopped = options?.onStopped;
   }
 
   /** Number of currently executing or starting entry calls in this process. */
@@ -278,6 +322,7 @@ export class PluginProcess {
   #loadEntries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
     this.#stderr = "";
+    this.#tainted = false;
     const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
     const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
       // Not its own folder or its data: Windows won't replace or remove a folder a running program works in.
@@ -335,8 +380,10 @@ export class PluginProcess {
         if (this.#child === child) {
           this.#child = undefined;
           this.#ready = undefined;
+          this.#tainted = false;
           for (const running of this.#runs.values()) running.reject(error);
           this.#runs.clear();
+          this.#onStopped?.();
         }
       });
       child.on("error", (cause) => failStartup(cause.message));
@@ -368,6 +415,7 @@ export class PluginProcess {
       });
     } finally {
       this.#admitting--;
+      if (this.#tainted && !this.activeRuns() && this.#child) this.stop();
     }
     if (this.#retired) throw new EngineError("conflict", `Plugin ${this.#name} is being updated or unloaded; try again.`);
     if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
@@ -375,8 +423,26 @@ export class PluginProcess {
     if (!child || !child.connected) throw this.#failure("stopped");
     const run = ++this.#nextRun;
     clearTimeout(this.#idle);
+    let cancelTimer: NodeJS.Timeout | undefined;
     const result = new Promise<unknown>((resolve, reject) => this.#runs.set(run, { hooks, resolve, reject }));
-    const cancel = () => this.#send(child, { type: "cancel", run });
+    const cancel = () => {
+      this.#send(child, { type: "cancel", run });
+      if (cancelTimer || !this.#runs.has(run)) return;
+      cancelTimer = setTimeout(() => {
+        cancelTimer = undefined;
+        const pending = this.#runs.get(run);
+        if (!pending) return;
+        this.#runs.delete(run);
+        // The child ignored or deadlocked on cancel; retire it so new runs spawn a clean worker and recycle once siblings finish.
+        const firstTaint = !this.#tainted;
+        this.#tainted = true;
+        this.#retired = true;
+        if (firstTaint) this.#onTainted?.();
+        const reason = hooks.signal.reason instanceof EngineError ? hooks.signal.reason : new EngineError("cancelled", "Cancelled");
+        pending.reject(reason);
+      }, this.#cancelGraceMs);
+      cancelTimer.unref();
+    };
     hooks.signal.addEventListener("abort", cancel, { once: true });
     try {
       const sent = this.#send(
@@ -390,9 +456,11 @@ export class PluginProcess {
       if (!sent) throw this.#failure("stopped");
       return await result;
     } finally {
+      clearTimeout(cancelTimer);
       hooks.signal.removeEventListener("abort", cancel);
       this.#runs.delete(run);
-      this.#touch();
+      if (this.#tainted && !this.activeRuns() && this.#child === child) this.stop();
+      else this.#touch();
     }
   }
 
@@ -401,11 +469,13 @@ export class PluginProcess {
     const child = this.#child;
     this.#child = undefined;
     this.#ready = undefined;
+    this.#tainted = false;
     if (this.#runs.size) {
       const error = this.#failure("stopped");
       for (const running of this.#runs.values()) running.reject(error);
       this.#runs.clear();
     }
+    this.#onStopped?.();
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
       if (process.platform !== "win32") {
@@ -453,13 +523,22 @@ export class PluginProcess {
   #handle(child: ChildProcess, message: Message): void {
     if (!("run" in message)) return;
     const running = this.#runs.get(message.run);
-    if (!running) return;
+    if (!running) {
+      if ("id" in message && typeof message.id === "number") {
+        this.#send(child, { type: "answer", id: message.id, error: ENDED_RUN_ERROR });
+      }
+      return;
+    }
     if (message.type === "result") return running.resolve(message.result);
     if (message.type === "failed") {
       this.#onLog?.("error", message.message);
       return running.reject(running.cause ?? new EngineError("failed", message.message));
     }
-    if (message.type === "progress") return running.hooks.progress(String(message.message).slice(0, 300), message.fraction);
+    if (message.type === "progress") {
+      const fraction = typeof message.fraction === "number" && Number.isFinite(message.fraction) ? message.fraction : undefined;
+      const detail: ProgressDetail | undefined = message.prompt === true ? { ...(fraction !== undefined ? { fraction } : {}), prompt: true } : fraction;
+      return running.hooks.progress(clampProgressMessage(String(message.message)), detail);
+    }
     const answer = (work: Promise<unknown>, keepCause = true) =>
       work.then(
         (value) => this.#send(child, { type: "answer", id: message.id, value }),
@@ -511,18 +590,49 @@ export class PluginProcess {
     else if (message.type === "process_get") void answer(running.hooks.processGet(String(message.processId)));
     else if (message.type === "process_list") void answer(running.hooks.processList());
     else if (message.type === "call") void answer(running.hooks.call(String(message.entry), message.input ?? {}));
+    else {
+      const unknown = message as { type?: unknown; id?: unknown };
+      if (typeof unknown.id === "number") {
+        this.#send(child, { type: "answer", id: unknown.id, error: `Unknown host request ${String(unknown.type)}` });
+      }
+    }
   }
 }
 
 /** A plugin's processes: one outside any project, one for each project it runs in, each stopping when idle. */
 export class PluginProcesses {
   readonly #all = new Map<string, PluginProcess>();
+  /** Tainted workers draining their remaining healthy sibling runs before being recycled. */
+  readonly #draining = new Map<PluginProcess, string>();
   /** The MCP servers its code talks to (`host.mcp`), which go when it does. */
   readonly servers = new McpServers();
-  readonly #make: (project?: string) => PluginProcess;
+  readonly #make: (project: string | undefined, key: string) => PluginProcess;
 
-  constructor(name: string, folder: string, entriesFile: string, data: string, onLog?: (level: "info" | "error", text: string) => void) {
-    this.#make = (project) => new PluginProcess(name, folder, entriesFile, data, project, onLog);
+  constructor(
+    name: string,
+    folder: string,
+    entriesFile: string,
+    data: string,
+    onLog?: (level: "info" | "error", text: string) => void,
+    options?: PluginProcessOptions,
+  ) {
+    this.#make = (project, key) => {
+      const proc = new PluginProcess(name, folder, entriesFile, data, project, onLog, {
+        ...options,
+        onTainted: () => {
+          if (this.#all.get(key) === proc) {
+            this.#all.delete(key);
+            this.#draining.set(proc, key);
+          }
+          options?.onTainted?.();
+        },
+        onStopped: () => {
+          this.#draining.delete(proc);
+          options?.onStopped?.();
+        },
+      });
+      return proc;
+    };
   }
 
   #retired = false;
@@ -532,14 +642,15 @@ export class PluginProcesses {
     if (this.#retired) throw new EngineError("conflict", "Plugin is being updated or unloaded; try again.");
     const key = project ?? "";
     let found = this.#all.get(key);
-    if (!found) this.#all.set(key, (found = this.#make(project)));
+    if (!found) this.#all.set(key, (found = this.#make(project, key)));
     return found;
   }
 
-  /** Total in-flight entry calls across all processes of this plugin. */
+  /** Total in-flight entry calls across all processes of this plugin (including draining tainted workers). */
   activeRuns(): number {
     let total = 0;
     for (const proc of this.#all.values()) total += proc.activeRuns();
+    for (const proc of this.#draining.keys()) total += proc.activeRuns();
     return total;
   }
 
@@ -552,6 +663,7 @@ export class PluginProcesses {
   retire(): void {
     this.#retired = true;
     for (const each of this.#all.values()) each.retire();
+    for (const each of this.#draining.keys()) each.retire();
   }
 
   /** Stops and forgets any plugin process and MCP server bound to `project`. */
@@ -561,6 +673,9 @@ export class PluginProcesses {
       held.stop();
       this.#all.delete(project);
     }
+    for (const [proc, key] of this.#draining) {
+      if (key === project) proc.stop();
+    }
     this.servers.stopFor(project);
   }
 
@@ -568,6 +683,8 @@ export class PluginProcesses {
     this.retire();
     for (const each of this.#all.values()) each.stop();
     this.#all.clear();
+    for (const each of this.#draining.keys()) each.stop();
+    this.#draining.clear();
     this.servers.stop();
   }
 }

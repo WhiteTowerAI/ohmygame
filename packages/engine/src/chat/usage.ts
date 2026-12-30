@@ -38,7 +38,11 @@ export function addTotals(target: UsageTotals, value: UsageTotals): UsageTotals 
   return target;
 }
 
-export const totalTokens = (value: UsageTotals) => value.input + value.output + value.cacheRead + value.cacheWrite;
+export type TokenCounts = Pick<UsageTotals, "input" | "output" | "cacheRead" | "cacheWrite">;
+
+export const totalTokens = (value: TokenCounts) => value.input + value.output + value.cacheRead + value.cacheWrite;
+
+export const hasSpend = (value: TokenCounts & { costUsd?: number }) => totalTokens(value) > 0 || (value.costUsd ?? 0) > 0;
 
 /** A day as `YYYY-MM-DD` in `timeZone`; throws RangeError for a zone Intl doesn't know. */
 export function dayIn(timeZone: string | undefined): (time: Date) => string {
@@ -49,7 +53,7 @@ export function dayIn(timeZone: string | undefined): (time: Date) => string {
 /** Largest single gap between consecutive turn items counted as active work (caps laptop sleep / idle stalls). */
 const MAX_TURN_GAP_MS = 15 * 60_000;
 
-/** Each turn's time: from the message that started it to its usage, less waits for answers and idle/sleep gaps over 15 min. */
+/** Each turn's time: from the message that started it to its usage, less waits for blocking answers and idle/sleep gaps over 15 min. */
 function turnTimes(items: readonly ChatUsageItem[]): Map<string, number> {
   const times = new Map<string, number>();
   let active = 0;
@@ -66,15 +70,21 @@ function turnTimes(items: readonly ChatUsageItem[]): Map<string, number> {
     }
     if (last === undefined) continue;
     if (!waiting) active += Math.min(MAX_TURN_GAP_MS, Math.max(0, at - last));
-    last = at;
-    if (item.kind === "confirm" || item.kind === "questions") {
-      waiting = true;
-    } else {
-      waiting = false;
-      if (item.kind === "usage") {
-        times.set(item.id, active);
-        last = undefined;
+    last = Math.max(last, at);
+    if (item.kind === "confirm" || (item.kind === "questions" && !item.async)) {
+      const answeredAt = item.answeredAt ? Date.parse(item.answeredAt) : Number.NaN;
+      if (Number.isFinite(answeredAt) && answeredAt >= at) {
+        last = Math.max(last, answeredAt);
+        waiting = false;
+      } else {
+        waiting = true;
       }
+    } else if (item.kind === "usage") {
+      times.set(item.id, active);
+      last = undefined;
+      waiting = false;
+    } else if (!(item.kind === "user" && item.steered) && !(item.kind === "questions" && item.async)) {
+      waiting = false;
     }
   }
   return times;
@@ -125,8 +135,10 @@ export function describeUsageRows(
   const read = totals.input + totals.cacheRead + totals.cacheWrite;
   const minutes = Math.round(totals.durationMs / 60_000);
   const time = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  const tokenDays = new Set(shown.filter((row) => totalTokens(row) > 0).map((row) => row.date)).size;
+  const activeDays = tokenDays || new Set(shown.map((row) => row.date)).size;
   return [
-    `${period}: ${count(all)} tokens over ${plural(totals.turns, "turn")} on ${plural(new Set(shown.map((row) => row.date)).size, "day")}; ${count(read)} in${read ? ` (${Math.round((totals.cacheRead / read) * 100)}% from cache)` : ""}, ${count(totals.output)} out; ${time} of agent time${totals.costUsd ? `; $${totals.costUsd.toFixed(2)} at API prices` : ""}.`,
+    `${period}: ${count(all)} tokens over ${plural(totals.turns, "turn")} on ${plural(activeDays, "day")}; ${count(read)} in${read ? ` (${Math.round((totals.cacheRead / read) * 100)}% from cache)` : ""}, ${count(totals.output)} out; ${time} of agent time${totals.costUsd ? `; $${totals.costUsd.toFixed(2)} at API prices` : ""}.`,
     ...(mediaLine ? [mediaLine] : []),
     "By model:",
     ...top((row) => `${agents[row.agent] ?? row.agent} · ${row.model || "default model"}`),
@@ -135,24 +147,38 @@ export function describeUsageRows(
   ].join("\n");
 }
 
-/** Every turn's usage in these projects, added up by day, project, agent and model, oldest day first. */
-export function usageRows(projects: string[], timeZone?: string): UsageRow[] {
+/**
+ * Every turn's usage in these projects, added up by day, project, agent and model, oldest day first.
+ * Skips inherited branch copies and zero-spend (context-only) records. When `unpriced` is provided, tracks the
+ * per-row token subtotal from turns without a reported `costUsd` so callers can estimate only missing costs.
+ */
+export function usageRows(projects: string[], timeZone?: string, unpriced?: Map<UsageRow, TokenCounts>): UsageRow[] {
   const day = dayIn(timeZone);
   const rows = new Map<string, UsageRow>();
   for (const project of projects) {
     for (const chat of listChatUsageViews(project)) {
       const times = turnTimes(chat.items);
       for (const item of chat.items) {
-        if (item.kind !== "usage" || !item.usage) continue;
+        if (item.kind !== "usage" || !item.usage || item.inherited || !hasSpend(item.usage)) continue;
         const at = new Date(item.at);
         if (Number.isNaN(at.getTime())) continue;
-        // Turns before agents/models were noted on them count under the chat's current agent/model.
+        // Legacy turns recorded before `agent` existed fall back to the chat's current agent/model;
+        // modern default-model turns (which stamp `agent` and omit `model`) stay on default even if the chat later switches.
         const agent = item.agent ?? chat.agent;
-        const model = item.model ?? chat.model ?? "";
+        const model = item.model ?? (item.agent === undefined ? (chat.model ?? "") : "");
         const date = day(at);
         const key = JSON.stringify([date, project, agent, model]);
         const row = rows.get(key) ?? rows.set(key, { date, project, agent, model, ...emptyTotals() }).get(key)!;
-        addTotals(row, { ...item.usage, costUsd: item.usage.costUsd ?? 0, turns: 1, durationMs: times.get(item.id) ?? 0 });
+        const costUsd = item.usage.costUsd ?? 0;
+        addTotals(row, { ...item.usage, costUsd, turns: 1, durationMs: times.get(item.id) ?? 0 });
+        if (unpriced && item.usage.costUsd === undefined && totalTokens(item.usage) > 0) {
+          const bucket = unpriced.get(row) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+          bucket.input += item.usage.input;
+          bucket.output += item.usage.output;
+          bucket.cacheRead += item.usage.cacheRead;
+          bucket.cacheWrite += item.usage.cacheWrite;
+          unpriced.set(row, bucket);
+        }
       }
     }
   }

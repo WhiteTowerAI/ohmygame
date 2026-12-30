@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_CHAT_PERMISSION, UNTITLED_PROJECT, type ChatAnswer, type ChatChangedEvent, type ChatDelegateRef, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, UNTITLED_PROJECT, type ChatAnswer, type ChatChangedEvent, type ChatDelegateRef, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatUsage, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
 import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
@@ -25,7 +25,7 @@ import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashe
 import { invalidatePluginAgents } from "./agents.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
-import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatSummaries, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatIds, MAX_LOADED_CHATS, readChat, readChatSummaryById, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, mcpToolName, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
@@ -245,6 +245,10 @@ interface Turn {
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
+  /** True once the prompt has been handed to `session.send`, so pre-send stops never reuse a prior turn's spend. */
+  sent?: boolean;
+  /** True once this turn's usage item has been persisted, guaranteeing at-most-once recording across `ended`/`exited`/close. */
+  usageRecorded?: boolean;
   /** The turn is running in read-only plan mode: never auto-approve spending or publishing. */
   plan?: boolean;
   /** True when dispatched by `chat_delegate` (suppresses automatic after-limit continuation). */
@@ -648,17 +652,31 @@ export class Chats {
     return { agent: agent!, text: stripThinking(text).trim() };
   }
 
+  /** Every chat summary in `project`, reading active in-memory chats directly without re-parsing their `.jsonl` files. */
+  #projectSummaries(project: string): ChatSummary[] {
+    const summaries: ChatSummary[] = [];
+    for (const id of listChatIds(project)) {
+      const live = this.#chats.get(key(project, id));
+      if (live) {
+        summaries.push(live.summary());
+        continue;
+      }
+      const stored = readChatSummaryById(project, id);
+      if (stored) summaries.push(summaryOf(project, stored.meta, stored.updatedAt));
+    }
+    return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
   /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
   list(project: string, archived = false, panel?: string): ChatSummary[] {
-    const stored = listChatSummaries(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
-    return stored.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return this.#projectSummaries(project).filter((chat) => !!chat.archivedAt === archived && chat.panel === panel);
   }
 
   /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
   find(project: string, id?: string): Chat | undefined {
     if (id === undefined) {
-      const latest = listChatSummaries(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
-      return latest && this.find(project, latest.meta.id);
+      const latest = this.#projectSummaries(project).find((chat) => !chat.archivedAt && !chat.panel);
+      return latest && this.find(project, latest.id);
     }
     const known = this.#chats.get(key(project, id));
     if (known) {
@@ -1039,17 +1057,20 @@ export class Chats {
   /** The `/` commands `agent` runs in `project`; merges agent-reported commands with project command/skill folders. */
   async commands(agent: string, project: string): Promise<ChatCommand[]> {
     const driver = this.#driver(agent);
-    const local = await discoverAgentCommands(agent, project);
-    if (!driver.commands) return local;
+    const localPromise = discoverAgentCommands(agent, project);
+    if (!driver.commands) return localPromise;
     const at = key(project, agent);
     const now = Date.now();
     const known = this.#commands.get(at);
-    if (known && now - known.at < COMMANDS_TTL_MS) return mergeCommands(await known.commands, local);
-    // Reuse commands already reported by a live session for this project + agent (avoids cold-spawning an ACP CLI).
+    if (known && now - known.at < COMMANDS_TTL_MS) {
+      const [reported, local] = await Promise.all([known.commands, localPromise]);
+      return mergeCommands(reported, local);
+    }
+    // Reuse commands already reported by a live session for this project + agent (avoids cold-spawning a CLI).
     for (const chat of this.#chats.values()) {
       if (chat.project === project && chat.meta.agent === agent && chat.agent && !chat.restart && chat.agent.session.commands) {
         const live = await chat.agent.session.commands();
-        if (live) return mergeCommands(live, local);
+        if (live) return mergeCommands(live, await localPromise);
       }
     }
     for (const [cachedKey, cached] of this.#commands) {
@@ -1063,7 +1084,8 @@ export class Chats {
     commands.catch(() => {
       if (this.#commands.get(at)?.commands === commands) this.#commands.delete(at);
     });
-    return mergeCommands(await commands, local);
+    const [reported, local] = await Promise.all([commands, localPromise]);
+    return mergeCommands(reported, local);
   }
 
   #driver(agent: string | undefined): AgentDriver {
@@ -1810,6 +1832,7 @@ export class Chats {
         const interrupted = !control && Boolean(chat.meta.interrupted);
         if (interrupted) this.#clearInterrupted(chat);
         const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
+        if (turn) turn.sent = true;
         agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
@@ -2117,7 +2140,7 @@ export class Chats {
       }
       const checkpoint = await saveCheckpoint(chat.project, before, after);
       // The lines, as OhMyGame's summary shows them (+36 −1), kept per file as well as for the whole turn.
-      const diffs = await checkpointDiff(chat.project, checkpoint);
+      const diffs = await checkpointDiff(chat.project, checkpoint, undefined, { countsOnly: true });
       const lines = diffs.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
       const summary = diffs.slice(0, 200).map((file) => ({
         path: file.path,
@@ -2335,6 +2358,9 @@ export class Chats {
     const ids = new Map(kept.map((each, index) => [each.id, String(index + 1)]));
     const items = kept.map((each) => {
       const copied = { ...each, id: ids.get(each.id)! } as ChatItem;
+      if (copied.kind === "usage") {
+        return { ...copied, inherited: true as const };
+      }
       if (copied.kind === "tool" && copied.step?.action === "helper" && copied.step.helper?.delegate) {
         const { jobId: _droppedJob, ...delegateRest } = copied.step.helper.delegate;
         const wasRunning = copied.status === "running";
@@ -2361,7 +2387,7 @@ export class Chats {
       turns.set(copied, { ...point, item: copied });
       appendTurn(chat.project, meta.id, { ...point, item: copied });
     }
-    const branched = new Chat(chat.project, meta, items, meta.createdAt, turns);
+    const branched = new Chat(chat.project, meta, items, items.at(-1)?.at ?? meta.createdAt, turns);
     this.#chats.set(key(chat.project, meta.id), branched);
     this.#changed(branched);
     return branched;
@@ -2494,7 +2520,7 @@ export class Chats {
     const configured = this.#context.config.get("chat.answerAfter").value;
     const after = configured === "off" ? 0 : Number(configured ?? 300) * 1000;
     const picks = !options?.async && !options?.explicit && after ? recommended(questions) : undefined;
-    const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
+    const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}), ...(options?.async ? { async: true as const } : {}) });
     if (picks) {
       const timer = setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after);
       timer.unref();
@@ -2538,7 +2564,7 @@ export class Chats {
     chat.questions.delete(id);
     clearTimeout(chat.answerTimers.get(id));
     chat.answerTimers.delete(id);
-    const item = this.#change(chat, id, (item) => ({ ...item, answerAt: undefined, ...(answers ? { answers } : { skipped: true }), ...(auto ? { auto } : {}) }) as ChatItem);
+    const item = this.#change(chat, id, (item) => ({ ...item, answerAt: undefined, answeredAt: now(), ...(answers ? { answers } : { skipped: true }), ...(auto ? { auto } : {}) }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answers);
     return item;
@@ -2707,7 +2733,7 @@ export class Chats {
     chat.explicitConfirms.delete(id);
     const key = chat.keys.get(id);
     chat.keys.delete(id);
-    const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
+    const item = this.#change(chat, id, (item) => ({ ...item, answer, answeredAt: now() }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answer);
     // "Always" persists in engine-owned `<home>/permissions.json` (single authoritative fallback store) and answers matching open questions.
@@ -2965,7 +2991,7 @@ export class Chats {
           this.#auth.delete(chat.meta.agent);
         }
         if (outcome.error && !chat.meta.session) chat.restart = true;
-        if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+        this.#recordUsage(chat, outcome.usage, chat.turn);
         if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
         if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {
           resetLostRestore();
@@ -2985,6 +3011,8 @@ export class Chats {
         if (!live()) return;
         this.#clearRetrying(chat);
         this.#flush(chat);
+        const turn = chat.turn;
+        const pendingUsage = turn?.sent ? chat.agent?.session.pendingUsage?.() : undefined;
         chat.agent = undefined;
         this.#closeQuestions(chat);
         this.#finishRunningTools(chat, "failed");
@@ -2997,6 +3025,7 @@ export class Chats {
           reportedError = text;
           this.#add(chat, { kind: "note", text, about: "error", ...(diagnostics ? { diagnostics } : {}) });
         }
+        this.#recordUsage(chat, pendingUsage, turn);
         clearTimeout(chat.idle);
         this.#status(chat, "off");
         chat.turn?.done(reportedError ?? "The agent stopped.");
@@ -3128,6 +3157,8 @@ export class Chats {
         this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
         this.#markInterrupted(chat);
       }
+      const pendingUsage = turn?.sent && !turn.usageRecorded ? agent.session.pendingUsage?.() : undefined;
+      this.#recordUsage(chat, pendingUsage, turn);
       chat.agent = undefined;
       this.#status(chat, "off");
       this.#endAgent(chat, agent.session);
@@ -3139,6 +3170,12 @@ export class Chats {
     if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id, chat.project));
     // Keep the chat being closed pinned so callers like `edit()` can resume it on the same Chat instance.
     this.#evictIdleChats(key(chat.project, chat.meta.id));
+  }
+
+  #recordUsage(chat: Chat, usage: ChatUsage | undefined, turn: Turn | undefined): void {
+    if (!usage || turn?.usageRecorded) return;
+    if (turn) turn.usageRecorded = true;
+    this.#add(chat, { kind: "usage", usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
   }
 
   #generationJob(chat: Chat, receipt: { jobId: string; entry: string }) {

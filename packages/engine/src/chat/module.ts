@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
-import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
+import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -29,7 +29,7 @@ import type { Board } from "../canvas/edit.ts";
 import { CANVAS_FOLDER, readBoard, readIndex, readJobs, type CanvasIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
-import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
+import { dayIn, describeUsageRows, type TokenCounts, type UsageRow, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
@@ -187,8 +187,10 @@ const MAX_ELEMENTS = 6;
  * What the agent is told when the person asks for a chat to be saved as a Skill (OhMyGame's skill request). The agent
  * writes it in the project; the Skills page or `omg skill move` makes it every project's.
  */
+const SKILL_CATEGORY_LIST_MD = SKILL_CATEGORY_IDS.map((id) => `\`${id}\``).join(", ");
+
 const saveSkillNote = (usesMcp: boolean) =>
-  `\n\n(Create or update a reusable project Skill under .agents/skills/<name>/ (lowercase alphanumeric words separated by single hyphens, at most 64 characters). Start SKILL.md with YAML front matter between --- lines containing \`name: <name>\` and a one- or two-sentence \`description\` under 300 characters on what it does and when to use it. Write concise, concrete steps, rules, exceptions, and verification checks in Markdown. Put supporting files beside SKILL.md using relative paths; omit secrets and machine-specific absolute paths. Update an existing project Skill if one covers the same topic. Validate with ${usesMcp ? "`skill_check`" : "`omg skill check .agents/skills/<name>`"} and report the Skill's name.)`;
+  `\n\n(Create or update a reusable project Skill under .agents/skills/<name>/ (lowercase alphanumeric words separated by single hyphens, at most 64 characters). Start SKILL.md with YAML front matter between --- lines containing \`name: <name>\`, a one- or two-sentence \`description\` under 300 characters on what it does and when to use it, and \`metadata:\` with 1–3 space-separated \`ohmygame-categories\` from ${SKILL_CATEGORY_LIST_MD}. Write concise, concrete steps, rules, exceptions, and verification checks in Markdown. Put supporting files beside SKILL.md using relative paths; omit secrets and machine-specific absolute paths. Update an existing project Skill if one covers the same topic. Validate with ${usesMcp ? "`skill_check`" : "`omg skill check .agents/skills/<name>`"} and report the Skill's name.)`;
 
 /** With saveSkillNote when the Skill captures the art style of selected canvas pictures. */
 const saveStyleNote = (usesMcp: boolean) =>
@@ -578,18 +580,20 @@ export function chatModule(options: ChatOptions): EngineModule {
           } catch {
             throw new EngineError("invalid_input", `${input.timeZone} isn't a time zone.`);
           }
-          const projects = (await ProjectRegistry.for(context.home).list()).filter((project) => !project.missing);
+          const projects = (await ProjectRegistry.for(context.home).list({ visuals: false })).filter((project) => !project.missing);
+          const unpriced = new Map<UsageRow, TokenCounts>();
           const rows = usageRows(
             projects.map((project) => project.root),
             input.timeZone,
+            unpriced,
           );
-          const needCost = [...new Set(rows.filter((row) => row.costUsd === 0 && totalTokens(row) > 0 && row.model).map((row) => row.model))];
+          const needCost = [...new Set([...unpriced.keys()].filter((row) => row.model).map((row) => row.model))];
           if (needCost.length) {
             const rates: Record<string, ModelCost> = await lookupModelsDevCosts(needCost, call.signal).catch(() => ({}));
-            for (const row of rows) {
+            for (const [row, tokens] of unpriced) {
               const rate = row.model ? rates[row.model] : undefined;
-              if (row.costUsd === 0 && rate) {
-                row.costUsd = estimateTokenCost(row, rate);
+              if (rate) {
+                row.costUsd = Math.round((row.costUsd + estimateTokenCost(tokens, rate)) * 1e9) / 1e9;
               }
             }
           }
@@ -695,6 +699,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           }
           const typed = setProgram(context.home, input.agent, input.path);
           chats.programChanged(input.agent);
+          if (input.agent === "codex" || input.agent === "antigravity") context.publish("providers.changed", { agent: input.agent });
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
       }),

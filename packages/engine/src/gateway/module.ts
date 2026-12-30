@@ -71,6 +71,8 @@ interface GatewayEntriesOptions {
 
 export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
   const { cloud, accountState, relayCatalog, openBrowser } = options;
+  type PlansData = Extract<Awaited<ReturnType<CloudClient["plans"]>>, { notModified: false }>["data"];
+  let cachedPlans: { cloud: string; etag: string; data: PlansData } | undefined;
 
   // Quota outages must not obscure a successful billing operation or reuse a previous plan's balance.
   const readQuotas = (signal: AbortSignal, fresh: boolean) => accountState.getQuotas({ fresh, signal }).catch(() => undefined);
@@ -157,11 +159,20 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       scope: "global",
       input: Type.Object({}),
       async run(_input, context) {
-        const result = await cloud.plans({ signal: context.signal });
+        const cloudUrl = cloud.cloudUrl();
+        const prior = cloudUrl && cachedPlans?.cloud === cloudUrl ? cachedPlans : undefined;
+        const result = await cloud.plans({ ...(prior ? { etag: prior.etag } : {}), signal: context.signal });
+        let data: PlansData;
         if (result.notModified) {
-          throw new Error("Unexpected 304 without ETag");
+          if (!prior) throw new Error("Unexpected 304 without ETag");
+          if (result.etag) prior.etag = result.etag;
+          cloud.rememberDashboardUrl(prior.data.dashboard_url);
+          data = prior.data;
+        } else {
+          data = result.data;
+          cachedPlans = cloudUrl && result.etag ? { cloud: cloudUrl, etag: result.etag, data } : undefined;
         }
-        const { plans, free_tier: freeTier, catalog_revision: catalogRevision, catalog_warnings: catalogWarnings } = result.data;
+        const { plans, free_tier: freeTier, catalog_revision: catalogRevision, catalog_warnings: catalogWarnings } = data;
         const dashboardUrl = cloud.accountUrl();
         const lines = plans.length
           ? [

@@ -297,7 +297,7 @@ export class Gateway {
     });
     const refreshSuspension = () => {
       this.#onReactiveCatalogRefresh?.();
-      void this.#accountState?.getBilling({ fresh: true, notifyCatalogStale: false }).catch(() => {});
+      this.#accountState?.reactiveRefreshBilling();
     };
     const aborted = new AbortController();
     response.on("close", () => response.writableFinished || aborted.abort());
@@ -423,7 +423,7 @@ export class Gateway {
         this.#onReactiveCatalogRefresh?.();
       }
       if (upstream.status === 402 || code === "insufficient_user_quota") {
-        void this.#accountState?.getQuotas({ fresh: true }).catch(() => {});
+        this.#accountState?.reactiveRefreshQuotas();
       }
 
       const meta = buildRelayErrorMeta(code, retryHeader, this.#accountState);

@@ -2,6 +2,7 @@
 // metadata, reveal, download, optional trim and plugin tools) and switches into VideoTrimmer on demand so merely
 // watching a video never fetches the whole blob for filmstrip decoding. Without WebCodecs, trimming stays disabled.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { claimAudioPlayback, releaseAudioPlayback } from "./audio-waveform.ts";
 import { download } from "./download.ts";
 import { fileUrl, projectClient, upload } from "./engine.ts";
 import { formatDuration } from "./format.ts";
@@ -262,6 +263,13 @@ function VideoStage({
   useEffect(() => {
     if (!visible) videoRef.current?.pause();
   }, [visible]);
+  useEffect(() => {
+    const el = videoRef.current;
+    if (autoPlay && visible && !broken && el) claimAudioPlayback(el);
+    return () => {
+      if (el) releaseAudioPlayback(el);
+    };
+  }, [autoPlay, visible, broken, url]);
 
   return (
     <div className={`video-viewer-stage${broken ? " is-broken" : ""}`}>
@@ -280,9 +288,19 @@ function VideoStage({
           playsInline
           preload="metadata"
           aria-label={name}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onEnded={() => setPlaying(false)}
+          onPlay={(event) => {
+            claimAudioPlayback(event.currentTarget);
+            setPlaying(true);
+          }}
+          onPause={(event) => {
+            if (!event.currentTarget.paused) return;
+            releaseAudioPlayback(event.currentTarget);
+            setPlaying(false);
+          }}
+          onEnded={(event) => {
+            releaseAudioPlayback(event.currentTarget);
+            setPlaying(false);
+          }}
           onLoadedMetadata={(event) => {
             const element = event.currentTarget;
             onMeta({

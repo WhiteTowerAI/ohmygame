@@ -1,7 +1,7 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
@@ -78,7 +78,7 @@ describe("before the engine runs", () => {
     expect(run({ home, env }, ["setup", "agy"])).toMatchObject({ code: 0, stderr: expect.stringContaining("Antigravity CLI isn't on this computer yet") });
     expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
-    expect(run({ home, env }, ["setup", "antigravity"])).toMatchObject({ code: 0, stderr: expect.stringContaining("agy acp --login") });
+    expect(run({ home, env }, ["setup", "antigravity"])).toMatchObject({ code: 0, stderr: expect.stringContaining("agy login") });
     expect(run({ home, env }, ["setup", "opencode"])).toMatchObject({ code: 0, stderr: expect.stringContaining("opencode auth login") });
     expect(existsSync(path.join(user, ".codex/config.toml"))).toBe(false);
     expect(run({ home, env }, ["setup", "claude"]).code).toBe(0);
@@ -588,6 +588,23 @@ describe("with the engine", () => {
       expect(asJson.code).toBe(0);
       expect(asJson.stderr).toBe("");
       expect(JSON.parse(asJson.stdout)).toMatchObject({ ok: true, result: { text: "Done after 100 ms" } });
+
+      // 6. Plugin `host.progress(..., { prompt: true })` streams long OAuth URLs (>300 chars) intact to CLI stderr over SSE.
+      const oauthPlugin = path.join(other, "oauth-demo-plugin");
+      mkdirSync(oauthPlugin, { recursive: true });
+      const longAuthUrl = `https://oauth.example.test/oauth2/auth?response_type=code&client_id=${"a".repeat(64)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:49152/callback")}&state=${"b".repeat(64)}&code_challenge=${"c".repeat(86)}&code_challenge_method=S256&resource=${encodeURIComponent("https://msapi.example.test/mcp")}&scope=${encodeURIComponent("openid offline_access asset:read asset:download asset:upload asset:create asset:edit task:read task:cancel billing:read")}&end=ok`;
+      writeFileSync(path.join(oauthPlugin, "omg-plugin.json"), JSON.stringify({ name: "oauth-demo", version: "0.1.0", description: "Long OAuth URL prompt test", entries: "./entries.mjs" }));
+      writeFileSync(
+        path.join(oauthPlugin, "entries.mjs"),
+        `export default [{ name: "login", summary: "Emit a long OAuth URL prompt", risk: "read", input: { type: "object", properties: {} }, async run(_input, host) { host.progress("Open in your browser: " + ${JSON.stringify(longAuthUrl)}, { prompt: true }); await new Promise((r) => setTimeout(r, 80)); return "Signed in."; } }];\n`,
+      );
+      expect(run({ home: other, env }, ["plugin", "add", oauthPlugin, "--yes"]).code).toBe(0);
+      const pluginLogin = await runAsync({ home: other, env }, ["oauth-demo", "login", "--wait", "5"]);
+      expect(pluginLogin).toEqual({
+        code: 0,
+        stdout: "Signed in.",
+        stderr: `Open in your browser: ${longAuthUrl}`,
+      });
     } finally {
       run({ home: other, env }, ["stop", "--no-start"]);
       await cloud.close();
@@ -1337,7 +1354,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.1.5: 13 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.2.0: 13 entries");
       const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
       expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
       // Leave Maker's game files and AGENTS.md to its own checkout.
@@ -1347,9 +1364,9 @@ describe("with the engine", () => {
       expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");
 
       const data = path.join(makerHome, "plugin-data/taptap-maker");
-      const cli = path.join(data, "tools/node_modules/@taptap/maker");
+      const cli = path.join(data, "tools/node_modules/@taptap/maker-mcp");
       mkdirSync(path.join(cli, "bin"), { recursive: true });
-      writeFileSync(path.join(cli, "package.json"), JSON.stringify({ name: "@taptap/maker", version: "0.0.39", type: "module" }));
+      writeFileSync(path.join(cli, "package.json"), JSON.stringify({ name: "@taptap/maker-mcp", version: "1.0.1", type: "module" }));
       copyFileSync(path.join(root, "test/fixtures/fake-maker.mjs"), path.join(cli, "bin/taptap-maker"));
       const python = path.join(data, "python", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
       mkdirSync(path.dirname(python), { recursive: true });
@@ -1380,10 +1397,11 @@ describe("with the engine", () => {
       }
       writeFileSync(ignore, original);
       expect(inGame("taptap-maker", "connect", "app-1").stdout).toBe('Maker is ready. This project is the Maker project "Lantern" (app-1).');
+      expect(readFileSync(path.join(state, "init-args"), "utf8")).toContain("--no-open");
       expect(readFileSync(ignore, "utf8")).toBe("# Maker\n");
       const exclude = path.join(game, ".git/info/exclude");
       expect(readFileSync(exclude, "utf8")).toContain(".env\n.env.*\n!.env.example");
-      expect(readFileSync(exclude, "utf8")).toContain("# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n");
+      expect(readFileSync(exclude, "utf8")).toContain("# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n/.taptap/\n");
       // Local rules end with `!.env.example`, which precedes the app block so subsequent checks stay idempotent (CRLF included).
       writeFileSync(exclude, readFileSync(exclude, "utf8").replace(/\n/g, "\r\n"));
       const beforeCheck = readFileSync(exclude, "utf8");
@@ -1391,7 +1409,7 @@ describe("with the engine", () => {
       expect(readFileSync(exclude, "utf8")).toBe(beforeCheck);
       // An earlier version also excluded the canvas's old folder, where a game's own canvas/ now goes.
       // It wrote its block again after a person's rule; every block loses the line.
-      const block = "# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n";
+      const block = "# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n/.taptap/\n";
       writeFileSync(exclude, `${block}/canvas/\n!scripts/main.lua\n${block}/canvas/\n`);
       inGame("taptap-maker", "preview", "status");
       expect(readFileSync(exclude, "utf8")).toBe(`${block}!scripts/main.lua\n${block}`);
@@ -1404,10 +1422,16 @@ describe("with the engine", () => {
 
       // Maker's tools come from its MCP server, one for the project, kept between calls.
       const listed = JSON.parse(inGame("taptap-maker", "tools", "--json").stdout).result.data.tools;
-      expect(listed.map((tool: { name: string; public: boolean }) => [tool.name, tool.public])).toEqual([["generate_image", false], ["maker_status_lite", false], ["maker_build_current_directory", true]]);
+      expect(listed.map((tool: { name: string; public: boolean; allowed: boolean }) => [tool.name, tool.public, tool.allowed])).toEqual([
+        ["generate_image", false, true],
+        ["maker_status_lite", false, true],
+        ["maker_build_current_directory", true, true],
+        ["secret_unknown_tool", false, false],
+      ]);
       expect(inGame("taptap-maker", "tool", "generate_image", "--arguments", '{"prompt":"a lamp"}').stdout).toBe(`Saved assets/lamp.png for "a lamp" in ${game}`);
       expect(inGame("taptap-maker", "tool", "maker_status_lite").stderr).toContain("Maker's maker_status_lite failed: Nothing to do");
       expect(inGame("taptap-maker", "tool", "maker_build_current_directory").stderr).toContain("run it with omg taptap-maker publish maker_build_current_directory");
+      expect(inGame("taptap-maker", "tool", "secret_unknown_tool").stderr).toContain("not in the audited allowlist");
       expect(inGame("taptap-maker", "publish", "maker_build_current_directory", "--yes").stdout).toBe("Build 7 is ready: https://maker.taptap.cn/app/app-1/build/7");
       // Maker's MCP resources (such as maker://ads-integration-guide) reuse the same MCP server process.
       const guides = JSON.parse(inGame("taptap-maker", "resources", "--json").stdout).result.data.resources;
@@ -1423,6 +1447,12 @@ describe("with the engine", () => {
       expect(pendingBuild.data.syncPending).toMatchObject({ status: "needs_pull", behindCount: 1 });
       expect(inGame("taptap-maker", "sync").stdout).toBe("Synced with TapTap Maker (pulled 1 remote commit).");
       expect(inGame("taptap-maker", "sync").stdout).toBe("Already up to date with TapTap Maker.");
+      writeFileSync(path.join(state, "sync-merged"), "");
+      expect(inGame("taptap-maker", "sync").stdout).toBe("Synced with TapTap Maker (pulled 2 remote commits).");
+      writeFileSync(path.join(state, "sync-ahead"), "");
+      expect(inGame("taptap-maker", "sync").stdout).toContain("ahead of TapTap Maker");
+      writeFileSync(path.join(state, "sync-unavailable"), "");
+      expect(inGame("taptap-maker", "sync").stdout).toContain("Could not reach TapTap Maker remote");
       writeFileSync(path.join(state, "sync-conflict"), "");
       const conflictSync = inGame("taptap-maker", "sync");
       expect(conflictSync.stdout).toContain("scripts/main.lua");
@@ -1486,24 +1516,91 @@ describe("with the engine", () => {
   test("the TapTap Maker plugin unpacks only the Maker CLI it checks for", async () => {
     // Plain JavaScript, as plugins are: imported by its path.
     const entries = path.join(root, "plugins/taptap-maker/entries.mjs");
-    const { unpack, MAKER_INTEGRITY } = (await import(entries)) as { unpack(tgz: Buffer, integrity: string, folder: string): Promise<void>; MAKER_INTEGRITY: string };
-    expect(MAKER_INTEGRITY).toMatch(/^sha512-/);
+    const { unpack, MAKER_PACKAGE, MAKER_MIN_VERSION } = (await import(entries)) as {
+      unpack(tgz: Buffer, integrity: string, folder: string): Promise<void>;
+      MAKER_PACKAGE: string;
+      MAKER_MIN_VERSION: string;
+    };
+    expect(MAKER_PACKAGE).toBe("@taptap/maker-mcp");
+    expect(MAKER_MIN_VERSION).toBe("1.0.1");
     const work = mkdtempSync(path.join(os.tmpdir(), "omg-maker-pack-"));
     try {
       mkdirSync(path.join(work, "package/bin"), { recursive: true });
-      writeFileSync(path.join(work, "package/package.json"), '{"version":"0.0.39"}');
+      writeFileSync(path.join(work, "package/package.json"), JSON.stringify({ name: "@taptap/maker-mcp", version: "1.0.1" }));
       writeFileSync(path.join(work, "package/bin/taptap-maker"), "// the CLI");
       execFileSync(TAR, ["-czf", path.join(work, "maker.tgz"), "-C", work, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
       const tgz = readFileSync(path.join(work, "maker.tgz"));
       const integrity = `sha512-${(await import("node:crypto")).createHash("sha512").update(tgz).digest("base64")}`;
       await unpack(tgz, integrity, path.join(work, "out"));
       expect(readFileSync(path.join(work, "out/bin/taptap-maker"), "utf8")).toBe("// the CLI");
-      await expect(unpack(tgz, MAKER_INTEGRITY, path.join(work, "other"))).rejects.toThrow("its hash differs");
+      await expect(unpack(tgz, "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", path.join(work, "other"))).rejects.toThrow("its hash differs");
       expect(existsSync(path.join(work, "other"))).toBe(false);
     } finally {
       rmSync(work, { recursive: true, force: true, maxRetries: 20 });
     }
   });
+
+  test("the TapTap Developer plugin drives @taptap/cli end to end through the Rust CLI: login, connect, precheck, gated submit-review, review-status", () => {
+    const tapHome = path.join(home, "taptap-home");
+    const state = path.join(tapHome, "taptap-state");
+    mkdirSync(state, { recursive: true });
+    const fakeCli = path.join(tapHome, "bin/fake-taptap.js");
+    mkdirSync(path.dirname(fakeCli), { recursive: true });
+    writeFileSync(path.join(path.dirname(fakeCli), "package.json"), JSON.stringify({ type: "module" }));
+    copyFileSync(path.join(root, "test/fixtures/fake-taptap.mjs"), fakeCli);
+    chmodSync(fakeCli, 0o755);
+    const pluginCopy = path.join(tapHome, "taptap-plugin");
+    cpSync(path.join(root, "plugins/taptap"), pluginCopy, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(pluginCopy, "omg-plugin.json"), "utf8"));
+    manifest.programs["taptap-cli"].find = [fakeCli];
+    writeFileSync(path.join(pluginCopy, "omg-plugin.json"), JSON.stringify(manifest));
+
+    const env = { FAKE_TAPTAP_STATE: state };
+    const tap = (...args: string[]) => run({ home: tapHome, env }, args);
+    const game = path.join(tapHome, "starlight");
+    const inGame = (...args: string[]) => run({ home: tapHome, cwd: game, env }, args);
+    try {
+      expect(tap("plugin", "add", pluginCopy, "--yes").stdout).toContain("Installed taptap 0.1.0: 13 entries");
+      expect(tap("new", "starlight", "--kind", "general").code).toBe(0);
+      expect(inGame("taptap", "status").stdout).toContain("TapTap CLI: v2026.12.26 (contract 3");
+
+      const login = tap("taptap", "login");
+      expect(login.stdout).toContain("https://developer.taptap.cn/oauth/device?user_code=ABCD-1234");
+      expect(`${login.stdout}${login.stderr}`).not.toContain("SECRET-DEVICE-CODE-9999");
+      expect(tap("taptap", "login-finish").stdout).toContain("Signed in to TapTap Developer Center as DemoDev");
+
+      expect(inGame("taptap", "connect", "--dev-id", "42", "--app-id", "10086").stdout).toContain('Linked this project to TapTap app "Lantern Odyssey" (10086)');
+      const prechecked = JSON.parse(inGame("taptap", "precheck", "--schedule", "immediate", "--json").stdout).result.data;
+      expect(prechecked).toMatchObject({ devId: "42", appId: "10086", versionId: "1.0.0", preauditStatus: "passed" });
+
+      const submitArgs = [
+        "taptap",
+        "submit-review",
+        "--plan",
+        prechecked.planId,
+        "--dev-id",
+        "42",
+        "--app-id",
+        "10086",
+        "--app-name",
+        prechecked.appName,
+        "--version-id",
+        prechecked.versionId,
+        "--revision",
+        prechecked.revision,
+        "--schedule",
+        "immediate",
+      ];
+      // Public confirmation gate prompts without --yes and shows target details.
+      const gated = inGame(...submitArgs);
+      expect(gated.code).not.toBe(0);
+      expect(`${gated.stdout}${gated.stderr}`).toContain("Lantern Odyssey");
+      expect(inGame(...submitArgs, "--yes").stdout).toContain('Submitted "Lantern Odyssey" (app 10086, version 1.0.0) for TapTap store review');
+      expect(inGame("taptap", "review-status").stdout).toContain("1.0.0: In review");
+    } finally {
+      tap("stop", "--no-start");
+    }
+  }, 60_000);
 
   test("the Unreal plugin finds the project by its .uproject and says what it needs: omg unreal status, mcp", () => {
     // A version no computer has, so the answers don't depend on what is installed here.
@@ -2895,6 +2992,25 @@ describe("with the engine", () => {
     expect(status.code).toBe(0);
     expect(JSON.parse(status.stdout).result.data.pid).not.toBe(before);
   });
+
+  test("plugin add and skill add pass through GitHub rate-limit errors with omg github login", async () => {
+    const gh = createServer((_req, res) => res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}'));
+    await new Promise<void>((r) => gh.listen(0, "127.0.0.1", r));
+    const ghOrigin = `http://127.0.0.1:${(gh.address() as { port: number }).port}`;
+    const rlHome = path.join(home, "github-rate-limit-e2e");
+    mkdirSync(rlHome, { recursive: true });
+    const opts = { home: rlHome, env: { OMG_GITHUB_API: ghOrigin, OMG_SKILLS_URL: "off", OMG_PLUGINS_URL: "off" } };
+    try {
+      for (const cmd of [["plugin", "add", "maker/demo", "--json"], ["skill", "add", "acme/skills", "--json"]] as const) {
+        const res = await runAsync(opts, [...cmd]);
+        expect(res.code).not.toBe(0);
+        expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: { code: "unavailable", reason: "github_rate_limit", next: "omg github login", retryable: true } });
+      }
+    } finally {
+      await runAsync(opts, ["stop", "--no-start"]);
+      gh.close();
+    }
+  }, 60_000);
 });
 
 describe("installed as `bun run package` lays it out", () => {
@@ -3026,6 +3142,8 @@ describe("generating", () => {
     const forcedShip = withCodex("canvas", "gen", "ship", "--force", "--yes").stdout;
     expect(forcedShip).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
     expect(jobCount()).toBe(beforeCanvasGen + 3);
+    expect(withCodex("canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "image", id: "sky", data: { prompt: "a dusk sky", model: { provider: "antigravity", id: "antigravity-image" }, params: { aspectRatio: "16:9" } } }] })).code).toBe(0);
+    expect(withCodex("canvas", "gen", "sky", "--yes").stdout).toMatch(/^sky: \.ohmygame\/media\/antigravity\/antigravity-.+\.png$/);
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");

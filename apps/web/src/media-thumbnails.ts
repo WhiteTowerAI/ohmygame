@@ -1,6 +1,6 @@
 // Bounded image and video WebP thumbnails with shared IntersectionObserver tracking,
 // concurrency caps, persistent CacheStorage, and a ref-counted in-memory Object URL LRU.
-import { type RefObject, useEffect, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PIXEL_ART } from "./ui/index.ts";
 
 const THUMB_MAX = 320;
@@ -13,10 +13,10 @@ const VIDEO_NUDGE_TIMEOUT_MS = 800;
 const THUMB_CACHE = "omg-thumbnails-v2";
 const LEGACY_THUMB_CACHE = "omg-thumbnails-v1";
 const DURATION_HEADER = "x-omg-duration";
-const MAX_CACHE_ENTRIES = 300;
+const MAX_CACHE_ENTRIES = 1_200;
 const PRUNE_EVERY = 25;
-const MAX_MEM_ENTRIES = 128;
-const MAX_MEM_BYTES = 8 * 1024 * 1024;
+const MAX_MEM_ENTRIES = 320;
+const MAX_MEM_BYTES = 24 * 1024 * 1024;
 const MAX_BYPASS_ENTRIES = 512;
 const FRAME_GRID = 16;
 const UNIFORM_SPREAD = 12;
@@ -149,7 +149,7 @@ export function useVideoLifecycle(ref: RefObject<HTMLVideoElement | null>, url: 
   }, [ref, url]);
 }
 
-// --- Shared IntersectionObserver pool (one observer per rootMargin) ---
+// --- Shared IntersectionObserver pool (one observer per (root, rootMargin)) ---
 
 interface ElementCallbacks {
   callbacks: Set<(intersecting: boolean) => void>;
@@ -161,14 +161,31 @@ interface ObserverEntry {
   callbacks: Map<Element, ElementCallbacks>;
 }
 
-const observers = new Map<string, ObserverEntry>();
+const viewportObservers = new Map<string, ObserverEntry>();
+const rootObservers = new WeakMap<Element, Map<string, ObserverEntry>>();
 
-function observeViewport(element: Element, rootMargin: string, callback: (intersecting: boolean) => void): () => void {
+function observerPoolFor(root: Element | null): Map<string, ObserverEntry> {
+  if (!root) return viewportObservers;
+  let pool = rootObservers.get(root);
+  if (!pool) {
+    pool = new Map();
+    rootObservers.set(root, pool);
+  }
+  return pool;
+}
+
+function observeViewport(
+  element: Element,
+  root: Element | null,
+  rootMargin: string,
+  callback: (intersecting: boolean) => void,
+): () => void {
   if (typeof IntersectionObserver === "undefined") {
     callback(true);
     return () => {};
   }
-  let entry = observers.get(rootMargin);
+  const pool = observerPoolFor(root);
+  let entry = pool.get(rootMargin);
   if (!entry) {
     const callbacks = new Map<Element, ElementCallbacks>();
     const observer = new IntersectionObserver(
@@ -182,10 +199,10 @@ function observeViewport(element: Element, rootMargin: string, callback: (inters
           }
         }
       },
-      { rootMargin },
+      { root, rootMargin },
     );
     entry = { observer, callbacks };
-    observers.set(rootMargin, entry);
+    pool.set(rootMargin, entry);
   }
   let rec = entry.callbacks.get(element);
   if (!rec) {
@@ -198,7 +215,7 @@ function observeViewport(element: Element, rootMargin: string, callback: (inters
   const stop = () => {
     if (!active) return;
     active = false;
-    const current = observers.get(rootMargin);
+    const current = pool.get(rootMargin);
     if (!current) return;
     const currentRec = current.callbacks.get(element);
     if (!currentRec) return;
@@ -209,7 +226,7 @@ function observeViewport(element: Element, rootMargin: string, callback: (inters
     }
     if (current.callbacks.size === 0) {
       current.observer.disconnect();
-      observers.delete(rootMargin);
+      pool.delete(rootMargin);
     }
   };
   if (rec.last !== undefined) callback(rec.last);
@@ -217,13 +234,15 @@ function observeViewport(element: Element, rootMargin: string, callback: (inters
 }
 
 /**
- * Tracks whether `ref` is within `rootMargin` of the viewport using a shared IntersectionObserver.
- * With `trackExit: true`, flips back to `false` when scrolled away so offscreen tiles can free bitmaps/decoders.
+ * Tracks whether `ref` is within `rootMargin` of the viewport (or optional `root` scroll container) using a shared
+ * IntersectionObserver. With `trackExit: true`, flips back to `false` when scrolled away so offscreen tiles can free
+ * bitmaps/decoders.
  */
 export function useNearViewport(
   ref: RefObject<Element | null>,
-  options?: { rootMargin?: string; trackExit?: boolean; enabled?: boolean },
+  options?: { root?: RefObject<Element | null>; rootMargin?: string; trackExit?: boolean; enabled?: boolean },
 ): boolean {
+  const rootRef = options?.root;
   const rootMargin = options?.rootMargin ?? "160px";
   const trackExit = options?.trackExit ?? false;
   const enabled = options?.enabled ?? true;
@@ -240,9 +259,10 @@ export function useNearViewport(
       setNear(true);
       return;
     }
+    const rootElement = rootRef?.current ?? null;
     let stopped = false;
     let stop: (() => void) | undefined;
-    stop = observeViewport(element, rootMargin, (intersecting) => {
+    stop = observeViewport(element, rootElement, rootMargin, (intersecting) => {
       if (stopped) return;
       if (trackExit) {
         setNear(intersecting);
@@ -260,7 +280,7 @@ export function useNearViewport(
       stopped = true;
       stop();
     };
-  }, [ref, rootMargin, trackExit, enabled]);
+  }, [ref, rootRef, rootMargin, trackExit, enabled]);
 
   return enabled && near;
 }
@@ -392,6 +412,41 @@ export function releaseMem(key: string): void {
   evictMem();
 }
 
+export interface HeldMemKey {
+  readonly current: string | undefined;
+  hold(nextKey: string): void;
+  release(): void;
+}
+
+/** Holds at most one ref-counted Object URL key per component instance, releasing it on swap or unmount (StrictMode-safe). */
+export function useHeldMemKey(): HeldMemKey {
+  const keyRef = useRef<string | undefined>(undefined);
+  const handleRef = useRef<HeldMemKey | undefined>(undefined);
+  if (!handleRef.current) {
+    const release = () => {
+      const held = keyRef.current;
+      if (!held) return;
+      keyRef.current = undefined;
+      releaseMem(held);
+    };
+    handleRef.current = {
+      get current() {
+        return keyRef.current;
+      },
+      hold(nextKey: string) {
+        const prevKey = keyRef.current;
+        keyRef.current = nextKey;
+        if (prevKey) releaseMem(prevKey);
+      },
+      release,
+    };
+  }
+  const handle = handleRef.current;
+  // Layout phase matches acquisition effects so StrictMode double-mount/unmount stays balanced.
+  useLayoutEffect(() => handle.release, [handle]);
+  return handle;
+}
+
 // --- Image header inspection & canvas encoding ---
 
 const bypassedUrls = new Set<string>();
@@ -416,23 +471,34 @@ function isBypassExtension(filePath: string): boolean {
   return /\.(?:gif|svg)$/i.test(filePath);
 }
 
-interface ImageHeader {
+export function thumbCacheKey(absolute: string, maxDim: number): string {
+  if (maxDim === THUMB_MAX) return absolute;
+  const parsed = new URL(absolute);
+  parsed.searchParams.set("__omg_thumb", String(maxDim));
+  return parsed.toString();
+}
+
+export interface ImageHeader {
   width?: number;
   height?: number;
   animated?: boolean;
+  hasAlpha?: boolean;
 }
 
-/** Reads dimensions and animation flags from PNG/WebP/JPEG headers without decoding full pixel buffers. */
-async function inspectImageHeader(blob: Blob): Promise<ImageHeader> {
+/** Reads dimensions, animation, and alpha flags from PNG/WebP/JPEG headers without decoding full pixel buffers. */
+export async function inspectImageHeader(blob: Blob): Promise<ImageHeader> {
   const head = new Uint8Array(await blob.slice(0, 65_536).arrayBuffer());
   if (head.length < 12) return {};
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
 
-  // PNG: 8-byte signature + IHDR + chunks up to IDAT (acTL marks APNG).
-  if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 && head.length >= 24) {
+  // PNG: 8-byte signature + IHDR + chunks up to IDAT (acTL marks APNG; tRNS adds transparency to RGB/grayscale/palette).
+  if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 && head.length >= 26) {
     const width = view.getUint32(16);
     const height = view.getUint32(20);
+    const colorType = head[25]!;
     let animated = false;
+    let sawTrns = false;
+    let sawIdat = false;
     let offset = 8;
     while (offset + 8 <= head.length) {
       const length = view.getUint32(offset);
@@ -442,33 +508,44 @@ async function inspectImageHeader(blob: Blob): Promise<ImageHeader> {
         animated = true;
         break;
       }
-      if (type === 0x49444154) break; // IDAT
+      if (type === 0x74524e53) {
+        // tRNS
+        sawTrns = true;
+      }
+      if (type === 0x49444154) {
+        // IDAT
+        sawIdat = true;
+        break;
+      }
+      if (length > head.length || offset + 12 + length > head.length) break;
       offset += 12 + length;
-      if (length > head.length) break;
     }
-    return { width, height, animated };
+    // Only assert opacity once IDAT is reached without encountering tRNS; large pre-IDAT metadata leaves alpha unknown (safe default: true).
+    const hasAlpha = colorType === 4 || colorType === 6 || sawTrns ? true : sawIdat ? false : undefined;
+    return { width, height, animated, ...(hasAlpha !== undefined ? { hasAlpha } : {}) };
   }
 
   // WebP: RIFF....WEBP
   if (head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50 && head.length >= 30) {
     const chunk = view.getUint32(12);
     if (chunk === 0x56503858) {
-      // VP8X: bit 1 of flags byte indicates animated WebP.
+      // VP8X: bit 1 indicates animation; bit 4 indicates alpha.
       const animated = (head[20]! & 0x02) !== 0;
+      const hasAlpha = (head[20]! & 0x10) !== 0;
       const width = 1 + (head[24]! | (head[25]! << 8) | (head[26]! << 16));
       const height = 1 + (head[27]! | (head[28]! << 8) | (head[29]! << 16));
-      return { width, height, animated };
+      return { width, height, animated, hasAlpha };
     }
     if (chunk === 0x56503820 && head[23] === 0x9d && head[24] === 0x01 && head[25] === 0x2a) {
-      return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+      return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff, hasAlpha: false };
     }
     if (chunk === 0x5650384c && head[20] === 0x2f) {
       const bits = view.getUint32(21, true);
-      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1, hasAlpha: (bits & 0x1000_0000) !== 0 };
     }
   }
 
-  // JPEG: FF D8 ... SOF0/SOF1/SOF2
+  // JPEG: FF D8 ... SOF0/SOF1/SOF2 (never carries an alpha channel).
   if (head[0] === 0xff && head[1] === 0xd8) {
     let offset = 2;
     while (offset + 9 <= head.length) {
@@ -482,30 +559,69 @@ async function inspectImageHeader(blob: Blob): Promise<ImageHeader> {
       const segmentLength = view.getUint16(offset + 2);
       if (segmentLength < 2) break;
       if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
-        return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7) };
+        return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7), hasAlpha: false };
       }
       offset += 2 + segmentLength;
     }
+    return { hasAlpha: false };
   }
 
   return {};
+}
+
+/** Returns aspect-preserving `createImageBitmap` resize options when an image exceeds `maxDim`, else undefined. */
+export function imageBitmapResizeOptions(
+  header: Pick<ImageHeader, "width" | "height">,
+  maxDim: number,
+): ImageBitmapOptions | undefined {
+  if (!header.width || !header.height || Math.max(header.width, header.height) <= maxDim) return undefined;
+  return header.width >= header.height
+    ? { resizeWidth: maxDim, resizeQuality: "medium" }
+    : { resizeHeight: maxDim, resizeQuality: "medium" };
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
   return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
 }
 
-async function encodeDrawable(source: CanvasImageSource, width: number, height: number): Promise<Blob> {
+async function encodeOffscreenBlob(canvas: OffscreenCanvas, hasAlpha: boolean, quality = 0.8): Promise<Blob> {
+  if (supportsWebpEncode !== false) {
+    try {
+      const webp = await canvas.convertToBlob({ type: "image/webp", quality });
+      if (webp.type === "image/webp") {
+        supportsWebpEncode = true;
+        return webp;
+      }
+      supportsWebpEncode = false;
+    } catch {
+      supportsWebpEncode = false;
+    }
+  }
+  if (!hasAlpha) {
+    try {
+      const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.82 });
+      if (jpeg.type === "image/jpeg") return jpeg;
+    } catch {
+      // Fall through to PNG below.
+    }
+  }
+  return await canvas.convertToBlob({ type: "image/png" });
+}
+
+async function encodeDrawable(source: CanvasImageSource, width: number, height: number, hasAlpha = true, quality = 0.8): Promise<Blob> {
   if (typeof OffscreenCanvas !== "undefined" && typeof OffscreenCanvas.prototype.convertToBlob === "function") {
     const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext("2d");
-    if (context) {
-      context.drawImage(source, 0, 0, width, height);
-      try {
-        return await canvas.convertToBlob({ type: "image/webp", quality: 0.8 });
-      } catch {
-        return await canvas.convertToBlob({ type: "image/png" });
+    try {
+      const context = canvas.getContext("2d");
+      if (context) {
+        context.drawImage(source, 0, 0, width, height);
+        return await encodeOffscreenBlob(canvas, hasAlpha, quality);
       }
+    } catch {
+      // Fall back to HTMLCanvasElement if OffscreenCanvas drawing or encoding is partially unsupported.
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
   }
   const canvas = document.createElement("canvas");
@@ -515,11 +631,7 @@ async function encodeDrawable(source: CanvasImageSource, width: number, height: 
     const context = canvas.getContext("2d");
     if (!context) throw new Error("2D canvas unavailable");
     context.drawImage(source, 0, 0, width, height);
-    const webp = await canvasToBlob(canvas, "image/webp", 0.8);
-    if (webp) return webp;
-    const png = await canvasToBlob(canvas, "image/png");
-    if (png) return png;
-    throw new Error("Thumbnail encoding failed");
+    return await encodeCanvasBlob(canvas, hasAlpha, quality);
   } finally {
     canvas.width = 0;
     canvas.height = 0;
@@ -657,7 +769,7 @@ function fitBounds(width: number, height: number, max: number): { width: number;
 
 type ThumbResult = { kind: "blob"; blob: Blob; duration?: number } | { kind: "passthrough" };
 
-async function generateImageThumb(url: string, cacheKey: string, versioned: boolean, signal: AbortSignal): Promise<ThumbResult> {
+async function generateImageThumb(url: string, cacheKey: string, versioned: boolean, maxDim: number, signal: AbortSignal): Promise<ThumbResult> {
   if (versioned) {
     const cached = await readCachedThumb(cacheKey);
     if (cached) return { kind: "blob", blob: cached.blob };
@@ -667,34 +779,39 @@ async function generateImageThumb(url: string, cacheKey: string, versioned: bool
     if (response.status === 404 || response.status === 410) throw new MissingMediaError();
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const blob = await response.blob();
-    if (blob.size <= SMALL_IMAGE_BYTES || blob.type === "image/gif" || blob.type === "image/svg+xml") {
+    if (blob.type === "image/gif" || blob.type === "image/svg+xml") {
       rememberBypass(url);
       return { kind: "passthrough" };
     }
     const header = await inspectImageHeader(blob);
-    if (header.animated || (header.width && header.height && Math.max(header.width, header.height) <= PIXEL_ART)) {
+    const knownLongest = header.width && header.height ? Math.max(header.width, header.height) : undefined;
+    if (header.animated || (knownLongest !== undefined && knownLongest <= PIXEL_ART)) {
       rememberBypass(url);
+      return { kind: "passthrough" };
+    }
+    if (blob.size <= SMALL_IMAGE_BYTES && (knownLongest === undefined || knownLongest <= maxDim)) {
       return { kind: "passthrough" };
     }
     if (typeof createImageBitmap !== "function") {
       rememberBypass(url);
       return { kind: "passthrough" };
     }
-    const resizeOptions: ImageBitmapOptions | undefined =
-      header.width && header.height && Math.max(header.width, header.height) > THUMB_MAX
-        ? header.width >= header.height
-          ? { resizeWidth: THUMB_MAX, resizeQuality: "medium" }
-          : { resizeHeight: THUMB_MAX, resizeQuality: "medium" }
-        : undefined;
+    const resizeOptions = imageBitmapResizeOptions(header, maxDim);
     const bitmap = resizeOptions ? await createImageBitmap(blob, resizeOptions) : await createImageBitmap(blob);
     try {
       if (!resizeOptions && Math.max(bitmap.width, bitmap.height) <= PIXEL_ART) {
         rememberBypass(url);
         return { kind: "passthrough" };
       }
-      const target = fitBounds(bitmap.width, bitmap.height, THUMB_MAX);
-      const encoded = await encodeDrawable(bitmap, target.width, target.height);
-      const result = encoded.size < blob.size ? encoded : blob;
+      const target = fitBounds(bitmap.width, bitmap.height, maxDim);
+      const downscaled =
+        Boolean(resizeOptions) ||
+        target.width < bitmap.width ||
+        target.height < bitmap.height ||
+        (knownLongest !== undefined && knownLongest > maxDim);
+      const encoded = await encodeDrawable(bitmap, target.width, target.height, header.hasAlpha ?? true);
+      // Always keep the downscaled thumbnail when pixel dimensions were reduced so high-compression 4K PNGs cannot blow decoded RGBA budgets.
+      const result = downscaled || encoded.size < blob.size ? encoded : blob;
       if (versioned) void writeCachedThumb(cacheKey, result);
       return { kind: "blob", blob: result };
     } finally {
@@ -981,13 +1098,14 @@ function requestThumb(
   kind: "image" | "video",
   cacheKey: string,
   versioned: boolean,
+  maxDim: number,
 ): { promise: Promise<ThumbResult>; cancel: () => void } {
   let entry = inFlight.get(key);
   if (!entry) {
     const controller = new AbortController();
     const promise = (
       kind === "image"
-        ? generateImageThumb(url, cacheKey, versioned, controller.signal)
+        ? generateImageThumb(url, cacheKey, versioned, maxDim, controller.signal)
         : generateVideoThumb(url, cacheKey, versioned, controller.signal)
     ).finally(() => {
       if (inFlight.get(key) === entry) inFlight.delete(key);
@@ -1014,9 +1132,38 @@ function requestThumb(
 
 export interface MediaThumbnailState {
   src: string | undefined;
+  /** Whether the observed element is currently within `rootMargin` of the viewport/scroll container. */
+  near: boolean;
   failed: boolean;
   missing: boolean;
+  /** True when `src` is the original unscaled file URL (small/SVG/GIF/APNG/pixel-art bypass). */
+  passthrough?: boolean;
   duration?: number;
+}
+
+export interface MediaThumbnailOptions {
+  bytes?: number;
+  /** Optional known pixel longest edge (from engine header probe) so small-byte high-res PNGs aren't bypassed past `maxDim`. */
+  knownMaxDim?: number;
+  /** Longest thumbnail edge in pixels (defaults to 320; larger sizes use distinct cache keys while falling back to warm 320px previews during loads). */
+  maxDim?: number;
+  /** Optional scroll container passed to `IntersectionObserver` for real lookahead inside nested scrollers. */
+  root?: RefObject<Element | null>;
+  rootMargin?: string;
+  trackExit?: boolean;
+  active?: boolean;
+  /** When true, serves instant hits from memory/CacheStorage and retains already-displayed thumbnails, while deferring cold network fetch/decode. */
+  deferCold?: boolean;
+}
+
+interface ThumbHookState {
+  url: string;
+  memKey?: string;
+  src?: string;
+  passthrough?: boolean;
+  duration?: number;
+  failed: boolean;
+  missing: boolean;
 }
 
 /**
@@ -1027,64 +1174,127 @@ export function useMediaThumbnail(
   ref: RefObject<Element | null>,
   url: string | undefined,
   kind: "image" | "video",
-  options?: { bytes?: number; rootMargin?: string; trackExit?: boolean; active?: boolean },
+  options?: MediaThumbnailOptions,
 ): MediaThumbnailState {
   const active = options?.active ?? true;
+  const deferCold = options?.deferCold ?? false;
+  const maxDim = kind === "image" ? (options?.maxDim ?? THUMB_MAX) : THUMB_MAX;
   const near = useNearViewport(ref, {
+    root: options?.root,
     rootMargin: options?.rootMargin ?? "160px",
     trackExit: options?.trackExit ?? true,
     enabled: Boolean(url) && active,
   });
-  const [state, setState] = useState<{ url: string; src?: string; duration?: number; failed: boolean; missing: boolean }>();
+  const [state, setState] = useState<ThumbHookState>();
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const held = useHeldMemKey();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!url || !active || !near) {
+      held.release();
       setState(undefined);
       return;
     }
+
     const info = urlInfo(url);
-    if (kind === "image" && (isBypassExtension(info.path) || (options?.bytes !== undefined && options.bytes <= SMALL_IMAGE_BYTES) || bypassedUrls.has(url))) {
-      setState({ url, src: url, failed: false, missing: false });
+    const smallEnoughToBypass =
+      options?.bytes !== undefined &&
+      options.bytes <= SMALL_IMAGE_BYTES &&
+      (options.knownMaxDim === undefined || options.knownMaxDim <= maxDim);
+    if (kind === "image" && (isBypassExtension(info.path) || smallEnoughToBypass || bypassedUrls.has(url))) {
+      held.release();
+      setState({ url, src: url, passthrough: true, failed: false, missing: false });
       return;
     }
 
-    const memKey = `${kind}:${info.absolute}`;
-    const existing = acquireExistingMem(memKey);
-    if (existing) {
-      setState({ url, src: existing.objectUrl, duration: existing.duration, failed: false, missing: false });
-      return () => releaseMem(memKey);
+    const cacheKey = thumbCacheKey(info.absolute, maxDim);
+    const memKey = `${kind}:${cacheKey}`;
+    const baseMemKey = maxDim !== THUMB_MAX ? `${kind}:${info.absolute}` : undefined;
+
+    if (held.current === memKey && stateRef.current?.url === url && stateRef.current.memKey === memKey) {
+      return;
     }
 
-    setState(undefined);
-    let cancelled = false;
-    let heldKey: string | undefined;
-    const { promise, cancel } = requestThumb(memKey, url, kind, info.absolute, info.versioned);
+    const swapHeld = (nextKey: string, objectUrl: string, duration?: number) => {
+      held.hold(nextKey);
+      setState({ url, memKey: nextKey, src: objectUrl, passthrough: false, duration, failed: false, missing: false });
+    };
 
+    const existing = acquireExistingMem(memKey);
+    if (existing) {
+      swapHeld(memKey, existing.objectUrl, existing.duration);
+      return;
+    }
+
+    // Switching to a different URL must clear any prior file's thumbnail immediately; changing `maxDim` on the same URL keeps the current preview visible until the target size arrives.
+    const sameUrlPreview = stateRef.current?.url === url && Boolean(stateRef.current.src);
+    if (!sameUrlPreview) {
+      held.release();
+      if (baseMemKey) {
+        const baseExisting = acquireExistingMem(baseMemKey);
+        if (baseExisting) {
+          swapHeld(baseMemKey, baseExisting.objectUrl, baseExisting.duration);
+        } else {
+          setState(undefined);
+        }
+      } else {
+        setState(undefined);
+      }
+    }
+
+    let cancelled = false;
+
+    if (deferCold) {
+      if (!info.versioned) return;
+      void (async () => {
+        const cached = await readCachedThumb(cacheKey);
+        if (cancelled) return;
+        if (cached) {
+          const acquired = acquireMem(memKey, cached.blob, cached.duration);
+          swapHeld(memKey, acquired.objectUrl, acquired.duration);
+          return;
+        }
+        if (baseMemKey && held.current !== baseMemKey && (!stateRef.current || stateRef.current.url !== url || !stateRef.current.src)) {
+          const baseCached = await readCachedThumb(info.absolute);
+          if (cancelled || !baseCached) return;
+          const acquired = acquireMem(baseMemKey, baseCached.blob, baseCached.duration);
+          swapHeld(baseMemKey, acquired.objectUrl, acquired.duration);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const { promise, cancel } = requestThumb(memKey, url, kind, cacheKey, info.versioned, maxDim);
     promise.then(
       (result) => {
         if (cancelled) return;
         if (result.kind === "passthrough") {
-          setState({ url, src: url, failed: false, missing: false });
+          held.release();
+          setState({ url, src: url, passthrough: true, failed: false, missing: false });
           return;
         }
-        heldKey = memKey;
         const acquired = acquireMem(memKey, result.blob, result.duration);
-        setState({ url, src: acquired.objectUrl, duration: acquired.duration, failed: false, missing: false });
+        swapHeld(memKey, acquired.objectUrl, acquired.duration);
       },
       (cause: unknown) => {
         if (cancelled || (cause instanceof DOMException && cause.name === "AbortError")) return;
-        setState({ url, src: undefined, failed: true, missing: cause instanceof MissingMediaError });
+        if (stateRef.current?.url !== url || !stateRef.current.src) {
+          held.release();
+          setState({ url, src: undefined, failed: true, missing: cause instanceof MissingMediaError });
+        }
       },
     );
 
     return () => {
       cancelled = true;
       cancel();
-      if (heldKey) releaseMem(heldKey);
     };
-  }, [url, kind, active, near, options?.bytes]);
+  }, [url, kind, maxDim, active, near, deferCold, options?.bytes, options?.knownMaxDim, held]);
 
-  if (!url || !active || !near) return { src: undefined, failed: false, missing: false };
-  if (state?.url !== url) return { src: undefined, failed: false, missing: false };
-  return { src: state.src, failed: state.failed, missing: state.missing, duration: state.duration };
+  if (!url || !active || !near) return { src: undefined, near: false, failed: false, missing: false };
+  if (state?.url !== url) return { src: undefined, near: true, failed: false, missing: false };
+  return { src: state.src, near: true, failed: state.failed, missing: state.missing, passthrough: state.passthrough, duration: state.duration };
 }

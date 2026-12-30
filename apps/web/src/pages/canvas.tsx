@@ -5,35 +5,39 @@ import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
+import { isInteractiveSpaceTarget } from "../audio-waveform.ts";
 import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClipboard } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
 import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, DangerCircle, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Button, Dialog, DropdownMenu, IconButton, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm, useToast } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
-import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
-import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
+import { isEditableTarget } from "./chat-thread.tsx";
+import { Actions, type CanvasActions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, PickingOnCanvas, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
+import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, prepareSnapContext, remapNodeRefs, SNAP_THRESHOLD, type SnapContext, snapNodeWithContext } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
-import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
+import { AUDIO_STAGE_SIZE, canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, renamedDocumentName, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
+import { CanvasUiStore } from "./canvas-store.ts";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { runTool, useMediaTools } from "../media-tools.ts";
-import { mediaModelName } from "../providers/icons.ts";
 import { documentTitle, isMarkdownFile, sortMarkdownPaths } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
 
 /** What "From assets" puts on the board at once, as many as canvas import takes. */
 const MAX_PICKED = 20;
 const CANVAS_VIEWS_KEY = "ohmygame:canvas-views";
+const MOTION_SETTLE_MS = 140;
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
 /** Reads the last saved viewport for `(root, boardId)`, or undefined when none was saved yet. */
@@ -80,18 +84,6 @@ function copyNodesToSystemClipboard(chosen: readonly Shown[]): void {
   }
 }
 
-/** What `models` says about one kind. */
-interface Listed {
-  name: string;
-  label?: string;
-  node: { provider: string; id: string };
-  settings: MediaModel["settings"];
-  maxImages?: number;
-  maxVideos?: number;
-  maxAudios?: number;
-  default?: boolean;
-}
-
 /** The nodes a node reads (its prompt text, pictures, source model, plugin inputs), each once. */
 function reads(node: CanvasNode): string[] {
   const data = node.data as Record<string, unknown>;
@@ -101,13 +93,12 @@ function reads(node: CanvasNode): string[] {
   return [...new Set(references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId] : [])))];
 }
 
-/** Space held over the canvas pans it, as in OhMyGame and most canvases; not while typing. */
+/** Space held over the canvas pans it, as in OhMyGame and most canvases; not while typing or on focused buttons/sliders. */
 function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
   const [held, setHeld] = useState(false);
   useEffect(() => {
-    const typing = (element: EventTarget | null) => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
     const down = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || event.repeat || typing(event.target) || !target.current?.matches(":hover")) return;
+      if (event.defaultPrevented || event.code !== "Space" || event.repeat || isInteractiveSpaceTarget(event.target) || !target.current?.matches(":hover")) return;
       event.preventDefault();
       setHeld(true);
     };
@@ -264,24 +255,26 @@ function nodeInputs(node: CanvasNode, data: CanvasBoardData, root: string, byId:
         const asset = assetId ? data.assets[assetId] : undefined;
         const rawKind = mediaKind(source, asset?.path);
         const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
+        const version = asset && !asset.missing ? fileVersion(asset) : undefined;
         media.push({
           type: "node",
           id: source.id,
           label: source.title || t(`canvas.kind.${inputKind}`),
           kind: inputKind,
-          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, fileVersion(asset)) } : {}),
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, version), path: asset.path, ...(version ? { version } : {}) } : {}),
           ...(asset?.missing ? { missing: true } : {}),
         });
       } else if (entry?.type === "library" && typeof entry.assetId === "string") {
         const asset = data.assets[entry.assetId];
         const rawKind = mediaKindOfPath(asset?.path);
         const inputKind: NodeMediaInput["kind"] = rawKind === "video" || rawKind === "audio" || rawKind === "model" ? rawKind : "image";
+        const version = asset && !asset.missing ? fileVersion(asset) : undefined;
         media.push({
           type: "library",
           id: entry.assetId,
           label: asset?.name ?? entry.assetId,
           kind: inputKind,
-          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, fileVersion(asset)) } : {}),
+          ...(asset && !asset.missing ? { file: fileUrl(root, asset.path, version), path: asset.path, ...(version ? { version } : {}) } : {}),
           ...(!asset || asset.missing ? { missing: true } : {}),
         });
       }
@@ -407,15 +400,15 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
 export type CanvasFocus = { board: string; name: string; nodes: string[] } | undefined;
 
 /** `onSaveStyle`: "Save style as Skill" was picked for the selected pictures, which the chat then carries. */
-export function Canvas({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void }) {
+export function Canvas({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged, onRenamed }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void; onRenamed?: (from: string, to: string) => void }) {
   return (
     <ReactFlowProvider>
-      <Board client={client} root={root} phone={phone} files={files} knownFiles={knownFiles} onFocus={onFocus} onSaveStyle={onSaveStyle} onOpenProjectModels={onOpenProjectModels} onOpenDesign={onOpenDesign} onChanged={onChanged} />
+      <Board client={client} root={root} phone={phone} files={files} knownFiles={knownFiles} onFocus={onFocus} onSaveStyle={onSaveStyle} onOpenProjectModels={onOpenProjectModels} onOpenDesign={onOpenDesign} onChanged={onChanged} onRenamed={onRenamed} />
     </ReactFlowProvider>
   );
 }
 
-function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void }) {
+function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, onOpenProjectModels, onOpenDesign, onChanged, onRenamed }: { client: EngineClient; root: string; phone: boolean; files?: ProjectFile[]; knownFiles?: ReadonlySet<string>; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void; onOpenProjectModels?: () => void; onOpenDesign?: (path: string) => void; onChanged?: () => void; onRenamed?: (from: string, to: string) => void }) {
   const [data, setData] = useState<CanvasBoardData>();
   const [boardId, setBoardId] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -424,6 +417,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const flow = useReactFlow<Shown, Edge>();
   const toast = useToast();
   const surface = useRef<HTMLDivElement>(null);
+  // Reactive node state lives in a per-Board store; Actions keeps one identity across rename,
+  // selection, picking and catalog updates, while its board-bound callbacks stay tied to their board.
+  const [uiStore] = useState(() => new CanvasUiStore());
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const dataRef = useRef<CanvasBoardData | undefined>(undefined);
   const boardIdRef = useRef(boardId);
@@ -451,6 +447,21 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     assetCacheRef.current.clear();
   }, [root]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
+  const snapSessionRef = useRef<{ id: string; context: SnapContext } | undefined>(undefined);
+  const moveSettleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const beginViewportMotion = useCallback(() => {
+    clearTimeout(moveSettleTimerRef.current);
+    moveSettleTimerRef.current = undefined;
+    uiStore.setViewportMoving(true);
+  }, [uiStore]);
+  const endViewportMotion = useCallback(() => {
+    clearTimeout(moveSettleTimerRef.current);
+    moveSettleTimerRef.current = setTimeout(() => {
+      moveSettleTimerRef.current = undefined;
+      uiStore.setViewportMoving(false);
+    }, MOTION_SETTLE_MS);
+  }, [uiStore]);
+  useEffect(() => () => clearTimeout(moveSettleTimerRef.current), []);
   const [altCopyIds, setAltCopyIds] = useState<ReadonlySet<string>>();
   const altCopyRef = useRef<{
     origins: Map<string, { x: number; y: number }>;
@@ -502,6 +513,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         setBoardId(result.board.id);
       }
       dataRef.current = result;
+      snapSessionRef.current = undefined;
       setData(result);
       const selectIds = pendingSelectionRef.current;
       const applyPending = Boolean(selectIds && result.board?.nodes.some((node) => selectIds.has(node.id)));
@@ -605,6 +617,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       const patched = applyOptimisticEdits(currentData, edits, assetCacheRef.current);
       if (!patched) return false;
       dataRef.current = patched;
+      snapSessionRef.current = undefined;
       setData(patched);
       setNodes((before) => toFlow(patched, root, before));
       setEdges((before) => lines(patched.board, before));
@@ -616,6 +629,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const [readyBoard, setReadyBoard] = useState<string>();
   const [settledBoard, setSettledBoard] = useState<string>();
   const viewportReady = Boolean(data) && (!boardKey || readyBoard === boardKey);
+  useLayoutEffect(() => {
+    uiStore.setViewportReady(viewportReady);
+  }, [uiStore, viewportReady]);
   const markBoardReady = useCallback((key: string) => setReadyBoard(key), []);
   const markBoardSettled = useCallback((key: string) => setSettledBoard(key), []);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -717,11 +733,12 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     (edits: unknown[]) => {
       const log = history.current;
       const targetBoard = current ?? "";
-      const applied = applyOptimistic(edits);
+      const activeBoard = dataRef.current?.board?.id ?? "";
+      const applied = targetBoard === activeBoard && applyOptimistic(edits);
       return trackEdit(targetBoard, async () => {
         const result = await edit(edits, targetBoard);
         if (result) {
-          record(log, result.undo);
+          if (log === history.current && targetBoard === (dataRef.current?.board?.id ?? "")) record(log, result.undo);
           if (!applied) reloadAfterEdits.current.add(targetBoard);
         }
         return result?.added;
@@ -757,12 +774,16 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     history.current = { undo: [], redo: [] };
     counted();
     setGuides((prev) => (prev.length ? [] : prev));
+    snapSessionRef.current = undefined;
+    clearTimeout(moveSettleTimerRef.current);
+    moveSettleTimerRef.current = undefined;
+    uiStore.setViewportMoving(false);
     altCopyRef.current = undefined;
     setAltCopyIds(undefined);
     pendingSelectionRef.current = undefined;
-    setRenamingId(undefined);
+    uiStore.setRenamingId(undefined);
     setPickingOnCanvas(undefined);
-  }, [current, counted]);
+  }, [current, counted, uiStore]);
   useEffect(() => {
     if (phone) return;
     // Text fields and dialogs keep their own editing shortcuts; a canvas out of sight isn't the one meant.
@@ -824,44 +845,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     };
   }, [step, phone]);
 
-  const [mediaModels, setMediaModels] = useState<Record<string, MediaModelList>>({});
-  const mediaModelsRef = useRef(mediaModels);
-  mediaModelsRef.current = mediaModels;
-  const models = useCallback((media: string): MediaModelList => mediaModels[media] ?? "loading", [mediaModels]);
-  const asked = useRef(new Set<string>());
-  // The latest request for each kind: an older answer arriving after it is dropped.
-  const latest = useRef(new Map<string, number>());
-  const loadModels = useCallback(
-    (media: string) => {
-      if (asked.current.has(media)) return;
-      asked.current.add(media);
-      const request = (latest.current.get(media) ?? 0) + 1;
-      latest.current.set(media, request);
-      client.run("models", { media }).then(
-        (result) => {
-          if (latest.current.get(media) !== request) return;
-          const entry = (result.data as { media: { models: Listed[]; off?: boolean }[] }).media[0];
-          const listed = entry?.models ?? [];
-          const shown = listed.map((model) => ({
-            ...model.node,
-            name: mediaModelName(model),
-            settings: model.settings,
-            ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}),
-            ...(model.maxVideos !== undefined ? { maxVideos: model.maxVideos } : {}),
-            ...(model.maxAudios !== undefined ? { maxAudios: model.maxAudios } : {}),
-            ...(model.default ? { default: true } : {}),
-          }));
-          setMediaModels((list) => ({ ...list, [media]: { models: shown, ...(entry?.off ? { off: true } : {}) } }));
-        },
-        () => {
-          if (latest.current.get(media) !== request) return;
-          asked.current.delete(media);
-          setMediaModels((list) => ({ ...list, [media]: "failed" }));
-        },
-      );
-    },
-    [client],
-  );
+  const loadModels = useCallback((media: string) => {
+    void uiStore.loadModels(client, media);
+  }, [client, uiStore]);
   // Pre-load model catalogs for kinds with remembered session settings so newly added nodes can validate them.
   useEffect(() => {
     for (const media of rememberedGeneration.kinds()) loadModels(media);
@@ -878,11 +864,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         ) {
           return;
         }
-        const shown = [...asked.current];
-        asked.current.clear();
-        for (const media of shown) loadModels(media);
+        uiStore.invalidateModels(client);
       }),
-    [loadModels],
+    [client, uiStore],
   );
   const rememberGeneration = useCallback((media: GenerationMediaKind, settings: RememberedGenerationSettings) => {
     rememberedGeneration.remember(media, settings);
@@ -969,8 +953,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [files, data?.mainDocument],
   );
   const placeNode = async (type: AddType, extra: Record<string, unknown>, at?: { x: number; y: number }, from?: PortMenu) => {
-    const width = SIZED[type]?.width ?? WIDTH;
-    const height = SIZED[type]?.height ?? (type === "video" || type === "audio" ? 180 : WIDTH);
+    const width = SIZED[type]?.width ?? (type === "audio" ? AUDIO_STAGE_SIZE.width : WIDTH);
+    const height = SIZED[type]?.height ?? (type === "audio" ? AUDIO_STAGE_SIZE.height : type === "video" ? 180 : WIDTH);
     const anchor = from && flow.getNode(from.node);
     const dropAt = at ?? from?.at;
     let position: { x: number; y: number };
@@ -1020,7 +1004,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     }
     const title = type === "image" ? t("canvas.newImage") : type === "group" ? t("canvas.group") : type === "table" ? t(`canvas.kind.${type}`) : undefined;
     const media = GEN_MEDIA[type];
-    const list = media ? mediaModelsRef.current[media] : undefined;
+    const list = media ? uiStore.models(media) : undefined;
     const remembered = media && typeof list === "object" ? rememberedGeneration.resolve(media, list.models, list.off) : {};
     const seededData: Record<string, unknown> = {
       ...(remembered.model ? { model: remembered.model } : {}),
@@ -1171,33 +1155,65 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [client, load, say],
   );
+  const inFlightDocumentSaves = useRef(new Map<string, Promise<SaveDocumentResult>>());
   const saveDocument = useCallback(
     async (filePath: string, content: string, base?: string, notifyOnConflict = false): Promise<SaveDocumentResult> => {
-      try {
-        const result = await client.run("file_write", { path: filePath, content, ...(base !== undefined ? { base } : {}) });
-        const data = result.data as { merged?: boolean; content?: string } | undefined;
-        const merged = Boolean(data?.merged && typeof data.content === "string");
-        const written = merged ? data!.content! : content;
-        await load();
-        return { status: "saved", content: written, ...(merged ? { merged: true } : {}) };
-      } catch (cause) {
-        if ((cause as { body?: { code?: string } }).body?.code === "conflict") {
-          if (notifyOnConflict) say(t("designDoc.conflict"));
+      const runSave = async (): Promise<SaveDocumentResult> => {
+        try {
+          const result = await client.run("file_write", { path: filePath, content, ...(base !== undefined ? { base } : {}) });
+          const data = result.data as { merged?: boolean; content?: string } | undefined;
+          const merged = Boolean(data?.merged && typeof data.content === "string");
+          const written = merged ? data!.content! : content;
           await load();
-          return { status: "conflict" };
+          return { status: "saved", content: written, ...(merged ? { merged: true } : {}) };
+        } catch (cause) {
+          if ((cause as { body?: { code?: string } }).body?.code === "conflict") {
+            if (notifyOnConflict) say(t("designDoc.conflict"));
+            await load();
+            return { status: "conflict" };
+          }
+          say(cause);
+          return { status: "failed" };
         }
-        say(cause);
-        return { status: "failed" };
+      };
+      const pending = runSave();
+      inFlightDocumentSaves.current.set(filePath, pending);
+      try {
+        return await pending;
+      } finally {
+        if (inFlightDocumentSaves.current.get(filePath) === pending) inFlightDocumentSaves.current.delete(filePath);
       }
     },
     [client, load, say],
   );
-  const [renamingId, setRenamingId] = useState<string>();
-  const startRename = useCallback((nodeId: string) => setRenamingId(nodeId), []);
+  const startRename = useCallback((nodeId: string) => uiStore.setRenamingId(nodeId), [uiStore]);
   const finishRename = useCallback(
     (node: CanvasNode, next?: string) => {
-      setRenamingId((currentId) => (currentId === node.id ? undefined : currentId));
+      uiStore.clearRenaming(node.id);
       if (!next) return;
+      // A document node is its Markdown file, so renaming it renames the file; engine `moveAssets` clears any stale title across boards.
+      const filePath = node.type === "document" && typeof node.data.path === "string" ? node.data.path : undefined;
+      if (filePath && !dataRef.current?.documents[filePath]?.missing) {
+        const renamed = renamedDocumentName(next, filePath);
+        if (renamed.kind === "invalid") return;
+        if (renamed.kind === "same") {
+          if (node.title) void change([{ op: "update", id: node.id, title: null }]);
+          return;
+        }
+        void (async () => {
+          try {
+            const pendingSave = inFlightDocumentSaves.current.get(filePath);
+            if (pendingSave) await pendingSave;
+            const result = (await client.run("file_rename", { path: filePath, name: renamed.name })).data as { path?: string } | undefined;
+            if (result?.path && result.path !== filePath) onRenamed?.(filePath, result.path);
+            onChanged?.();
+            await load();
+          } catch (cause) {
+            say(cause);
+          }
+        })();
+        return;
+      }
       const editOp =
         node.type === "group"
           ? { op: "update", id: node.id, title: next, data: { name: next } }
@@ -1206,7 +1222,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             : { op: "update", id: node.id, title: next };
       void change([editOp]);
     },
-    [change],
+    [change, client, load, onChanged, onRenamed, say, uiStore],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number; kinds: ("image" | "video" | "audio")[] }>();
@@ -1231,8 +1247,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   useEffect(() => {
     if (!pickingOnCanvas) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
       if (document.querySelector('[role="dialog"]')) return;
+      if (isEditableTarget(event.target) || (event.target instanceof HTMLElement && event.target.closest(".user-message-editor"))) return;
       event.preventDefault();
       event.stopPropagation();
       const targetId = pickingOnCanvas;
@@ -1278,6 +1295,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [root, placeBeside, say],
   );
+  // Mirror remaining Board-owned values into the UI store in one batched layout update (never during render).
+  useLayoutEffect(() => {
+    uiStore.setBoard({ knownFiles, tools, mainDocument });
+  }, [uiStore, knownFiles, tools, mainDocument]);
   const onOpenDesignRef = useRef(onOpenDesign);
   onOpenDesignRef.current = onOpenDesign;
   const onOpenProjectModelsRef = useRef(onOpenProjectModels);
@@ -1286,56 +1307,62 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const hasOpenProjectModels = Boolean(onOpenProjectModels);
   const openDesign = useMemo(() => (hasOpenDesign ? (path: string) => onOpenDesignRef.current?.(path) : undefined), [hasOpenDesign]);
   const openProjectModels = useMemo(() => (hasOpenProjectModels ? () => onOpenProjectModelsRef.current?.() : undefined), [hasOpenProjectModels]);
-  const actions = useMemo(
+  const actions = useMemo<CanvasActions>(
     () => ({
       boardId: current ?? "",
       root,
-      knownFiles,
       readOnly: phone,
-      multiSelected,
+      ui: uiStore,
       change,
       run,
       cancelRun,
-      models,
       loadModels,
       placeBeside,
       openPort,
-      tools,
       applyTool,
-      mainDocument,
       setMain,
       saveDocument,
-      renamingId,
       startRename,
       finishRename,
-      openDesign,
-      openProjectModels,
       pickReferences,
       removeLibraryReference,
-      pickingOnCanvas,
       togglePickOnCanvas,
       rememberGeneration,
+      ...(openDesign ? { openDesign } : {}),
+      ...(openProjectModels ? { openProjectModels } : {}),
     }),
-    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration],
+    [current, root, phone, uiStore, change, run, cancelRun, loadModels, placeBeside, openPort, applyTool, setMain, saveDocument, startRename, finishRename, pickReferences, removeLibraryReference, togglePickOnCanvas, rememberGeneration, openDesign, openProjectModels],
   );
-  // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
+  // Dedicated edge hover store so hovering one wire only re-renders the 1-2 affected edges (not all edges or Board).
   const markerPrefix = useId().replace(/:/g, "");
-  const [hoveredEdge, setHoveredEdge] = useState<{ id: string; ready: boolean }>();
   const hoveredRef = useRef<{ id: string; ready: boolean }>(undefined);
+  const hoverListenersRef = useRef(new Set<() => void>());
   const leavingEdge = useRef(false);
   const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
-  const setHover = (next?: { id: string; ready: boolean }) => {
-    hoveredRef.current = next;
-    setHoveredEdge(next);
-  };
-  const enterEdge = useCallback((id: string, immediate = false) => {
-    clearTimeout(hoverTimer.current);
-    leavingEdge.current = false;
-    if (hoveredRef.current?.id === id && hoveredRef.current.ready) return;
-    setHover({ id, ready: immediate });
-    if (!immediate) hoverTimer.current = setTimeout(() => hoveredRef.current?.id === id && setHover({ id, ready: true }), 120);
+  const getHover = useCallback(() => hoveredRef.current, []);
+  const subscribeHover = useCallback((listener: () => void) => {
+    hoverListenersRef.current.add(listener);
+    return () => {
+      hoverListenersRef.current.delete(listener);
+    };
   }, []);
+  const setHover = useCallback((next?: { id: string; ready: boolean }) => {
+    const prev = hoveredRef.current;
+    if (prev?.id === next?.id && prev?.ready === next?.ready) return;
+    hoveredRef.current = next;
+    for (const listener of hoverListenersRef.current) listener();
+  }, []);
+  const enterEdge = useCallback(
+    (id: string, immediate = false) => {
+      clearTimeout(hoverTimer.current);
+      leavingEdge.current = false;
+      if (hoveredRef.current?.id === id && hoveredRef.current.ready) return;
+      setHover({ id, ready: immediate });
+      if (!immediate) hoverTimer.current = setTimeout(() => hoveredRef.current?.id === id && setHover({ id, ready: true }), 120);
+    },
+    [setHover],
+  );
   const moveEdge = useCallback(
     (id: string) => {
       if (leavingEdge.current || hoveredRef.current?.id !== id) enterEdge(id);
@@ -1349,7 +1376,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       leavingEdge.current = false;
       setHover(undefined);
     }, 250);
-  }, []);
+  }, [setHover]);
   // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
   // ones (a picture's style saved as a Skill among them); on an edge, Disconnect.
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown; edge?: EdgeRef }>();
@@ -1365,7 +1392,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   );
   const edgeContext = useMemo(
     () => ({
-      hovered: hoveredEdge,
+      getHover,
+      subscribeHover,
       enter: enterEdge,
       leave: leaveEdge,
       openMenu: openEdgeMenu,
@@ -1373,7 +1401,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       arrowHover: `${markerPrefix}-arrow-hover`,
       arrowSelected: `${markerPrefix}-arrow-selected`,
     }),
-    [hoveredEdge, enterEdge, leaveEdge, openEdgeMenu, markerPrefix],
+    [getHover, subscribeHover, enterEdge, leaveEdge, openEdgeMenu, markerPrefix],
   );
   // The board as its file has it, indexed by id for O(1) lookups.
   const savedById = useMemo(() => new Map((data?.board?.nodes ?? []).map((node) => [node.id, node])), [data?.board?.nodes]);
@@ -1625,10 +1653,14 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     return () => document.removeEventListener("keydown", onKey, true);
   }, [altCopyIds, setNodes]);
 
-  // Snap single-node drags to sibling edges/centers purely from React Flow's measured bounds (zero DOM reads).
+  // Snap single-node drags to sibling edges/centers purely from React Flow's measured bounds (zero DOM reads),
+  // reusing one precomputed candidate snapshot across pointermove frames for the active drag.
   const handleNodesChange = useCallback<OnNodesChange<Shown>>(
     (changes) => {
-      const clearGuides = () => setGuides((prev) => (prev.length ? [] : prev));
+      const clearGuides = () => {
+        snapSessionRef.current = undefined;
+        setGuides((prev) => (prev.length ? [] : prev));
+      };
       const cancelledOrigins = altCopyRef.current?.cancelled ? altCopyRef.current.origins : undefined;
       if (cancelledOrigins) {
         clearGuides();
@@ -1643,17 +1675,35 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         onNodesChange(changes);
         return;
       }
+      if (changes.getByType("dimensions").length || changes.getByType("add").length || changes.getByType("remove").length) {
+        snapSessionRef.current = undefined;
+      }
       const positions = changes.getByType("position");
       const moving = positions.filter((item) => item.dragging === true && item.position !== undefined);
       if (moving.length === 1) {
-        const all = flow.getNodes();
         const changeItem = moving[0]!;
-        const otherDragging = all.some((node) => node.dragging && node.id !== changeItem.id);
-        const dragged = all.find((node) => node.id === changeItem.id);
-        if (!otherDragging && dragged) {
-          const snapshot = all.map((node) => toDragNode(node, node.id === changeItem.id ? changeItem.position! : node.position));
-          const active = snapshot.find((node) => node.id === changeItem.id)!;
-          const snapped = snapNodeAlignment(active, snapshot, SNAP_THRESHOLD);
+        if (positions.some((item) => item.id !== changeItem.id)) {
+          snapSessionRef.current = undefined;
+        }
+        let session = snapSessionRef.current;
+        let dragged: Shown | undefined;
+        if (!session || session.id !== changeItem.id) {
+          const all = flow.getNodes();
+          const otherDragging = all.some((node) => node.dragging && node.id !== changeItem.id);
+          dragged = all.find((node) => node.id === changeItem.id);
+          if (!otherDragging && dragged) {
+            const snapshot = all.map((node) => toDragNode(node, node.id === changeItem.id ? changeItem.position! : node.position));
+            session = { id: changeItem.id, context: prepareSnapContext(changeItem.id, snapshot) };
+            snapSessionRef.current = session;
+          } else {
+            snapSessionRef.current = undefined;
+          }
+        } else {
+          dragged = flow.getNode(changeItem.id);
+        }
+        if (session && dragged) {
+          const active = toDragNode(dragged, changeItem.position!);
+          const snapped = snapNodeWithContext(active, session.context, SNAP_THRESHOLD);
           setGuides((prev) => (sameGuides(prev, snapped.guides) ? prev : snapped.guides));
           if (snapped.position.x !== changeItem.position!.x || snapped.position.y !== changeItem.position!.y) {
             changes.remove(changeItem);
@@ -1671,6 +1721,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
 
   // Starts Option/Alt-drag duplication when the user initiates a drag while holding Alt/Option.
   const handleNodeDragStart = (event: MouseEvent | TouchEvent, _node: Shown, dragged: Shown[]) => {
+    snapSessionRef.current = undefined;
     setAddMenu(undefined);
     setPortMenu(undefined);
     setContextMenu(undefined);
@@ -1709,6 +1760,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   // Saves moved positions, reparents nodes dragged into or out of groups, and expands groups when children overflow an edge;
   // during an Option/Alt-drag, snaps originals back locally and commits cloned copy nodes atomically at the drop spots.
   const handleNodeDragStop = (moved: Shown[]) => {
+    snapSessionRef.current = undefined;
     setGuides((prev) => (prev.length ? [] : prev));
     const session = altCopyRef.current;
     if (session) {
@@ -1839,12 +1891,27 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [pickTarget, pickLinked, pickBlocked, data],
   );
+  const wrappedNodesRef = useRef(new WeakMap<Shown, { copying: boolean; selectedMedia: boolean; wrapped: Shown }>());
   const displayNodes = useMemo(() => {
-    if (!pickTarget && !altCopyIds?.size) return nodes;
+    if (!pickTarget && !altCopyIds?.size && !multiSelected) return nodes;
+    const cache = wrappedNodesRef.current;
     return nodes.map((shown) => {
       const copying = Boolean(altCopyIds?.has(shown.id));
-      const nextData = copying ? { ...shown.data, altCopying: true } : shown.data;
-      if (!pickTarget) return copying ? { ...shown, data: nextData } : shown;
+      const selectedMedia = multiSelected && Boolean(shown.selected) && shown.type === "media";
+      if (!pickTarget) {
+        if (!copying && !selectedMedia) return shown;
+        const cached = cache.get(shown);
+        if (cached && cached.copying === copying && cached.selectedMedia === selectedMedia) return cached.wrapped;
+        const wrapped: Shown = {
+          ...shown,
+          data: { ...shown.data, ...(copying ? { altCopying: true } : {}), ...(selectedMedia ? { multiSelected: true } : {}) },
+        };
+        cache.set(shown, { copying, selectedMedia, wrapped });
+        return wrapped;
+      }
+      const nextData = copying || selectedMedia
+        ? { ...shown.data, ...(copying ? { altCopying: true } : {}), ...(selectedMedia ? { multiSelected: true } : {}) }
+        : shown.data;
       const state = pickStateOf(shown.data.node);
       const title = nodeDisplayName(shown.data.node, data);
       const className =
@@ -1867,11 +1934,12 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
               : title;
       return { ...shown, data: nextData, className, ariaLabel };
     });
-  }, [nodes, pickTarget, pickStateOf, data, altCopyIds]);
+  }, [nodes, pickTarget, pickStateOf, data, altCopyIds, multiSelected]);
   const pickLinkedCount = pickTarget && pickLinked ? (data?.board?.nodes.filter((node) => pickLinked.has(node.id)).length ?? 0) : 0;
 
   return (
     <Actions.Provider value={actions}>
+      <PickingOnCanvas.Provider value={pickingOnCanvas}>
       <EdgeContext.Provider value={edgeContext}>
       <div
         ref={surface}
@@ -1985,12 +2053,15 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           }}
           onMoveStart={() => {
             surface.current?.classList.add("is-moving");
+            beginViewportMotion();
             setAddMenu(undefined);
             setPortMenu(undefined);
             setContextMenu(undefined);
           }}
           onMoveEnd={(_event, viewport) => {
             surface.current?.classList.remove("is-moving");
+            uiStore.setViewportZoom(viewport.zoom);
+            endViewportMotion();
             if (viewportReady && current) scheduleSaveViewport(root, current, viewport);
           }}
           deleteKeyCode={phone || pickTarget ? null : ["Backspace", "Delete"]}
@@ -2014,12 +2085,15 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           </svg>
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />
           {guides.length > 0 && <AlignmentGuides guides={guides} />}
-          <ZoomVariable target={surface} />
+          <ZoomVariable target={surface} ui={uiStore} />
           <PinchZoomOverScrollingContent
             target={surface}
             minZoom={MIN_ZOOM}
             maxZoom={MAX_ZOOM}
             onZoom={(viewport) => {
+              beginViewportMotion();
+              uiStore.setViewportZoom(viewport.zoom);
+              endViewportMotion();
               if (viewportReady && current) scheduleSaveViewport(root, current, viewport);
             }}
           />
@@ -2230,6 +2304,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         )}
       </div>
       </EdgeContext.Provider>
+      </PickingOnCanvas.Provider>
     </Actions.Provider>
   );
 }
@@ -2238,7 +2313,18 @@ const CONNECTION_LINE_STYLE = { stroke: "var(--canvas-edge-color)", strokeWidth:
 
 type EdgeRef = Pick<Edge, "id" | "source" | "target">;
 
-const EdgeContext = createContext<{ hovered?: { id: string; ready: boolean }; enter(id: string, immediate?: boolean): void; leave(): void; openMenu(event: React.MouseEvent, edge: EdgeRef): void; arrow: string; arrowHover: string; arrowSelected: string }>({
+const EdgeContext = createContext<{
+  getHover(): { id: string; ready: boolean } | undefined;
+  subscribeHover(listener: () => void): () => void;
+  enter(id: string, immediate?: boolean): void;
+  leave(): void;
+  openMenu(event: React.MouseEvent, edge: EdgeRef): void;
+  arrow: string;
+  arrowHover: string;
+  arrowSelected: string;
+}>({
+  getHover: () => undefined,
+  subscribeHover: () => () => {},
   enter() {},
   leave() {},
   openMenu() {},
@@ -2250,10 +2336,14 @@ const EdgeContext = createContext<{ hovered?: { id: string; ready: boolean }; en
 /** A connection line with CSS hover/selected highlight, a generous hit area, and a midpoint disconnect button. */
 const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected }: EdgeProps) {
   const { readOnly, change } = useContext(Actions);
-  const { hovered, enter, leave, openMenu, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
+  const { getHover, subscribeHover, enter, leave, openMenu, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
+  const hoverState = useSyncExternalStore(subscribeHover, () => {
+    const hovered = getHover();
+    return hovered?.id === id ? (hovered.ready ? 2 : 1) : 0;
+  });
   const [edgePath, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
-  const isHovered = hovered?.id === id;
-  const showDelete = !readOnly && (Boolean(selected) || (isHovered && hovered.ready));
+  const isHovered = hoverState > 0;
+  const showDelete = !readOnly && (Boolean(selected) || hoverState === 2);
   const markerEnd = selected ? `url(#${arrowSelected})` : isHovered ? `url(#${arrowHover})` : `url(#${arrow})`;
   return (
     <>
@@ -2337,12 +2427,21 @@ function PinchZoomOverScrollingContent({ target, minZoom, maxZoom, onZoom }: { t
   return null;
 }
 
-/** Tells the CSS the zoom, so a node's label, frame and handles keep their size on screen. */
-function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | null> }) {
+/** Tells CSS the zoom (throttled to ~2.5% steps during active gestures, snapped to exact zoom once motion settles) and updates the quantized zoom tier. */
+function ZoomVariable({ target, ui }: { target: React.RefObject<HTMLDivElement | null>; ui: CanvasUiStore }) {
   const zoom = useViewportStore((state) => state.transform[2]);
+  const moving = useSyncExternalStore(ui.subscribe, () => ui.snapshot.mediaPolicy.moving);
+  const lastCssZoom = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
-    target.current?.style.setProperty("--canvas-zoom", String(zoom));
-  }, [target, zoom]);
+    ui.setViewportZoom(zoom);
+    const host = target.current;
+    if (!host) return;
+    const prev = lastCssZoom.current;
+    if (moving && prev !== undefined && Math.abs(zoom - prev) / Math.max(prev, 0.05) < 0.025) return;
+    if (prev === zoom) return;
+    lastCssZoom.current = zoom;
+    host.style.setProperty("--canvas-zoom", String(zoom));
+  }, [target, ui, zoom, moving]);
   return null;
 }
 

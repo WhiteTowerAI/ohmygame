@@ -23,7 +23,7 @@ import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { AgentProcess, agentUpdateCommand, isSlashControlCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
-import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
+import type { AgentLimit, ChatItem, ChatModel, ChatSummary, ChatUsage, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -2016,6 +2016,7 @@ describe("ACP agent", () => {
     await engine.close();
     delete process.env.FAKE_ACP_SIGNED_OUT;
     delete process.env.FAKE_ACP_REQUIRE_MODEL_SET;
+    delete process.env.FAKE_ACP_STALE_RESUME;
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   });
   afterAll(() => {
@@ -2082,6 +2083,85 @@ describe("ACP agent", () => {
     expect(modelRequests.at(-1)?.params).toEqual({ sessionId, configId: "model", value: "fake-fast" });
     expect(texts((await send("which model again", { chat: third.id })).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(requests("session/set_config_option").length).toBe(3);
+  });
+
+  test("Antigravity recovers a resumed session whose unchanged valid model is rejected with a plain-text warning (#2132)", async () => {
+    const AGY = { ...SPEC, id: "antigravity", title: "Antigravity" };
+    const drivers = () => ({ antigravity: acpDriver(AGY, { program: process.execPath }) });
+    await engine.close();
+    await start(drivers());
+    const chat = (await client.run("chat_start", { agent: "antigravity", model: "fake-fast" })).data as ChatSummary;
+    expect(texts((await send("before", { chat: chat.id })).items).at(-1)).toBe("agent:You said: before");
+    const session = sessionOf(chat.id)!;
+    expect(session).toBeTruthy();
+
+    // The resumed session reports the valid current model but answers the first prompt with agy's retired-model
+    // warning and end_turn; confirming the model once retries and recovers without showing the warning.
+    process.env.FAKE_ACP_STALE_RESUME = "once";
+    await engine.close();
+    await start(drivers());
+    const configsBefore = requests("session/set_config_option").length;
+    const promptsBefore = requests("session/prompt").length;
+    const recovered = await send("after", { chat: chat.id });
+    expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
+    expect(requests("session/set_config_option").slice(configsBefore)).toEqual([
+      { method: "session/set_config_option", params: { sessionId: session, configId: "model", value: "fake-fast" } },
+    ]);
+    expect(requests("session/prompt").slice(promptsBefore).map((each) => each.params.sessionId)).toEqual([session, session]);
+    expect(texts(recovered.items)).toEqual(["user:after", "agent:You said: after"]);
+    expect(sessionOf(chat.id)).toBe(session);
+
+    // A persistently stale resumed session falls back to a fresh one with the chat's handoff and updated session id.
+    process.env.FAKE_ACP_STALE_RESUME = "always";
+    await engine.close();
+    await start(drivers());
+    // A normal reply quoting the diagnostic must stream through without replay.
+    const beforeQuote = requests("session/prompt").length;
+    const quoted = await send("quote warning", { chat: chat.id });
+    expect(texts(quoted.items).at(-1)).toContain("MODEL_PLACEHOLDER_M532: model not found is the warning you asked about.");
+    expect(requests("session/prompt")).toHaveLength(beforeQuote + 1);
+    // Once the executor has replied, even a verbatim diagnostic is ordinary content.
+    const verbatim = await send("repeat exactly", { chat: chat.id });
+    expect(texts(verbatim.items).at(-1)).toMatch(/MODEL_PLACEHOLDER_M532: model not found$/);
+    expect(requests("session/prompt")).toHaveLength(beforeQuote + 2);
+    expect(sessionOf(chat.id)).toBe(session);
+
+    await engine.close();
+    await start(drivers());
+    const beforeTool = requests("session/prompt").length;
+    const worked = await send("tool then warning", { chat: chat.id });
+    expect(texts(worked.items).at(-1)).toMatch(/MODEL_PLACEHOLDER_M532: model not found$/);
+    expect(requests("session/prompt")).toHaveLength(beforeTool + 1);
+    expect(sessionOf(chat.id)).toBe(session);
+
+    await engine.close();
+    await start(drivers());
+    const beforeFallback = requests("session/prompt").length;
+    const freshBefore = requests("session/new").length;
+    const fallback = await send("again", { chat: chat.id });
+    expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
+    expect(requests("session/new").length).toBe(freshBefore + 1);
+    const freshPrompt = requests("session/prompt").at(-1)!;
+    expect(requests("session/prompt").slice(beforeFallback).map((each) => each.params.sessionId)).toEqual([session, session, freshPrompt.params.sessionId]);
+    expect(freshPrompt.params.prompt[0].text).toContain("The previous agent session could not be resumed");
+    expect(freshPrompt.params.prompt[0].text).toContain("Person: before");
+    expect(freshPrompt.params.sessionId).not.toBe(session);
+    expect(sessionOf(chat.id)).toBe(freshPrompt.params.sessionId);
+    expect(texts(fallback.items)).toEqual(["user:again", `agent:You said: ${freshPrompt.params.prompt[0].text}`]);
+    const fallbackCommands = (await client.run("chat_commands", { chat: chat.id })).data as { commands: { name: string }[] };
+    expect(fallbackCommands.commands.map((each) => each.name)).toEqual(["init", "review"]);
+
+    // A prior "model not specified" error already forced the binding in this process.
+    process.env.FAKE_ACP_REQUIRE_MODEL_SET = "1";
+    await engine.close();
+    await start(drivers());
+    const previous = freshPrompt.params.sessionId;
+    const beforeBinding = requests("session/set_config_option").length;
+    const beforeRetry = requests("session/prompt").length;
+    await send("both errors", { chat: chat.id });
+    expect(requests("session/set_config_option").slice(beforeBinding).filter((each) => each.params.sessionId === previous)).toHaveLength(1);
+    expect(requests("session/prompt").slice(beforeRetry).filter((each) => each.params.sessionId === previous)).toHaveLength(2);
+    expect(sessionOf(chat.id)).not.toBe(previous);
   });
 
   test("replies and tool calls stream in; the first message tells it OhMyGame's ways and servers; a new process resumes its session", async () => {
@@ -4273,6 +4353,381 @@ rl.on("line", (line) => {
     }
   });
 
+  test("ACP unwraps OpenCode CodeMode execute tool calls and guards permission checks", async () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "omg-acp-opencode-codemode-"));
+    try {
+      const script = path.join(temp, "opencode-codemode.mjs");
+      writeFileSync(
+        script,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "oc-cm" } });
+  if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (text.includes("permission-check")) {
+      return send({
+        jsonrpc: "2.0",
+        id: "perm-cm",
+        method: "session/request_permission",
+        params: {
+          sessionId: "oc-cm",
+          options: [
+            { optionId: "once", kind: "allow_once" },
+            { optionId: "always", kind: "allow_always" },
+            { optionId: "deny", kind: "reject_once" },
+          ],
+          toolCall: {
+            toolCallId: "cm-perm",
+            name: "execute",
+            title: "execute",
+            kind: "other",
+            rawInput: { code: 'await tools.ohmygame["gen_image"]({ prompt: "hero" });' },
+          },
+        },
+      });
+    }
+    // 1. Single MCP call wrapped in OpenCode v2.1+ CodeMode execute:
+    //    empty pending frame must be deferred, in_progress previews MCP, completed unwraps metadata.toolCalls.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cm-1",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "pending",
+          locations: [],
+          rawInput: {},
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-1",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "in_progress",
+          locations: [],
+          rawInput: { code: 'return await tools.ohmygame["gen_image"]({ prompt: "hero sprite" });' },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-1",
+          status: "completed",
+          locations: [],
+          content: [{ type: "content", content: { type: "text", text: "saved assets/hero.png" } }],
+          rawOutput: {
+            metadata: {
+              toolCalls: [{ tool: "ohmygame.gen_image", status: "completed", input: { prompt: "hero sprite" } }],
+            },
+          },
+        },
+      },
+    });
+    // 2. Multi-call CodeMode execute with built-in tools + a failing call:
+    //    in_progress renders concise preview; failed unwraps into 4 individual steps with error detail only on the failed step.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cm-2",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "pending",
+          rawInput: {},
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-2",
+          status: "in_progress",
+          rawInput: {
+            code: 'await tools.read({ filePath: "src/main.ts" }); await tools.patch({ patchText: "*** Update File: src/main.ts" }); await tools.shell({ command: "bun test" }); await tools.webfetch({ url: "https://example.test" });',
+          },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-2",
+          status: "failed",
+          rawOutput: {
+            error: "HTTP 502 from upstream",
+            metadata: {
+              toolCalls: [
+                { tool: "read", status: "completed", input: { filePath: "src/main.ts" } },
+                { tool: "patch", status: "completed", input: { patchText: "*** Begin Patch\\n*** Update File: src/main.ts\\n@@\\n-a\\n+b" } },
+                { tool: "shell", status: "completed", input: { command: "bun test" } },
+                { tool: "webfetch", status: "error", input: { url: "https://example.test" } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    // Trailing sparse completed update after unwrapping must not clobber index 0.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-2",
+          status: "completed",
+        },
+      },
+    });
+    // 2b. Outer script throws after an inner read completed: inner read stays done, outer failure reported separately.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-outer-fail",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "failed",
+          rawOutput: {
+            error: "ReferenceError: boom",
+            metadata: {
+              toolCalls: [{ tool: "read", status: "completed", input: { filePath: "README.md" } }],
+            },
+          },
+        },
+      },
+    });
+    // 2c. Unfinished inner call (status: "running") when outer execute fails must be marked failed, not done.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-unfinished",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "failed",
+          rawOutput: {
+            error: "Timed out",
+            metadata: {
+              toolCalls: [{ tool: "shell", status: "running", input: { command: "sleep 999" } }],
+            },
+          },
+        },
+      },
+    });
+    // 3. Pure JS execute with empty toolCalls settles cleanly without crashing.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cm-3",
+          name: "execute",
+          title: "execute",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { code: "return 1 + 1;" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "oc-cm",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cm-3",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "2" } }],
+          rawOutput: { metadata: { toolCalls: [] } },
+        },
+      },
+    });
+    return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+  if (msg.id === "perm-cm") {
+    return send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      );
+      const events: { id: string; title: string; status: string; detail?: string; step?: unknown }[] = [];
+      const asked: { title: string; always?: boolean; key?: string; step?: unknown }[] = [];
+      let done!: () => void;
+      const sink: DriverSink = {
+        session() {},
+        text() {},
+        tool(id, title, status, detail, step) {
+          events.push({ id, title, status, detail, step });
+        },
+        confirm: async (req) => {
+          asked.push({ title: req.title, always: req.always, key: req.key, step: req.step });
+          return "no";
+        },
+        questions: async () => undefined,
+        ended() {
+          done();
+        },
+        exited() {},
+      };
+      const session = acpDriver(
+        { id: "opencode", title: "OpenCode", driver: "acp", command: process.execPath, args: [script] },
+        { program: process.execPath },
+      ).start(
+        {
+          cwd: temp,
+          env: { OMG_HOME: path.join(temp, "home") },
+          permission: "ask",
+          ohmygameTools: () => new Set(["gen_image"]),
+        },
+        sink,
+      );
+      try {
+        await new Promise<void>((resolve) => {
+          done = resolve;
+          session.send({ text: "run codemode", images: [] });
+        });
+
+        // Empty pending frames must never emit bare "execute" tool items.
+        expect(events.filter((e) => e.id.endsWith("-tool-cm-1"))).toEqual([
+          {
+            id: expect.stringContaining("-tool-cm-1"),
+            title: "ohmygame:gen_image",
+            status: "running",
+            detail: undefined,
+            step: { action: "mcp", server: "ohmygame", name: "gen_image" },
+          },
+          {
+            id: expect.stringContaining("-tool-cm-1"),
+            title: "ohmygame:gen_image",
+            status: "done",
+            detail: "saved assets/hero.png",
+            step: { action: "mcp", server: "ohmygame", name: "gen_image" },
+          },
+        ]);
+
+        // Multi-call execute previews concisely while running, then unwraps into 4 typed steps with non-colliding IDs.
+        const cm2 = events.filter((e) => e.id.includes("-cm-2"));
+        expect(cm2).toHaveLength(5);
+        expect(cm2[0]).toMatchObject({
+          status: "running",
+          title: "read, patch, shell (+1)",
+          step: { action: "other", name: "read, patch, shell (+1)" },
+        });
+        expect(cm2[1]).toMatchObject({
+          id: cm2[0]!.id,
+          status: "done",
+          detail: undefined,
+          step: { action: "read", target: "src/main.ts" },
+        });
+        expect(cm2[2]).toMatchObject({
+          id: expect.stringMatching(/-cm-cm-2-1$/),
+          status: "done",
+          detail: undefined,
+          step: { action: "edit", target: "src/main.ts" },
+        });
+        expect(cm2[3]).toMatchObject({
+          id: expect.stringMatching(/-cm-cm-2-2$/),
+          status: "done",
+          detail: undefined,
+          step: { action: "command", target: "bun test" },
+        });
+        expect(cm2[4]).toMatchObject({
+          id: expect.stringMatching(/-cm-cm-2-3$/),
+          status: "failed",
+          detail: "HTTP 502 from upstream",
+          step: { action: "web_fetch", target: "https://example.test" },
+        });
+
+        // Outer script error after inner calls succeeded keeps inner read `done` and emits a separate failed outer step.
+        const cmOuter = events.filter((e) => e.id.includes("cm-outer-fail"));
+        expect(cmOuter).toMatchObject([
+          { status: "done", detail: undefined, step: { action: "read", target: "README.md" } },
+          { id: expect.stringMatching(/-cm-cm-outer-fail-outer$/), title: "execute", status: "failed", detail: "ReferenceError: boom", step: { action: "other", name: "execute" } },
+        ]);
+
+        // Unfinished inner call when outer execute failed is marked `failed`, never `done`.
+        const cmUnfinished = events.filter((e) => e.id.includes("cm-unfinished"));
+        expect(cmUnfinished).toMatchObject([
+          { status: "failed", detail: "Timed out", step: { action: "command", target: "sleep 999" } },
+        ]);
+
+        // Pure JS execute without tool calls falls back cleanly.
+        const cm3 = events.filter((e) => e.id.endsWith("-tool-cm-3"));
+        expect(cm3).toMatchObject([
+          { title: "execute", status: "running", step: { action: "other", name: "execute" } },
+          { title: "execute", status: "done", detail: "2", step: { action: "other", name: "execute" } },
+        ]);
+
+        // Security regression: CodeMode execute scripts mentioning tools.ohmygame.* must never auto-approve in Ask mode
+        // or offer a sticky "always" permission rule.
+        await new Promise<void>((resolve) => {
+          done = resolve;
+          session.send({ text: "permission-check", images: [] });
+        });
+        expect(asked).toHaveLength(1);
+        expect(asked[0]).toMatchObject({
+          always: false,
+          key: undefined,
+          step: { action: "mcp", server: "ohmygame", name: "gen_image" },
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
   test("Claude isolates parent_tool_use_id subagent streams from parent reply, mark, context, and todos", async () => {
     const temp = mkdtempSync(path.join(os.tmpdir(), "omg-subagent-claude-"));
     try {
@@ -4770,6 +5225,342 @@ rl.on("line", (line) => {
       expect(((await c.run("chat_models", { agent: "dyn" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["dyn-v2"]);
     } finally {
       await engine?.close();
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Antigravity ACP driver probes sign-in status via `agy login --status`", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agy-auth-")));
+    const fakeAgy = path.join(temp, process.platform === "win32" ? "agy.cmd" : "agy");
+    const fixture = path.resolve(import.meta.dirname, "fixtures/fake-agy.ts");
+    writeFileSync(
+      fakeAgy,
+      process.platform === "win32"
+        ? `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const prevAuth = process.env.FAKE_AGY_AUTH;
+    try {
+      const driver = acpDriver(
+        { id: "antigravity", title: "Antigravity CLI", driver: "acp", command: "agy", args: ["acp"] },
+        { program: fakeAgy },
+      );
+      process.env.FAKE_AGY_AUTH = "signed-in";
+      expect(await driver.auth?.()).toEqual({ signedIn: true, account: "tester@example.com", detail: "Google OAuth" });
+      process.env.FAKE_AGY_AUTH = "signed-out";
+      expect(await driver.auth?.()).toEqual({ signedIn: false });
+      process.env.FAKE_AGY_AUTH = "signed-out-zero";
+      expect(await driver.auth?.()).toEqual({ signedIn: false });
+      process.env.FAKE_AGY_AUTH = "old";
+      expect(await driver.auth?.()).toBeUndefined();
+    } finally {
+      if (prevAuth === undefined) delete process.env.FAKE_AGY_AUTH;
+      else process.env.FAKE_AGY_AUTH = prevAuth;
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("driver usage accounting: ACP load/resume cost & token normalization, Codex idle baseline/stale turnId/exit recovery, Claude fork baseline, and Pi exit-during-stats recovery", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-usage-drivers-")));
+    try {
+    const game = path.join(temp, "game");
+    mkdirSync(game);
+    writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+
+    // 1. ACP driver: session/load keeps replayed cost baseline while dropping replayed context; session/resume starts
+    // with unknown cost baseline; output-only and fresh-only totalTokens usage are preserved; pure /usage emits nothing.
+    const acpScript = path.join(temp, "fake-acp-usage.mjs");
+    writeFileSync(
+      acpScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+const mode = process.env.ACP_MODE || "load";
+let prompts = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    return out({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: mode === "load" || mode === "load-eur",
+          sessionCapabilities: mode === "resume" ? { resume: {} } : {},
+        },
+      },
+    });
+  }
+  if (msg.method === "session/load") {
+    const cost = mode === "load-eur" ? { amount: 10, currency: "EUR" } : { amount: 1.0, currency: "USD" };
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "usage_update", cost, used: 2222, size: 10000 } } });
+    return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+  if (msg.method === "session/resume") {
+    return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+  if (msg.method === "session/new") {
+    return out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-new" } });
+  }
+  if (msg.method === "session/prompt") {
+    const text = msg.params.prompt?.[0]?.text || "";
+    if (text.trim() === "/usage") {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+    if (text.includes("output-only")) {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { outputTokens: 42 } } });
+    }
+    if (text.includes("fresh-total")) {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, cachedReadTokens: 30, outputTokens: 10, totalTokens: 50 } } });
+    }
+    if (text.includes("inclusive-write")) {
+      return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 100, cachedReadTokens: 10, cachedWriteTokens: 20, outputTokens: 10, totalTokens: 110 } } });
+    }
+    prompts++;
+    const cost = prompts === 1 ? 1.05 : 1.12;
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "usage_update", cost: { amount: cost, currency: "USD" }, used: 3000, size: 10000 } } });
+    return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 100, cachedReadTokens: 40, outputTokens: 20 } } });
+  }
+});
+`,
+    );
+
+    const runAcpTurn = async (session: ReturnType<AgentDriver["start"]>, text: string) => {
+      const done = new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+      });
+      session.send({ text, rawText: text, images: [] });
+      return done;
+    };
+    let onEnd!: (outcome: { usage?: ChatUsage }) => void;
+
+    // 1a. session/load replay keeps $1.00 baseline -> next turn delta $0.05; /usage omits usage; output-only & fresh-total preserved.
+    const acpSpec = { id: "acp-usage", title: "ACP Usage", driver: "acp" as const, command: process.execPath, args: [acpScript] };
+    const loadSession = acpDriver(acpSpec, { program: process.execPath }).start(
+      { cwd: game, resume: "s-load", env: { ACP_MODE: "load" } },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      expect((await runAcpTurn(loadSession, "/usage")).usage).toBeUndefined();
+      expect((await runAcpTurn(loadSession, "work")).usage).toEqual({ input: 60, cacheRead: 40, cacheWrite: 0, output: 20, costUsd: 0.05, context: { used: 3000, window: 10000 } });
+      expect((await runAcpTurn(loadSession, "/usage")).usage).toBeUndefined();
+      expect((await runAcpTurn(loadSession, "output-only")).usage).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 42 });
+      expect((await runAcpTurn(loadSession, "fresh-total")).usage).toEqual({ input: 10, cacheRead: 30, cacheWrite: 0, output: 10 });
+      expect((await runAcpTurn(loadSession, "inclusive-write")).usage).toEqual({ input: 70, cacheRead: 10, cacheWrite: 20, output: 10 });
+    } finally {
+      await loadSession.close();
+    }
+
+    // 1c. Non-USD replayed baseline followed by USD update must not treat cumulative USD cost as delta from 0.
+    const eurLoadSession = acpDriver(acpSpec, { program: process.execPath }).start(
+      { cwd: game, resume: "s-eur", env: { ACP_MODE: "load-eur" } },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      expect((await runAcpTurn(eurLoadSession, "first")).usage?.costUsd).toBeUndefined();
+      expect((await runAcpTurn(eurLoadSession, "second")).usage?.costUsd).toBe(0.07);
+    } finally {
+      await eurLoadSession.close();
+    }
+
+    // 1b. session/resume without replayed baseline treats turn 1 cost as unknown, then turn 2 reports accurate delta $0.07.
+    const resumeSession = acpDriver(acpSpec, { program: process.execPath }).start(
+      { cwd: game, resume: "s-resume", env: { ACP_MODE: "resume" } },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      const turn1 = await runAcpTurn(resumeSession, "first");
+      expect(turn1.usage?.costUsd).toBeUndefined();
+      const turn2 = await runAcpTurn(resumeSession, "second");
+      expect(turn2.usage?.costUsd).toBe(0.07);
+    } finally {
+      await resumeSession.close();
+    }
+
+    // 2. Codex driver: idle historical total on resume sets baseline (50, not 1050), stale turnId ignored, stale context cleared, pendingUsage recovered on exit.
+    const codexScript = path.join(temp, "fake-codex-usage.mjs");
+    writeFileSync(
+      codexScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+let turns = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ id: msg.id, result: {} });
+  if (msg.method === "config/read") return out({ id: msg.id, result: { config: {} } });
+  if (msg.method === "thread/goal/get") return out({ id: msg.id, result: { goal: null } });
+  if (msg.method === "thread/resume") {
+    out({ id: msg.id, result: { thread: { id: msg.params.threadId }, model: "gpt-6.3-astra" } });
+    // Historical baseline emitted immediately after resume, before turn/start.
+    out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, tokenUsage: { total: { inputTokens: 9000, outputTokens: 0, cachedInputTokens: 0 }, last: { inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+    return;
+  }
+  if (msg.method === "turn/start") {
+    turns++;
+    const turnId = "turn-" + turns;
+    if (turns === 1) {
+      // Delayed historical resume snapshot arriving after turn/start was sent but before turn/start binds turnId.
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, tokenUsage: { total: { inputTokens: 9000, outputTokens: 0, cachedInputTokens: 0 }, last: { inputTokens: 1000, outputTokens: 0, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+    }
+    out({ id: msg.id, result: { turn: { id: turnId } } });
+    out({ method: "turn/started", params: { threadId: msg.params.threadId, turn: { id: turnId } } });
+    if (turns === 1) {
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId, tokenUsage: { total: { inputTokens: 9050, outputTokens: 10, cachedInputTokens: 0 }, last: { inputTokens: 50, outputTokens: 10, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      out({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: turnId, status: "completed" } } });
+    } else if (turns === 2) {
+      // Stale notification from turn-1 must be ignored; turn-2 omits modelContextWindow so stale context must not leak.
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId: "turn-1", tokenUsage: { total: { inputTokens: 9999, outputTokens: 99, cachedInputTokens: 0 }, last: { inputTokens: 999, outputTokens: 99, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId, tokenUsage: { total: { inputTokens: 9080, outputTokens: 15, cachedInputTokens: 0 }, last: { inputTokens: 30, outputTokens: 5, cachedInputTokens: 0 } } } });
+      out({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: turnId, status: "completed" } } });
+    } else {
+      // Turn 3 reports partial usage then crashes without turn/completed.
+      out({ method: "thread/tokenUsage/updated", params: { threadId: msg.params.threadId, turnId, tokenUsage: { total: { inputTokens: 9200, outputTokens: 45, cachedInputTokens: 0 }, last: { inputTokens: 120, outputTokens: 30, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      setTimeout(() => process.exit(2), 30);
+    }
+  }
+});
+`,
+    );
+    let codexExited!: () => void;
+    const codexExitPromise = new Promise<void>((resolve) => (codexExited = resolve));
+    let codexPendingOnExit: ChatUsage | undefined;
+    const codexSession = codexDriver({ command: [process.execPath, codexScript] }).start(
+      { cwd: game, resume: "t-resumed", env: {} },
+      {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (o) => onEnd(o),
+        exited: () => {
+          codexPendingOnExit = codexSession.pendingUsage?.();
+          codexExited();
+        },
+      },
+    );
+    try {
+      const c1 = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        codexSession.send({ text: "one", images: [] });
+      });
+      expect(c1.usage).toEqual({ input: 50, output: 10, cacheRead: 0, cacheWrite: 0, context: { used: 60, window: 100000 } });
+      const c2 = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        codexSession.send({ text: "two", images: [] });
+      });
+      expect(c2.usage).toEqual({ input: 30, output: 5, cacheRead: 0, cacheWrite: 0 });
+      codexSession.send({ text: "three", images: [] });
+      await codexExitPromise;
+      expect(codexPendingOnExit).toEqual({ input: 120, output: 30, cacheRead: 0, cacheWrite: 0, context: { used: 150, window: 100000 } });
+    } finally {
+      await codexSession.close();
+    }
+
+    // 3. Claude driver: checkpoint-keyed cost baseline keeps exact delta on known earlier/latest fork marks and treats unknown marks as unknown.
+    const claudeScript = path.resolve(import.meta.dirname, "fixtures/fake-claude.ts");
+    const claudeEnv = { FAKE_CLAUDE_ARGS: path.join(temp, "claude.args") };
+    let claudeSid = "";
+    const claudeMarks: string[] = [];
+    const claudeSession1Tracked = claudeDriver({ command: [process.execPath, claudeScript] }).start(
+      { cwd: game, env: claudeEnv },
+      { session(id) { claudeSid = id; }, mark(id) { claudeMarks.push(id); }, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      for (const prompt of ["m1", "m2", "m3"]) {
+        await new Promise<{ usage?: ChatUsage }>((resolve) => {
+          onEnd = resolve;
+          claudeSession1Tracked.send({ text: prompt, images: [] });
+        });
+      }
+    } finally {
+      await claudeSession1Tracked.close();
+    }
+    const claudeForkedKnown = claudeDriver({ command: [process.execPath, claudeScript] }).start(
+      { cwd: game, fork: { session: claudeSid, through: claudeMarks[0]! }, env: claudeEnv },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      const forkedTurn1 = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        claudeForkedKnown.send({ text: "branch work", images: [] });
+      });
+      expect(forkedTurn1.usage?.costUsd).toBe(0.0123);
+    } finally {
+      await claudeForkedKnown.close();
+    }
+    const claudeForkedUnknown = claudeDriver({ command: [process.execPath, claudeScript] }).start(
+      { cwd: game, fork: { session: claudeSid, through: "u-unknown" }, env: claudeEnv },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended: (o) => onEnd(o), exited() {} },
+    );
+    try {
+      const forkedTurnUnknown = await new Promise<{ usage?: ChatUsage }>((resolve) => {
+        onEnd = resolve;
+        claudeForkedUnknown.send({ text: "branch unknown", images: [] });
+      });
+      expect(forkedTurnUnknown.usage?.costUsd).toBeUndefined();
+    } finally {
+      await claudeForkedUnknown.close();
+    }
+
+    // 4. Pi driver: exiting while awaiting post-agent_settled `get_session_stats` preserves accumulated usage via pendingUsage().
+    const piScript = path.join(temp, "fake-pi-exit.mjs");
+    writeFileSync(
+      piScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "get_state") return out({ type: "response", id: msg.id, success: true, data: { sessionId: "pi-1" } });
+  if (msg.type === "get_fork_messages") return out({ type: "response", id: msg.id, success: true, data: { messages: [] } });
+  if (msg.type === "prompt") {
+    out({ type: "response", id: msg.id, success: true, data: {} });
+    out({ type: "message_end", message: { role: "assistant", usage: { input: 500, output: 80, cacheRead: 200, cacheWrite: 0, cost: { total: 0.04 } } } });
+    out({ type: "agent_settled", aborted: false });
+    return;
+  }
+  if (msg.type === "get_session_stats") {
+    setTimeout(() => process.exit(2), 20);
+  }
+});
+`,
+    );
+    let piExited!: () => void;
+    const piExitPromise = new Promise<void>((resolve) => (piExited = resolve));
+    let piPendingOnExit: ChatUsage | undefined;
+    const piSession = piDriver({ command: [process.execPath, piScript] }).start(
+      { cwd: game, env: { OMG_HOME: path.join(temp, "home") } },
+      {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended() {},
+        exited: () => {
+          piPendingOnExit = piSession.pendingUsage?.();
+          piExited();
+        },
+      },
+    );
+    try {
+      piSession.send({ text: "hi", images: [] });
+      await piExitPromise;
+      expect(piPendingOnExit).toEqual({ input: 500, output: 80, cacheRead: 200, cacheWrite: 0, costUsd: 0.04 });
+    } finally {
+      await piSession.close();
+    }
+    } finally {
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }
   });

@@ -14,6 +14,8 @@ const WEB_FOLDER = ".ohmygame/build/web";
 const PRESET = "Web";
 const TEMPLATE_FILES = ["web_nothreads_release.zip", "web_nothreads_debug.zip"];
 const MISSING_TEMPLATES = /No export template found|export templates? (?:are )?missing|template file not found/i;
+// Godot 4.x headless can omit the explicit template line and print an empty configuration-errors block.
+const EMPTY_CONFIG_ERROR = /Cannot export project with preset "[^"]+" due to configuration errors:[ \t]*(?:\r?\n[ \t]*)*(?:$|(?:at:|ERROR:|WARNING:))/i;
 
 /** Godot's error lines, each with the "at:" line after it (the script and line), once each. */
 function errorLines(output) {
@@ -215,7 +217,7 @@ async function exportWeb(host) {
   const own = ownTemplates(host, build);
   let result = await run(own);
   // Godot has no web templates of its own: get them (once, about 18 MB) instead of sending the person to a terminal.
-  if (!own && MISSING_TEMPLATES.test(result.output)) {
+  if (!own && result.exitCode !== 0 && (MISSING_TEMPLATES.test(result.output) || EMPTY_CONFIG_ERROR.test(result.output))) {
     await downloadTemplates(host, build);
     result = await run(true);
   }

@@ -10,7 +10,7 @@ import { ArrowLeft, Check, CircleCheck, DangerCircle, Diskette, Gamepad2, Messag
 import { Alert, Button, Dialog, Field, IconButton, Input, SegmentedControl, Textarea, useToast } from "../ui/index.ts";
 import { ChatInput, ChatPane, useChat } from "./chat.tsx";
 import type { OpenFile } from "./project.tsx";
-import type { ProjectSkillStudio, SkillLabCase } from "./skill-builder.tsx";
+import type { ProjectSkillStudio, SkillLabCase } from "./studio-hooks.ts";
 
 type Client = ReturnType<typeof projectClient>;
 type LabMode = "natural" | "direct" | "baseline";
@@ -99,15 +99,22 @@ export function SkillLab({
   const candidateChat = useChat(client, root, { fresh: true, panel: SKILL_LAB_PANEL });
   const baselineChat = useChat(client, root, { fresh: true, panel: SKILL_LAB_BASELINE_PANEL });
   const activeChat = mode === "baseline" ? baselineChat : candidateChat;
-  const activeStructure = useSyncExternalStore(activeChat.itemsStore.subscribeStructure, activeChat.itemsStore.getStructureSnapshot);
+  const candidateStructure = useSyncExternalStore(candidateChat.itemsStore.subscribeStructure, candidateChat.itemsStore.getStructureSnapshot);
+  const baselineStructure = useSyncExternalStore(baselineChat.itemsStore.subscribeStructure, baselineChat.itemsStore.getStructureSnapshot);
+  const activeStructure = mode === "baseline" ? baselineStructure : candidateStructure;
 
   const skillNames = useMemo(() => studio?.skills.map((skill) => skill.name) ?? [], [studio]);
   const directSkill = (targetSkill && skillNames.includes(targetSkill) ? targetSkill : skillNames[0]) ?? "";
   const cases = studio?.labCases ?? [];
-  const verdict = useMemo(
-    () => detectTurnTrigger(activeChat.itemsStore.getSnapshot(), skillNames, activeChat.status),
-    [activeChat.itemsStore, activeStructure, activeChat.status, skillNames],
+  const candidateVerdict = useMemo(
+    () => detectTurnTrigger(candidateChat.itemsStore.getSnapshot(), skillNames, candidateChat.status),
+    [candidateChat.itemsStore, candidateStructure, candidateChat.status, skillNames],
   );
+  const baselineVerdict = useMemo(
+    () => detectTurnTrigger(baselineChat.itemsStore.getSnapshot(), skillNames, baselineChat.status),
+    [baselineChat.itemsStore, baselineStructure, baselineChat.status, skillNames],
+  );
+  const verdict = mode === "baseline" ? baselineVerdict : candidateVerdict;
 
   const saveCases = async (next: SkillLabCase[]): Promise<boolean> => {
     setSavingCase(true);
@@ -168,22 +175,34 @@ export function SkillLab({
 
   const sendFeedback = () => {
     if (!onSendFeedback || !verdict) return;
-    const modeLabel = mode === "baseline" ? "Baseline (Skill excluded)" : mode === "direct" ? `Direct (@${directSkill})` : "Natural trigger (no @mention)";
+    const cleanedPrompt = verdict.prompt.replace(/^@[a-z0-9-]+\s+/, "").trim();
+    const matchedCase = cases.find((each) => each.prompt.trim() === cleanedPrompt || each.prompt.trim() === verdict.prompt.trim());
+    const modeLabel =
+      mode === "baseline"
+        ? t("skillLab.feedbackModeBaseline")
+        : mode === "direct"
+          ? t("skillLab.feedbackModeDirect", { name: directSkill })
+          : t("skillLab.feedbackModeNatural");
     const statusLine =
       mode === "baseline"
-        ? "Ran without the Skill as an A/B baseline."
+        ? t("skillLab.feedbackStatusBaseline")
         : verdict.triggered.length
-          ? `Triggered Skill(s): ${verdict.triggered.join(", ")}.`
-          : "Did NOT trigger the Skill during this turn.";
+          ? t("skillLab.feedbackStatusHit", { names: verdict.triggered.join(", ") })
+          : t("skillLab.feedbackStatusMiss");
     const suggestion =
       mode === "natural" && !verdict.triggered.length
-        ? "Please tighten the Skill's `description` so similar natural prompts trigger it reliably, and verify with `omg skill check`."
-        : "Based on this clean-room Sandbox Lab result, please refine the Skill's instructions or rules to improve the output, then verify with `omg skill check`.";
+        ? t("skillLab.feedbackSuggestTrigger")
+        : t("skillLab.feedbackSuggestRefine");
+    const quote = (text: string) => `> ${text.replace(/\n/g, "\n> ")}`;
+    const counterpart = mode === "baseline" ? candidateVerdict : baselineVerdict;
+    const counterpartLabel = mode === "baseline" ? t("skillLab.feedbackCandidateExcerpt") : t("skillLab.feedbackBaselineExcerpt");
     const lines = [
-      `Sandbox Lab feedback (${modeLabel}):`,
-      `- Test prompt: ${verdict.prompt}`,
-      `- Verdict: ${statusLine}`,
-      ...(verdict.replySummary ? [`- Sandbox reply excerpt:\n> ${verdict.replySummary.replace(/\n/g, "\n> ")}`] : []),
+      t("skillLab.feedbackHeader", { mode: modeLabel }),
+      t("skillLab.feedbackPrompt", { prompt: verdict.prompt }),
+      ...(matchedCase?.note ? [t("skillLab.feedbackExpected", { note: matchedCase.note })] : []),
+      t("skillLab.feedbackVerdict", { status: statusLine }),
+      ...(verdict.replySummary ? [t("skillLab.feedbackExcerpt"), quote(verdict.replySummary)] : []),
+      ...(counterpart?.finished && counterpart.replySummary ? [counterpartLabel, quote(counterpart.replySummary)] : []),
       "",
       suggestion,
     ];

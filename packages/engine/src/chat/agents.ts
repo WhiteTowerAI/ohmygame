@@ -106,7 +106,7 @@ export function pluginAgents(home: string, snapshot?: PluginSnapshot): Record<st
 }
 
 /** Agents' programs set when the engine started (`OMG_CLAUDE`…): they win over Settings' (tests block real agents so). */
-const started = new Set(Object.keys(process.env).filter((name) => name.startsWith("OMG_")));
+const started = new Set(Object.keys(process.env).filter((name) => name.startsWith("OMG_") && Boolean(process.env[name])));
 /** The variables set from Settings, to clear when one is taken out. */
 const fromSettings = new Set<string>();
 const programsFile = (home: string) => path.join(home, "programs.json");

@@ -208,6 +208,9 @@ export interface ChatUsageItem {
   at: string;
   kind: ChatItem["kind"];
   steered?: boolean;
+  answeredAt?: string;
+  async?: true;
+  inherited?: true;
   agent?: string;
   model?: string;
   usage?: Extract<ChatItem, { kind: "usage" }>["usage"];
@@ -220,6 +223,25 @@ export interface ChatUsageView {
   items: ChatUsageItem[];
 }
 
+function toUsageItem(item: ChatItem): ChatUsageItem {
+  return {
+    id: item.id,
+    at: item.at,
+    kind: item.kind,
+    ...(item.kind === "user" && item.steered ? { steered: true } : {}),
+    ...((item.kind === "confirm" || item.kind === "questions") && item.answeredAt ? { answeredAt: item.answeredAt } : {}),
+    ...(item.kind === "questions" && item.async ? { async: true as const } : {}),
+    ...(item.kind === "usage"
+      ? {
+          ...(item.agent ? { agent: item.agent } : {}),
+          ...(item.model ? { model: item.model } : {}),
+          ...(item.inherited ? { inherited: true as const } : {}),
+          usage: { ...item.usage },
+        }
+      : {}),
+  };
+}
+
 function toMetaSummary(id: string, state: ParsedChatState): ChatMetaSummary | undefined {
   if (!isValidMeta(id, state.meta)) return undefined;
   return { meta: cloneMeta(state.meta), updatedAt: state.updatedAt };
@@ -228,15 +250,7 @@ function toMetaSummary(id: string, state: ParsedChatState): ChatMetaSummary | un
 function toUsageView(id: string, state: ParsedChatState): ChatUsageView | undefined {
   if (!isValidMeta(id, state.meta)) return undefined;
   const items: ChatUsageItem[] = [];
-  for (const item of state.items.values()) {
-    items.push({
-      id: item.id,
-      at: item.at,
-      kind: item.kind,
-      ...(item.kind === "user" && item.steered ? { steered: true } : {}),
-      ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
-    });
-  }
+  for (const item of state.items.values()) items.push(toUsageItem(item));
   return {
     agent: state.meta.agent,
     ...(state.meta.model ? { model: state.meta.model } : {}),
@@ -602,13 +616,7 @@ function readChatUsageView(project: string, id: string): ChatUsageView | undefin
         const item = value.item;
         if (item?.id) {
           if (!items.has(item.id)) lastItemId = item.id;
-          items.set(item.id, {
-            id: item.id,
-            at: item.at,
-            kind: item.kind,
-            ...(item.kind === "user" && item.steered ? { steered: true } : {}),
-            ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
-          });
+          items.set(item.id, toUsageItem(item));
         }
       }
       if (!isValidMeta(chatId, meta)) return undefined;
@@ -626,16 +634,25 @@ function readChatUsageView(project: string, id: string): ChatUsageView | undefin
   );
 }
 
-function listProjectChats<T extends { updatedAt: string }>(project: string, read: (project: string, id: string) => T | undefined): T[] {
-  let names: string[];
+/** Lists chat IDs present in `<project>/.ohmygame/chats/` without reading or parsing any `.jsonl` file. */
+export function listChatIds(project: string): string[] {
   try {
-    names = readdirSync(path.join(project, CHATS_FOLDER));
+    return readdirSync(path.join(project, CHATS_FOLDER))
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => name.slice(0, -".jsonl".length));
   } catch {
     return [];
   }
-  return names
-    .filter((name) => name.endsWith(".jsonl"))
-    .map((name) => read(project, name.slice(0, -".jsonl".length)))
+}
+
+/** Reads one chat's metadata summary from disk (using the incremental/stat cache when unchanged). */
+export function readChatSummaryById(project: string, id: string): ChatMetaSummary | undefined {
+  return readChatSummary(project, id);
+}
+
+function listProjectChats<T extends { updatedAt: string }>(project: string, read: (project: string, id: string) => T | undefined): T[] {
+  return listChatIds(project)
+    .map((id) => read(project, id))
     .filter((chat): chat is T => chat !== undefined)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }

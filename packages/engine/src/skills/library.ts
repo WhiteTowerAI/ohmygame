@@ -8,13 +8,52 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openProjectPlugins } from "../plugins/pages.ts";
-import { chosenSkillSync, projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
+import { chosenSkillSync, projectPlugins, projectPluginsFrom, readProjectSettingsSync } from "../project/paths.ts";
 import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
 import { isInsidePath, isWithinPath } from "../core/relative.ts";
 
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
 export const PROJECT_SKILLS = path.join(".agents", "skills");
+export const SKILL_COVER_MAX_BYTES = 5 * 1024 * 1024;
+export const SKILL_COVER_FILE = /^cover\.(?:webp|png|jpe?g)$/i;
+const COVER_EXTENSION_PRIORITY = [".webp", ".png", ".jpg", ".jpeg"];
+
+/** Finds a top-level regular non-symlink `cover.{webp,png,jpg,jpeg}` file (≤ 5 MB) inside a Skill folder. */
+export function findLocalCover(folder: string): string | undefined {
+  let root: string;
+  try {
+    root = realpathSync(folder);
+  } catch {
+    return undefined;
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return undefined;
+  }
+  const matches = entries
+    .filter((name) => SKILL_COVER_FILE.test(name))
+    .sort((a, b) => {
+      const rank = (file: string) => {
+        const idx = COVER_EXTENSION_PRIORITY.indexOf(path.extname(file).toLowerCase());
+        return idx < 0 ? 99 : idx;
+      };
+      return rank(a) - rank(b) || a.localeCompare(b);
+    });
+  for (const name of matches) {
+    const full = path.join(root, name);
+    try {
+      const info = lstatSync(full);
+      if (info.isSymbolicLink() || !info.isFile() || info.size <= 0 || info.size > SKILL_COVER_MAX_BYTES) continue;
+      return name;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
 
 /** Where a Skill comes from: with OhMyGame, with a plugin, for every project, this project's own. */
 export type SkillScope = "builtin" | "plugin" | "global" | "project";
@@ -287,11 +326,11 @@ function skillsIn(root: string): Found[] {
   });
 }
 
-/** Explicit per-Skill overrides from a project's ohmygame.json `skills` (`false` turns off; `true` turns an unstarred plugin's Skill on). */
-function skillOverrides(project: string): { on: Set<string>; off: Set<string> } {
+/** Explicit per-Skill overrides from a parsed ohmygame.json object's `skills` field. */
+function skillOverridesFrom(settings: Record<string, unknown>): { on: Set<string>; off: Set<string> } {
   const on = new Set<string>();
   const off = new Set<string>();
-  const { skills } = readProjectSettingsSync(project);
+  const { skills } = settings;
   if (!skills || typeof skills !== "object") return { on, off };
   for (const [name, value] of Object.entries(skills)) {
     if (value === false) off.add(name);
@@ -302,7 +341,7 @@ function skillOverrides(project: string): { on: Set<string>; off: Set<string> } 
 
 /** The Skills a project turns off, from its ohmygame.json's `skills`. */
 export function turnedOff(project: string): Set<string> {
-  return skillOverrides(project).off;
+  return skillOverridesFrom(readProjectSettingsSync(project)).off;
 }
 
 /** Plugins active on `project`'s workbench: starred in ohmygame.json or currently open as a project panel. */
@@ -321,33 +360,35 @@ function pluginFolder(root: string, folder: unknown): Found[] {
   return skillsIn(path.resolve(root, folder));
 }
 
-/** Global Skill names turned off across all projects in `<home>/skills.json`. */
-export function disabledGlobalSkills(home: string): Set<string> {
-  try {
-    const disabled = (JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as { disabled?: unknown }).disabled;
-    if (!Array.isArray(disabled)) return new Set();
-    return new Set(disabled.filter((name): name is string => typeof name === "string"));
-  } catch {
-    return new Set();
-  }
-}
-
-/** Global Skill metadata from `<home>/skills.json` (`mode: "on-demand"` and `dev: true`). */
-function globalSkillMeta(home: string): { onDemand: Set<string>; dev: Set<string> } {
+/** Reads global disabled, on-demand, and dev Skill flags from `<home>/skills.json` in a single parse. */
+function readGlobalSkillPrefs(home: string): { disabled: Set<string>; onDemand: Set<string>; dev: Set<string> } {
+  const disabled = new Set<string>();
   const onDemand = new Set<string>();
   const dev = new Set<string>();
   try {
-    const places = (JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as { places?: Record<string, Record<string, { mode?: unknown; dev?: unknown }>> }).places;
-    const global = places?.global;
-    if (!global || typeof global !== "object") return { onDemand, dev };
-    for (const [name, rec] of Object.entries(global)) {
-      if (rec?.mode === "on-demand") onDemand.add(name);
-      if (rec?.dev === true) dev.add(name);
+    const parsed = JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as {
+      disabled?: unknown;
+      places?: Record<string, Record<string, { mode?: unknown; dev?: unknown }>>;
+    };
+    if (Array.isArray(parsed.disabled)) {
+      for (const name of parsed.disabled) if (typeof name === "string") disabled.add(name);
+    }
+    const global = parsed.places?.global;
+    if (global && typeof global === "object") {
+      for (const [name, rec] of Object.entries(global)) {
+        if (rec?.mode === "on-demand") onDemand.add(name);
+        if (rec?.dev === true) dev.add(name);
+      }
     }
   } catch {
-    // Missing or unreadable skills.json defaults to always-on, non-dev.
+    // Missing or unreadable skills.json defaults to all enabled, always-on, non-dev.
   }
-  return { onDemand, dev };
+  return { disabled, onDemand, dev };
+}
+
+/** Global Skill names turned off across all projects in `<home>/skills.json`. */
+export function disabledGlobalSkills(home: string): Set<string> {
+  return readGlobalSkillPrefs(home).disabled;
 }
 
 /** Skill folders inside a Skill Studio project's `"skill"` directory (e.g. `skills/<name>/`). */
@@ -369,10 +410,10 @@ type Found = SkillMeta & { folder: string };
 
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
 export function listSkills(home: string, project?: string, snapshot?: PluginSnapshot): Skill[] {
-  const overrides = project ? skillOverrides(project) : { on: new Set<string>(), off: new Set<string>() };
-  const activePlugins = project ? activeProjectPlugins(home, project) : undefined;
-  const disabledGlobals = disabledGlobalSkills(home);
-  const { onDemand: onDemandGlobals, dev: devGlobals } = globalSkillMeta(home);
+  const projectSettings = project ? readProjectSettingsSync(project) : undefined;
+  const overrides = projectSettings ? skillOverridesFrom(projectSettings) : { on: new Set<string>(), off: new Set<string>() };
+  const activePlugins = project ? new Set([...projectPluginsFrom(projectSettings!), ...openProjectPlugins(home, project)]) : undefined;
+  const { disabled: disabledGlobals, onDemand: onDemandGlobals, dev: devGlobals } = readGlobalSkillPrefs(home);
   const builtin = builtinSkill();
   const builtins: Found[] = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
   const plugins = pluginSkills(home, snapshot).filter((skill) => skill.name !== "ohmygame");
@@ -427,6 +468,20 @@ export function listSkills(home: string, project?: string, snapshot?: PluginSnap
   ];
 }
 
+/**
+ * Only `project`'s own Skills (`.agents/skills` plus `.claude/skills` not shadowed by `sharedNames` or `.agents/skills`).
+ * Avoids re-scanning built-in, plugin, and global Skills for every project during `skill_list({ everywhere: true })`.
+ */
+export function listProjectOwnSkills(project: string, sharedNames: ReadonlySet<string>): Skill[] {
+  const own = skillsIn(path.join(project, PROJECT_SKILLS));
+  const ownNames = new Set(own.map((skill) => skill.name));
+  const claudes = skillsIn(path.join(project, ".claude", "skills")).filter((skill) => !ownNames.has(skill.name) && !sharedNames.has(skill.name));
+  return [
+    ...own.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: EVERY_AGENT })),
+    ...claudes.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: ["claude" as const] })),
+  ];
+}
+
 /** The folders of the Skills a chat in `project` hands to its agent. */
 export function sessionSkills(home: string, project: string, snapshot?: PluginSnapshot): string[] {
   // In a Skill Studio's authoring chat, exclude the studio's own dev-linked Skills so the authoring agent edits them
@@ -455,15 +510,22 @@ export function sessionSkills(home: string, project: string, snapshot?: PluginSn
     .map((skill) => skill.folder);
 }
 
+/** True for top-level human-facing relative paths (`cover.*`, `preview/`, and `README*.md`) stripped from agent sessions. */
+export function isShowcaseRelativePath(relative: string, isDirectory = false): boolean {
+  const normalized = relative.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+  if (!normalized) return false;
+  const parts = normalized.split("/");
+  const top = parts[0]!.toLowerCase();
+  if (top === "preview" && (parts.length > 1 || isDirectory)) return true;
+  if (parts.length === 1 && !isDirectory && (top.startsWith("cover.") || /^readme(?:\.[a-z0-9-]+)?\.md$/.test(top))) return true;
+  return false;
+}
+
 /** True for top-level human-facing files (`cover.*`, `preview/` directory, and `README*.md`) that agents don't need copied into every session. */
 function isShowcaseMedia(root: string, source: string, info: NonNullable<ReturnType<typeof lstatSync>>): boolean {
   const rel = path.relative(root, source);
   if (!rel) return false;
-  const parts = rel.split(path.sep);
-  const top = parts[0]!.toLowerCase();
-  if (top === "preview" && (parts.length > 1 || info.isDirectory())) return true;
-  if (parts.length === 1 && info.isFile() && (top.startsWith("cover.") || /^readme(?:\.[a-z0-9-]+)?\.md$/.test(top))) return true;
-  return false;
+  return isShowcaseRelativePath(rel, info.isDirectory());
 }
 
 /**

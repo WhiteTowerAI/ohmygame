@@ -3,12 +3,13 @@
 import { ConfirmRequired } from "@omg/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, onNewEvents, onResync, pluginTitle, type Project, projectClient } from "../engine.ts";
+import { engine, onNewEvents, onResync, pluginTitle, type Project, projectClient, useCanManageHost } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { Search, Star, StarBold } from "../icons.ts";
 import { within } from "../paths.ts";
 import { Alert, Button, Empty, Loading, useConfirm, useToast } from "../ui/index.ts";
 import { PluginTile } from "../plugin-tile.tsx";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 interface ListedPlugin {
   name: string;
@@ -68,22 +69,24 @@ export function useProjectPlugins(root: string, active = true) {
     }
   }, [root, active]);
 
+  const scheduleLoad = useCoalescedLoader(load);
+
   useEffect(() => {
-    void load();
-  }, [load]);
+    scheduleLoad();
+  }, [scheduleLoad]);
 
   useEffect(() => {
     if (!active) return;
     const stopEvents = onNewEvents((event) => {
-      if (event.type === "plugin.changed") void load();
-      if (event.type === "project.plugins" && (event.data as { project?: string }).project === root) void load();
+      if (event.type === "plugin.changed") scheduleLoad();
+      if (event.type === "project.plugins" && (event.data as { project?: string }).project === root) scheduleLoad();
     });
-    const stopResync = onResync(() => void load());
+    const stopResync = onResync(() => scheduleLoad());
     return () => {
       stopEvents();
       stopResync();
     };
-  }, [root, active, load]);
+  }, [root, active, scheduleLoad]);
 
   const toggleStar = useCallback(
     async (name: string, nextStarred: boolean) => {
@@ -110,6 +113,7 @@ export function useProjectPlugins(root: string, active = true) {
 }
 
 export function useProjectPluginsPanel(project: Project, onClose: () => void, active = true) {
+  const local = useCanManageHost();
   const [plugins, setPlugins] = useState<ListedPlugin[]>();
   const [available, setAvailable] = useState<AvailablePlugin[]>([]);
   const [market, setMarket] = useState<MarketPlugin[]>([]);
@@ -154,17 +158,19 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
     }
   }, [project.root, active]);
 
+  const scheduleLoad = useCoalescedLoader(load);
+
   useEffect(() => {
-    void load();
-  }, [load]);
+    scheduleLoad();
+  }, [scheduleLoad]);
 
   useEffect(() => {
     if (!active) return;
     return onNewEvents((event) => {
-      if (event.type === "plugin.changed") void load();
-      if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) void load();
+      if (event.type === "plugin.changed") scheduleLoad();
+      if (event.type === "project.plugins" && (event.data as { project?: string }).project === project.root) scheduleLoad();
     });
-  }, [project.root, active, load]);
+  }, [project.root, active, scheduleLoad]);
 
   const toggle = async (name: string, nextStarred: boolean) => {
     setPending(name);
@@ -256,13 +262,16 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
     navigate(`/plugins/${encodeURIComponent(name)}`);
   };
 
-  const starredSet = new Set(starred);
-  const installedByName = new Map((plugins ?? []).filter((plugin) => !plugin.builtIn).map((plugin) => [plugin.name, plugin]));
-  const availableByName = new Map(available.map((plugin) => [plugin.name, plugin]));
-  const marketByName = new Map<string, MarketPlugin>();
-  for (const item of market) {
-    if (!marketByName.has(item.name) || item.id.startsWith("ohmygame/")) marketByName.set(item.name, item);
-  }
+  const starredSet = useMemo(() => new Set(starred), [starred]);
+  const installedByName = useMemo(() => new Map((plugins ?? []).filter((plugin) => !plugin.builtIn).map((plugin) => [plugin.name, plugin])), [plugins]);
+  const availableByName = useMemo(() => new Map(available.map((plugin) => [plugin.name, plugin])), [available]);
+  const marketByName = useMemo(() => {
+    const map = new Map<string, MarketPlugin>();
+    for (const item of market) {
+      if (!map.has(item.name) || item.id.startsWith("ohmygame/")) map.set(item.name, item);
+    }
+    return map;
+  }, [market]);
 
   interface NeededPlugin {
     kind: "disabled" | "missing";
@@ -369,7 +378,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
         <section className="project-skills-section" aria-label={t("projectPlugins.needed")}>
           <div className="project-plugins-head">
             <h3>{t("projectPlugins.needed")}</h3>
-            {!isLocal() ? <span className="project-plugins-note">{t("plugins.onComputer")}</span> : null}
+            {!local ? <span className="project-plugins-note">{t("plugins.onComputer")}</span> : null}
           </div>
           <div className="project-skills-list">
             {needed.map((item) => (
@@ -391,12 +400,12 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
                 </div>
                 <div className="project-plugin-actions">
                   {item.kind === "disabled" ? (
-                    isLocal() ? (
+                    local ? (
                       <Button size="sm" disabled={pending !== undefined} onClick={() => void enablePlugin(item.name)}>
                         {t("projectPlugins.enable")}
                       </Button>
                     ) : null
-                  ) : isLocal() && item.source ? (
+                  ) : local && item.source ? (
                     <Button size="sm" variant="primary" disabled={pending !== undefined || marketLoading} onClick={() => void installPlugin(item.name, item.source!, item.title)}>
                       {t("projectPlugins.install")}
                     </Button>
