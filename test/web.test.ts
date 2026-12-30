@@ -4827,12 +4827,15 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
 
-    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins.
+    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins,
+    // and supports searching by localized (e.g. Chinese/CJK) titles and CJK-adjacent `@` triggers.
     const { fetchMentions } = await loadTsx<{
-      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; title?: string; titles?: string[]; starred?: boolean }[]>;
     }>("../apps/web/src/pages/chat.tsx");
-    const { mentionMenuRows } = await loadTsx<{
-      mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
+    const { composerMentionAt, mentionMenuRows, renderMentions } = await loadTsx<{
+      composerMentionAt: (text: string, caret: number) => { from: number; query: string } | undefined;
+      mentionMenuRows: (mentions: { kind: string; name: string; title?: string; titles?: string[]; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string; pick: () => void }[];
+      renderMentions: (text: string, mentions: { kind: string; name: string; title?: string }[], as: "mirror" | "message") => unknown;
     }>("../apps/web/src/pages/chat-composer.tsx");
     const fakeClient = {
       run: async (name: string) => ({
@@ -4848,7 +4851,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
                   { name: "off-tool", disabled: true, hasCommands: true },
                 ],
               }
-            : { skills: [{ name: "pixel", description: "Pixel art", on: true }] },
+            : {
+                skills: [
+                  { name: "pixel", description: "Pixel art", displayName: { en: "Pixel Art", "zh-CN": "像素美术" }, on: true },
+                  { name: "incremental-game", description: "Active incrementals", displayName: { en: "Indie Incremental Game", "zh-CN": "独立增量游戏设计" }, on: false, off: "on-demand" },
+                ],
+              },
       }),
     };
     const projectMentions = await fetchMentions(fakeClient);
@@ -4856,7 +4864,37 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       "plugin:starred-kit",
       "plugin:cli-tool",
       "skill:pixel",
+      "skill:incremental-game",
     ]);
+    // Localized title search matches across locales even when UI is in English or Chinese.
+    let pickedMention = "";
+    const zhRows = mentionMenuRows(projectMentions, "独立增量", (name) => {
+      pickedMention = name;
+    });
+    expect(zhRows.map((row) => row.key)).toEqual(["skill:incremental-game"]);
+    zhRows[0]!.pick();
+    expect(pickedMention).toBe("incremental-game");
+    expect(mentionMenuRows(projectMentions, "像素", () => {}).map((row) => row.key)).toEqual(["skill:pixel"]);
+    expect(mentionMenuRows(projectMentions, "indie", () => {}).map((row) => row.key)).toEqual(["skill:incremental-game"]);
+
+    // Composer `@` trigger supports CJK/non-ASCII queries, CJK-adjacent `@` without spaces, and ignores emails/double `@`.
+    expect(composerMentionAt("@", 1)).toEqual({ from: 0, query: "" });
+    expect(composerMentionAt("@独立增量", 5)).toEqual({ from: 0, query: "独立增量" });
+    expect(composerMentionAt("请用 @独立", 6)).toEqual({ from: 3, query: "独立" });
+    expect(composerMentionAt("请用@独立", 5)).toEqual({ from: 2, query: "独立" });
+    expect(composerMentionAt("请用@独立 做一个游戏", 5)).toEqual({ from: 2, query: "独立" });
+    expect(composerMentionAt("请用@incremental-game ", 20)).toBeUndefined();
+    expect(composerMentionAt("user@example", 12)).toBeUndefined();
+    expect(composerMentionAt("foo@独立", 6)).toBeUndefined();
+    expect(composerMentionAt("@foo@bar", 8)).toBeUndefined();
+
+    // Mention highlighting recognizes CJK-adjacent `@slug` while ignoring ASCII email addresses.
+    const renderedMentions = renderMentions("帮我用@incremental-game和user@pixel", projectMentions, "message");
+    expect(Array.isArray(renderedMentions)).toBe(true);
+    expect((renderedMentions as unknown[]).length).toBe(3);
+    expect((renderedMentions as unknown[])[0]).toBe("帮我用");
+    expect(((renderedMentions as { props?: { children?: string } }[])[1])?.props?.children).toBe("@incremental-game");
+    expect((renderedMentions as unknown[])[2]).toBe("和user@pixel");
 
     // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
     // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, inspect image headers,

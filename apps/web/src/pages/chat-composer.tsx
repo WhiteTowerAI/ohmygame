@@ -924,7 +924,7 @@ export interface MenuRow {
 }
 
 /** Same rule as the engine's `mentionContext`: skips fenced code, inline code and quote lines. */
-const MENTION_TOKEN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|^[ \t]*>.*$)|(^|\s)(@([a-z0-9][a-z0-9_-]*))/gim;
+const MENTION_TOKEN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|^[ \t]*>.*$)|(^|\s|\P{ASCII})(@([a-z0-9][a-z0-9_-]*))/gimu;
 
 /** Renders `text` with recognized `@plugin` and `@skill` mentions highlighted. */
 export function renderMentions(text: string, mentions: Mention[] | "loading" | "failed" | undefined, as: "mirror" | "message"): ReactNode {
@@ -998,13 +998,23 @@ function PromptMentionMirror({ text, mentions, textarea }: { text: string; menti
   );
 }
 
+/** Extracts the active `@query` right before `caret` (supports ASCII slugs, localized titles like CJK, and CJK text directly before `@`). */
+export function composerMentionAt(text: string, caret: number): { from: number; query: string } | undefined {
+  const before = text.slice(0, caret);
+  const match = /(?:^|\s|\P{ASCII})@([^\s@]*)$/u.exec(before);
+  if (!match) return undefined;
+  const query = match[1]!;
+  return { from: before.length - query.length - 1, query };
+}
+
 /** Matches `query` (prefix matches first) and builds the `@` menu rows for plugins and Skills. */
 export function mentionMenuRows(mentions: Mention[], query: string, onPick: (name: string) => void): MenuRow[] {
   const lowered = query.toLowerCase();
-  const startsWith = (mention: Mention) => mention.name.toLowerCase().startsWith(lowered) || (mention.title?.toLowerCase().startsWith(lowered) ?? false);
+  const terms = (mention: Mention) => [mention.name, ...(mention.title ? [mention.title] : []), ...(mention.titles ?? [])];
+  const startsWith = (mention: Mention) => terms(mention).some((term) => term.toLowerCase().startsWith(lowered));
   const sort = (list: Mention[]) =>
     list
-      .filter((each) => `${each.name} ${each.title ?? ""}`.toLowerCase().includes(lowered))
+      .filter((each) => terms(each).some((term) => term.toLowerCase().includes(lowered)))
       .sort((a, b) => {
         if (lowered) {
           const prefixDiff = Number(!startsWith(a)) - Number(!startsWith(b));
@@ -1035,7 +1045,7 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
  */
 function useComposerMenu(text: string, caret: number, state: ChatState, picks: { command: (command: MenuCommand) => void; mention: (name: string, from: number) => void }, suppress = false) {
   const slash = /^\/(\S*)$/.exec(text);
-  const at = slash ? undefined : /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
+  const at = slash ? undefined : composerMentionAt(text, caret);
   const [closedFor, setClosedFor] = useState<string>();
   const [selected, setSelected] = useState(0);
   const { loadCommands, loadMentions } = state;
@@ -1046,7 +1056,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   useEffect(() => {
     if (hasAt) loadMentions();
   }, [hasAt, loadMentions]);
-  const query = (slash?.[1] ?? at?.[1] ?? "").toLowerCase();
+  const query = (slash?.[1] ?? at?.query ?? "").toLowerCase();
   useEffect(() => setSelected(0), [query, Boolean(slash), Boolean(at)]);
   const first = <T,>(list: T[], name: (each: T) => string) => list.filter((each) => name(each).toLowerCase().includes(query)).sort((a, b) => Number(!name(a).toLowerCase().startsWith(query)) - Number(!name(b).toLowerCase().startsWith(query)));
   let rows: MenuRow[] = [];
@@ -1070,8 +1080,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
       pick: () => picks.command(command),
     }));
   } else if (at) {
-    const from = caret - at[1]!.length - 1;
-    rows = mentionMenuRows(Array.isArray(state.mentions) ? state.mentions : [], query, (name) => picks.mention(name, from));
+    rows = mentionMenuRows(Array.isArray(state.mentions) ? state.mentions : [], query, (name) => picks.mention(name, at.from));
   }
   const open = !suppress && Boolean(slash || at) && closedFor !== text;
   const index = Math.min(selected, Math.max(0, rows.length - 1));

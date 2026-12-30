@@ -125,12 +125,20 @@ export interface Mention {
   kind: "plugin" | "skill";
   name: string;
   title?: string;
+  /** Additional localized titles (other locales) kept searchable in the `@` menu. */
+  titles?: string[];
   description?: string;
   icon?: string;
   categories?: string[];
   plugin?: { slug: string; name: string; icon?: string };
   starred?: boolean;
 }
+
+const extraTitles = (value: Words | Record<string, string> | undefined, title?: string): string[] | undefined => {
+  if (!value || typeof value === "string") return undefined;
+  const extra = [...new Set(Object.values(value).filter((each) => each && each !== title))];
+  return extra.length ? extra : undefined;
+};
 
 /** Reads installed plugins with commands or starred Skills and enabled (or unstarred plugin) Skills, for the `@` menu in projects. */
 export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
@@ -161,11 +169,14 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
       if (plugin.provides?.length && !hasCommands) return [];
       if (!plugin.starred && !hasCommands) return [];
       if (!hasCommands && !(plugin.skills?.length ?? 0)) return [];
+      const title = plugin.displayName ? wordsIn(plugin.displayName) : undefined;
+      const titles = extraTitles(plugin.displayName, title);
       return [
         {
           kind: "plugin",
           name: plugin.name,
-          ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}),
+          ...(title ? { title } : {}),
+          ...(titles ? { titles } : {}),
           ...(plugin.description ? { description: wordsIn(plugin.description) } : {}),
           ...(plugin.icon ? { icon: plugin.icon } : {}),
           ...(plugin.starred ? { starred: true } : {}),
@@ -190,10 +201,13 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
       .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
       .map((skill): Mention => {
         const owner = skill.scope === "plugin" && skill.plugin ? pluginByName.get(skill.plugin) : undefined;
+        const title = skill.displayName ? wordsIn(skill.displayName) : undefined;
+        const titles = extraTitles(skill.displayName, title);
         return {
           kind: "skill",
           name: skill.name,
-          ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
+          ...(title ? { title } : {}),
+          ...(titles ? { titles } : {}),
           description: skill.summary ? wordsIn(skill.summary) : skill.description,
           ...(skill.categories?.length ? { categories: skill.categories } : {}),
           ...(skill.scope === "plugin" && skill.plugin

@@ -812,6 +812,11 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(mentioned).toContain('- @kit is the plugin kit (bundled Skill: `skill_show` ({"name":"kit-maps","plugin":"kit"}))');
     expect(mentioned).toContain('- @kit-maps is the Skill kit-maps (from plugin kit; read it with `skill_show` ({"name":"kit-maps","plugin":"kit"})): use it');
 
+    // CJK-adjacent `@skill` (without a preceding space) still resolves, while ASCII email-like `user@kit` is ignored.
+    const cjkMentioned = texts((await send("帮我用@kit-maps做地图，不要匹配user@kit")).items).at(-1)!;
+    expect(cjkMentioned).toContain('- @kit-maps is the Skill kit-maps (from plugin kit; read it with `skill_show` ({"name":"kit-maps","plugin":"kit"})): use it');
+    expect(cjkMentioned).not.toContain("- @kit is the plugin kit");
+
     const panelChat = (await client.run("chat_start", { agent: "codex", panel: "project/board" })).data as ChatSummary;
     const panelReply = texts((await send("check panel", { chat: panelChat.id })).items).at(-1)!;
     expect(panelReply).toContain("the `panels` MCP tool says what it shows now. Its MCP tools: `project_");

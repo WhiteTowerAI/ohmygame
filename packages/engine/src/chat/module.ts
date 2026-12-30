@@ -223,7 +223,7 @@ function mentionContext(text: string, home: string, project: string, entries: En
   const isLab = isSkillLabPanel(panel);
   const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
-  const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
+  const named = new Set([...own.matchAll(/(?:^|\s|\P{ASCII})@([a-z0-9][a-z0-9_-]*)/giu)].map((match) => match[1]!.toLowerCase()));
   const plugins = named.size ? pluginFolders(home, snapshot) : new Map<string, string>();
   const allSkills = named.size ? listSkills(home, project, snapshot) : [];
   const labSkillNames = panel === SKILL_LAB_PANEL ? new Set(studioSkillFolders(project).map((folder) => path.basename(folder))) : new Set<string>();
