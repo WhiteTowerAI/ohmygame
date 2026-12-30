@@ -22,6 +22,8 @@ export interface ValidProjectPlugin {
   displayName?: Words;
   version: string;
   description: Words;
+  categories?: string[];
+  warnings?: string[];
   icon?: string;
   keys?: Record<string, boolean>;
   keyNotes: Record<string, Words>;
@@ -119,6 +121,9 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
         if (shouldReloadPluginBuilder(data, currentName, lastKnownNameRef.current, !current || current.problem !== undefined)) {
           scheduleReload();
         }
+      } else if (event.type === "project.changed") {
+        const data = event.data as ProjectChangedEvent;
+        if (data.project === root) scheduleReload();
       } else if (event.type === "chat.status") {
         const data = event.data as { project?: string; status?: string };
         if (data.project === root && data.status === "idle") scheduleReload();

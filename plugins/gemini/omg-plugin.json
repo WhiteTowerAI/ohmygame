@@ -5,6 +5,7 @@
   "description": {"en": "Gemini image generation (Nano Banana), on your Google AI Studio account", "zh-CN": "Gemini 生图（Nano Banana），使用你的 Google AI Studio 账号"},
   "try": [{"en": "Use Gemini to draw a cozy forest background for the first level in the game's art style.", "zh-CN": "用 Gemini 按照游戏的画风，为第一关绘制温馨的森林背景。"}],
   "icon": "assets/icon.svg",
+  "categories": ["model","art"],
   "secrets": {
     "apiKey": { "about": {"en": "Gemini API key, from aistudio.google.com/apikey", "zh-CN": "Gemini API 密钥，在 aistudio.google.com/apikey 获取"}, "hosts": ["generativelanguage.googleapis.com"] }
   },

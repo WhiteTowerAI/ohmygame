@@ -2,10 +2,12 @@
 // size. `omg plugin check` and installing add what needs this engine (its name, what it "uses", its entries module);
 // the plugin index (WhiteTowerAI/ohmygame-plugins) runs this alone on the releases it lists, as it can't run their code.
 import { existsSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { MAX_PLUGIN_CATEGORIES } from "@omg/protocol";
+import { parseJson } from "../core/stored.ts";
 import { SEMVER_TAG } from "./archive.ts";
-import { CATEGORIES, MANIFEST, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
+import { CATEGORIES, categoryAdvisories, MANIFEST, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
 import { type IndexedPlugin, MAX_ARCHIVE_BYTES } from "./market.ts";
 import { readTemplate, templatesOf } from "../project/templates.ts";
 import { readSkill, skillsOf } from "../skills/library.ts";
@@ -72,12 +74,22 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
   return { problems, files, bytes, templates, skills };
 }
 
+/** Reads the raw manifest's `categories` field and returns non-blocking Discover taxonomy advisories. */
+export async function categoryNotes(root: string): Promise<string[]> {
+  try {
+    const raw = parseJson(await readFile(path.join(root, MANIFEST), "utf8")) as Record<string, unknown>;
+    return categoryAdvisories(raw?.categories);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Projects a validated plugin folder and manifest into the `IndexedPlugin` record written to index v3
  * (`WhiteTowerAI/ohmygame-plugins`), keeping every Discover field in lockstep with `market.ts`.
  */
 export async function indexedPlugin(root: string, manifest: Manifest, id: string, icon?: string): Promise<IndexedPlugin> {
-  const categories = manifest.categories?.filter((item) => CATEGORIES.includes(item));
+  const categories = manifest.categories ? [...new Set(manifest.categories.filter((item) => CATEGORIES.includes(item)))].slice(0, MAX_PLUGIN_CATEGORIES) : undefined;
   const pages = manifest.pages?.map(({ id: pageId, place, title }) => ({ id: pageId, place, ...(title ? { title } : {}) }));
   const templates = (await templatesOf(root, manifest)).map(({ name, title }) => ({ name, title }));
   const skills = skillsOf(root, manifest.skills);

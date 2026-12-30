@@ -1,7 +1,7 @@
 // "Publish to Discover" on a Skill's page, as OhMyGame's: the person's own Skills go to a public repository of their
 // GitHub account (`skill_publish`), one as itself or several as a collection. Signing in is `github_login`.
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { SKILL_CATEGORIES } from "@omg/protocol";
+import { SKILL_CATEGORIES, toggleCategoryChip } from "@omg/protocol";
 import { copyText } from "../clipboard.ts";
 import type { projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -33,10 +33,7 @@ const readPicture = (file: File) =>
   });
 
 /** Toggles a Discover category chip against the reconciled current selection (max 3 when adding). */
-export function togglePublishCategory(selected: readonly string[], id: string, max = 3): string[] {
-  if (selected.includes(id)) return selected.filter((each) => each !== id);
-  return selected.length < max ? [...selected, id] : [...selected];
-}
+export const togglePublishCategory = toggleCategoryChip;
 
 /** Resolves Discover category options and effective publish categories for one or more chosen Skills. */
 export function resolvePublishCategories({

@@ -4360,7 +4360,74 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "3d")).toBe(true);
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
+    expect(matchesPluginQuery({ name: "volcengine", categories: ["model"], provides: ["image", "video", "audio"] }, "video")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Multi-category Discover helpers: primary-first grouping, section order, InformationRail dedup, and overlap-ranked Related plugins.
+    const pluginsMod = await loadTsx<{
+      groupsOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string[];
+      primaryGroupOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string;
+      sectionsOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }, group: string) => string[];
+      informationCategoriesOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string[];
+      rankRelatedPlugins: <T extends { name: string; categories?: string[]; keys: number; provides?: string[]; agents?: string[] }>(viewing: T, candidates: readonly T[], limit?: number) => T[];
+    }>("../apps/web/src/pages/plugins.tsx");
+    const pluginBuilderMod = await loadTsx<{
+      resolvePluginPublishCategories: (args: { manifestCategories?: readonly string[]; customCategories?: readonly string[] }) => {
+        options: readonly { id: string }[];
+        selected: string[];
+        override?: string[];
+        valid: boolean;
+      };
+    }>("../apps/web/src/pages/plugin-builder.tsx");
+
+    const galgame = { name: "galgame", categories: ["engine", "story"], keys: 0 };
+    const roblox = { name: "roblox", categories: ["engine", "testing"], keys: 0 };
+    const maker = { name: "taptap-maker", categories: ["publishing", "engine"], keys: 0 };
+    const polypizza = { name: "polypizza", categories: ["3d", "art"], keys: 1 };
+    const excalidraw = { name: "excalidraw", categories: ["design", "workflow"], keys: 0 };
+    const mdReader = { name: "md-reader", categories: ["workflow"], keys: 0 };
+    const elevenlabs = { name: "elevenlabs", categories: ["model", "audio"], keys: 1 };
+    const volcengine = { name: "volcengine", categories: ["model"], keys: 3, provides: ["image", "video", "audio"] };
+    const fal = { name: "fal", categories: ["gateway"], keys: 1, provides: ["image", "video", "audio", "3d"] };
+    const cfWorkers = { name: "cloudflare-workers-ai", categories: [], keys: 2 };
+
+    expect(pluginsMod.groupsOf(galgame)).toEqual(["engine", "create"]);
+    expect(pluginsMod.primaryGroupOf(galgame)).toBe("engine");
+    expect(pluginsMod.sectionsOf(galgame, "create")).toEqual(["story"]);
+    expect(pluginsMod.groupsOf(roblox)).toEqual(["engine", "connect"]);
+    expect(pluginsMod.primaryGroupOf(roblox)).toBe("engine");
+    expect(pluginsMod.sectionsOf(roblox, "connect")).toEqual(["testing"]);
+    expect(pluginsMod.groupsOf(maker)).toEqual(["ship", "engine"]);
+    expect(pluginsMod.primaryGroupOf(maker)).toBe("ship");
+    expect(pluginsMod.groupsOf(polypizza)).toEqual(["create"]);
+    expect(pluginsMod.sectionsOf(polypizza, "create")).toEqual(["3d", "art"]);
+    expect(pluginsMod.groupsOf(excalidraw)).toEqual(["create", "connect"]);
+    expect(pluginsMod.groupsOf(elevenlabs)).toEqual(["models"]);
+    expect(pluginsMod.sectionsOf(elevenlabs, "models")).toEqual(["audio"]);
+    expect(pluginsMod.groupsOf(volcengine)).toEqual(["models"]);
+    expect(pluginsMod.sectionsOf(volcengine, "models")).toEqual(["image", "video", "audio"]);
+    expect(pluginsMod.sectionsOf(fal, "models")).toEqual(["gateway", "image", "video", "audio", "3d"]);
+    expect(pluginsMod.groupsOf(cfWorkers)).toEqual(["models"]);
+
+    expect(pluginsMod.informationCategoriesOf(galgame)).toEqual(["plugins.categories.engine", "plugins.categories.story"]);
+    expect(pluginsMod.informationCategoriesOf(mdReader)).toEqual(["plugins.categories.workflow"]);
+    expect(pluginsMod.informationCategoriesOf(polypizza)).toEqual(["plugins.categories.3d", "plugins.categories.art"]);
+    expect(pluginsMod.informationCategoriesOf(elevenlabs)).toEqual(["plugins.categories.model", "settings.providerKinds.audio"]);
+    expect(pluginsMod.informationCategoriesOf(fal)).toEqual(["plugins.categories.gateway", "settings.providerKinds.image", "settings.providerKinds.video", "settings.providerKinds.audio", "settings.providerKinds.3d"]);
+
+    expect(pluginsMod.rankRelatedPlugins(galgame, [mdReader, roblox, maker, polypizza], 3).map((each) => each.name)).toEqual(["roblox", "taptap-maker", "polypizza"]);
+
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: [] })).toMatchObject({ selected: [], override: undefined, valid: false });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: ["engine", "story", "theme"] })).toMatchObject({
+      selected: ["engine", "story"],
+      override: undefined,
+      valid: true,
+    });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: [], customCategories: ["3d", "art", "workflow", "testing"] })).toMatchObject({
+      selected: ["3d", "art", "workflow"],
+      override: ["3d", "art", "workflow"],
+      valid: true,
+    });
 
     // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
     const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;
