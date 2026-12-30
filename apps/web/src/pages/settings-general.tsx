@@ -889,7 +889,11 @@ function ChangelogPanel({
   useEffect(() => {
     let live = true;
     void engine
-      .run("release_notes", { limit: SHOWN_RELEASES, details: true })
+      .run("release_notes", {
+        limit: SHOWN_RELEASES,
+        details: true,
+        ...(availableVersion ? { includeAvailable: true } : {}),
+      })
       .then((res) => {
         if (!live) return;
         const data = res.data as ReleaseNotesResult | undefined;
@@ -899,7 +903,7 @@ function ChangelogPanel({
     return () => {
       live = false;
     };
-  }, [currentVersion]);
+  }, [currentVersion, availableVersion]);
 
   const entries: ReleaseNoteEntry[] = bundle ? [...bundle.releases] : [];
   if (!entries.some((entry) => entry.version === currentVersion)) {

@@ -802,6 +802,151 @@ describe("omg update", () => {
       await engine.close();
     }
   });
+
+  test("release_notes with includeAvailable fetches missing newer notes from remote source (cached), reads staged notes offline, and degrades cleanly on failure", async () => {
+    const sampleEn = [
+      "# Changelog",
+      "",
+      "## [0.4.0] - 2026-12-20",
+      "",
+      "### Fixed",
+      "- Hotfix four. ([#4](https://github.com/WhiteTowerAI/ohmygame/pull/4) by @dogxii)",
+      "",
+      "## [0.3.0] - 2026-12-19",
+      "",
+      "### Fixed",
+      "- Fix three. ([#3](https://github.com/WhiteTowerAI/ohmygame/pull/3) by @dogxii)",
+    ].join("\n");
+    const sampleZh = [
+      "# 更新日志",
+      "",
+      "## [0.4.0] - 2026-12-20",
+      "",
+      "### 修复",
+      "- 紧急修复四。([#4](https://github.com/WhiteTowerAI/ohmygame/pull/4) by @dogxii)",
+      "",
+      "## [0.3.0] - 2026-12-19",
+      "",
+      "### 修复",
+      "- 修复三。([#3](https://github.com/WhiteTowerAI/ohmygame/pull/3) by @dogxii)",
+    ].join("\n");
+    const bundle030 = buildReleaseNotesBundle({ appVersion: "0.3.0", changelog: sampleEn, changelogZhCN: sampleZh, strict: true });
+    const bundle040 = buildReleaseNotesBundle({ appVersion: "0.4.0", changelog: sampleEn, changelogZhCN: sampleZh, strict: true });
+
+    // 1. Remote source serves release-notes.json for 0.4.0: includeAvailable=false stays local, includeAvailable=true fetches & caches it.
+    const installDir = path.join(temp, "remote-notes-install", "omg");
+    layout(installDir, "0.3.0");
+    mkdirSync(path.join(installDir, "lib", "omg", "engine"), { recursive: true });
+    writeFileSync(path.join(installDir, "lib", "omg", "engine", "release-notes.json"), serializeReleaseNotesBundle(bundle030));
+
+    publish("0.4.0");
+    writeFileSync(path.join(release, "release-notes.json"), serializeReleaseNotesBundle(bundle040));
+
+    let notesHits = 0;
+    const server: Server = createServer((request, response) => {
+      const base = path.basename(request.url ?? "");
+      if (base === "release-notes.json") notesHits++;
+      const file = path.join(release, base);
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const home = path.join(temp, "remote-notes-home");
+      const cfg = new Config(home);
+      cfg.set("update.auto", "off");
+      cfg.set("update.url", url);
+      const engine = await startEngine({ home, installRoot: installDir });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      try {
+        await client.run("update", { check: true });
+        // Default (includeAvailable=false) keeps installed-only behavior and does not hit remote release-notes.json.
+        const localOnly = (await client.run("release_notes", { limit: 6, details: true })).data as { releases: { version: string }[] };
+        expect(localOnly.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+        expect(notesHits).toBe(0);
+
+        // includeAvailable=true fetches 0.4.0 notes and caches them across repeated calls.
+        const withAvailable = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notes?: string; notesZhCN?: string }[];
+        };
+        expect(withAvailable.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(withAvailable.releases[0]!.notes).toContain("Hotfix four.");
+        expect(withAvailable.releases[0]!.notesZhCN).toContain("紧急修复四。");
+        expect(notesHits).toBe(1);
+
+        await client.run("release_notes", { limit: 6, details: true, includeAvailable: true });
+        expect(notesHits).toBe(1);
+      } finally {
+        await engine.close();
+      }
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+
+    // 2. Staged package with bundled release-notes.json is read locally without any remote HTTP request.
+    const stagedInstall = path.join(temp, "staged-notes-install", "omg");
+    layout(stagedInstall, "0.3.0");
+    mkdirSync(path.join(stagedInstall, "lib", "omg", "engine"), { recursive: true });
+    writeFileSync(path.join(stagedInstall, "lib", "omg", "engine", "release-notes.json"), serializeReleaseNotesBundle(bundle030));
+
+    const stagedRelease = path.join(temp, "staged-release");
+    mkdirSync(stagedRelease, { recursive: true });
+    const stagingPkg = path.join(temp, "staged-pkg", packageName());
+    layout(stagingPkg, "0.4.0");
+    mkdirSync(path.join(stagingPkg, "lib", "omg", "engine"), { recursive: true });
+    writeFileSync(path.join(stagingPkg, "lib", "omg", "engine", "release-notes.json"), serializeReleaseNotesBundle(bundle040));
+    const archive = path.join(stagedRelease, `${packageName()}.tar.gz`);
+    execFileSync(TAR, ["-czf", archive, "-C", path.join(temp, "staged-pkg"), packageName()], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${packageName()}.tar.gz\n`);
+    writeFileSync(path.join(stagedRelease, `${packageName()}.version`), "0.4.0\n");
+
+    let stagedRemoteNotesHits = 0;
+    const noNotesServer: Server = createServer((request, response) => {
+      const base = path.basename(request.url ?? "");
+      if (base === "release-notes.json") {
+        stagedRemoteNotesHits++;
+        return void response.writeHead(404).end();
+      }
+      const file = path.join(stagedRelease, base);
+      if (!existsSync(file)) return void response.writeHead(404).end();
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => noNotesServer.listen(0, "127.0.0.1", resolve));
+    const noNotesUrl = `http://127.0.0.1:${(noNotesServer.address() as AddressInfo).port}`;
+    try {
+      const home = path.join(temp, "staged-notes-home");
+      const cfg = new Config(home);
+      cfg.set("update.auto", "off");
+      cfg.set("update.url", noNotesUrl);
+      const engine = await startEngine({ home, installRoot: stagedInstall });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      try {
+        await client.run("update", { check: true });
+        // Before download: remote 404 degrades cleanly to local 0.3.0 without throwing.
+        const fallback = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as { releases: { version: string }[] };
+        expect(fallback.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+        expect(stagedRemoteNotesHits).toBe(1);
+
+        // After download: reads 0.4.0 notes directly from the staged package without hitting the server again.
+        await client.run("update", { download: true });
+        const fromStaged = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notesZhCN?: string }[];
+        };
+        expect(fromStaged.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(fromStaged.releases[0]!.notesZhCN).toContain("紧急修复四。");
+        expect(stagedRemoteNotesHits).toBe(1);
+      } finally {
+        await engine.close();
+      }
+    } finally {
+      noNotesServer.closeAllConnections();
+      noNotesServer.close();
+    }
+  });
 });
 
 /** Builds a Tauri/minisign-compatible Ed25519 key pair and signer for unit tests. */

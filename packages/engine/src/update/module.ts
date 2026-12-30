@@ -1408,7 +1408,20 @@ export function updateEntries(options: {
     },
   });
   return {
-    entries: [entry, releaseNotesEntry({ root })],
+    entries: [
+      entry,
+      releaseNotesEntry({
+        root,
+        available: () => available,
+        stagedRoot: () => {
+          if (!root) return undefined;
+          const ready = usableStaged(available, staged);
+          if (!ready || bySetup(root)) return undefined;
+          return stagedRoot(root, ready.folder);
+        },
+        sources: () => orderedSources(foundSource),
+      }),
+    ],
     available: () => available,
     downloaded: () => effectiveDownloaded(available, staged),
     autoEnabled,

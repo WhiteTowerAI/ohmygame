@@ -22,7 +22,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { compareVersion } from "../packages/protocol/src/index.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { buildRepoReleaseNotes, writeGithubReleaseBody } from "./release-notes.ts";
+import { buildRepoReleaseNotes, writeGithubReleaseBody, writeRepoReleaseNotes } from "./release-notes.ts";
 import { setupName } from "./setup.ts";
 
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
@@ -113,6 +113,9 @@ function collect(folder: string, version: string, platforms: string[], macUpdate
     copyFileSync(path.join(repo, installer), path.join(folder, installer));
     sums.push(`${sha256(path.join(folder, installer))}  ${installer}`);
   }
+  const notesFile = "release-notes.json";
+  writeRepoReleaseNotes(path.join(folder, notesFile), version, { strict: true });
+  sums.push(`${sha256(path.join(folder, notesFile))}  ${notesFile}`);
   if (Object.keys(mac).length) {
     const signed = Object.values(mac).filter((entry) => entry.signature).length;
     if (signed > 0 && signed < Object.keys(mac).length) {
