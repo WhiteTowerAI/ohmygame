@@ -1,8 +1,7 @@
 // Settings › Account: signed-in identity (avatar + inline display-name edit),
 // D1 Studio Pass membership card (tactile surface, settled + reserved quota bar, unambiguous renewal/expiry/pending switch),
 // D3 Creative Suite capability breakdown (Code & planning / Art & media / 3D assets),
-// `/settings/account/plans` sub-page navigation (without adding a top-level Settings nav entry),
-// sign-in methods link, and GitHub publishing account status.
+// unified Plans dialog triggers, sign-in methods link, and GitHub publishing account status.
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDedicatedAudioRelayModel, usdQuotas, type AccountPlan, type RelayModel } from "@omg/protocol";
 import { navigate } from "../app.tsx";
@@ -12,7 +11,7 @@ import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, Check, ChevronRight, Code2, Copy, ExternalLink, Image, Pencil, RefreshCw, Spinner, User, X } from "../icons.ts";
 import { isComposing } from "../keys.ts";
-import { displayModelName } from "../providers/icons.ts";
+import { displayModelName, modelVendorLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import {
   cancelPlanChange,
@@ -23,6 +22,7 @@ import {
   includedQuotaMeter,
   loadPublicPlans,
   money,
+  openPlansDialog,
   openStripe,
   paymentIssueStatusLabel,
   reconcileAccountBilling,
@@ -34,7 +34,7 @@ import {
 } from "../relay-store.ts";
 import { Alert, Avatar, Badge, Button, IconButton, Input, Loading } from "../ui/index.ts";
 import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./account.tsx";
-import { AccountPlansPage, formatMultiplier } from "./plans-dialog.tsx";
+import { formatMultiplier } from "./plans-dialog.tsx";
 import { failure, Group, Row } from "./settings-shared.tsx";
 
 const PASSIVE_FOCUS_COOLDOWN_MS = 5 * 60_000;
@@ -141,7 +141,7 @@ function AccountName({ name }: { name: string }) {
 interface SuiteItem {
   id: string;
   name: string;
-  vendor: string;
+  vendor?: string;
   entitled: boolean;
   rateLabel?: string;
   health?: RelayModel["health"];
@@ -210,7 +210,7 @@ function buildSuiteGroups(
       const item: SuiteItem = {
         id: model.id,
         name: displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id }),
-        vendor: model.vendor,
+        vendor: modelVendorLabel("ohmygame", model.id, model.vendor),
         entitled: isFree3d || model.entitled,
         rateLabel,
         health: model.health,
@@ -246,7 +246,7 @@ function buildSuiteGroups(
           item: {
             id: model.id,
             name: displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id }),
-            vendor: model.vendor,
+            vendor: modelVendorLabel("ohmygame", model.id, model.vendor),
             entitled: isCurrent,
             rateLabel: isCurrent ? (model.multiplier !== 1 ? formatMultiplier(model.multiplier) : undefined) : t("settings.account.suiteMinPlan", { plan: plan.name }),
             health: model.health,
@@ -270,11 +270,9 @@ function buildSuiteGroups(
 function CreativeSuiteGrid({
   groups,
   subscribed,
-  onCompare,
 }: {
   groups: SuiteGroups;
   subscribed: boolean;
-  onCompare: () => void;
 }) {
   const tiles = [
     { key: "code", icon: <Code2 size="xs" aria-hidden="true" />, title: t("settings.providerKinds.language"), items: groups.code },
@@ -303,7 +301,7 @@ function CreativeSuiteGrid({
           {subscribed ? t("settings.account.suiteTitleUnlocked") : t("settings.account.suiteTitlePreview")}
         </strong>
         <div className="settings-suite-links">
-          <button type="button" className="settings-inline-link" onClick={onCompare}>
+          <button type="button" className="settings-inline-link" onClick={() => openPlansDialog()}>
             {t("settings.account.comparePlans")}
             <ChevronRight size="xs" aria-hidden="true" />
           </button>
@@ -470,7 +468,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
     : granted
       ? endDate
         ? t("settings.account.grantedEndsOn", { date: endDate })
-        : t("settings.account.grantedByOhMyGame")
+        : undefined
       : current.cancel_at_period_end || !renewDate
         ? endDate
           ? t("settings.account.endsOn", { date: endDate })
@@ -498,8 +496,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
   const priceSub = current && !granted && current.price !== undefined && current.interval
     ? `${wholeMoney(current.price, billing?.currency)}/${formatBillingInterval(current.interval, current.interval_count ?? 1)}`
     : undefined;
-  const dateOnlyHint = granted && endDate ? t("settings.account.endsOn", { date: endDate }) : granted ? undefined : planDateHint;
-  const subtitleParts = [priceSub, dateOnlyHint].filter(Boolean).join(" · ");
+  const subtitleParts = [priceSub, planDateHint].filter(Boolean).join(" · ");
 
   return (
     <div className="settings-subscription-stack">
@@ -606,7 +603,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
                 <Button
                   size="sm"
                   variant={hasSubscription ? "secondary" : "primary"}
-                  onClick={() => navigate("/settings/account/plans")}
+                  onClick={() => openPlansDialog()}
                 >
                   {current && !granted ? t("settings.account.changePlan") : t("settings.account.viewPlans")}
                 </Button>
@@ -667,7 +664,6 @@ function SubscriptionSection({ userId }: { userId: string }) {
       <CreativeSuiteGrid
         groups={suiteGroups}
         subscribed={Boolean(current && !suspended && !paymentIssue)}
-        onCompare={() => navigate("/settings/account/plans")}
       />
     </div>
   );
@@ -785,10 +781,9 @@ function GitHubPublishing() {
 }
 
 /** Who is signed in, their display name, Studio Pass + Creative Suite, sign-in methods, and GitHub publishing account. */
-export function Account({ detail }: { detail?: string }) {
+export function Account() {
   const user = useUser();
   const { dashboardUrl } = useRelayStore();
-  if (detail === "plans") return <AccountPlansPage />;
   if (user === undefined) return <Loading />;
   const name = user ? (user.name ?? user.email ?? t("account.you")) : undefined;
   return (
@@ -834,7 +829,7 @@ export function Account({ detail }: { detail?: string }) {
               </div>
             </div>
             <div className="studio-pass-actions">
-              <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account/plans")}>
+              <Button size="sm" variant="secondary" onClick={() => openPlansDialog()}>
                 {t("settings.account.viewPlans")}
               </Button>
             </div>

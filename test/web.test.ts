@@ -1772,11 +1772,14 @@ void initLanguage().then(() => {
       { ...pro, key: "annual", name: "Annual", interval: "year" },
       { ...pro, key: "quarter", name: "Quarter", interval_count: 3 },
       { ...pro, key: "eur", name: "Euro", currency: "EUR" },
+      { ...pro, key: "retired", name: "Retired", available: false },
     );
     writeFileSync(entry, `
 import { createElement, StrictMode } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
 import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
 import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { Account } from ${JSON.stringify(path.join(web, "src/pages/settings-account.tsx"))};
+import { modelVendorLabel } from ${JSON.stringify(path.join(web, "src/providers/vendor.ts"))};
 import { DropdownMenu } from ${JSON.stringify(path.join(web, "src/ui/overlay.tsx"))};
 import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
 import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
@@ -1797,7 +1800,7 @@ function hold(entry) {
 let now = Date.now();
 Date.now = () => now;
 window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
-Object.assign(window, { store, calls, menuChanges, hold, billing, userId: "A", decline: true });
+Object.assign(window, { store, calls, menuChanges, hold, billing, modelVendorLabel, userId: "A", decline: true });
 engine.run = async (entry, input) => {
   calls.push([entry, input]);
   if (held.has(entry)) {
@@ -1805,8 +1808,10 @@ engine.run = async (entry, input) => {
     held.delete(entry);
     await wait;
   }
-  if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
+  if (entry === "account_whoami") return { data: window.userId ? { signedIn: true, user: { id: window.userId } } : { signedIn: false } };
   if (entry === "account_plans") return { data: { plans, freeTier } };
+  if (entry === "gateway_status") return { data: { models: [{ id: "cloud-voxa3d/mesh", name: "Voxa3D Mesh", vendor: "Voxa3D", tags: [], modalities: { input: ["text"], output: ["3d"] }, endpoints: ["cloud-3d"], capabilities: {}, billing_type: "free_daily_credits", routable: true, health: "operational", entitled: true, active_multiplier: null, upgrade_plans: [] }] } };
+  if (entry === "github_status") return { data: {} };
   if (entry === "account_plan_change_preview") return { data: {
     kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
     immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
@@ -1826,12 +1831,13 @@ function App() {
       onOpenChange: (open) => menuChanges.push(open),
       trigger: (props) => createElement("button", { ...props, type: "button", "data-testid": "menu-probe" }, "Menu"),
     }),
+    createElement(Account),
     createElement(PlansDialogHost),
   );
 }
+history.replaceState(null, "", "/settings/account");
 await initLanguage();
 createRoot(document.getElementById("root")).render(createElement(App));
-store.openPlansDialog();
 `);
     execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")], { cwd: web, stdio: "pipe" });
     writeFileSync(path.join(home, "app", "index.html"),
@@ -1844,7 +1850,17 @@ store.openPlansDialog();
       page.on("pageerror", (error) => pageErrors.push(error.message));
       await page.route("**/v1/events*", (route) => route.abort());
       await page.goto(engine.url);
-      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const dialog = page.getByRole("dialog");
+      const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+      // Settings › Account opens the shared Plans dialog in place rather than navigating to a sub-page.
+      await page.getByRole("button", { name: "Change plan", exact: true }).click();
+      await dialog.waitFor();
+      expect(await page.evaluate("location.pathname")).toBe("/settings/account");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Compare plans", exact: true }).click();
+      await dialog.waitFor();
+      expect(await page.evaluate("location.pathname")).toBe("/settings/account");
       const upgrade = button("Upgrade to Pro");
       const confirm = button("Pay $60 and upgrade");
       await upgrade.waitFor();
@@ -1855,6 +1871,18 @@ store.openPlansDialog();
       const proCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Pro$/ }) });
       expect(await proCard.textContent()).toContain("$100 monthly usage");
       expect(await proCard.textContent()).toContain("Daily free 3D model generation");
+      const annualCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Annual$/ }) });
+      expect(await annualCard.textContent()).toContain("$100 usage / year");
+      expect(await annualCard.textContent()).toContain("Different billing cycle");
+      expect(await annualCard.textContent()).not.toContain("Unavailable");
+      const quarterCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Quarter$/ }) });
+      expect(await quarterCard.textContent()).toContain("$100 usage / 3 months");
+      const eurCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Euro$/ }) });
+      expect(await eurCard.textContent()).toContain("Different currency");
+      const retiredCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Retired$/ }) });
+      expect(await retiredCard.textContent()).toContain("Unavailable");
+      expect(await proCard.getAttribute("class")).toContain("is-featured");
+      expect(await page.evaluate('[modelVendorLabel("ohmygame", "nano-banana-3", "Unknown"), modelVendorLabel("ohmygame", "mystery-model", "Unknown")]')).toEqual(["Google", undefined]);
       expect(await page.evaluate('store.includedQuotaMeter({ totalUsd: 100, usedUsd: 80, reservedUsd: 10, remainingUsd: 10 })')).toEqual({
         usedPct: 90,
         settledPct: 80,
@@ -1872,7 +1900,13 @@ store.openPlansDialog();
       expect(await page.evaluate("menuChanges")).toEqual([true, false]);
       await page.evaluate("resume(); store.openPlansDialog()");
       await upgrade.click();
+      await confirm.waitFor();
+      expect(await page.evaluate('document.querySelector(\'[role="dialog"]\')?.contains(document.activeElement) ?? false')).toBe(true);
+      await page.evaluate('window.resumeApply = hold("account_plan_change"); void 0');
       await confirm.click();
+      await page.keyboard.press("Escape");
+      expect(await dialog.isVisible()).toBe(true);
+      await page.evaluate("resumeApply()");
       await button("Manage billing").click();
       expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_subscription" && input.refresh)')).toBe(true);
       await page.evaluate("returnFromStripe()");
@@ -1880,6 +1914,8 @@ store.openPlansDialog();
       await page.evaluate("returnFromStripe()");
       expect(await page.evaluate('calls.filter(([entry]) => entry === "account_reconcile").length')).toBe(1);
       await button("Back").click();
+      await upgrade.waitFor();
+      expect(await page.evaluate('document.querySelector(\'[role="dialog"]\')?.contains(document.activeElement) ?? false')).toBe(true);
 
       for (const [entryName, change] of [["account_plan_change", 'store.applyPlanChange("pro", "quote")'], ["account_plan_change_cancel", "store.cancelPlanChange()"]]) {
         await page.evaluate(`(async () => {
@@ -1903,11 +1939,37 @@ store.openPlansDialog();
       `);
       await upgrade.click();
       await page.evaluate('window.userId = "B"; billing.state = "activating"; billing.fulfillment.state = "failed"; window.dispatchEvent(new Event("focus"))');
-      await page.getByText("Subscription sync failed", { exact: true }).waitFor();
+      await dialog.getByText("Subscription sync failed", { exact: true }).waitFor();
       await page.evaluate('resume(); releaseChange(); changing');
       await page.evaluate("returnFromStripe()");
       expect(await page.evaluate('[snapshot.userId, snapshot.billing.catalog_revision, calls.filter(([entry]) => entry === "account_reconcile").length]')).toEqual(["B", "read", 1]);
       expect(await confirm.count()).toBe(0);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      // Granted plans show their end date without "won't renew", and available sibling plans never show "Unavailable".
+      await page.evaluate(`
+        window.userId = "C";
+        billing.state = "active";
+        billing.fulfillment.state = "synced";
+        billing.current = { ...billing.current, plan_key: "pro", plan_name: "Pro", managed_by: "admin", period: { started_at: "2026-12-01T00:00:00Z", ends_at: "2027-01-17T00:00:00Z", renews_at: null } };
+        window.dispatchEvent(new Event("focus"));
+      `);
+      const viewPlansBtn = page.getByRole("button", { name: "View plans", exact: true });
+      await viewPlansBtn.waitFor();
+      expect(await page.locator(".studio-pass-sub").textContent()).toContain("Ends ");
+      expect(await page.locator(".studio-pass-sub").textContent()).not.toContain("won't renew");
+      await viewPlansBtn.click();
+      await dialog.waitFor();
+      const plusCard = dialog.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Plus$/ }) });
+      expect(await plusCard.textContent()).not.toContain("Unavailable");
+      expect(await dialog.locator(".settings-plan-card.is-current").textContent()).toContain("Granted by OhMyGame");
+      expect(await retiredCard.textContent()).toContain("Unavailable");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.evaluate('window.userId = null; window.dispatchEvent(new Event("focus"))');
+      await page.getByRole("button", { name: "View plans", exact: true }).click();
+      await dialog.waitFor();
+      expect(await page.evaluate("location.pathname")).toBe("/settings/account");
       expect(await page.evaluate('store.classifyRelayError("personal_exhausted", 429, undefined, "ohmygame/cloud-voxa3d/mesh")')).toEqual({ kind: "personal_exhausted" });
       expect(pageErrors).toEqual([]);
     } finally {

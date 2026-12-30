@@ -167,15 +167,16 @@ export function openStripe(userId: string, { url, opened }: { url?: string; open
 }
 
 export function formatBillingInterval(interval?: string, count?: number): string {
+  const plural = Boolean(count && count > 1);
   const label =
     interval === "day"
-      ? t("settings.account.planUnitDay")
+      ? t(plural ? "settings.account.planUnitDays" : "settings.account.planUnitDay")
       : interval === "week"
-        ? t("settings.account.planUnitWeek")
+        ? t(plural ? "settings.account.planUnitWeeks" : "settings.account.planUnitWeek")
         : interval === "year"
-          ? t("settings.account.planUnitYear")
-          : t("settings.account.planUnitMonth");
-  return count && count > 1 ? `${count} ${label}` : label;
+          ? t(plural ? "settings.account.planUnitYears" : "settings.account.planUnitYear")
+          : t(plural ? "settings.account.planUnitMonths" : "settings.account.planUnitMonth");
+  return plural ? `${count} ${label}` : label;
 }
 
 export function formatBillingDate(iso?: string | null): string | undefined {
