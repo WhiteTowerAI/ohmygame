@@ -48,7 +48,7 @@ import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx"
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
 import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, type Command, CornerNotice, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { useCopied } from "../clipboard.ts";
 import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
@@ -1701,77 +1701,37 @@ function Workspace({
       <div className="project-body">
         {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
           ? (() => {
-              const neededList = [...projectPlugins.missing, ...projectPlugins.disabled];
-              const allNeeded = neededList.join(", ");
-              const hasMissing = projectPlugins.missing.length > 0;
-              const hasDisabled = projectPlugins.disabled.length > 0;
+              const allNeeded = [...projectPlugins.missing, ...projectPlugins.disabled].join(", ");
               const noticeText =
-                hasMissing && hasDisabled
+                projectPlugins.missing.length > 0 && projectPlugins.disabled.length > 0
                   ? t("projectPlugins.noticeBoth", { names: allNeeded })
-                  : hasMissing
+                  : projectPlugins.missing.length > 0
                     ? t("projectPlugins.noticeMissing", { names: projectPlugins.missing.join(", ") })
                     : t("projectPlugins.noticeDisabled", { names: projectPlugins.disabled.join(", ") });
-              const noticeLabel =
-                hasMissing && hasDisabled
-                  ? t("projectPlugins.noticeBothLabel")
-                  : hasMissing
-                    ? t("projectPlugins.noticeMissingLabel")
-                    : t("projectPlugins.noticeDisabledLabel");
-              const noticeDesc =
-                hasMissing && hasDisabled
-                  ? t("projectPlugins.noticeBothDesc")
-                  : hasMissing
-                    ? t("projectPlugins.noticeMissingDesc")
-                    : t("projectPlugins.noticeDisabledDesc");
-              const dismissNotice = () => {
-                setPluginNoticeDismissed(noticeKey);
-                try {
-                  sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
-                } catch {
-                  // Ignore storage errors in restricted browsing modes.
-                }
-              };
               return (
-                <CornerNotice>
-                  <aside className="project-plugin-notice" role="status" aria-label={noticeText}>
-                    <div className="project-plugin-notice-header">
-                      <span className="project-plugin-notice-icon" aria-hidden="true">
-                        <Plug size="sm" />
-                      </span>
-                      <span className="project-plugin-notice-title">{noticeLabel}</span>
-                      <IconButton
-                        size="sm"
-                        className="project-plugin-notice-close"
-                        label={t("common.close")}
-                        onClick={dismissNotice}
-                      >
-                        <X size="sm" />
-                      </IconButton>
-                    </div>
-                    <p className="project-plugin-notice-desc">{noticeDesc}</p>
-                    <div className="project-plugin-notice-chips">
-                      {neededList.map((slug) => (
-                        <span key={slug} className="project-plugin-notice-chip">
-                          <span className="project-plugin-notice-dot" aria-hidden="true" />
-                          {slug}
-                        </span>
-                      ))}
-                    </div>
-                    <div className="project-plugin-notice-actions">
-                      <Button size="sm" variant="ghost" onClick={dismissNotice}>
-                        {t("projectPlugins.later")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        className="project-plugin-notice-cta"
-                        onClick={projectMenu.openPlugins}
-                      >
-                        {t("projectPlugins.review")}
-                      </Button>
-                    </div>
-                  </aside>
-                </CornerNotice>
+                <div className="project-plugin-notice" role="status">
+                  <Plug size="sm" aria-hidden="true" />
+                  <span className="project-plugin-notice-text" title={noticeText}>
+                    {noticeText}
+                  </span>
+                  <Button size="sm" variant="ghost" onClick={projectMenu.openPlugins}>
+                    {t("projectPlugins.review")}
+                  </Button>
+                  <IconButton
+                    size="sm"
+                    label={t("common.close")}
+                    onClick={() => {
+                      setPluginNoticeDismissed(noticeKey);
+                      try {
+                        sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
+                      } catch {
+                        // Ignore storage errors in restricted browsing modes.
+                      }
+                    }}
+                  >
+                    <X size="sm" />
+                  </IconButton>
+                </div>
               );
             })()
           : null}

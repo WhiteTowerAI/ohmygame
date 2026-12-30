@@ -27,7 +27,6 @@ export { MediaTile, PIXEL_ART } from "./media.js";
 export {
   CommandMenu,
   ContextMenu,
-  CornerNotice,
   useContextMenu,
   MenuAtPoint,
   Dialog,
