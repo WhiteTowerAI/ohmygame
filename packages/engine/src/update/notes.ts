@@ -4,6 +4,7 @@
 // newer update is known, fills missing entries from the local staged package or the update source.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { compareVersion, type ReleaseNotesResult } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
@@ -18,7 +19,7 @@ import {
   type BundledReleaseEntry,
   type ReleaseNotesBundle,
 } from "./changelog-format.ts";
-import { installedVersion, isMacApp, readText } from "./module.ts";
+import { installedVersion, isMacApp } from "./module.ts";
 
 const REMOTE_NOTES_TIMEOUT_MS = 5_000;
 const REMOTE_NOTES_RETRY_MS = 60_000;
@@ -41,8 +42,9 @@ function findRepoRoot(from = import.meta.dirname): string | undefined {
 }
 
 function loadBundledFile(file: string): ReleaseNotesBundle | undefined {
-  if (!existsSync(file)) return undefined;
   try {
+    const info = statSync(file);
+    if (!info.isFile() || info.size > MAX_BUNDLE_BYTES) return undefined;
     return parseReleaseNotesBundle(JSON.parse(readFileSync(file, "utf8")));
   } catch {
     return undefined;
@@ -70,50 +72,55 @@ export function loadReleaseNotes(root: string | undefined, currentVersion: strin
   }
 }
 
-async function fetchBundleFromSource(source: string): Promise<ReleaseNotesBundle | undefined> {
-  try {
-    const raw = await readText(source, "release-notes.json", undefined, REMOTE_NOTES_TIMEOUT_MS, MAX_BUNDLE_BYTES);
-    return parseReleaseNotesBundle(JSON.parse(raw));
-  } catch {
-    return undefined;
-  }
+function findEntry(bundle: ReleaseNotesBundle | undefined, version: string): BundledReleaseEntry | undefined {
+  return bundle?.releases.find((release) => release.version === version);
+}
+
+function hasFullNotes(entry: BundledReleaseEntry | undefined): boolean {
+  return Boolean(entry?.notes?.trim());
 }
 
 function hasUsableEntry(bundle: ReleaseNotesBundle | undefined, version: string, details: boolean): boolean {
-  const entry = bundle?.releases.find((release) => release.version === version);
+  const entry = findEntry(bundle, version);
   if (!entry) return false;
-  return !details || entry.notes !== undefined || entry.notesZhCN !== undefined;
+  return !details || hasFullNotes(entry);
 }
 
-function mergeBundles(base: ReleaseNotesBundle | undefined, incoming: ReleaseNotesBundle, maxVersion: string): ReleaseNotesBundle {
+/** Merges newer entries from `incoming` without overwriting verified installed entries in `base` or hiding gaps. */
+export function mergeReleaseNotesBundles(
+  base: ReleaseNotesBundle | undefined,
+  incoming: ReleaseNotesBundle,
+  maxVersion: string,
+): ReleaseNotesBundle {
   const byVersion = new Map<string, BundledReleaseEntry>();
   for (const release of base?.releases ?? []) {
     if (compareVersion(release.version, maxVersion) <= 0) byVersion.set(release.version, release);
   }
   for (const release of incoming.releases) {
     if (compareVersion(release.version, maxVersion) > 0) continue;
-    const existing = byVersion.get(release.version);
-    const keepExisting =
-      existing &&
-      (existing.notes !== undefined || existing.notesZhCN !== undefined) &&
-      release.notes === undefined &&
-      release.notesZhCN === undefined;
-    if (!keepExisting) byVersion.set(release.version, release);
+    if (!byVersion.has(release.version)) byVersion.set(release.version, release);
   }
   const releases = [...byVersion.values()].sort((a, b) => compareVersion(b.version, a.version));
-  const coverageAfter = !base
-    ? incoming.coverageAfter
-    : base.coverageAfter && incoming.coverageAfter
-      ? compareVersion(base.coverageAfter, incoming.coverageAfter) <= 0
-        ? base.coverageAfter
-        : incoming.coverageAfter
-      : undefined;
+  let coverageAfter: string | undefined;
+  if (!base) {
+    coverageAfter = incoming.coverageAfter;
+  } else if (incoming.coverageAfter) {
+    // Only bridge across `incoming.coverageAfter` when `base` actually covers that boundary version.
+    coverageAfter = byVersion.has(incoming.coverageAfter) ? base.coverageAfter : incoming.coverageAfter;
+  } else if (base.coverageAfter) {
+    coverageAfter = byVersion.has(base.coverageAfter) ? undefined : base.coverageAfter;
+  }
   return {
     version: 2,
     appVersion: maxVersion,
     releases,
     ...(coverageAfter ? { coverageAfter } : {}),
   };
+}
+
+/** Strips ANSI/VT escape sequences and residual C0/C1 terminal control characters (keeping `\n` and `\t`) for CLI output. */
+export function sanitizeTerminalText(text: string): string {
+  return stripVTControlCharacters(text.replace(/\r\n?/g, "\n")).replace(/(?![\t\n])\p{Cc}/gu, "");
 }
 
 function formatText(result: ReleaseNotesResult, details: boolean): string {
@@ -123,11 +130,11 @@ function formatText(result: ReleaseNotesResult, details: boolean): string {
   const blocks = result.releases.map((release) => {
     const lines = [`OhMyGame ${release.version} · ${release.date}`];
     if (release.highlights.length) {
-      for (const item of release.highlights) lines.push(`- ${item.en}`);
+      for (const item of release.highlights) lines.push(`- ${sanitizeTerminalText(item.en)}`);
     }
     if (details && release.notes) {
       if (release.highlights.length) lines.push("");
-      lines.push(release.notes);
+      lines.push(sanitizeTerminalText(release.notes));
     } else if (details) {
       lines.push(`Full notes: ${RELEASES_URL}/tag/v${release.version}`);
     }
@@ -137,15 +144,39 @@ function formatText(result: ReleaseNotesResult, details: boolean): string {
   return blocks.join("\n\n");
 }
 
+export function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
+}
+
 export function releaseNotesEntry(options: {
   root: string | undefined;
   version?: string;
   available?: () => string | undefined;
   stagedRoot?: () => string | undefined;
   sources?: () => readonly string[];
+  checkedAt?: () => number | undefined;
+  readRemote?: (source: string, signal: AbortSignal | undefined, timeoutMs: number, maxBytes: number) => Promise<string>;
+  shutdownSignal?: AbortSignal;
 }): Entry {
   let cached: { key: string; bundle: ReleaseNotesBundle | undefined } | undefined;
-  let remoteCache: { key: string; expiresAt: number; bundle: ReleaseNotesBundle | undefined } | undefined;
+  let remoteCache:
+    | { key: string; complete: boolean; checkedAt: number | undefined; expiresAt: number; bundle: ReleaseNotesBundle | undefined }
+    | undefined;
   let remoteInFlight: { key: string; promise: Promise<ReleaseNotesBundle | undefined> } | undefined;
 
   const currentBundle = (currentVersion: string): ReleaseNotesBundle | undefined => {
@@ -185,35 +216,55 @@ export function releaseNotesEntry(options: {
   const fetchRemoteBundle = async (
     targetVersion: string,
     sources: readonly string[],
-    details: boolean,
+    signal?: AbortSignal,
   ): Promise<ReleaseNotesBundle | undefined> => {
-    if (!sources.length) return undefined;
-    const key = `${targetVersion}:${sources.join(",")}`;
-    if (remoteCache && remoteCache.key === key && Date.now() < remoteCache.expiresAt) {
+    if (!sources.length || !options.readRemote) return undefined;
+    signal?.throwIfAborted();
+    const key = `${targetVersion}\0${sources.join("\0")}`;
+    const currentCheckedAt = options.checkedAt?.();
+    if (
+      remoteCache &&
+      remoteCache.key === key &&
+      (remoteCache.complete || (Date.now() < remoteCache.expiresAt && remoteCache.checkedAt === currentCheckedAt))
+    ) {
       return remoteCache.bundle;
     }
-    let pending = remoteInFlight && remoteInFlight.key === key ? remoteInFlight : undefined;
+    const inFlightKey = `${key}\0${currentCheckedAt ?? ""}`;
+    let pending = remoteInFlight && remoteInFlight.key === inFlightKey ? remoteInFlight : undefined;
     if (!pending) {
+      const fetchCheckedAt = currentCheckedAt;
       const promise = (async () => {
-        let fallback: ReleaseNotesBundle | undefined;
+        let partial: ReleaseNotesBundle | undefined;
         for (const source of sources) {
-          const fetched = await fetchBundleFromSource(source);
-          if (!fetched) continue;
-          if (hasUsableEntry(fetched, targetVersion, details)) return fetched;
-          if (!fallback) fallback = fetched;
+          if (options.shutdownSignal?.aborted) return undefined;
+          let fetched: ReleaseNotesBundle | undefined;
+          try {
+            const raw = await options.readRemote!(source, options.shutdownSignal, REMOTE_NOTES_TIMEOUT_MS, MAX_BUNDLE_BYTES);
+            fetched = parseReleaseNotesBundle(JSON.parse(raw));
+          } catch {
+            continue;
+          }
+          const entry = findEntry(fetched, targetVersion);
+          if (!entry) continue;
+          if (hasFullNotes(entry)) return fetched;
+          if (!partial) partial = fetched;
         }
-        return fallback;
+        return partial;
       })();
-      pending = { key, promise };
+      pending = { key: inFlightKey, promise };
       remoteInFlight = pending;
       void promise.then(
         (bundle) => {
-          if (remoteInFlight === pending) remoteInFlight = undefined;
-          const ok = hasUsableEntry(bundle, targetVersion, details);
+          if (remoteInFlight !== pending) return;
+          remoteInFlight = undefined;
+          if (options.shutdownSignal?.aborted) return;
+          const complete = hasFullNotes(findEntry(bundle, targetVersion));
           remoteCache = {
             key,
             bundle,
-            expiresAt: ok ? Number.POSITIVE_INFINITY : Date.now() + REMOTE_NOTES_RETRY_MS,
+            complete,
+            checkedAt: fetchCheckedAt,
+            expiresAt: complete ? Number.POSITIVE_INFINITY : Date.now() + REMOTE_NOTES_RETRY_MS,
           };
         },
         () => {
@@ -221,7 +272,7 @@ export function releaseNotesEntry(options: {
         },
       );
     }
-    return pending.promise;
+    return raceAbort(pending.promise, signal);
   };
 
   return defineEntry({
@@ -229,7 +280,8 @@ export function releaseNotesEntry(options: {
     command: ["release", "notes"],
     agents: false,
     summary: "Show release notes for this installation",
-    description: "Shows curated release highlights and optional full changelog notes bundled with this OhMyGame version. Pass --since to list releases newer than an earlier version.",
+    description:
+      "Shows curated release highlights and optional full changelog notes bundled with this OhMyGame version. Pass --since to list releases newer than an earlier version, or --include-available to also include notes for a known newer update from a staged package or update source.",
     risk: "read",
     scope: "global",
     input: Type.Object({
@@ -240,7 +292,7 @@ export function releaseNotesEntry(options: {
         Type.Boolean({ default: false, description: "Also include release notes for a newer available update when reachable" }),
       ),
     }),
-    async run(input) {
+    async run(input, context) {
       const currentVersion = options.version ?? installedVersion(options.root);
       const since = input.since?.trim().replace(/^v/, "");
       if (since && !isReleaseVersion(since)) {
@@ -248,27 +300,33 @@ export function releaseNotesEntry(options: {
       }
       let bundle = currentBundle(currentVersion);
       let maxVersion = currentVersion;
-      const availableVersion = input.includeAvailable ? options.available?.() : undefined;
-      if (
-        availableVersion &&
-        isReleaseVersion(availableVersion) &&
-        compareVersion(availableVersion, currentVersion) > 0 &&
-        !hasUsableEntry(bundle, availableVersion, input.details)
-      ) {
-        let extra: ReleaseNotesBundle | undefined;
-        const staged = options.stagedRoot?.();
-        if (staged) {
-          const fromStaged = loadBundledFile(path.join(engineResourceDir(staged), "release-notes.json"));
-          if (fromStaged && hasUsableEntry(fromStaged, availableVersion, input.details)) {
-            extra = fromStaged;
-          }
-        }
-        if (!extra) {
-          extra = await fetchRemoteBundle(availableVersion, options.sources?.() ?? [], input.details);
-        }
-        if (extra) {
-          bundle = mergeBundles(bundle, extra, availableVersion);
+      const rawAvailable = input.includeAvailable ? options.available?.()?.trim().replace(/^v/, "") : undefined;
+      const availableVersion =
+        rawAvailable && isReleaseVersion(rawAvailable) && compareVersion(rawAvailable, currentVersion) > 0
+          ? rawAvailable
+          : undefined;
+      if (availableVersion) {
+        if (hasUsableEntry(bundle, availableVersion, input.details)) {
           maxVersion = availableVersion;
+        } else {
+          let extra: ReleaseNotesBundle | undefined;
+          let stagedFallback: ReleaseNotesBundle | undefined;
+          const staged = options.stagedRoot?.();
+          if (staged) {
+            const fromStaged = loadBundledFile(path.join(engineResourceDir(staged), "release-notes.json"));
+            const stagedEntry = findEntry(fromStaged, availableVersion);
+            if (stagedEntry) {
+              if (!input.details || hasFullNotes(stagedEntry)) extra = fromStaged;
+              else stagedFallback = fromStaged;
+            }
+          }
+          if (!extra) {
+            extra = (await fetchRemoteBundle(availableVersion, options.sources?.() ?? [], context.signal)) ?? stagedFallback;
+          }
+          if (extra && findEntry(extra, availableVersion)) {
+            bundle = mergeReleaseNotesBundles(bundle, extra, availableVersion);
+            maxVersion = availableVersion;
+          }
         }
       }
       const installed = Boolean(options.root);

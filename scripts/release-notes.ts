@@ -33,17 +33,10 @@ export function writeRepoReleaseNotes(targetFile: string, version = ENGINE_VERSI
   return bundle;
 }
 
-function renderVersionBody(bundle: ReleaseNotesBundle, version: string): string {
+export function renderVersionBody(bundle: ReleaseNotesBundle, version: string): string {
   const entry = bundle.releases.find((release) => release.version === version);
   if (!entry) throw new Error(`Release notes for ${version} not found.`);
   return renderGithubReleaseBody(entry);
-}
-
-export function writeGithubReleaseBody(targetFile: string, version = ENGINE_VERSION): string {
-  const bundle = buildRepoReleaseNotes(version, { strict: true });
-  const body = renderVersionBody(bundle, version);
-  writeFileSync(targetFile, body);
-  return body;
 }
 
 const entryUrl = (() => {

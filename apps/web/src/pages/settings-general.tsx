@@ -1,7 +1,7 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ReleaseNoteEntry, ReleaseNotesResult, TelemetryStatus } from "@omg/protocol";
+import { compareVersion, isReleaseVersion, type ReleaseNoteEntry, type ReleaseNotesResult, type TelemetryStatus } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, GripVertical, MessageCircle } from "../icons.ts";
@@ -820,7 +820,13 @@ export function About() {
         <div ref={changelogRef}>
           <ChangelogPanel
             currentVersion={version}
-            availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined}
+            availableVersion={
+              "version" in update && update.version && isReleaseVersion(update.version) && compareVersion(update.version, version) > 0
+                ? update.version
+                : undefined
+            }
+            readyVersion={update.state === "ready" ? update.version : undefined}
+            checkedAt={updateCheck?.checkedAt}
             preferCurrent={preferCurrentNotes}
             focusNonce={notesFocusNonce}
           />
@@ -877,44 +883,93 @@ const SHOWN_RELEASES = 6;
 function ChangelogPanel({
   currentVersion,
   availableVersion,
+  readyVersion,
+  checkedAt,
   preferCurrent,
   focusNonce,
 }: {
   currentVersion: string;
   availableVersion?: string;
+  readyVersion?: string;
+  checkedAt?: number;
   preferCurrent?: boolean;
   focusNonce: number;
 }) {
-  const [bundle, setBundle] = useState<ReleaseNotesResult | undefined>();
+  const [localBundle, setLocalBundle] = useState<ReleaseNotesResult | undefined>();
+  const [localLoaded, setLocalLoaded] = useState(false);
+  const [remoteState, setRemoteState] = useState<{ target: string; data?: ReleaseNotesResult } | undefined>();
+  const [loadingAvailable, setLoadingAvailable] = useState(false);
+
+  // Load installed release notes immediately without blocking on remote update-source requests.
   useEffect(() => {
     let live = true;
+    setLocalLoaded(false);
+    void engine
+      .run("release_notes", { limit: SHOWN_RELEASES, details: true })
+      .then((res) => {
+        if (!live) return;
+        const data = res.data as ReleaseNotesResult | undefined;
+        if (data && Array.isArray(data.releases)) setLocalBundle(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (live) setLocalLoaded(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [currentVersion]);
+
+  // Lazily hydrate notes for a newer detected update (local staged package first, else update source).
+  useEffect(() => {
+    if (!availableVersion) {
+      setRemoteState(undefined);
+      setLoadingAvailable(false);
+      return;
+    }
+    let live = true;
+    setLoadingAvailable(true);
     void engine
       .run("release_notes", { limit: SHOWN_RELEASES, details: true, includeAvailable: true })
       .then((res) => {
         if (!live) return;
         const data = res.data as ReleaseNotesResult | undefined;
-        if (data && Array.isArray(data.releases)) setBundle(data);
+        if (data && Array.isArray(data.releases)) setRemoteState({ target: availableVersion, data });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!live) return;
+        setRemoteState((prev) => (prev?.target === availableVersion ? prev : { target: availableVersion }));
+        setLoadingAvailable(false);
+      });
     return () => {
       live = false;
     };
-  }, [currentVersion, availableVersion]);
+  }, [currentVersion, availableVersion, readyVersion, checkedAt]);
 
-  const entries: ReleaseNoteEntry[] = bundle ? [...bundle.releases] : [];
-  if (!entries.some((entry) => entry.version === currentVersion)) {
-    entries.unshift({ version: currentVersion, date: "", highlights: [] });
+  const activeRemote = availableVersion && remoteState?.target === availableVersion ? remoteState.data : undefined;
+  const pendingAvailable = Boolean(availableVersion && (loadingAvailable || remoteState?.target !== availableVersion));
+  const byVersion = new Map<string, ReleaseNoteEntry>();
+  for (const entry of localBundle?.releases ?? []) byVersion.set(entry.version, entry);
+  for (const entry of activeRemote?.releases ?? []) {
+    if (!byVersion.has(entry.version)) byVersion.set(entry.version, entry);
   }
-  if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
-    entries.unshift({ version: availableVersion, date: "", highlights: [] });
+  if (!byVersion.has(currentVersion)) {
+    byVersion.set(currentVersion, { version: currentVersion, date: "", highlights: [] });
   }
+  if (availableVersion && !byVersion.has(availableVersion)) {
+    byVersion.set(availableVersion, { version: availableVersion, date: "", highlights: [] });
+  }
+  const entries = [...byVersion.values()].sort((a, b) => compareVersion(b.version, a.version));
   const initialOpen = preferCurrent ? currentVersion : (availableVersion ?? currentVersion);
   const shown = entries.slice(0, SHOWN_RELEASES);
-  if (!shown.some((entry) => entry.version === initialOpen)) {
-    const target = entries.find((entry) => entry.version === initialOpen);
-    if (target) shown.push(target);
+  for (const required of [initialOpen, currentVersion]) {
+    if (!shown.some((entry) => entry.version === required)) {
+      const target = entries.find((entry) => entry.version === required);
+      if (target) shown.push(target);
+    }
   }
-  const hasMore = Boolean(bundle?.truncated) || entries.length > shown.length;
+  const hasMore = Boolean(localBundle?.truncated || activeRemote?.truncated) || entries.length > shown.length;
   const zh = language() === "zh-CN";
   return (
     <Group
@@ -929,6 +984,9 @@ function ChangelogPanel({
     >
       {shown.map((entry) => {
         const detail = zh && entry.notesZhCN ? entry.notesZhCN : entry.notes;
+        const loading =
+          !detail &&
+          ((entry.version === availableVersion && pendingAvailable) || (entry.version === currentVersion && !localLoaded));
         const key = preferCurrent && entry.version === currentVersion ? `${entry.version}:${focusNonce}` : entry.version;
         return (
           <Collapsible
@@ -941,6 +999,8 @@ function ChangelogPanel({
               <div className="settings-changelog">
                 <Markdown text={detail} />
               </div>
+            ) : loading ? (
+              <p className="settings-changelog settings-changelog-empty">{t("common.loading")}</p>
             ) : (
               <>
                 <HighlightList entry={entry} className="whats-new-items settings-changelog-highlights" />

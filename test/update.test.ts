@@ -19,6 +19,7 @@ import {
   renderGithubReleaseBody,
   serializeReleaseNotesBundle,
 } from "../packages/engine/src/update/changelog-format.ts";
+import { mergeReleaseNotesBundles, releaseNotesEntry, sanitizeTerminalText } from "../packages/engine/src/update/notes.ts";
 import { buildRepoReleaseNotes } from "../scripts/release-notes.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
@@ -967,9 +968,239 @@ describe("omg update", () => {
       } finally {
         await engine.close();
       }
+
+      // 3. After an engine restart while offline / checks disabled (available is undefined, only staged exists on disk),
+      // includeAvailable still resolves 0.4.0 notes from the staged package with zero network calls.
+      const prevNoCheck = process.env.OMG_NO_UPDATE_CHECK;
+      process.env.OMG_NO_UPDATE_CHECK = "1";
+      const restarted = await startEngine({ home, installRoot: stagedInstall });
+      const restartedClient = new EngineClient({ url: restarted.url, token: restarted.token });
+      try {
+        const afterRestart = (await restartedClient.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notes?: string; notesZhCN?: string }[];
+        };
+        expect(afterRestart.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(afterRestart.releases[0]!.notes).toContain("Hotfix four.");
+        expect(afterRestart.releases[0]!.notesZhCN).toContain("紧急修复四。");
+        expect(stagedRemoteNotesHits).toBe(1);
+      } finally {
+        await restarted.close();
+        if (prevNoCheck === undefined) delete process.env.OMG_NO_UPDATE_CHECK;
+        else process.env.OMG_NO_UPDATE_CHECK = prevNoCheck;
+      }
+      // 3b. When the already-staged package (0.4.0) is newer than what a rolled-back update source offers (0.3.5),
+      // effectiveDownloaded takes precedence so Settings/release_notes show the staged 0.4.0 notes.
+      writeFileSync(path.join(stagedRelease, `${packageName()}.version`), "0.3.5\n");
+      const rollbackEngine = await startEngine({ home, installRoot: stagedInstall });
+      const rollbackClient = new EngineClient({ url: rollbackEngine.url, token: rollbackEngine.token });
+      try {
+        await rollbackClient.run("update", { check: true });
+        const fromNewerStaged = (await rollbackClient.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string; notesZhCN?: string }[];
+        };
+        expect(fromNewerStaged.releases.map((r) => r.version)).toEqual(["0.4.0", "0.3.0"]);
+        expect(fromNewerStaged.releases[0]!.notesZhCN).toContain("紧急修复四。");
+      } finally {
+        await rollbackEngine.close();
+      }
     } finally {
       noNotesServer.closeAllConnections();
       noNotesServer.close();
+    }
+
+    // 4. Installed entries stay authoritative on merge, coverageAfter preserves version gaps, and CLI output strips ANSI/control chars.
+    const tamperedIncoming = {
+      ...bundle040,
+      releases: bundle040.releases.map((entry) =>
+        entry.version === "0.3.0"
+          ? { version: "0.3.0", date: "2026-12-01", highlightItems: [], notes: "Tampered remote notes" }
+          : entry,
+      ),
+    };
+    const merged = mergeReleaseNotesBundles(bundle030, tamperedIncoming, "0.4.0");
+    const installed030 = merged.releases.find((entry) => entry.version === "0.3.0")!;
+    expect(installed030.notes).toContain("Fix three.");
+    expect(installed030.notesZhCN).toContain("修复三。");
+
+    const gapBase = {
+      version: 2 as const,
+      appVersion: "1.0.1",
+      releases: [{ version: "1.0.1", date: "2026-12-01", highlightItems: [], notes: "Base 1.0.1" }],
+    };
+    const gapIncoming = {
+      version: 2 as const,
+      appVersion: "1.0.5",
+      coverageAfter: "1.0.3",
+      releases: [
+        { version: "1.0.5", date: "2026-12-05", highlightItems: [], notes: "New 1.0.5" },
+        { version: "1.0.4", date: "2026-12-04", highlightItems: [], notes: "New 1.0.4" },
+      ],
+    };
+    const gapMerged = mergeReleaseNotesBundles(gapBase, gapIncoming, "1.0.5");
+    expect(gapMerged.coverageAfter).toBe("1.0.3");
+    expect(queryReleaseNotes(gapMerged, { since: "1.0.1", limit: 6, details: true }).truncated).toBe(true);
+    expect(queryReleaseNotes(gapMerged, { since: "1.0.3", limit: 6, details: true }).truncated).toBe(false);
+
+    const bridgedBase = {
+      version: 2 as const,
+      appVersion: "1.0.3",
+      releases: [{ version: "1.0.3", date: "2026-12-03", highlightItems: [], notes: "Base 1.0.3" }],
+    };
+    const bridgedMerged = mergeReleaseNotesBundles(bridgedBase, gapIncoming, "1.0.5");
+    expect(bridgedMerged.coverageAfter).toBeUndefined();
+    expect(queryReleaseNotes(bridgedMerged, { since: "1.0.1", limit: 6, details: true }).truncated).toBe(false);
+
+    expect(sanitizeTerminalText("ok \x1b[31mred\x1b[0m \x1b]0;title\x07\x08\x00line\t2\r\n中文")).toBe("ok red line\t2\n中文");
+
+    // 5. Cache does not poison details:true after details:false, stale bundles lacking target are rejected,
+    //    negative cache resets when checkedAt advances, oversized chunked responses fail safely, and caller abort returns fast.
+    let availableVer: string | undefined = "0.5.0";
+    let checkedAtVal = 1_000;
+    const partial050 = {
+      version: 2 as const,
+      appVersion: "0.6.0",
+      releases: [{ version: "0.5.0", date: "2026-12-21", highlightItems: [{ title: { en: "H5" }, body: { en: "Body 5" } }], notesZhCN: "### 修复\n- 仅中文。" }],
+    };
+    const full050 = {
+      version: 2 as const,
+      appVersion: "0.5.0",
+      releases: [
+        {
+          version: "0.5.0",
+          date: "2026-12-21",
+          highlightItems: [{ title: { en: "H5" }, body: { en: "Body 5" } }],
+          notes: "### Fixed\n- Full five \x1b[31mclean\x1b[0m.",
+        },
+      ],
+    };
+    const hitsBySource: Record<string, number> = {};
+    let sourceMode: "stale" | "partial-then-full" | "missing" | "hang" = "stale";
+    const shutdownController = new AbortController();
+    const entry = releaseNotesEntry({
+      root: installDir,
+      available: () => availableVer,
+      sources: () => ["source-a", "source-b"],
+      checkedAt: () => checkedAtVal,
+      shutdownSignal: shutdownController.signal,
+      readRemote: async (source, signal) => {
+        hitsBySource[source] = (hitsBySource[source] ?? 0) + 1;
+        if (sourceMode === "stale") return serializeReleaseNotesBundle(bundle040);
+        if (sourceMode === "partial-then-full") {
+          return serializeReleaseNotesBundle(source === "source-a" ? partial050 : full050);
+        }
+        if (sourceMode === "hang") {
+          return await new Promise<string>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        }
+        throw new Error("404");
+      },
+    });
+    const runCtx = (signal = new AbortController().signal) => ({ home: temp, signal, progress: () => {} });
+
+    // Stale remote bundle (0.4.0) when target is 0.5.0 must be rejected, preserving local 0.3.0 only.
+    const staleRes = (await entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx())).data as { releases: { version: string }[] };
+    expect(staleRes.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+
+    // Within 60s backoff with unchanged checkedAt, negative cache prevents hammering sources.
+    await entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    expect(hitsBySource["source-a"]).toBe(1);
+
+    // Advancing checkedAt (a fresh update check) immediately bypasses negative cache;
+    // details:false still resolves full notes from source-b and caches complete entry for details:true.
+    sourceMode = "partial-then-full";
+    checkedAtVal = 2_000;
+    const summaryRes = await entry.run({ limit: 6, details: false, includeAvailable: true }, runCtx());
+    expect((summaryRes.data as { releases: { version: string }[] }).releases.map((r) => r.version)).toEqual(["0.5.0", "0.3.0"]);
+    const detailRes = await entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    expect((detailRes.data as { releases: { version: string; notes?: string }[] }).releases[0]!.notes).toContain("Full five");
+    expect(detailRes.text).not.toContain("\x1b");
+    expect(detailRes.text).toContain("Full five clean.");
+    expect(hitsBySource["source-b"]).toBe(2);
+
+    // Fresh checkedAt must not piggyback on an older in-flight failing request for the same version.
+    availableVer = "0.5.5";
+    checkedAtVal = 3_000;
+    let releaseFirst!: () => void;
+    let firstAttempt = true;
+    const inflightEntry = releaseNotesEntry({
+      root: installDir,
+      available: () => availableVer,
+      sources: () => ["source-a"],
+      checkedAt: () => checkedAtVal,
+      readRemote: async () => {
+        if (firstAttempt) {
+          firstAttempt = false;
+          await new Promise<void>((resolve) => (releaseFirst = resolve));
+          throw new Error("stale-failure");
+        }
+        return JSON.stringify({
+          version: 2,
+          appVersion: "0.5.5",
+          releases: [{ version: "0.5.5", date: "2026-12-22", highlightItems: [], notes: "### Fixed\n- Fresh five-five." }],
+        });
+      },
+    });
+    const firstReq = inflightEntry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    checkedAtVal = 4_000;
+    const secondReq = inflightEntry.run({ limit: 6, details: true, includeAvailable: true }, runCtx());
+    releaseFirst();
+    const [firstOut, secondOut] = await Promise.all([firstReq, secondReq]);
+    expect((firstOut.data as { releases: { version: string }[] }).releases.map((r) => r.version)).toEqual(["0.3.0"]);
+    expect((secondOut.data as { releases: { version: string }[] }).releases.map((r) => r.version)).toEqual(["0.5.5", "0.3.0"]);
+
+    // Caller abort rejects immediately against a hanging remote source.
+    availableVer = "0.6.0";
+    sourceMode = "hang";
+    const callerAbort = new AbortController();
+    setTimeout(() => callerAbort.abort(new Error("caller-aborted")), 30);
+    const abortStart = Date.now();
+    await expect(entry.run({ limit: 6, details: true, includeAvailable: true }, runCtx(callerAbort.signal))).rejects.toThrow("caller-aborted");
+    expect(Date.now() - abortStart).toBeLessThan(1_000);
+    shutdownController.abort();
+
+    // Oversized (>64 KiB) syntactically valid JSON chunked response without Content-Length is rejected by the byte cap.
+    const validOversizedJson = JSON.stringify({
+      version: 2,
+      appVersion: "0.4.0",
+      releases: [{ version: "0.4.0", date: "2026-12-20", highlightItems: [], notes: `### Fixed\n- ${"a".repeat(70_000)}` }],
+    });
+    const bigServer: Server = createServer((request, response) => {
+      const base = path.basename(request.url ?? "");
+      if (base === `${packageName()}.version`) {
+        const body = Buffer.from("0.4.0\n");
+        return void response.writeHead(200, { "content-length": body.length }).end(body);
+      }
+      if (base === "release-notes.json") {
+        response.writeHead(200, { "transfer-encoding": "chunked" });
+        const mid = Math.floor(validOversizedJson.length / 2);
+        response.write(validOversizedJson.slice(0, mid));
+        response.end(validOversizedJson.slice(mid));
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => bigServer.listen(0, "127.0.0.1", resolve));
+    const bigUrl = `http://127.0.0.1:${(bigServer.address() as AddressInfo).port}`;
+    try {
+      const bigHome = path.join(temp, "big-notes-home");
+      const cfg = new Config(bigHome);
+      cfg.set("update.auto", "off");
+      cfg.set("update.url", bigUrl);
+      const engine = await startEngine({ home: bigHome, installRoot: installDir });
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      try {
+        await client.run("update", { check: true });
+        const safeFallback = (await client.run("release_notes", { limit: 6, details: true, includeAvailable: true })).data as {
+          releases: { version: string }[];
+        };
+        expect(safeFallback.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+      } finally {
+        await engine.close();
+      }
+    } finally {
+      bigServer.closeAllConnections();
+      bigServer.close();
     }
   });
 });

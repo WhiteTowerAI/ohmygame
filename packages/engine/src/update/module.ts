@@ -18,11 +18,11 @@ import type { Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
-import { netFetch, fetchErrorReason } from "../core/network.ts";
+import { netFetch, fetchErrorReason, readResponseText, ResponseTooLargeError } from "../core/network.ts";
 import { isProcessAlive, TAR, tarFailure, tarPath } from "../core/process.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
-import { releaseNotesEntry } from "./notes.ts";
+import { raceAbort, releaseNotesEntry } from "./notes.ts";
 import { compareVersion, type UpdateActivityStatus, type UpdateChangedEvent, type UpdateCheckStatus, type UpdateFailureStatus } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
@@ -368,10 +368,12 @@ async function fetchFile(source: string, name: string, target: string, signal?: 
 }
 
 /** A small text file from the download place, kept in memory: nothing is left behind if the engine stops meanwhile. */
-export async function readText(source: string, name: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS, maxBytes?: number): Promise<string> {
+async function readText(source: string, name: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS, maxBytes?: number): Promise<string> {
   if (!isUrl(source)) {
     const file = inFolder(source, name);
-    if (maxBytes !== undefined && statSync(file).size > maxBytes) {
+    const info = statSync(file);
+    if (!info.isFile()) throw new EngineError("not_found", `There is no ${name} in ${source}.`);
+    if (maxBytes !== undefined && info.size > maxBytes) {
       throw new EngineError("failed", `${name} exceeds ${maxBytes} bytes.`);
     }
     return readFileSync(file, "utf8").trim();
@@ -380,33 +382,10 @@ export async function readText(source: string, name: string, signal?: AbortSigna
   try {
     const response = await download(source, name, timeout.signal);
     if (maxBytes === undefined) return (await response.text()).trim();
-    const lengthHeader = Number(response.headers.get("content-length"));
-    if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      throw new EngineError("failed", `${name} exceeds ${maxBytes} bytes.`);
-    }
-    if (!response.body) throw new EngineError("unavailable", `${name} sent no data.`);
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new EngineError("failed", `${name} exceeds ${maxBytes} bytes.`);
-        }
-        chunks.push(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return Buffer.concat(chunks, total).toString("utf8").trim();
+    return (await readResponseText(response, maxBytes, name)).trim();
   } catch (cause) {
     if (signal?.aborted) throw cause;
+    if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", cause.message);
     if (timeout.timedOut()) throw new EngineError("unavailable", `Timed out reaching ${new URL(source).origin}.`);
     throw cause;
   } finally {
@@ -1155,21 +1134,7 @@ export function updateEntries(options: {
       void promise.then(clear, clear);
     }
     if (!signal || signal === checkAbort.signal) return entry.promise;
-    return new Promise((resolve, reject) => {
-      if (signal.aborted) return reject(signal.reason);
-      const onAbort = () => reject(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-      entry!.promise.then(
-        (value) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(value);
-        },
-        (cause) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(cause);
-        },
-      );
-    });
+    return raceAbort(entry.promise, signal);
   };
   const look = async (startupRetryIndex?: number) => {
     if (stopped) return;
@@ -1444,14 +1409,17 @@ export function updateEntries(options: {
       entry,
       releaseNotesEntry({
         root,
-        available: () => available,
+        available: () => effectiveDownloaded(available, staged) ?? available,
         stagedRoot: () => {
           if (!root) return undefined;
           const ready = usableStaged(available, staged);
           if (!ready || bySetup(root)) return undefined;
           return stagedRoot(root, ready.folder);
         },
-        sources: () => orderedSources(foundSource),
+        sources: () => orderedSources(foundSource ?? staged?.source),
+        checkedAt: () => lastCheckedAt,
+        readRemote: (source, signal, timeoutMs, maxBytes) => readText(source, "release-notes.json", signal, timeoutMs, maxBytes),
+        shutdownSignal: checkAbort.signal,
       }),
     ],
     available: () => available,
