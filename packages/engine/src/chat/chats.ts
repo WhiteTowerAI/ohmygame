@@ -311,8 +311,8 @@ export class Chat {
   /** Messages sent while the agent was busy, first to go first. */
   queue: Waiting[] = [];
   queued = 0;
-  /** A queued message let go that hasn't started its turn yet: nothing else may start meanwhile. */
-  handoff = false;
+  /** The queued message let go that hasn't started its turn yet: nothing else may start meanwhile, and it stays in `visibleQueue()` until `#turn()` commits its metadata. */
+  handoff?: Waiting;
   /** A launch setting changed during the turn: the agent starts again once it ends. */
   restart = false;
   /** Messages being got ready to send (pictures saved, context read), and whether a stop came meanwhile: the turn they
@@ -347,8 +347,13 @@ export class Chat {
     return String(this.#nextId++);
   }
 
+  visibleQueue(): ChatQueued[] {
+    return (this.handoff ? [this.handoff, ...this.queue] : this.queue).map(queuedOf);
+  }
+
   summary(): ChatSummary {
-    return { ...summaryOf(this.project, this.meta, this.updatedAt), status: this.status, ...(this.queue.length ? { queued: this.queue.map(queuedOf) } : {}) };
+    const queued = this.visibleQueue();
+    return { ...summaryOf(this.project, this.meta, this.updatedAt), status: this.status, ...(queued.length ? { queued } : {}) };
   }
 }
 
@@ -1105,27 +1110,36 @@ export class Chats {
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
   start(
     project: string,
-    agent = this.defaultAgent,
-    title = "",
-    model?: string,
-    panel?: string,
-    permission?: ChatPermissionMode,
-    parent?: NonNullable<ChatMeta["parent"]>,
+    options: {
+      agent?: string;
+      title?: string;
+      model?: string;
+      effort?: string;
+      speed?: string;
+      panel?: string;
+      permission?: ChatPermissionMode;
+      parent?: NonNullable<ChatMeta["parent"]>;
+    } = {},
   ): Chat {
+    const agent = options.agent ?? this.defaultAgent;
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
-    const mode = permission ?? this.defaultPermission();
+    const mode = options.permission ?? this.defaultPermission();
     const auto = mode === "auto" || mode === "bypass";
+    const effort = options.effort && options.effort !== "default" ? options.effort : undefined;
+    const speed = options.speed && options.speed !== "default" ? options.speed : undefined;
     const meta = createChat(project, {
       id,
       agent: agent!,
-      title,
+      title: options.title ?? "",
       createdAt: new Date().toISOString(),
-      ...(model ? { model } : {}),
+      ...(options.model ? { model: options.model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(speed ? { speed } : {}),
       permission: mode,
       ...(auto ? { auto } : {}),
-      ...(panel ? { panel } : {}),
-      ...(parent ? { parent } : {}),
+      ...(options.panel ? { panel: options.panel } : {}),
+      ...(options.parent ? { parent: options.parent } : {}),
     });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
@@ -1354,12 +1368,20 @@ export class Chats {
 
       const child =
         existingChild ??
-        this.start(targetRoot, workerAgent, taskTitle, input.model, undefined, workerMode, {
-          project: parentProject,
-          chat: parent.meta.id,
-          agent: parent.meta.agent,
-          projectName: parentProjectName,
-          depth: (parent.meta.parent?.depth ?? 0) + 1,
+        this.start(targetRoot, {
+          agent: workerAgent,
+          title: taskTitle,
+          model: input.model,
+          effort: input.effort,
+          speed: input.speed,
+          permission: workerMode,
+          parent: {
+            project: parentProject,
+            chat: parent.meta.id,
+            agent: parent.meta.agent,
+            projectName: parentProjectName,
+            depth: (parent.meta.parent?.depth ?? 0) + 1,
+          },
         });
       if (existingChild) {
         const clamped = minPermission(permissionOf(existingChild.meta), workerMode);
@@ -1701,6 +1723,21 @@ export class Chats {
   async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<TurnResult> {
     const { text } = message;
     if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
+    const targetAgent = message.agent && message.agent !== chat.meta.agent ? message.agent : chat.meta.agent;
+    const targetModel = message.model ?? (targetAgent !== chat.meta.agent ? chat.meta.others?.[targetAgent]?.model : chat.meta.model);
+    if (targetModel?.includes("/")) {
+      const owner = targetModel.slice(0, targetModel.indexOf("/"));
+      if (
+        (this.#drivers[targetAgent]?.providerKeys && disabledProviderOwners(this.#context.home, "pi").has(owner)) ||
+        (owner === OHMYGAME_PROVIDER && readDisabledProviders(this.#context.home).has(OHMYGAME_PROVIDER))
+      ) {
+        throw new EngineError("invalid_input", `Provider ${owner} is disabled in Settings › Providers. Enable it or choose another model.`);
+      }
+    }
+    const prevAgent = chat.meta.agent;
+    const prevModel = chat.meta.model ?? null;
+    const prevEffort = chat.meta.effort ?? null;
+    const prevSpeed = chat.meta.speed ?? null;
     const switched = message.agent && message.agent !== chat.meta.agent ? await this.#switchAgent(chat, message.agent) : undefined;
     if (message.model && message.model !== chat.meta.model) {
       // From the person's own sign-in to OhMyGame's models or back: the agent starts again, set up for the other.
@@ -1710,15 +1747,6 @@ export class Chats {
       // Another model has levels and speed tiers of its own: it starts at its own unless the message says otherwise.
       if (chat.meta.effort && message.effort === undefined) message = { ...message, effort: "default" };
       if (chat.meta.speed && message.speed === undefined) message = { ...message, speed: "default" };
-    }
-    if (chat.meta.model?.includes("/")) {
-      const owner = chat.meta.model.slice(0, chat.meta.model.indexOf("/"));
-      if (
-        (this.#drivers[chat.meta.agent]?.providerKeys && disabledProviderOwners(this.#context.home, "pi").has(owner)) ||
-        (owner === OHMYGAME_PROVIDER && readDisabledProviders(this.#context.home).has(OHMYGAME_PROVIDER))
-      ) {
-        throw new EngineError("invalid_input", `Provider ${owner} is disabled in Settings › Providers. Enable it or choose another model.`);
-      }
     }
     const effort = message.effort === "default" ? null : message.effort;
     if (effort !== undefined && effort !== (chat.meta.effort ?? null)) {
@@ -1730,6 +1758,17 @@ export class Chats {
       chat.meta.speed = speed;
       appendMeta(chat.project, chat.meta.id, { speed });
     }
+    const handedOff = chat.handoff;
+    chat.handoff = undefined;
+    if (
+      chat.meta.agent !== prevAgent ||
+      (chat.meta.model ?? null) !== prevModel ||
+      (chat.meta.effort ?? null) !== prevEffort ||
+      (chat.meta.speed ?? null) !== prevSpeed
+    ) {
+      this.#changed(chat);
+    }
+    if (handedOff) this.#publishQueue(chat);
     if (!chat.meta.title) {
       chat.meta.title = oneLine(text, TITLE_LENGTH);
       appendMeta(chat.project, chat.meta.id, { title: chat.meta.title });
@@ -1740,7 +1779,6 @@ export class Chats {
     let whole!: (result: TurnResult) => void;
     const finished = new Promise<TurnResult>((resolve) => {
       const items = new Map<string, ChatItem>();
-      chat.handoff = false;
       chat.turn = {
         items,
         startedAt: Date.now(),
@@ -1885,6 +1923,10 @@ export class Chats {
         ...(message.images?.length ? { images: message.images.map((file) => relativeTo(chat.project, file)) } : {}),
         ...(message.files?.length ? { files: message.files.map((file) => relativeTo(chat.project, file)) } : {}),
         ...(message.folders?.length ? { folders: message.folders.map((folder) => shownPath(chat.project, folder)) } : {}),
+        ...(message.agent ? { agent: message.agent } : {}),
+        ...(message.model ? { model: message.model } : {}),
+        ...(message.effort ? { effort: message.effort } : {}),
+        ...(message.speed ? { speed: message.speed } : {}),
         at: new Date().toISOString(),
         message,
         release: (go) => {
@@ -1918,13 +1960,16 @@ export class Chats {
 
   /** After a turn: lets the next queued message go. */
   #next(chat: Chat): void {
-    if (chat.handoff && !chat.preparing) chat.stopPrepared = false;
-    chat.handoff = false;
+    if (chat.handoff) {
+      chat.handoff = undefined;
+      this.#publishQueue(chat);
+    }
+    if (!chat.turn && !chat.preparing) chat.stopPrepared = false;
     if (chat.turn || chat.settling) return;
     const next = chat.queue.shift();
     if (!next) return;
-    chat.handoff = true;
-    this.#publishQueue(chat);
+    // Keep `next` in `visibleQueue()` until `#turn()` commits its metadata (`chat.changed`) so frontends never see a gap.
+    chat.handoff = next;
     next.release(true);
   }
 
@@ -1944,15 +1989,11 @@ export class Chats {
     return queuedOf(gone);
   }
 
-  /**
-   * Attempts to inject `message` into the active turn via the driver's `steer` hook.
-   * Returns `{ into }` (wrapped so `async` does not unwrap `turn.whole`) when accepted, or `undefined` when it must run as its own turn.
-   */
-  async #trySteer(chat: Chat, message: Outgoing): Promise<{ into: Promise<TurnResult> } | undefined> {
+  #canSteer(chat: Chat, message: Outgoing): boolean {
     const turn = chat.turn;
     const session = chat.agent?.session;
     // A slash command, a message in plan mode, or one that switches agent/model/effort/speed or saves a Skill, makes a turn of its own.
-    const canSteer = Boolean(
+    return Boolean(
       turn &&
         !turn.stopWanted &&
         session?.steer &&
@@ -1964,7 +2005,16 @@ export class Chats {
         !message.speed &&
         !(message.agent && message.agent !== chat.meta.agent),
     );
-    if (!canSteer || !turn || !session?.steer) return undefined;
+  }
+
+  /**
+   * Attempts to inject `message` into the active turn via the driver's `steer` hook.
+   * Returns `{ into }` (wrapped so `async` does not unwrap `turn.whole`) when accepted, or `undefined` when it must run as its own turn.
+   */
+  async #trySteer(chat: Chat, message: Outgoing): Promise<{ into: Promise<TurnResult> } | undefined> {
+    if (!this.#canSteer(chat, message)) return undefined;
+    const turn = chat.turn!;
+    const session = chat.agent!.session;
     const images = message.images ?? [];
     const files = message.files ?? [];
     const folders = message.folders ?? [];
@@ -1990,7 +2040,7 @@ export class Chats {
     };
     // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
     const steered = await session
-      .steer(
+      .steer!(
         {
           text: message.text + this.#resolveContext(chat, message),
           images,
@@ -2015,15 +2065,17 @@ export class Chats {
     const index = chat.queue.findIndex((waiting) => waiting.id === id);
     if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
     const [waiting] = chat.queue.splice(index, 1);
-    this.#publishQueue(chat);
-    const steered = await this.#trySteer(chat, waiting!.message);
-    if (steered) {
-      waiting!.release(steered.into);
-      return { queued: queuedOf(waiting!), steered: true };
-    }
-    if (waiting!.cancelled) {
-      if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
-      return { queued: queuedOf(waiting!), steered: false };
+    if (this.#canSteer(chat, waiting!.message)) {
+      this.#publishQueue(chat);
+      const steered = await this.#trySteer(chat, waiting!.message);
+      if (steered) {
+        waiting!.release(steered.into);
+        return { queued: queuedOf(waiting!), steered: true };
+      }
+      if (waiting!.cancelled) {
+        if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
+        return { queued: queuedOf(waiting!), steered: false };
+      }
     }
     chat.queue.unshift(waiting!);
     this.#publishQueue(chat);
@@ -2035,7 +2087,7 @@ export class Chats {
   }
 
   #publishQueue(chat: Chat): void {
-    this.#context.publish("chat.queue", { chat: chat.meta.id, project: chat.project, queued: chat.queue.map(queuedOf) } satisfies ChatQueueEvent);
+    this.#context.publish("chat.queue", { chat: chat.meta.id, project: chat.project, queued: chat.visibleQueue() } satisfies ChatQueueEvent);
   }
 
   /** Adds the Skills a turn asked to save one wrote or changed in the project, each as an item. */
@@ -3712,8 +3764,19 @@ export function reconcileMediaFiles(
   return result;
 }
 
-function queuedOf({ id, text, images, files, folders, at }: ChatQueued): ChatQueued {
-  return { id, text, ...(images ? { images } : {}), ...(files ? { files } : {}), ...(folders ? { folders } : {}), at };
+function queuedOf({ id, text, images, files, folders, agent, model, effort, speed, at }: ChatQueued): ChatQueued {
+  return {
+    id,
+    text,
+    ...(images ? { images } : {}),
+    ...(files ? { files } : {}),
+    ...(folders ? { folders } : {}),
+    ...(agent ? { agent } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(speed ? { speed } : {}),
+    at,
+  };
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {

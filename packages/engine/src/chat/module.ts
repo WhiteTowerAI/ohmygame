@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
-import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
+import { effectiveChatConfig, type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -618,13 +618,15 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })), panel: panelInput }),
         async run(input, call) {
           await userPathRead();
-          const list = chats.list(await project(call.cwd), input.archived ?? false, input.panel);
+          const root = await project(call.cwd);
+          const needs = await Promise.all(chats.agents.map((name) => needsOf(name)));
+          // Snapshot chats after async auth probes settle so concurrent turns' model/effort updates aren't missed.
+          const list = chats.list(root, input.archived ?? false, input.panel);
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
             : input.archived
               ? "No archived chats."
               : 'No chats yet. Start one with omg chat send "<message>".';
-          const needs = await Promise.all(chats.agents.map((name) => needsOf(name)));
           // The default once every agent has said whether it is signed in: one asked later may change it.
           const chosen = chats.defaultAgent;
           const hidden = chats.hidden;
@@ -724,7 +726,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "models"],
         agents: false,
         summary: "List the models a chat's agent offers",
-        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, one of its effort levels to `omg chat send --effort`, and one of its speed tiers to `omg chat send --speed`.",
+        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, one of its effort levels to `omg chat start --effort` or `omg chat send --effort`, and one of its speed tiers to `omg chat start --speed` or `omg chat send --speed`.",
         risk: "read",
         scope: "global",
         experimental: true,
@@ -824,13 +826,24 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({
           agent: agentInput,
           model: modelInput,
+          effort: effortInput,
+          speed: speedInput,
           panel: panelInput,
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for the new chat: ask, accept-edits, auto, or bypass" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
           chats.assertWritable(root);
-          const chat = chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
+          const named = input.agent ?? chats.defaultAgent;
+          checkTurnOptions(named, { model: input.model, effort: input.effort, speed: input.speed });
+          const chat = chats.start(root, {
+            agent: input.agent,
+            model: input.model,
+            effort: input.effort,
+            speed: input.speed,
+            panel: input.panel,
+            permission: input.mode as ChatPermissionMode | undefined,
+          });
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -878,12 +891,24 @@ export function chatModule(options: ChatOptions): EngineModule {
             const root = await project(call.cwd);
             const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
             chats.assertWritable(root, found?.meta.id);
-            const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
-            // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
-            const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
-            const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
+            const base = found ? effectiveChatConfig(found.meta, found.visibleQueue()) : undefined;
+            const named = input.agent ?? base?.agent ?? chats.defaultAgent;
+            // Another agent for this chat: validate against the projected queue state, but preserve any explicit `input.agent`
+            // on `Outgoing` so `--now` or unqueuing an earlier switch can never run on the wrong agent.
+            const switching = found && input.agent && input.agent !== base?.agent ? input.agent : undefined;
+            const explicitAgent = found && input.agent && (input.agent !== found.meta.agent || input.agent !== base?.agent) ? input.agent : undefined;
+            const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : base?.model) ?? undefined;
             checkTurnOptions(named, { plan: input.plan, model, effort: input.effort, speed: input.speed });
-            chat = found ?? chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
+            chat =
+              found ??
+              chats.start(root, {
+                agent: input.agent,
+                model: input.model,
+                effort: input.effort,
+                speed: input.speed,
+                panel: input.panel,
+                permission: input.mode as ChatPermissionMode | undefined,
+              });
             if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
             const prepare = async (): Promise<Outgoing> => {
               const control = isSlashControlCommand(input.text, named);
@@ -891,7 +916,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               const { files, folders } = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : { files: [], folders: [] };
               if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
               const sent = input.document ? await documentContext(root, input.document) : undefined;
-              const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(switching)) : undefined;
+              const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(explicitAgent)) : undefined;
               const picked = input.elements?.length ? elementContext(input.elements) : undefined;
               const design = control ? "" : await designContext(chat);
               const trailing = (usesMcp: boolean) =>
@@ -899,7 +924,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               // Format `@` mentions, canvas/skill hints, and panel context when dispatching to the receiving agent (after any queued agent switches).
               const turnContext = (usesMcp: boolean) =>
                 design + (control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp, context.plugins.snapshot())) + trailing(usesMcp);
-              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
+              const outgoing: Outgoing = { text: input.text, ...(explicitAgent ? { agent: explicitAgent } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
               return outgoing;
             };
             sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
@@ -1120,7 +1145,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         }),
         async run(input, call) {
           const root = await project(call.cwd);
-          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent);
+          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, { agent: input.agent });
           const { at, afterLimit } = laterTime(input.when, Date.now(), () => (isOwnModel(chat.meta.model ?? undefined) ? undefined : chats.limitAt(chat.meta.agent)));
           const item = later.add(chat.project, chat.meta.id, input.text?.trim() || CONTINUE, at, afterLimit);
           return { text: `${describeLater(item)} (omg chat unschedule ${item.id} takes it out)`, data: { later: item, chat: chat.summary() } };
@@ -1481,7 +1506,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           // What a chat went back from is left out of the text; `data.items` has it, `data.folded` says which.
           const folded = foldedItems(items);
           const usage = chatUsage(items);
-          const queued = chat.queue.map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
+          const queued = chat.visibleQueue().map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
           const scheduled = later.list(chat.project, chat.meta.id);
           const foot = [...queued, ...scheduled.map(describeLater), ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
           return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
