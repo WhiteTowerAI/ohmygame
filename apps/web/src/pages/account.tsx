@@ -11,7 +11,7 @@ import { t } from "../i18n.ts";
 import { setTelemetryAccount } from "../telemetry.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound } from "../icons.ts";
 import { shortcut } from "../command-menu.tsx";
-import { includedQuotaMeter, money, refreshAccountBilling, useRelayStore } from "../relay-store.ts";
+import { includedQuotaMeter, money, paymentIssueStatusLabel, refreshAccountBilling, useRelayStore } from "../relay-store.ts";
 import { Avatar, Button, Dialog, DropdownMenu, Field, Input, type MenuEntry, Separator } from "../ui/index.ts";
 
 export interface User {
@@ -208,7 +208,7 @@ export function AccountMenu({ avatarSize, iconOnly = false }: { avatarSize: numb
                 <strong className="account-menu-quota-plan">{currentPlan.plan_name}</strong>
                 <span className="account-menu-quota-amount">
                   {paymentIssue
-                    ? t("settings.account.paymentIssueStatusPastDue")
+                    ? paymentIssueStatusLabel(paymentIssue.status)
                     : included
                       ? exhausted
                         ? t("settings.account.includedUsageExhausted")

@@ -16,7 +16,7 @@ import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, providerLabel } from "../providers/icons.ts";
+import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, modelVendorLabel, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -523,7 +523,7 @@ function kindIcon(kind: Kind): ReactNode {
   }
 }
 
-function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSnapshot | undefined): string {
+function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSnapshot | undefined, vendor?: string): string {
   const parts: string[] = [];
   if (kind === "language") {
     const agents: string[] = [];
@@ -531,11 +531,11 @@ function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSna
     if (gateway?.agents.claude.includes(model.id)) agents.push("Claude");
     if (gateway?.agents.codex.includes(model.id)) agents.push("Codex");
     if (agents.length) parts.push(...agents);
-    else if (model.vendor) parts.push(model.vendor);
+    else if (vendor) parts.push(vendor);
     if (model.capabilities.context_length) parts.push(formatTokenCount(model.capabilities.context_length));
     return parts.join(" · ");
   }
-  if (model.vendor) parts.push(model.vendor);
+  if (vendor) parts.push(vendor);
   const ratios = model.capabilities.aspect_ratios;
   if (ratios?.length) parts.push(ratios.slice(0, 3).join(" / "));
   if (kind === "audio" && model.capabilities.formats?.length) {
@@ -597,7 +597,7 @@ function OhMyGameModelGroup({
   const hiddenCount = models.filter((model) => hiddenModels.has(`ohmygame/${model.id}`)).length;
   const visibleCount = models.length - hiddenCount;
   const shown = words
-    ? models.filter((model) => `${model.name} ${model.id} ${model.vendor}`.toLowerCase().includes(words))
+    ? models.filter((model) => `${model.name} ${model.id} ${modelVendorLabel("ohmygame", model.id, model.vendor) ?? ""}`.toLowerCase().includes(words))
     : models;
 
   return (
@@ -628,7 +628,8 @@ function OhMyGameModelGroup({
             const fullId = `ohmygame/${model.id}`;
             const visible = !hiddenModels.has(fullId);
             const label = displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id });
-            const meta = ohmygameModelMeta(model, kind, gateway);
+            const vendor = modelVendorLabel("ohmygame", model.id, model.vendor);
+            const meta = ohmygameModelMeta(model, kind, gateway, vendor);
             // Provider switch list omits routine multipliers; keep only free-daily badge and exception-only health.
             const freeDaily = model.billing_type === "free_daily_credits";
             const healthTone = model.health === "unavailable" || !model.routable ? "danger" : model.health === "degraded" ? "warning" : undefined;
@@ -642,7 +643,7 @@ function OhMyGameModelGroup({
               <div key={model.id} className={`settings-row settings-ohmygame-model-row${visible ? "" : " is-disabled"}`}>
                 <span className="settings-row-icon">
                   <span className="settings-ohmygame-vmark" aria-hidden="true">
-                    <ProviderMark provider="ohmygame" model={model.id} name={model.vendor || label} size={16} />
+                    <ProviderMark provider="ohmygame" model={model.id} name={vendor || label} size={16} />
                   </span>
                 </span>
                 <div className="settings-row-text">
@@ -883,7 +884,7 @@ function OhMyGameProviderDetail() {
               <div className="settings-ohmygame-sub-head">
                 <strong>{current.plan_name}</strong>
                 {granted ? <Badge tone="neutral">{t("settings.account.grantedByOhMyGame")}</Badge> : null}
-                {paymentIssue ? <Badge tone="warning">{paymentIssueStatusLabel(paymentIssue.status)}</Badge> : null}
+                {paymentIssue ? <Badge tone="danger">{paymentIssueStatusLabel(paymentIssue.status)}</Badge> : null}
               </div>
               {included ? (
                 <>

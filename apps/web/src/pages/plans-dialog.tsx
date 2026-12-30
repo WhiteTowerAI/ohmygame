@@ -1,6 +1,5 @@
-// Shared subscription plans view used in two places:
-// 1. `<AccountPlansPage />` inside Settings › Account (`/settings/account/plans`) — zero extra top-level Settings nav item.
-// 2. `<PlansDialogHost />` mounted once at root (`app.tsx`) for in-context triggers (Providers, Chat TurnError, Canvas, Onboarding).
+// Global `<PlansDialogHost />` mounted once at root (`app.tsx`), opened via `openPlansDialog({ highlightModel? })`
+// from every entry point (Settings › Account, signed-out Account, Providers › OhMyGame, Chat TurnError, Canvas, Onboarding).
 // Features:
 // - Works for signed-out and signed-in users
 // - 4-column pricing grid (Free + paid tiers) with single featured/next-upgrade primary CTA
@@ -12,8 +11,8 @@ import { isDedicatedAudioRelayModel, type AccountPlan, type AccountPlanModel, ty
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowLeft, ChevronDown, ChevronRight, ExternalLink, SlidersHorizontal, Spinner } from "../icons.ts";
-import { displayModelName } from "../providers/icons.ts";
+import { ChevronDown, ChevronRight, ExternalLink, SlidersHorizontal, Spinner } from "../icons.ts";
+import { displayModelName, modelVendorLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import {
   applyPlanChange,
@@ -48,20 +47,29 @@ export function formatMultiplier(multiplier: number): string {
   return `${formatted}×`;
 }
 
-/** Rounds an estimated creative capacity down to a clean, honest headline number (e.g. 750, 2,500, 6,600). */
+/** Rounds an estimated creative capacity down to a clean, honest headline number (e.g. 750, 2,500, 6,600); returns 0 if below 1. */
 function roundFriendly(value: number): number {
+  if (value < 1) return 0;
   if (value >= 10_000) return Math.floor(value / 500) * 500;
   if (value >= 1_000) return Math.floor(value / 100) * 100;
   if (value >= 100) return Math.floor(value / 10) * 10;
   if (value >= 20) return Math.floor(value / 5) * 5;
-  return Math.max(1, Math.floor(value));
+  return Math.floor(value);
 }
 
 /** Computes honest, dynamic creative-output bullets directly from plan quota and published model prices. */
 function planCreativeBullets(plan: AccountPlan): string[] {
   const bullets: string[] = [];
   if (plan.quota_usd > 0) {
-    bullets.push(t("settings.account.planQuota", { amount: wholeMoney(plan.quota_usd) }));
+    const monthly = plan.interval === "month" && (plan.interval_count ?? 1) === 1;
+    bullets.push(
+      monthly
+        ? t("settings.account.planQuota", { amount: wholeMoney(plan.quota_usd) })
+        : t("settings.account.planQuotaInterval", {
+            amount: wholeMoney(plan.quota_usd),
+            interval: formatBillingInterval(plan.interval, plan.interval_count),
+          }),
+    );
     let minImageCost: number | undefined;
     let minAudioCost: number | undefined;
     let minVideoCost: number | undefined;
@@ -83,14 +91,17 @@ function planCreativeBullets(plan: AccountPlan): string[] {
       }
     }
 
-    if (minImageCost) {
-      bullets.push(t("settings.account.planOutputImages", { count: roundFriendly(plan.quota_usd / minImageCost).toLocaleString() }));
+    const imageCount = minImageCost ? roundFriendly(plan.quota_usd / minImageCost) : 0;
+    if (imageCount >= 1) {
+      bullets.push(t("settings.account.planOutputImages", { count: imageCount.toLocaleString() }));
     }
-    if (minAudioCost) {
-      bullets.push(t("settings.account.planOutputAudio", { count: roundFriendly(plan.quota_usd / minAudioCost).toLocaleString() }));
+    const audioCount = minAudioCost ? roundFriendly(plan.quota_usd / minAudioCost) : 0;
+    if (audioCount >= 1) {
+      bullets.push(t("settings.account.planOutputAudio", { count: audioCount.toLocaleString() }));
     }
-    if (minVideoCost) {
-      bullets.push(t("settings.account.planOutputVideo", { count: roundFriendly(plan.quota_usd / minVideoCost).toLocaleString() }));
+    const videoCount = minVideoCost ? roundFriendly(plan.quota_usd / minVideoCost) : 0;
+    if (videoCount >= 1) {
+      bullets.push(t("settings.account.planOutputVideo", { count: videoCount.toLocaleString() }));
     }
   }
 
@@ -111,9 +122,9 @@ interface MatrixColumn {
   models: Map<string, number>;
 }
 
-function buildComparisonMatrix(tiers: readonly AccountPlan[]): { columns: MatrixColumn[]; rows: { id: string; name: string; vendor: string; health?: AccountPlanModel["health"]; routable?: boolean }[] } {
+function buildComparisonMatrix(tiers: readonly AccountPlan[]): { columns: MatrixColumn[]; rows: { id: string; name: string; vendor?: string; health?: AccountPlanModel["health"]; routable?: boolean }[] } {
   const columns: MatrixColumn[] = [];
-  const rowMap = new Map<string, { id: string; name: string; vendor: string; health?: AccountPlanModel["health"]; routable?: boolean }>();
+  const rowMap = new Map<string, { id: string; name: string; vendor?: string; health?: AccountPlanModel["health"]; routable?: boolean }>();
 
   const signature = (plan: AccountPlan) =>
     plan.models
@@ -127,7 +138,7 @@ function buildComparisonMatrix(tiers: readonly AccountPlan[]): { columns: Matrix
         rowMap.set(model.id, {
           id: model.id,
           name: displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id }),
-          vendor: model.vendor,
+          vendor: modelVendorLabel("ohmygame", model.id, model.vendor),
           health: model.health,
           routable: model.routable,
         });
@@ -174,38 +185,9 @@ export function PlansDialogHost() {
   return <PlansDialog key={user?.id} store={store} user={user} />;
 }
 
-/** Full-width Plans sub-page inside Settings › Account (`/settings/account/plans`). */
-export function AccountPlansPage() {
-  const store = useRelayStore();
-  const user = useUser();
-  return <PlansSurface key={user?.id} mode="page" store={store} user={user} />;
-}
-
 function PlansDialog({ store, user }: { store: ReturnType<typeof useRelayStore>; user: ReturnType<typeof useUser> }) {
-  return (
-    <PlansSurface
-      mode="dialog"
-      store={store}
-      user={user}
-      highlightModel={store.plansDialog.highlightModel}
-      onClose={closePlansDialog}
-    />
-  );
-}
-
-function PlansSurface({
-  mode,
-  store,
-  user,
-  highlightModel,
-  onClose,
-}: {
-  mode: "dialog" | "page";
-  store: ReturnType<typeof useRelayStore>;
-  user: ReturnType<typeof useUser>;
-  highlightModel?: string;
-  onClose?: () => void;
-}) {
+  const highlightModel = store.plansDialog.highlightModel;
+  const bodyRef = useRef<HTMLDivElement>(null);
   const previewRequest = useRef(0);
   useLayoutEffect(() => () => { previewRequest.current++; }, []);
 
@@ -223,6 +205,15 @@ function PlansSurface({
   const [preview, setPreview] = useState<PlanChangePreview>();
   const [applyingChange, setApplyingChange] = useState(false);
   const [cancelingChange, setCancelingChange] = useState(false);
+  const inPreview = Boolean(preview);
+
+  // Switching between the plan grid and the confirmation view unmounts the clicked button; keep focus inside the dialog.
+  useEffect(() => {
+    const dialog = bodyRef.current?.closest<HTMLElement>('[role="dialog"]');
+    if (dialog && !dialog.contains(document.activeElement)) {
+      dialog.focus({ preventScroll: true });
+    }
+  }, [inPreview]);
 
   useEffect(() => {
     void loadPublicPlans(false);
@@ -247,15 +238,13 @@ function PlansSurface({
     [store.plans?.plans],
   );
   const matrix = useMemo(() => buildComparisonMatrix(tiers), [tiers]);
-  const freeHas3d = Boolean(
-    (store.plans?.freeTier?.cloud_3d_daily_credits ?? 0) > 0 || store.gateway?.models?.some((m) => m.billing_type === "free_daily_credits"),
-  );
+  const freeHas3d = (store.plans?.freeTier?.cloud_3d_daily_credits ?? 0) > 0;
   const freeCurrency = tiers[0]?.currency ?? billing?.currency ?? "USD";
 
   const blockingIssueKey = paymentIssue && paymentIssue.status !== "incomplete" ? paymentIssue.plan_key : undefined;
   const currentPlanKey = current?.plan_key ?? blockingIssueKey ?? paused?.plan_key;
   const subscribed = Boolean(currentPlanKey);
-  const freeCurrent = Boolean(user && !store.billingLoading && billing && !subscribed && !activating);
+  const freeCurrent = Boolean(user && !store.billingLoading && billing && !subscribed && !activating && !suspended && !paymentIssue);
 
   const canUpgrade = Boolean(billing?.allowed_actions.includes("upgrade"));
   const canDowngrade = Boolean(billing?.allowed_actions.includes("downgrade"));
@@ -267,12 +256,14 @@ function PlansSurface({
     if (paymentIssue && blockingIssueKey) return blockingIssueKey;
     if (pendingChange || suspended || paused || activating) return undefined;
     if (!subscribed) {
-      return tiers.find((p) => p.badge)?.key ?? tiers[Math.min(1, tiers.length - 1)]?.key;
+      const availableTiers = tiers.filter((p) => p.available);
+      return availableTiers.find((p) => p.badge)?.key ?? availableTiers[Math.min(1, availableTiers.length - 1)]?.key;
     }
     if (current && !granted && canUpgrade && currentPrice !== undefined) {
       const nextHigher = tiers.find(
         (p) =>
-          p.available
+          p.key !== current.plan_key
+          && p.available
           && p.currency === billing?.currency
           && current.interval === p.interval
           && (current.interval_count ?? 1) === p.interval_count
@@ -310,7 +301,7 @@ function PlansSurface({
 
   const handleCheckout = async (planKey: string) => {
     if (!user) {
-      onClose?.();
+      closePlansDialog();
       openSignIn();
       return;
     }
@@ -385,23 +376,36 @@ function PlansSurface({
     ? { tone: "danger", text: t("settings.account.syncFailed"), action: "sync" }
     : checkoutNotice ?? (activating ? { tone: "info", text: t("settings.account.activatingGeneric"), action: "sync" } : undefined);
 
-  const previewFooter = preview ? (
-    <div className="settings-plan-preview-actions">
-      <Button variant="ghost" disabled={applyingChange} onClick={() => setPreview(undefined)}>
-        {t("common.back")}
-      </Button>
-      <Button variant="primary" disabled={applyingChange} icon={applyingChange ? <Spinner size="xs" /> : undefined} onClick={() => void handleConfirmChange()}>
-        {applyingChange
-          ? t("settings.account.planApplyingChange")
-          : t(preview.kind === "upgrade" ? "settings.account.planConfirmUpgrade" : "settings.account.planConfirmDowngrade", {
-              amount: wholeMoney(preview.immediate_charge_minor / 100, preview.currency),
-            })}
-      </Button>
-    </div>
-  ) : null;
-
-  const content = (
-    <div className="settings-plans-body">
+  return (
+    <Dialog
+      open
+      onClose={() => {
+        if (!applyingChange && !cancelingChange) closePlansDialog();
+      }}
+      title={preview ? t(preview.kind === "upgrade" ? "settings.account.planUpgradeTitle" : "settings.account.planDowngradeTitle", { plan: preview.target_plan_name }) : t("settings.account.plansTitle")}
+      size={preview ? "sm" : "lg"}
+      className={preview ? undefined : "settings-plans-dialog"}
+      footer={preview ? (
+        <>
+          <Button variant="ghost" disabled={applyingChange} onClick={() => setPreview(undefined)}>
+            {t("common.back")}
+          </Button>
+          <Button variant="primary" disabled={applyingChange} icon={applyingChange ? <Spinner size="xs" /> : undefined} onClick={() => void handleConfirmChange()}>
+            {applyingChange
+              ? t("settings.account.planApplyingChange")
+              : t(preview.kind === "upgrade" ? "settings.account.planConfirmUpgrade" : "settings.account.planConfirmDowngrade", {
+                  amount: wholeMoney(preview.immediate_charge_minor / 100, preview.currency),
+                })}
+          </Button>
+        </>
+      ) : (
+        <a className="ui-button ui-button-ghost ui-button-sm" href={store.plansUrl} target="_blank" rel="noreferrer">
+          {t("settings.account.planOpenDashboard")}
+          <ExternalLink size="xs" />
+        </a>
+      )}
+    >
+      <div ref={bodyRef} className="settings-plans-body">
       {notice ? (
         <Alert
           tone={notice.tone}
@@ -462,7 +466,6 @@ function PlansSurface({
               ? t("settings.account.planUpgradeNote", { plan: current?.plan_name ?? "" })
               : t("settings.account.planDowngradeNote", { plan: current?.plan_name ?? "" })}
           </p>
-          {mode === "page" ? previewFooter : null}
         </div>
       ) : (
         <>
@@ -503,7 +506,7 @@ function PlansSurface({
               {paymentIssue.status === "incomplete" ? t("settings.account.paymentIssueHintIncomplete") : t("settings.account.paymentIssueHint")}
             </Alert>
           ) : null}
-          {pendingChange ? (
+          {pendingChange && !suspended ? (
             <Alert
               tone="info"
               title={t("settings.account.pendingChangeBanner", {
@@ -511,13 +514,13 @@ function PlansSurface({
                 date: formatBillingDate(pendingChange.effective_at) ?? pendingChange.effective_at,
               })}
               action={
-                <Button size="sm" variant="primary" disabled={cancelingChange} onClick={() => void handleCancelScheduled()}>
+                <Button size="sm" variant="primary" disabled={cancelingChange || applyingChange || syncing || Boolean(previewingKey)} onClick={() => void handleCancelScheduled()}>
                   {cancelingChange ? t("common.loading") : t("settings.account.cancelScheduledChange")}
                 </Button>
               }
             />
           ) : null}
-          {granted ? (
+          {granted && !suspended ? (
             <Alert
               tone="info"
               title={current.period.ends_at
@@ -572,7 +575,7 @@ function PlansSurface({
                       variant="secondary"
                       icon={<SlidersHorizontal size="xs" />}
                       onClick={() => {
-                        onClose?.();
+                        closePlansDialog();
                         navigate("/settings/providers");
                       }}
                     >
@@ -588,18 +591,86 @@ function PlansSurface({
                   const busy = checkingOut === plan.key || previewingKey === plan.key;
                   const billed = isCurrent && current && !granted && currentPrice !== undefined;
                   const interval = billed ? formatBillingInterval(current.interval, current.interval_count) : formatBillingInterval(plan.interval, plan.interval_count);
-                  const comparable = current && !granted && plan.currency === billing?.currency
-                    && current.interval === plan.interval && (current.interval_count ?? 1) === plan.interval_count;
+                  const stripeCurrent = current && !granted ? current : undefined;
+                  const differentCurrency = Boolean(stripeCurrent && billing?.currency && plan.currency !== billing.currency);
+                  const differentCycle = Boolean(
+                    stripeCurrent && stripeCurrent.interval && (stripeCurrent.interval !== plan.interval || (stripeCurrent.interval_count ?? 1) !== plan.interval_count),
+                  );
+                  const comparable = Boolean(stripeCurrent && billing?.currency && stripeCurrent.interval && !differentCurrency && !differentCycle);
                   const isHigher = comparable && currentPrice !== undefined && plan.price > currentPrice;
                   const isLower = comparable && currentPrice !== undefined && plan.price < currentPrice;
                   const includesHighlight = Boolean(highlightModel && plan.models.some((m) => m.id === highlightModel));
                   const bullets = planCreativeBullets(plan);
+                  const changeBlocked = activating || syncing || cancelingChange || Boolean(previewingKey);
+                  const action = !user ? (
+                    <Button size="sm" variant={isFeatured ? "primary" : "secondary"} disabled={!plan.available} onClick={() => void handleCheckout(plan.key)}>
+                      {!plan.available ? t("settings.account.planUnavailable") : t("settings.account.planSignInToSubscribe")}
+                    </Button>
+                  ) : isCurrent && granted ? (
+                    <p className="settings-plan-status">{t("settings.account.grantedByOhMyGame")}</p>
+                  ) : isCurrent ? (
+                    <Button
+                      size="sm"
+                      variant={paymentIssue && blockingIssueKey === plan.key ? "primary" : "secondary"}
+                      disabled={portalBusy || Boolean(checkingOut)}
+                      onClick={() => void handleOpenPortal()}
+                    >
+                      {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+                      {!portalBusy ? <ExternalLink size="xs" aria-hidden="true" /> : null}
+                    </Button>
+                  ) : isScheduledTarget ? (
+                    <p className="settings-plan-status">{t("settings.account.planScheduled")}</p>
+                  ) : !plan.available ? (
+                    <p className="settings-plan-status">{t("settings.account.planUnavailable")}</p>
+                  ) : granted || Boolean(paused) || Boolean(blockingIssueKey) || suspended ? null : differentCurrency ? (
+                    <p className="settings-plan-status">{t("settings.account.planDifferentCurrency")}</p>
+                  ) : differentCycle ? (
+                    <p className="settings-plan-status">{t("settings.account.planDifferentCycle")}</p>
+                  ) : current && !comparable ? null : isHigher && canUpgrade ? (
+                    <Button
+                      size="sm"
+                      variant={isFeatured ? "primary" : "secondary"}
+                      disabled={changeBlocked}
+                      icon={busy ? <Spinner size="xs" /> : undefined}
+                      onClick={() => void handlePreviewChange(plan.key)}
+                    >
+                      {t("settings.account.planUpgrade", { plan: plan.name })}
+                    </Button>
+                  ) : isLower && canDowngrade ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={changeBlocked}
+                      icon={busy ? <Spinner size="xs" /> : undefined}
+                      onClick={() => void handlePreviewChange(plan.key)}
+                    >
+                      {t("settings.account.planDowngrade", { plan: plan.name })}
+                    </Button>
+                  ) : subscribed && (isHigher || isLower) ? (
+                    <Button size="sm" variant="secondary" disabled>
+                      {t(isLower ? "settings.account.planDowngrade" : "settings.account.planUpgrade", { plan: plan.name })}
+                    </Button>
+                  ) : subscribed ? null : (
+                    <Button
+                      size="sm"
+                      variant={isFeatured ? "primary" : "secondary"}
+                      disabled={activating || !billing?.allowed_actions.includes("subscribe") || store.billingLoading || syncing || Boolean(store.billingError) || Boolean(checkingOut)}
+                      icon={busy ? <Spinner size="xs" /> : undefined}
+                      onClick={() => void handleCheckout(plan.key)}
+                    >
+                      {store.billingLoading
+                        ? t("settings.account.planChecking")
+                        : busy
+                          ? t("settings.account.planOpeningCheckout")
+                          : t("settings.account.planSubscribe", { plan: plan.name })}
+                    </Button>
+                  );
 
                   return (
                     <article
                       key={plan.key}
-                      className={`settings-plan-card${isCurrent ? " is-current" : ""}${isFeatured ? " is-featured" : ""}${includesHighlight ? " is-highlighted" : ""}`}
-                      aria-current={isCurrent || undefined}
+                      className={`settings-plan-card${isCurrent && current ? " is-current" : ""}${isFeatured ? " is-featured" : ""}${includesHighlight ? " is-highlighted" : ""}`}
+                      aria-current={isCurrent && current ? "true" : undefined}
                     >
                       <header className="settings-plan-head">
                         <div className="settings-plan-head-row">
@@ -626,69 +697,7 @@ function PlansSurface({
                         ))}
                       </ul>
 
-                      <div className="settings-plan-action">
-                        {!user ? (
-                          <Button size="sm" variant={isFeatured ? "primary" : "secondary"} disabled={!plan.available} onClick={() => void handleCheckout(plan.key)}>
-                            {!plan.available ? t("settings.account.planUnavailable") : t("settings.account.planSignInToSubscribe")}
-                          </Button>
-                        ) : isCurrent && granted ? (
-                          <p className="settings-plan-status">{t("settings.account.grantedByOhMyGame")}</p>
-                        ) : isCurrent ? (
-                          <Button
-                            size="sm"
-                            variant={paymentIssue && blockingIssueKey === plan.key ? "primary" : "secondary"}
-                            disabled={portalBusy || Boolean(checkingOut)}
-                            onClick={() => void handleOpenPortal()}
-                          >
-                            {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
-                            {!portalBusy ? <ExternalLink size="xs" aria-hidden="true" /> : null}
-                          </Button>
-                        ) : isScheduledTarget ? (
-                          <p className="settings-plan-status">{t("settings.account.planScheduled")}</p>
-                        ) : isHigher && canUpgrade ? (
-                          <Button
-                            size="sm"
-                            variant={isFeatured ? "primary" : "secondary"}
-                            disabled={!plan.available || Boolean(previewingKey)}
-                            icon={busy ? <Spinner size="xs" /> : undefined}
-                            onClick={() => void handlePreviewChange(plan.key)}
-                          >
-                            {t("settings.account.planUpgrade", { plan: plan.name })}
-                          </Button>
-                        ) : isLower && canDowngrade ? (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={!plan.available || Boolean(previewingKey)}
-                            icon={busy ? <Spinner size="xs" /> : undefined}
-                            onClick={() => void handlePreviewChange(plan.key)}
-                          >
-                            {t("settings.account.planDowngrade", { plan: plan.name })}
-                          </Button>
-                        ) : subscribed && !comparable ? (
-                          <p className="settings-plan-status">{t("settings.account.planUnavailable")}</p>
-                        ) : subscribed ? (
-                          <Button size="sm" variant="secondary" disabled>
-                            {t(isLower ? "settings.account.planDowngrade" : "settings.account.planUpgrade", { plan: plan.name })}
-                          </Button>
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant={isFeatured ? "primary" : "secondary"}
-                            disabled={suspended || activating || !billing?.allowed_actions.includes("subscribe") || store.billingLoading || syncing || Boolean(store.billingError) || !plan.available || Boolean(checkingOut)}
-                            icon={busy ? <Spinner size="xs" /> : undefined}
-                            onClick={() => void handleCheckout(plan.key)}
-                          >
-                            {store.billingLoading
-                              ? t("settings.account.planChecking")
-                              : !plan.available
-                                ? t("settings.account.planUnavailable")
-                                : busy
-                                  ? t("settings.account.planOpeningCheckout")
-                                  : t("settings.account.planSubscribe", { plan: plan.name })}
-                          </Button>
-                        )}
-                      </div>
+                      {action ? <div className="settings-plan-action">{action}</div> : null}
                     </article>
                   );
                 })}
@@ -754,56 +763,11 @@ function PlansSurface({
               ) : null}
 
               {!tiers.length ? <p className="settings-plans-note">{t("settings.account.plansEmpty")}</p> : null}
-              {tiers.length && !subscribed ? <p className="settings-plans-note">{t("settings.account.planCancelAnytime")}</p> : null}
             </>
           )}
         </>
       )}
-    </div>
-  );
-
-  if (mode === "page") {
-    return (
-      <div className="settings-plans-page">
-        <div className="settings-plans-page-head">
-          <button type="button" className="settings-subpage-back" onClick={() => navigate("/settings/account")}>
-            <ArrowLeft size="sm" aria-hidden="true" />
-            <span>{t("settings.account.plansBackToAccount")}</span>
-          </button>
-          <a className="ui-button ui-button-ghost ui-button-sm" href={store.plansUrl} target="_blank" rel="noreferrer">
-            {t("settings.account.planOpenDashboard")}
-            <ExternalLink size="xs" />
-          </a>
-        </div>
-        <header className="settings-plans-page-title">
-          <h1>
-            {preview
-              ? t(preview.kind === "upgrade" ? "settings.account.planUpgradeTitle" : "settings.account.planDowngradeTitle", { plan: preview.target_plan_name })
-              : t("settings.account.plansTitle")}
-          </h1>
-        </header>
-        {content}
       </div>
-    );
-  }
-
-  return (
-    <Dialog
-      open
-      onClose={onClose ?? closePlansDialog}
-      title={preview ? t(preview.kind === "upgrade" ? "settings.account.planUpgradeTitle" : "settings.account.planDowngradeTitle", { plan: preview.target_plan_name }) : t("settings.account.plansTitle")}
-      size={preview ? "sm" : "lg"}
-      className={preview ? undefined : "settings-plans-dialog"}
-      footer={preview ? (
-        previewFooter
-      ) : (
-        <a className="ui-button ui-button-ghost ui-button-sm" href={store.plansUrl} target="_blank" rel="noreferrer">
-          {t("settings.account.planOpenDashboard")}
-          <ExternalLink size="xs" />
-        </a>
-      )}
-    >
-      {content}
     </Dialog>
   );
 }
