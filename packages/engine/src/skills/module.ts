@@ -20,15 +20,22 @@ import { imageMime, pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, loadRecords, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
-import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, readSkillText, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, LOCALE_TAG, PROJECT_SKILLS, readSkill as readSkillFile, readSkillText, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { cachedMarket, type MarketIndex, marketUrl, pickMarketReadme, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap } from "./market.ts";
 import { type Collection, prepare, publish, type PublishCover, type PublishOptions, slug } from "./publish.ts";
 import { SKILL_STUDIO_NOTES, syncSkillAuthoringSkill } from "./authoring-skill.ts";
 import { checkSkillFolder, discoverSkillDirs, scaffoldSkillFiles } from "./scaffold.ts";
 
-/** Returns candidate top-level README files in priority order (exact locale -> neutral base -> regional -> README.md). */
-function localReadmeCandidates(files: readonly string[], locale?: string): string[] {
-  const top = files.filter((each) => !each.includes("/") && /^readme(?:\.[^/]+)?\.md$/i.test(each));
+/** True for top-level `README.md` or `README.<locale>.md` files matching `LOCALE_TAG`. */
+function isLocalReadmeFile(file: string): boolean {
+  if (file.includes("/")) return false;
+  const match = /^readme(?:\.([^/]+))?\.md$/i.exec(file);
+  return Boolean(match && (!match[1] || LOCALE_TAG.test(match[1])));
+}
+
+/** Returns candidate top-level README files in priority order (exact locale -> neutral base -> regional -> README.md -> README.en.md). */
+export function localReadmeCandidates(files: readonly string[], locale?: string): string[] {
+  const top = files.filter(isLocalReadmeFile);
   if (!top.length) return [];
   const ordered: string[] = [];
   const push = (candidate: string | undefined) => {
@@ -40,15 +47,14 @@ function localReadmeCandidates(files: readonly string[], locale?: string): strin
     const base = wanted.split("-")[0];
     if (base) {
       push(top.find((each) => each.toLowerCase() === `readme.${base}.md`));
-      push(
-        top.find((each) => {
-          const lower = each.toLowerCase();
-          return lower.startsWith(`readme.${base}-`) && lower.endsWith(".md");
-        }),
-      );
+      for (const each of top) {
+        const lower = each.toLowerCase();
+        if (lower.startsWith(`readme.${base}-`) && lower.endsWith(".md")) push(each);
+      }
     }
   }
   push(top.find((each) => each.toLowerCase() === "readme.md"));
+  push(top.find((each) => each.toLowerCase() === "readme.en.md"));
   return ordered;
 }
 /** The largest text file `skill_show` returns inline. */
@@ -56,24 +62,40 @@ const MAX_SHOWN = 512 * 1024;
 /** The largest image file `skill_show` returns as a data URL preview. */
 const MAX_IMAGE_SHOWN = 5 * 1024 * 1024;
 
-/** A Skill's files, relative to its folder, without hidden ones; at most `max`. */
+/** A Skill's files, relative to its folder, without hidden ones; at most `max` (primary root docs first so they are never evicted). */
 function filesOf(folder: string, max = 200): string[] {
   const found: string[] = [];
   const walk = (relative: string) => {
-    let names: string[];
+    let entries: { name: string; dir: boolean }[];
     try {
-      names = readdirSync(path.join(folder, relative), { withFileTypes: true }).filter((each) => !each.name.startsWith(".")).map((each) => (each.isDirectory() ? `${each.name}/` : each.name)).sort();
+      entries = readdirSync(path.join(folder, relative), { withFileTypes: true })
+        .filter((each) => !each.name.startsWith("."))
+        .map((each) => ({ name: each.name, dir: each.isDirectory() }))
+        .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
     } catch {
       return;
     }
-    for (const name of names) {
+    const primary = (name: string) => relative === "" && (name === "SKILL.md" || isLocalReadmeFile(name));
+    // Emit primary root docs (`SKILL.md`, `README*.md`), then remaining files in this directory, then subdirectories,
+    // so neither large subfolders nor > 200 alphabetically earlier root files can evict primary Skill docs.
+    for (const entry of entries) {
+      if (entry.dir || !primary(entry.name)) continue;
       if (found.length >= max) return;
-      if (name.endsWith("/")) walk(path.join(relative, name));
-      else found.push(path.join(relative, name).split(path.sep).join("/"));
+      found.push(entry.name);
+    }
+    for (const entry of entries) {
+      if (entry.dir || primary(entry.name)) continue;
+      if (found.length >= max) return;
+      found.push(path.join(relative, entry.name).split(path.sep).join("/"));
+    }
+    for (const entry of entries) {
+      if (!entry.dir) continue;
+      if (found.length >= max) return;
+      walk(path.join(relative, entry.name));
     }
   };
   walk("");
-  return found;
+  return found.sort();
 }
 
 /** A folder's names, or none when it isn't there. */

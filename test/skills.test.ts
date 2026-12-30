@@ -15,6 +15,7 @@ import { chatModule, fakeDriver, githubModule, previewModule, projectModule, ski
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { readSkill, sameSkillFolder, sessionSkills, stageSkills } from "../packages/engine/src/skills/library.ts";
 import { readMarket } from "../packages/engine/src/skills/market.ts";
+import { localReadmeCandidates } from "../packages/engine/src/skills/module.ts";
 import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
@@ -517,6 +518,37 @@ describe("installing", () => {
     const localizedShow = (await client().run("skill_show", { name: "fx", scope: "global", locale: "zh-CN" })).data as { readme?: string; readmeFile?: string };
     expect(localizedShow.readme).toContain("中文使用说明。");
     expect(localizedShow.readmeFile).toBe("README.zh-CN.md");
+    // `localReadmeCandidates` enforces valid locale tags, keeps all regional fallbacks, and falls back to `README.en.md` without forcing an unrelated locale.
+    expect(localReadmeCandidates(["SKILL.md", "README.draft.md", "README.foo.bar.md", "README.en.md", "README.zh-HK.md", "README.zh-TW.md"], "zh")).toEqual([
+      "README.zh-HK.md",
+      "README.zh-TW.md",
+      "README.en.md",
+    ]);
+    expect(localReadmeCandidates(["SKILL.md", "README.en.md", "README.zh-CN.md"], "ja")).toEqual(["README.en.md"]);
+    expect(localReadmeCandidates(["SKILL.md", "README.zh-CN.md", "references/README.md"], "en")).toEqual([]);
+    // `skill_show` falls back to `README.en.md` when `README.md` is absent and ignores invalid non-locale README filenames.
+    skill(global, "en-only", "name: en-only\ndescription: Localized README fallback");
+    writeFileSync(path.join(global, "en-only", "README.draft.md"), "# Draft\n");
+    writeFileSync(path.join(global, "en-only", "README.en.md"), "# English Guide\n");
+    expect((await client().run("skill_show", { name: "en-only", scope: "global", locale: "ja" })).data).toMatchObject({
+      readmeFile: "README.en.md",
+      readme: "# English Guide\n",
+    });
+    // Even with > 200 files at the root and inside an alphabetically earlier subfolder, `filesOf` retains primary docs.
+    skill(global, "many-assets", "name: many-assets\ndescription: Many asset files");
+    writeFileSync(path.join(global, "many-assets", "README.zh-CN.md"), "# 大量资源技能\n");
+    for (let i = 0; i < 205; i++) writeFileSync(path.join(global, "many-assets", `00-${String(i).padStart(3, "0")}.txt`), "x");
+    mkdirSync(path.join(global, "many-assets", "00-assets"), { recursive: true });
+    for (let i = 0; i < 205; i++) writeFileSync(path.join(global, "many-assets", "00-assets", `f-${String(i).padStart(3, "0")}.txt`), "x");
+    const manyShown = (await client().run("skill_show", { name: "many-assets", scope: "global", locale: "zh-CN" })).data as {
+      readmeFile?: string;
+      readme?: string;
+      files: string[];
+    };
+    expect(manyShown.files).toContain("SKILL.md");
+    expect(manyShown.files).toContain("README.zh-CN.md");
+    expect(manyShown.readmeFile).toBe("README.zh-CN.md");
+    expect(manyShown.readme).toBe("# 大量资源技能\n");
     // `skill_show` reports folder size, scripts flag, and inline PNG data URL.
     const shown = (await client().run("skill_show", { name: "fx", scope: "global", file: "preview.png" })).data as { skill: { size: number; scripts: boolean }; image?: string };
     expect(shown.skill.scripts).toBe(true);

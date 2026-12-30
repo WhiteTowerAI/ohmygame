@@ -158,7 +158,7 @@ export function shouldReloadSkillStudio(
   );
 }
 
-/** Whether a `project.changed` event can affect the currently displayed `SKILL.md` file. */
+/** Whether a `project.changed` event can affect the currently displayed Skill document (`SKILL.md` or `README*.md`). */
 export function shouldReloadSkillContent(
   changed: Pick<ProjectChangedEvent, "files" | "truncated">,
   skillFilePath: string | undefined,
