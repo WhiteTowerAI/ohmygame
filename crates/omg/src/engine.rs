@@ -209,7 +209,55 @@ pub fn healthy(endpoint: &Endpoint) -> bool {
 
 /// The running engine's endpoint, starting the engine first when `start` is set.
 pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
+    #[cfg(windows)]
+    if start {
+        wait_for_windows_installer();
+    }
     connect_with(home, start, START_TIMEOUT, || spawn(home))
+}
+
+#[cfg(windows)]
+const WINDOWS_INSTALLER_MUTEX: &str = "Local\\OhMyGameInstaller";
+#[cfg(windows)]
+const WINDOWS_INSTALLER_WAIT: Duration = Duration::from_secs(30);
+
+/// Waits briefly for an in-flight Windows NSIS installer holding `name` to finish extracting files.
+/// Returns `true` if a live installer mutex was observed, `false` immediately when no installer is running.
+#[cfg(windows)]
+fn wait_for_windows_installer_named(name: &str, timeout: Duration) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenMutexW(desired_access: u32, inherit_handle: i32, name: *const u16) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn ReleaseMutex(handle: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const MUTEX_MODIFY_STATE: u32 = 0x0000_0001;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    const WAIT_ABANDONED: u32 = 0x0000_0080;
+    let wide: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16; the handle returned by `OpenMutexW` is released if acquired and always closed.
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, wide.as_ptr());
+        if handle.is_null() {
+            return false;
+        }
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        let outcome = WaitForSingleObject(handle, ms);
+        if outcome == WAIT_OBJECT_0 || outcome == WAIT_ABANDONED {
+            ReleaseMutex(handle);
+        }
+        CloseHandle(handle);
+    }
+    true
+}
+
+#[cfg(windows)]
+fn wait_for_windows_installer() {
+    let _ = wait_for_windows_installer_named(WINDOWS_INSTALLER_MUTEX, WINDOWS_INSTALLER_WAIT);
 }
 
 fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: impl FnMut() -> Result<Child, CliError>) -> Result<Endpoint, CliError> {
@@ -498,52 +546,75 @@ pub fn find_agent(agent: &str, user_home: &Path) -> Option<PathBuf> {
     bundled.into_iter().find_map(|folder| program_file(&folder.join(name)))
 }
 
-/// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), found from
-/// this binary's real location (`bin/omg` or `~/.local/bin/omg` may be a symlink).
-fn installed(relative: &str) -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    let exe = real_path(&exe).unwrap_or(exe);
+/// A file of the installed package (`bin/omg` + `lib/omg/...`, or a self-contained macOS `.app` bundle), resolved from
+/// the `omg` binary's real location (`bin/omg` or `~/.local/bin/omg` may be a symlink).
+fn installed_path_from(exe: &Path, relative: &str) -> Option<PathBuf> {
     let bin = exe.parent()?;
     let base = bin.parent()?;
     // OhMyGame.app keeps lib/omg as Contents/Resources/omg.
-    let path = if cfg!(target_os = "macos") && bin.ends_with("MacOS") && base.ends_with("Contents") {
-        base.join("Resources/omg").join(relative.strip_prefix("lib/omg/")?)
+    if cfg!(target_os = "macos") && bin.ends_with("MacOS") && base.ends_with("Contents") {
+        Some(base.join("Resources/omg").join(relative.strip_prefix("lib/omg/")?))
     } else {
-        base.join(relative)
-    };
-    path.exists().then_some(path)
+        Some(base.join(relative))
+    }
 }
 
-/// The engine program: `OMG_ENGINE`, the copy installed next to this binary, or the repository's source.
-pub fn engine_entry() -> Option<PathBuf> {
-    if let Some(path) = env::var_os("OMG_ENGINE").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(path));
-    }
-    if let Some(path) = installed("lib/omg/engine/main.mjs") {
-        return Some(path);
-    }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/engine/src/main.ts");
-    source.exists().then_some(source)
+fn current_exe_real() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    Some(real_path(&exe).unwrap_or(exe))
 }
 
-/// The Node that runs the engine: `OMG_NODE`, the one installed next to this binary, or `node` on the PATH.
-pub fn node() -> String {
-    if let Some(node) = env::var("OMG_NODE").ok().filter(|value| !value.is_empty()) {
-        return node;
+fn bundled_node_relative() -> &'static str {
+    if cfg!(windows) { "lib/omg/node.exe" } else { "lib/omg/node" }
+}
+
+/// Resolves `(node_program, engine_entry)` for launching the engine.
+/// For a packaged installation (`lib/omg/engine/main.mjs` next to `bin/omg`), refuses to silently fall back to
+/// `node` on `PATH` when the bundled `lib/omg/node(.exe)` is missing (e.g. a mid-update or interrupted extraction).
+fn resolve_engine_launch(
+    exe: Option<&Path>,
+    env_engine: Option<PathBuf>,
+    env_node: Option<String>,
+    source_entry: Option<PathBuf>,
+) -> Result<(String, PathBuf), CliError> {
+    let bundled_node = exe.and_then(|exe| installed_path_from(exe, bundled_node_relative())).filter(|path| path.exists());
+    if let Some(entry) = env_engine {
+        let runtime = env_node
+            .or_else(|| bundled_node.map(|path| path.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "node".to_owned());
+        return Ok((runtime, entry));
     }
-    let name = if cfg!(windows) { "lib/omg/node.exe" } else { "lib/omg/node" };
-    installed(name).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| "node".to_owned())
+    if let Some(entry) = exe.and_then(|exe| installed_path_from(exe, "lib/omg/engine/main.mjs")).filter(|path| path.exists()) {
+        if let Some(runtime) = env_node {
+            return Ok((runtime, entry));
+        }
+        if let Some(runtime) = bundled_node {
+            return Ok((runtime.to_string_lossy().into_owned(), entry));
+        }
+        return Err(CliError::new(
+            Exit::Unavailable,
+            "OhMyGame's bundled runtime is missing (an update may still be finishing or was interrupted).",
+        )
+        .next("Wait a moment and try again, or reinstall OhMyGame"));
+    }
+    if let Some(entry) = source_entry.filter(|path| path.exists()) {
+        let runtime = env_node.unwrap_or_else(|| "node".to_owned());
+        return Ok((runtime, entry));
+    }
+    Err(CliError::new(Exit::Unavailable, "Could not find the engine. Set OMG_ENGINE to its main file."))
 }
 
 pub fn engine_command(home: &Path) -> Result<Command, CliError> {
-    let entry = engine_entry().ok_or_else(|| {
-        CliError::new(Exit::Unavailable, "Could not find the engine. Set OMG_ENGINE to its main file.")
-    })?;
-    let mut command = Command::new(node());
+    let exe = current_exe_real();
+    let env_engine = env::var_os("OMG_ENGINE").filter(|value| !value.is_empty()).map(PathBuf::from);
+    let env_node = env::var("OMG_NODE").ok().filter(|value| !value.is_empty());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/engine/src/main.ts");
+    let (runtime, entry) = resolve_engine_launch(exe.as_deref(), env_engine, env_node, Some(source))?;
+    let mut command = Command::new(runtime);
     // node:sqlite (the game service's rooms) says it is experimental at every start; that's for developers, not players.
     command.arg("--disable-warning=ExperimentalWarning").arg(entry).arg("serve").arg("--home").arg(home);
     // Agents the engine runs in chats call this same omg, whatever their PATH says.
-    if let Ok(exe) = env::current_exe().and_then(|exe| real_path(&exe)) {
+    if let Some(exe) = exe {
         command.env("OMG_CLI", exe);
     }
     Ok(command)
@@ -632,7 +703,7 @@ fn spawn(home: &Path) -> Result<Child, CliError> {
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
     command.spawn().map_err(|cause| {
-        CliError::new(Exit::Unavailable, format!("Could not start the engine with {}: {cause}", node())).next("Install Node.js 22 or later, or set OMG_NODE")
+        CliError::new(Exit::Unavailable, format!("Could not start the engine with {}: {cause}", command.get_program().to_string_lossy())).next("Install Node.js 22 or later, or set OMG_NODE")
     })
 }
 
@@ -829,5 +900,79 @@ HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
         assert!(err.message.contains("SyntaxError: broken engine boot"), "missing log tail: {}", err.message);
         assert!(!err.message.contains("previous session line"), "leaked old log: {}", err.message);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn resolve_engine_launch_refuses_path_node_when_packaged_runtime_is_missing() {
+        let dir = temp_home("packaged-runtime-guard");
+        let bin = dir.join("bin");
+        let engine_dir = dir.join("lib/omg/engine");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&engine_dir).unwrap();
+        let exe = bin.join(if cfg!(windows) { "omg.exe" } else { "omg" });
+        let main_mjs = engine_dir.join("main.mjs");
+        fs::write(&exe, b"").unwrap();
+        fs::write(&main_mjs, b"").unwrap();
+
+        // Packaged main.mjs without bundled lib/omg/node(.exe) must fail instead of falling back to PATH `node`.
+        let err = resolve_engine_launch(Some(&exe), None, None, None).unwrap_err();
+        assert!(err.message.contains("bundled runtime is missing"), "unexpected error: {}", err.message);
+
+        // Explicit OMG_NODE override still works for dev/testing.
+        let (runtime, entry) = resolve_engine_launch(Some(&exe), None, Some("/custom/node".to_owned()), None).unwrap();
+        assert_eq!(runtime, "/custom/node");
+        assert_eq!(entry, main_mjs);
+
+        // Once bundled node(.exe) exists, packaged launch succeeds with it.
+        let bundled_node = dir.join(bundled_node_relative());
+        fs::write(&bundled_node, b"").unwrap();
+        let (runtime, entry) = resolve_engine_launch(Some(&exe), None, None, None).unwrap();
+        assert_eq!(PathBuf::from(runtime), bundled_node);
+        assert_eq!(entry, main_mjs);
+
+        // Source checkout without packaged main.mjs falls back to PATH `node`.
+        let source = dir.join("src-main.ts");
+        fs::write(&source, b"").unwrap();
+        let (runtime, entry) = resolve_engine_launch(None, None, None, Some(source.clone())).unwrap();
+        assert_eq!(runtime, "node");
+        assert_eq!(entry, source);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wait_for_windows_installer_waits_for_held_mutex_and_returns_immediately_when_absent() {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+            fn ReleaseMutex(handle: *mut c_void) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        let name = format!("Local\\OhMyGameInstallerTest_{}_{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        assert!(!wait_for_windows_installer_named(&name, Duration::from_millis(500)));
+
+        let wide: Vec<u16> = std::ffi::OsStr::new(&name).encode_wide().chain(std::iter::once(0)).collect();
+        let held = unsafe { CreateMutexW(std::ptr::null_mut(), 1, wide.as_ptr()) };
+        assert!(!held.is_null());
+
+        let waiter_name = name.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            let waited = wait_for_windows_installer_named(&waiter_name, Duration::from_secs(5));
+            (waited, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        unsafe {
+            ReleaseMutex(held);
+            CloseHandle(held);
+        }
+        let (waited, elapsed) = waiter.join().unwrap();
+        assert!(waited);
+        assert!(elapsed >= Duration::from_millis(80), "expected waiter to block until mutex released, elapsed={elapsed:?}");
+        // Mutex is closed after both handles are dropped -> subsequent check returns immediately.
+        assert!(!wait_for_windows_installer_named(&name, Duration::from_millis(500)));
     }
 }

@@ -629,6 +629,39 @@ describe("web UI", () => {
     }
   });
 
+  test("lazy webDirectory self-heals from 503 once web/index.html appears without restarting the engine", async () => {
+    const { EntryCatalog } = await import("../packages/engine/src/core/catalog.ts");
+    const { EventLog } = await import("../packages/engine/src/core/events.ts");
+    const { Jobs } = await import("../packages/engine/src/core/jobs.ts");
+    const { WebAccess } = await import("../packages/engine/src/core/web.ts");
+    const stagedWeb = path.join(home, "late-web");
+    let resolved: string | undefined;
+    const probe = () => (resolved ??= existsSync(path.join(stagedWeb, "index.html")) ? stagedWeb : undefined);
+    const events = new EventLog();
+    const catalog = new EntryCatalog("0.0.0");
+    const jobs = new Jobs(events);
+    const srv = createEngineServer({ catalog, jobs, events, token: "tok", home, web: new WebAccess(), webDirectory: probe, packaged: true });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port } = srv.address() as { port: number };
+      const before = await fetch(`http://127.0.0.1:${port}/`);
+      expect(before.status).toBe(503);
+      expect(before.headers.get("retry-after")).toBe("1");
+      const beforeBody = await before.text();
+      expect(beforeBody).toContain("still updating or missing");
+      expect(beforeBody).not.toContain("bun run --cwd apps/web build");
+
+      mkdirSync(stagedWeb, { recursive: true });
+      writeFileSync(path.join(stagedWeb, "index.html"), "<!doctype html><title>Healed</title>");
+
+      const after = await fetch(`http://127.0.0.1:${port}/`);
+      expect(after.status).toBe(200);
+      expect(await after.text()).toContain("<title>Healed</title>");
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
   test("chat steps: paths keep filenames sharp and shorten deep or external folders; chats from beta.5 get their tools' icons", () => {
     expect(["bash", "Bash", "bash: echo hello", "powershell: dir", "shell", "Ran npm test"].map(icon)).toEqual(Array(6).fill(Terminal));
     expect(["read", "Read", "read: game.js", "opencode_native_tools__read", "ls"].map(icon)).toEqual(Array(5).fill(FileText));

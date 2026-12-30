@@ -392,7 +392,7 @@ fn serve(home: &Path, rest: &[String]) -> Result<Exit, CliError> {
     {
         use std::os::unix::process::CommandExt;
         let error = command.exec();
-        Err(CliError::new(Exit::Unavailable, format!("Could not run the engine with {}: {error}", engine::node())))
+        Err(CliError::new(Exit::Unavailable, format!("Could not run the engine with {}: {error}", command.get_program().to_string_lossy())))
     }
     #[cfg(not(unix))]
     {

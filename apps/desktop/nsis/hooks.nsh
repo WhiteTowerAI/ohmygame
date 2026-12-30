@@ -2,6 +2,7 @@
 
 Var OmgDesktopWasRunning
 Var OmgPowerShell
+Var OmgUpdateMutex
 
 ; Removes DIR recursively, retrying briefly when Defender or Explorer transiently locks files.
 !macro OMG_RMDIR_RETRY DIR
@@ -70,6 +71,12 @@ Var OmgPowerShell
 
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $OmgDesktopWasRunning "0"
+  ; Hold a session-scoped kernel mutex while replacing files so reopening OhMyGame or running `omg`
+  ; mid-extraction waits for the install to finish instead of booting a half-extracted bundle.
+  ; If the installer crashes or is killed, the OS releases the handle automatically (no stale lock).
+  StrCpy $OmgUpdateMutex 0
+  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "Local\OhMyGameInstaller") p .r0'
+  StrCpy $OmgUpdateMutex $0
 
   ; Wait for the updating engine PID to exit before touching files.
   ${GetParameters} $R0
@@ -129,6 +136,13 @@ Var OmgPowerShell
     ${OrIf} ${FileExists} "$LOCALAPPDATA\ohmygame-updater\pending\*.*"
       !insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\ohmygame-updater"
     ${EndIf}
+  ${EndIf}
+
+  ; Release the installer mutex before restarting the app or engine so the relaunched process never waits on us.
+  ${If} $OmgUpdateMutex != 0
+    System::Call 'kernel32::ReleaseMutex(p $OmgUpdateMutex)'
+    System::Call 'kernel32::CloseHandle(p $OmgUpdateMutex)'
+    StrCpy $OmgUpdateMutex 0
   ${EndIf}
 
   ; Silent update restart: reopen desktop app if it was running, else restart engine for CLI/browser users.

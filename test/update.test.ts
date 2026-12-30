@@ -234,6 +234,11 @@ describe("applying an update", () => {
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$INSTDIR\\lib\\omg"');
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\omg"');
     expect(hooks).toContain('!insertmacro OMG_RMDIR_RETRY "$LOCALAPPDATA\\ohmygame-updater"');
+    // Installer holds the Local\OhMyGameInstaller kernel mutex across extraction and releases it BEFORE restarting.
+    expect(hooks).toContain('CreateMutexW(p 0, i 1, w "Local\\OhMyGameInstaller")');
+    expect(hooks).toContain("ReleaseMutex(p $OmgUpdateMutex)");
+    expect(hooks).toContain("CloseHandle(p $OmgUpdateMutex)");
+    expect(hooks.indexOf("ReleaseMutex(p $OmgUpdateMutex)")).toBeLessThan(hooks.indexOf("/OMG_RESTART"));
     if (process.platform === "win32") {
       for (const command of commands) {
         const ps = /-Command\s+"([\s\S]*)"$/.exec(command);

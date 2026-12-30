@@ -13,7 +13,7 @@ import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./c
 import { coreEntries, othersRunning } from "./core/status.ts";
 import { type CheckSource, doctorBundleRoute, doctorEntry, doctorLogsEntry } from "./core/doctor.ts";
 import { testEntries } from "./core/testing.ts";
-import { installedVersion, installRoot, isMacApp, updateEntries } from "./update/module.ts";
+import { bySetup, installedVersion, installRoot, isMacApp, updateEntries } from "./update/module.ts";
 import { ENGINE_VERSION } from "./core/version.ts";
 import type { Entry } from "./core/entry.ts";
 import { EventLog } from "./core/events.ts";
@@ -150,15 +150,16 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const version = installedVersion(root);
     const activeTelemetry = options.telemetry ?? new Telemetry({ home, config, version, ...(options.fetch ? { fetch: options.fetch } : {}) });
     telemetry = activeTelemetry;
-    const desktopRuntime = isMacApp(root)
-      ? (() => {
-          try {
-            return realpathSync(process.execPath);
-          } catch {
-            return process.execPath;
-          }
-        })()
-      : undefined;
+    const desktopRuntime =
+      isMacApp(root) || (root !== undefined && bySetup(root))
+        ? (() => {
+            try {
+              return realpathSync(process.execPath);
+            } catch {
+              return process.execPath;
+            }
+          })()
+        : undefined;
     updates = updateEntries({
       config,
       root,
@@ -266,7 +267,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       jobTelemetry.delete(finished.id);
       activeTelemetry.recordEntryFinished(finished.entry, finished.status, meta);
     });
-    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls, resolveProject: chatOwnerProjectSync };
+    let resolvedWebDirectory: string | undefined = webDirectory();
+    const resolveWebDirectory = (): string | undefined => (resolvedWebDirectory ??= webDirectory());
+    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: resolveWebDirectory, packaged: Boolean(root), routes, files, askInChat, onChatFiles, pageCalls, resolveProject: chatOwnerProjectSync };
     const cloud = new CloudClient({ config, account, ...(options.fetch ? { fetch: options.fetch } : {}) });
     const credentials = new RelayCredentials({ home, cloud });
     const accountState = new AccountState({

@@ -13,7 +13,7 @@ export interface CoreOptions {
   stop: (reason?: StopReason) => void;
   /** True when a staged update is ready to auto-install and no work, processes, LAN devices, or event streams remain. */
   canAutoStopForUpdate?: (self: string | undefined) => Promise<boolean>;
-  /** Canonical Node path when running inside a self-contained macOS `.app` bundle. */
+  /** Canonical Node path when running inside a self-contained macOS `.app` bundle or Windows installer copy. */
   desktopRuntime?: string;
   /** A newer version found for this installed package, if any. */
   update?: () => string | undefined;

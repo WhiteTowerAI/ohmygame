@@ -465,10 +465,143 @@ impl StartupError {
         Self { message: message.into(), can_stop_other: false }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     pub fn engine_conflict(message: impl Into<String>) -> Self {
         Self { message: message.into(), can_stop_other: true }
     }
+}
+
+#[cfg(windows)]
+const WINDOWS_INSTALLER_MUTEX: &str = "Local\\OhMyGameInstaller";
+#[cfg(windows)]
+const WINDOWS_INSTALLER_WAIT: Duration = Duration::from_secs(30);
+
+/// Waits briefly for an in-flight Windows NSIS installer holding `name` to finish replacing files.
+#[cfg(windows)]
+fn wait_for_windows_installer_named(name: &str, timeout: Duration) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenMutexW(desired_access: u32, inherit_handle: i32, name: *const u16) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn ReleaseMutex(handle: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const MUTEX_MODIFY_STATE: u32 = 0x0000_0001;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    const WAIT_ABANDONED: u32 = 0x0000_0080;
+    let wide: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16; any acquired handle is released before closing.
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, wide.as_ptr());
+        if handle.is_null() {
+            return false;
+        }
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        let outcome = WaitForSingleObject(handle, ms);
+        if outcome == WAIT_OBJECT_0 || outcome == WAIT_ABANDONED {
+            ReleaseMutex(handle);
+        }
+        CloseHandle(handle);
+    }
+    true
+}
+
+#[cfg(any(windows, test))]
+fn same_install_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => a == b,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_engine_matches(status: &serde_json::Value, bundled_node: &Path, bundled_version: &str) -> bool {
+    if status["engineVersion"].as_str() != Some(bundled_version) {
+        return false;
+    }
+    // Older Windows engines (< beta.6.6) did not report `desktopRuntime`; when present it must match this install.
+    match status["desktopRuntime"].as_str().filter(|path| !path.is_empty()) {
+        Some(runtime) => same_install_path(Path::new(runtime), bundled_node),
+        None => true,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn can_auto_stop_windows_engine(status: &serde_json::Value, bundled_node: &Path, bundled_version: &str) -> bool {
+    if status["jobsRunning"].as_u64() != Some(0) || status["processesRunning"].as_u64().unwrap_or(0) != 0 {
+        return false;
+    }
+    !windows_engine_matches(status, bundled_node, bundled_version)
+}
+
+#[cfg(windows)]
+fn windows_conflict_message(status: &serde_json::Value, zh: bool) -> String {
+    let jobs = status["jobsRunning"].as_u64().unwrap_or(0);
+    let procs = status["processesRunning"].as_u64().unwrap_or(0);
+    if jobs > 0 || procs > 0 {
+        if zh {
+            "另一个版本的 OhMyGame 引擎正在此数据目录执行任务。可等待任务完成后重试，或直接停止旧引擎并启动当前应用。"
+        } else {
+            "Another OhMyGame engine still has active work running in this data folder. Wait for it to finish and try again, or stop it to launch this app."
+        }
+    } else if zh {
+        "另一个版本的 OhMyGame 引擎正在使用此数据目录，且未能自动停止。请点击下方按钮停止旧引擎并启动，或稍后重试。"
+    } else {
+        "Another OhMyGame engine is using this data folder and could not be stopped automatically. Stop it to launch this app, or try again."
+    }
+    .to_owned()
+}
+
+/// Coordinates with in-flight Windows silent updates and ensures a packaged Windows install doesn't stay wedged on
+/// an older/mismatched engine or incomplete extraction.
+#[cfg(windows)]
+fn check_windows_engine() -> Result<(), StartupError> {
+    if std::env::var_os("OMG_BIN").is_some_and(|value| !value.is_empty())
+        || std::env::var_os("OMG_DESKTOP_DEV_URL").is_some_and(|value| !value.is_empty())
+    {
+        return Ok(());
+    }
+    let _ = wait_for_windows_installer_named(WINDOWS_INSTALLER_MUTEX, WINDOWS_INSTALLER_WAIT);
+    let Some(install_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::fs::canonicalize(&exe).ok().or(Some(exe)))
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return Ok(());
+    };
+    if !install_dir.join("uninstall.exe").is_file() {
+        return Ok(());
+    }
+    let omg_lib = install_dir.join("lib").join("omg");
+    let bundled_node = omg_lib.join("node.exe");
+    let version_path = omg_lib.join("VERSION");
+    let web_index = omg_lib.join("engine").join("web").join("index.html");
+    if !bundled_node.is_file() || !version_path.is_file() || !web_index.is_file() {
+        let message = if preferred_chinese() {
+            "OhMyGame 的安装文件不完整（可能是自动更新被中断）。请重新运行最新安装包进行修复。"
+        } else {
+            "OhMyGame's installation files are incomplete (a background update may have been interrupted). Re-run the latest OhMyGame installer to repair it."
+        };
+        return Err(StartupError::other(message));
+    }
+    let bundled_version = std::fs::read_to_string(&version_path).map_err(|err| StartupError::other(err.to_string()))?;
+    let bundled_version = bundled_version.trim();
+    // Only inspect an already-running engine (`--no-start`); if none is running, `sign_in_address_unchecked` starts ours.
+    let Ok(status) = run_omg(&["status", "--no-start"]) else {
+        return Ok(());
+    };
+    if windows_engine_matches(&status, &bundled_node, bundled_version) {
+        return Ok(());
+    }
+    if can_auto_stop_windows_engine(&status, &bundled_node, bundled_version)
+        && (stop_engine_for_maintenance() || run_omg(&["status", "--no-start"]).is_err())
+    {
+        return Ok(());
+    }
+    Err(StartupError::engine_conflict(windows_conflict_message(&status, preferred_chinese())))
 }
 
 /// A one-time address that signs a window in to the engine; `omg` starts the engine first if it isn't running.
@@ -477,6 +610,8 @@ impl StartupError {
 fn sign_in_address() -> Result<Url, StartupError> {
     #[cfg(target_os = "macos")]
     mac_install::check_engine()?;
+    #[cfg(windows)]
+    check_windows_engine()?;
     sign_in_address_unchecked()
 }
 
@@ -3249,5 +3384,88 @@ mod tests {
             assert!(matches!(decide_permission("game-main", false, kind), PermissionResponse::Default));
             assert!(matches!(decide_permission("play-abcd1234", false, kind), PermissionResponse::Default));
         }
+    }
+
+    #[test]
+    fn windows_engine_matching_and_auto_stop_handle_upgrades_and_busy_engines() {
+        let bundled = Path::new(r"C:\Users\pat\AppData\Local\OhMyGame\lib\omg\node.exe");
+        let other = Path::new(r"C:\Other\OhMyGame\lib\omg\node.exe");
+
+        // Exact version + runtime match -> healthy, never auto-stop.
+        let matching = serde_json::json!({
+            "engineVersion": "0.0.0-beta.6.6",
+            "desktopRuntime": bundled.to_string_lossy(),
+            "jobsRunning": 0,
+        });
+        assert!(windows_engine_matches(&matching, bundled, "0.0.0-beta.6.6"));
+        assert!(!can_auto_stop_windows_engine(&matching, bundled, "0.0.0-beta.6.6"));
+
+        // Older pre-fix engine (no desktopRuntime) with older version and idle -> auto-stop to upgrade cleanly.
+        let older_idle = serde_json::json!({
+            "engineVersion": "0.0.0-beta.6.5",
+            "jobsRunning": 0,
+        });
+        assert!(!windows_engine_matches(&older_idle, bundled, "0.0.0-beta.6.6"));
+        assert!(can_auto_stop_windows_engine(&older_idle, bundled, "0.0.0-beta.6.6"));
+
+        // Different install path, idle -> auto-stop.
+        let other_idle = serde_json::json!({
+            "engineVersion": "0.0.0-beta.6.6",
+            "desktopRuntime": other.to_string_lossy(),
+            "jobsRunning": 0,
+        });
+        assert!(!windows_engine_matches(&other_idle, bundled, "0.0.0-beta.6.6"));
+        assert!(can_auto_stop_windows_engine(&other_idle, bundled, "0.0.0-beta.6.6"));
+
+        // Mismatched but busy (running jobs or managed plugin processes) -> refuse auto-stop, prompt user.
+        let busy_jobs = serde_json::json!({
+            "engineVersion": "0.0.0-beta.6.5",
+            "desktopRuntime": bundled.to_string_lossy(),
+            "jobsRunning": 1,
+        });
+        assert!(!can_auto_stop_windows_engine(&busy_jobs, bundled, "0.0.0-beta.6.6"));
+
+        let busy_procs = serde_json::json!({
+            "engineVersion": "0.0.0-beta.6.5",
+            "desktopRuntime": bundled.to_string_lossy(),
+            "jobsRunning": 0,
+            "processesRunning": 1,
+        });
+        assert!(!can_auto_stop_windows_engine(&busy_procs, bundled, "0.0.0-beta.6.6"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_desktop_waits_for_installer_mutex_when_held() {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+            fn ReleaseMutex(handle: *mut c_void) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        let name = format!("Local\\OhMyGameDesktopInstallerTest_{}", std::process::id());
+        assert!(!wait_for_windows_installer_named(&name, Duration::from_millis(500)));
+
+        let wide: Vec<u16> = std::ffi::OsStr::new(&name).encode_wide().chain(std::iter::once(0)).collect();
+        let held = unsafe { CreateMutexW(std::ptr::null_mut(), 1, wide.as_ptr()) };
+        assert!(!held.is_null());
+
+        let waiter_name = name.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            let waited = wait_for_windows_installer_named(&waiter_name, Duration::from_secs(5));
+            (waited, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        unsafe {
+            ReleaseMutex(held);
+            CloseHandle(held);
+        }
+        let (waited, elapsed) = waiter.join().unwrap();
+        assert!(waited);
+        assert!(elapsed >= Duration::from_millis(60), "expected wait, elapsed={elapsed:?}");
+        assert!(!wait_for_windows_installer_named(&name, Duration::from_millis(500)));
     }
 }

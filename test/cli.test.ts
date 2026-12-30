@@ -3014,7 +3014,7 @@ describe("with the engine", () => {
 });
 
 describe("installed as `bun run package` lays it out", () => {
-  test("omg finds the bundled engine, its Node and the built-in defaults from its real location", () => {
+  test("omg finds the bundled engine, its Node and the built-in defaults from its real location", async () => {
     // bin/omg linked from elsewhere, lib/omg/node, lib/omg/engine/{main.mjs,defaults.json}; no Node on the PATH.
     const installed = path.join(home, "package");
     const engine = path.join(installed, "lib/omg/engine");
@@ -3053,6 +3053,18 @@ describe("installed as `bun run package` lays it out", () => {
       const pid = JSON.parse(status.stdout).result.data.pid;
       if (windows) expect(execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).Path`], { encoding: "utf8" }).trim().toLowerCase()).toBe(path.join(installed, "lib/omg/node.exe").toLowerCase());
       else expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} --disable-warning=ExperimentalWarning ${path.join(engine, "main.mjs")} serve`));
+      // Web UI self-healing: even if web/index.html appears after engine startup (e.g. mid-update), GET / recovers without restart.
+      const opened = JSON.parse(omgThere("open", "--no-browser", "--json").stdout).result.data.url as string;
+      const origin = new URL(opened).origin;
+      const beforeWeb = await fetch(`${origin}/`);
+      expect(beforeWeb.status).toBe(503);
+      expect(beforeWeb.headers.get("retry-after")).toBe("1");
+      expect(await beforeWeb.text()).not.toContain("bun run --cwd apps/web build");
+      mkdirSync(path.join(engine, "web"), { recursive: true });
+      writeFileSync(path.join(engine, "web/index.html"), "<!doctype html><title>Packaged UI</title>");
+      const afterWeb = await fetch(`${origin}/`);
+      expect(afterWeb.status).toBe(200);
+      expect(await afterWeb.text()).toContain("<title>Packaged UI</title>");
       expect(omgThere("config", "list").stdout).toContain("cloud.url = https://cloud.example.test  (default)\nauth.url = (unset)");
       // A package can't set where projects go: unset, it is Games in the home folder on every platform. It stays without
       // a `value`, which beta.5.15's move-over reads to bring its own projects folder over.
@@ -3078,6 +3090,16 @@ describe("installed as `bun run package` lays it out", () => {
     } finally {
       omgThere("stop", "--no-start");
     }
+    // Packaged runtime guard: if bundled lib/omg/node(.exe) is missing, omg refuses instead of falling back to PATH node.
+    rmSync(path.join(installed, windows ? "lib/omg/node.exe" : "lib/omg/node"), { force: true });
+    const withPathNode = spawnSync(omgFile, ["status", "--json"], {
+      cwd: home,
+      encoding: "utf8",
+      env: { ...process.env, OMG_HOME: own.home, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", OMG_NODE: "", OMG_ENGINE: "" },
+      timeout: 30_000,
+    });
+    expect(withPathNode.status).not.toBe(0);
+    expect(`${withPathNode.stdout}\n${withPathNode.stderr}`).toContain("bundled runtime is missing");
   }, 60_000);
 });
 

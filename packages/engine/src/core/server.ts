@@ -59,8 +59,10 @@ export interface ServerOptions {
   onMcpClient?: (client: string) => void;
   /** Browser sign-in; without it only the bearer token works. */
   web?: WebAccess;
-  /** The built web UI, served outside /v1/. */
-  webDirectory?: string;
+  /** The built web UI (or a lazy resolver that re-probes until found), served outside /v1/. */
+  webDirectory?: string | (() => string | undefined);
+  /** True when running from a packaged install rather than a source checkout. */
+  packaged?: boolean;
   /** `GET /v1/<name>` routes from modules. */
   routes?: Map<string, RouteHandler>;
   /** `GET /v1/<name>` routes available on this computer's listener only. */
@@ -167,7 +169,8 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       if (request.method === "GET" && (options.web || options.lan)) {
         options.onActivity?.();
-        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""), request);
+        const folder = typeof options.webDirectory === "function" ? options.webDirectory() : options.webDirectory;
+        return serveApp(folder, url.pathname, response, String(request.headers["accept-encoding"] ?? ""), request, { packaged: options.packaged });
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
