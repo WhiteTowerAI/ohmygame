@@ -702,6 +702,83 @@
   background: #fff;
 }
 
+.publication-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.publication-header .publication-summary {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.publication-tabs {
+  flex: none;
+}
+
+.publication-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--space-4);
+}
+
+.publication-pane[hidden] {
+  display: none;
+}
+
+.publication-poster {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--color-stage);
+}
+
+.publication-poster-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.publication-poster-stage {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+}
+
+.publication-poster-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+}
+
+.publication-poster-svg.is-portrait {
+  max-height: 360px;
+  width: auto;
+}
+
+.publication-poster-svg.is-landscape {
+  max-height: 280px;
+  width: auto;
+}
+
+.publication-poster-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
 /* A phone's one area holds every panel: its tabs take what the front panel's controls leave, and scroll. OhMyGame
    keeps 40% for the toolbar, whose controls then run under the tabs. */
 @media (max-width: 720px) {

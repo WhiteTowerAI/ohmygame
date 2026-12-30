@@ -6,17 +6,18 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import qrcode from "qrcode-generator";
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { copyText } from "../clipboard.ts";
 import { engine, fileUrl } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName } from "../paths.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
-import { Alert, Button, Dialog, DropdownMenu, Field, IconButton, Input, Select, Switch, Textarea } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Field, IconButton, Input, SegmentedControl, Select, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
 import { markMyGameHealthy } from "../community-faults.tsx";
 import { invalidateCommunityCache } from "./community.tsx";
+import { LaunchPosterSection, type PosterLook, type PosterRatio } from "./launch-poster.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 
 interface PackFile {
@@ -509,7 +510,9 @@ function CoverField({ client, root, preview, disabled, onChanged, onFailed }: { 
   );
 }
 
-/** A published game, as OhMyGame's: its cover and when, its link (whose page name can change), View in Community, and Publish update. */
+type PublicationTab = "link" | "poster";
+
+/** A published game, as OhMyGame's: its cover and when, its link & QR or shareable poster, View in Community, and Publish update. */
 function Publication({
   client,
   root,
@@ -527,39 +530,73 @@ function Publication({
   onRenamed: (renamed: { name: string; url: string }) => void;
   onUpdate: () => void;
 }) {
+  const [tab, setTab] = useState<PublicationTab>("link");
   const [renaming, setRenaming] = useState(false);
+  const [posterRatio, setPosterRatio] = useState<PosterRatio>("portrait");
+  const [posterLook, setPosterLook] = useState<PosterLook>(() => (document.documentElement.dataset.appearance === "light" ? "light" : "dark"));
   const when = preview.sharedAt ? new Date(preview.sharedAt) : undefined;
   return (
     <div className="publication-details">
-      <div className="publication-summary">
-        {preview.cover ? <img src={fileUrl(root, preview.cover)} alt={t("share.gameCover")} /> : <Check className="publication-check" size="lg" />}
-        <div>
-          <h3>{preview.title}</h3>
-          {published ? <p role="status">{t("share.success")}</p> : null}
-          {when && Number.isFinite(when.getTime()) ? (
-            <time dateTime={preview.sharedAt}>
-              {t("share.lastPublished")} · {new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(when)}
-            </time>
-          ) : null}
+      <div className="publication-header">
+        <div className="publication-summary">
+          {tab === "link" && preview.cover ? <img src={fileUrl(root, preview.cover)} alt={t("share.gameCover")} /> : <Check className="publication-check" size="lg" />}
+          <div>
+            <h3>{preview.title}</h3>
+            {published ? <p role="status">{t("share.success")}</p> : null}
+            {when && Number.isFinite(when.getTime()) ? (
+              <time dateTime={preview.sharedAt}>
+                {t("share.lastPublished")} · {new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(when)}
+              </time>
+            ) : null}
+          </div>
+        </div>
+        <div className="publication-tabs">
+          <SegmentedControl<PublicationTab>
+            size="sm"
+            label={t("share.viewMode")}
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: "link", label: t("share.tabLink") },
+              { value: "poster", label: t("share.tabPoster") },
+            ]}
+          />
         </div>
       </div>
-      {renaming && preview.name ? (
-        <PageName
-          client={client}
-          url={preview.url}
-          name={preview.name}
-          onCancel={() => setRenaming(false)}
-          onRenamed={(renamed) => {
-            setRenaming(false);
-            onRenamed(renamed);
-          }}
-        />
-      ) : (
-        <LinkField url={preview.url} onRename={preview.name ? () => setRenaming(true) : undefined} />
-      )}
-      <div className="share-qr">
-        <Qr text={preview.url} />
+      {/* Keep Link & QR mounted while hidden so an active page-name rename draft or in-flight save is never lost. */}
+      <div className="publication-pane" hidden={tab !== "link"}>
+        {renaming && preview.name ? (
+          <PageName
+            client={client}
+            url={preview.url}
+            name={preview.name}
+            onCancel={() => setRenaming(false)}
+            onRenamed={(renamed) => {
+              setRenaming(false);
+              onRenamed(renamed);
+            }}
+          />
+        ) : (
+          <LinkField url={preview.url} onRename={preview.name ? () => setRenaming(true) : undefined} />
+        )}
+        <div className="share-qr">
+          <Qr text={preview.url} />
+        </div>
       </div>
+      {tab === "poster" ? (
+        <LaunchPosterSection
+          root={root}
+          title={preview.title}
+          description={preview.description}
+          name={preview.name}
+          url={preview.url}
+          cover={preview.cover}
+          ratio={posterRatio}
+          look={posterLook}
+          onRatio={setPosterRatio}
+          onLook={setPosterLook}
+        />
+      ) : null}
       <div className="publication-secondary-actions">
         {preview.gameId ? (
           <Button
@@ -736,14 +773,19 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
   );
 }
 
-/** Dark modules on white, whatever the theme: phone cameras read that best. */
-export function Qr({ text, size: px = 148 }: { text: string; size?: number }) {
+export function qrData(text: string): { count: number; d: string } {
   const qr = qrcode(0, "M");
   qr.addData(text);
   qr.make();
   const count = qr.getModuleCount();
   let d = "";
   for (let row = 0; row < count; row++) for (let column = 0; column < count; column++) if (qr.isDark(row, column)) d += `M${column} ${row}h1v1h-1z`;
+  return { count, d };
+}
+
+/** Dark modules on white, whatever the theme: phone cameras read that best. */
+export function Qr({ text, size: px = 148 }: { text: string; size?: number }) {
+  const { count, d } = useMemo(() => qrData(text), [text]);
   return (
     <svg viewBox={`0 0 ${count} ${count}`} width={px} height={px} role="img" aria-label={t("share.qr")} shapeRendering="crispEdges">
       <path d={d} fill="#000" />

@@ -47,7 +47,7 @@ import { findAppBrowser, homeCookie, installedChromiumPaths, isHeadlessBrowser, 
 import { writeProgram } from "./fakes.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
-import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
 let home: string;
@@ -2095,6 +2095,72 @@ void initLanguage().then(() => {
 
       await page.getByRole("button", { name: enLocale.share.again }).click();
       await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+
+      // Published view offers Link & QR alongside the Launch Poster tab (true 3:4 / 16:9, Dark / Light, restrained OhMyGame signature, real 2x PNG export).
+      await page.getByRole("radio", { name: enLocale.share.tabPoster }).click();
+      const posterSvg = page.locator("svg.publication-poster-svg");
+      await posterSvg.waitFor();
+      const portraitWidth = Number(await posterSvg.getAttribute("width"));
+      const portraitHeight = Number(await posterSvg.getAttribute("height"));
+      expect(portraitWidth * 4).toBe(portraitHeight * 3);
+      const portraitText = (await posterSvg.textContent()) ?? "";
+      expect(portraitText).toContain("Fly v2");
+      expect(portraitText).toContain("OhMyGame");
+      expect(portraitText).not.toContain("Made with");
+
+      await page.getByRole("radio", { name: enLocale.share.poster.landscape }).click();
+      expect(await posterSvg.getAttribute("width")).toBe("560");
+      expect(await posterSvg.getAttribute("height")).toBe("315");
+
+      await page.getByRole("radio", { name: enLocale.share.poster.light }).click();
+      expect(await posterSvg.locator(":scope > rect").first().getAttribute("fill")).toBe("#FFFFFF");
+
+      // Switching away to Link & QR and back preserves chosen poster ratio and theme.
+      await page.getByRole("radio", { name: enLocale.share.tabLink }).click();
+      await page.getByRole("radio", { name: enLocale.share.tabPoster }).click();
+      expect(await posterSvg.getAttribute("width")).toBe("560");
+      expect(await posterSvg.locator(":scope > rect").first().getAttribute("fill")).toBe("#FFFFFF");
+
+      // Real 2x PNG download produces a valid 1120x630 opaque PNG with light background pixels.
+      const saveBtn = page.getByRole("button", { name: enLocale.share.poster.save });
+      await expect.poll(() => saveBtn.isDisabled()).toBe(false);
+      const [downloaded] = await Promise.all([
+        page.waitForEvent("download"),
+        saveBtn.click(),
+      ]);
+      expect(downloaded.suggestedFilename()).toBe("fly-landscape.png");
+      const downloadPath = await downloaded.path();
+      expect(downloadPath).toBeTruthy();
+      const decoded = await readPicture(downloadPath!);
+      expect(decoded.width).toBe(1120);
+      expect(decoded.height).toBe(630);
+      // Sample an interior light-card pixel near the right margin (outside the rounded corner and cover).
+      const sampleOffset = (60 * decoded.width + 1090) * 4;
+      expect(decoded.data[sampleOffset]).toBe(255);
+      expect(decoded.data[sampleOffset + 1]).toBe(255);
+      expect(decoded.data[sampleOffset + 2]).toBe(255);
+      expect(decoded.data[sampleOffset + 3]).toBe(255);
+
+      // Long Chinese title and emoji author name stay within landscape width bounds and export cleanly without surrogate errors.
+      currentUserName = "🎮 Games";
+      await refocus();
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+      await page.getByLabel(enLocale.share.name).fill("一个非常非常非常长的中文游戏标题需要正确截断");
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+      await page.getByRole("radio", { name: enLocale.share.tabPoster }).click();
+      await page.getByRole("radio", { name: enLocale.share.poster.portrait }).click();
+      const emojiPosterText = (await posterSvg.textContent()) ?? "";
+      expect(emojiPosterText).toContain("🎮G");
+      await page.getByRole("radio", { name: enLocale.share.poster.landscape }).click();
+      const titleBoxWidth = await posterSvg.locator("text").first().evaluate((el) => (el as unknown as { getComputedTextLength(): number }).getComputedTextLength());
+      expect(titleBoxWidth).toBeLessThanOrEqual(188);
+      const [emojiDownload] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: enLocale.share.poster.save }).click(),
+      ]);
+      const emojiPng = await readPicture((await emojiDownload.path())!);
+      expect(emojiPng.width).toBe(1120);
+      expect(emojiPng.height).toBe(630);
     } finally {
       await browser.close();
     }
