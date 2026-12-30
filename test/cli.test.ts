@@ -3592,6 +3592,53 @@ describe("omg mcp", () => {
     expect(detailedData.result.data.releases[0]!.notesZhCN).toBeTruthy();
 
     expect(omg("release", "notes", "--since", "bad-version")).toMatchObject({ code: 2, stderr: expect.stringContaining("Invalid version") });
+    expect(omg("release", "notes", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("--include-available") });
+
+    // End-to-end Rust CLI -> engine `--include-available` hydrates a known newer version's release-notes.json.
+    const updateFeed = path.join(home, "release-notes-feed");
+    mkdirSync(updateFeed, { recursive: true });
+    writeFileSync(path.join(updateFeed, `${packageName()}.version`), "99.0.0\n");
+    writeFileSync(
+      path.join(updateFeed, "release-notes.json"),
+      JSON.stringify({
+        version: 2,
+        appVersion: "99.0.0",
+        releases: [
+          {
+            version: "99.0.0",
+            date: "2026-12-30",
+            highlightItems: [{ title: { en: "Future release", "zh-CN": "未来版本" }, body: { en: "Preview notes before updating.", "zh-CN": "更新前预览日志。" } }],
+            notes: "### Added\n- Pre-install notes from feed \x1b[31msafe\x1b[0m.",
+            notesZhCN: "### 新增\n- 更新前可读日志。",
+          },
+        ],
+      }),
+    );
+    expect(omg("config", "set", "update.url", updateFeed).code).toBe(0);
+    try {
+      expect(omg("update", "--check").code).toBe(0);
+      const localOnly = JSON.parse(omg("release", "notes", "--limit", "2", "--details", "--json").stdout) as {
+        result: { data: { releases: { version: string }[] } };
+      };
+      expect(localOnly.result.data.releases.some((r) => r.version === "99.0.0")).toBe(false);
+
+      const withAvailableJson = JSON.parse(omg("release", "notes", "--limit", "2", "--details", "--include-available", "--json").stdout) as {
+        result: { data: { releases: { version: string; notes?: string; notesZhCN?: string }[] } };
+      };
+      expect(withAvailableJson.result.data.releases[0]).toMatchObject({
+        version: "99.0.0",
+        notes: expect.stringContaining("Pre-install notes from feed"),
+        notesZhCN: expect.stringContaining("更新前可读日志"),
+      });
+
+      const withAvailableText = omg("release", "notes", "--limit", "1", "--details", "--include-available");
+      expect(withAvailableText.code).toBe(0);
+      expect(withAvailableText.stdout).toContain("OhMyGame 99.0.0");
+      expect(withAvailableText.stdout).toContain("Pre-install notes from feed safe.");
+      expect(withAvailableText.stdout).not.toContain("\x1b");
+    } finally {
+      omg("config", "unset", "update.url");
+    }
 
     // `agents: false`: excluded from default MCP tools/list.
     const mcp = await session({ OMG_HOME: home });

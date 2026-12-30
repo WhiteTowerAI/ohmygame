@@ -6,8 +6,8 @@
 //       `bun run package` into --out (DMG + update archive on macOS, tarball elsewhere).
 //   release collect <folder> --tag v0.2.0 [--platforms darwin-arm64,linux-x64] [--mac-update-base https://...]
 //       <folder> holds the platform artifacts. Checks each archive against its SHA-256 and version, builds
-//       macos-update.json (with optional versioned mirror URL and minisign signature), adds install.sh / install.ps1,
-//       and writes SHA256SUMS.
+//       macos-update.json (with optional versioned mirror URL and minisign signature) and release-notes.json,
+//       adds install.sh / install.ps1, and writes SHA256SUMS.
 //   release prune-r2 --tag v0.2.0 [--keep 3]
 //       Removes older `<prefix>/omg/v*` folders on R2 while keeping `latest/`, the newest `--keep` versions, this
 //       tag, and whatever version `latest/` currently points to.
@@ -22,7 +22,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { compareVersion } from "../packages/protocol/src/index.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { buildRepoReleaseNotes, writeGithubReleaseBody } from "./release-notes.ts";
+import { serializeReleaseNotesBundle, type ReleaseNotesBundle } from "../packages/engine/src/update/changelog-format.ts";
+import { buildRepoReleaseNotes, renderVersionBody } from "./release-notes.ts";
 import { setupName } from "./setup.ts";
 
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
@@ -54,9 +55,10 @@ function collect(folder: string, version: string, platforms: string[], macUpdate
   if (macUpdateBase !== undefined && !macUpdateBase.startsWith("https://")) {
     fail("--mac-update-base must be an HTTPS URL.");
   }
+  let notesBundle: ReleaseNotesBundle;
   try {
-    if (githubBodyFile) writeGithubReleaseBody(path.resolve(githubBodyFile), version);
-    else buildRepoReleaseNotes(version, { strict: true });
+    notesBundle = buildRepoReleaseNotes(version, { strict: true });
+    if (githubBodyFile) writeFileSync(path.resolve(githubBodyFile), renderVersionBody(notesBundle, version));
   } catch (cause) {
     fail(cause instanceof Error ? cause.message : String(cause));
   }
@@ -113,6 +115,9 @@ function collect(folder: string, version: string, platforms: string[], macUpdate
     copyFileSync(path.join(repo, installer), path.join(folder, installer));
     sums.push(`${sha256(path.join(folder, installer))}  ${installer}`);
   }
+  const notesFile = "release-notes.json";
+  writeFileSync(path.join(folder, notesFile), serializeReleaseNotesBundle(notesBundle));
+  sums.push(`${sha256(path.join(folder, notesFile))}  ${notesFile}`);
   if (Object.keys(mac).length) {
     const signed = Object.values(mac).filter((entry) => entry.signature).length;
     if (signed > 0 && signed < Object.keys(mac).length) {
