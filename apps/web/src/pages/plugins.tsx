@@ -299,8 +299,7 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
     const name = pluginCategoryName(category);
     return name ? [category, everyWord(name)] : [category];
   });
-  const modelSections = isModelPlugin(facts) ? sectionsOf(facts, "models").filter((section) => section !== "gateway") : [];
-  const provideTerms = [...new Set([...(plugin.provides ?? []), ...modelSections])].flatMap((kind) => [kind, t(`settings.providerKinds.${kind}`)]);
+  const provideTerms = (isModelPlugin(facts) ? modelMediaKindsOf(plugin.categories, plugin.provides) : []).flatMap((kind) => [kind, t(`settings.providerKinds.${kind}`)]);
   const groupTerms = groupsOf(facts).flatMap((group) => [group, groupLabel(group)]);
   const haystack = [
     plugin.id,
@@ -332,6 +331,13 @@ export interface Facts {
 }
 
 const KINDS = ["image", "video", "audio", "3d"];
+
+/** Media kinds from `provides` and declared manifest media tags (`art` maps to `image`), ordered canonically. */
+function modelMediaKindsOf(categories: readonly string[] | undefined, provides?: readonly string[]): string[] {
+  const declared = (categories ?? []).map((category) => (category === "art" ? "image" : category));
+  const sources = provides?.length ? [...provides, ...declared] : declared;
+  return KINDS.filter((kind) => sources.includes(kind));
+}
 
 function isModelPlugin(plugin: Facts): boolean {
   const categories = plugin.categories ?? [];
@@ -372,8 +378,10 @@ export function primaryGroupOf(plugin: Facts): GroupId {
 export function sectionsOf(plugin: Facts, group: GroupId): string[] {
   const categories = plugin.categories ?? [];
   if (group === "models") {
-    const kinds = plugin.provides?.length ? plugin.provides : categories.map((category) => (category === "art" ? "image" : category)).filter((kind) => KINDS.includes(kind));
-    return [...(categories.includes("gateway") ? ["gateway"] : []), ...KINDS.filter((kind) => kinds.includes(kind))];
+    // Gateways belong under Model gateways (plus any explicitly declared media tag) instead of expanding every
+    // `provides` kind into Image/Video/Audio/3D filters.
+    if (categories.includes("gateway")) return ["gateway", ...modelMediaKindsOf(categories)];
+    return modelMediaKindsOf(categories, plugin.provides);
   }
   const spec = GROUPS.find((each) => each.id === group);
   if (!spec?.sections.length) return [];
@@ -391,12 +399,11 @@ export function sectionsOf(plugin: Facts, group: GroupId): string[] {
 }
 
 const groupLabel = (group: GroupId) => t(`plugins.groups.${group}`);
-const categoryLabel = (id: string) => {
-  const name = pluginCategoryName(id);
-  return name ? wordsIn(name) : id;
+const sectionLabel = (group: GroupId, section: string) => {
+  if (group === "models" && section !== "gateway") return t(`settings.providerKinds.${section}`);
+  const name = pluginCategoryName(section);
+  return name ? wordsIn(name) : section;
 };
-const sectionLabel = (group: GroupId, section: string) =>
-  group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : categoryLabel(section);
 
 /** Deduplicated category labels shown in the detail Information rail across all groups. */
 export function informationCategoriesOf(plugin: Facts): string[] {
@@ -414,10 +421,7 @@ export function informationCategoriesOf(plugin: Facts): string[] {
   }
   if (model) {
     if (!categories.includes("model") && !categories.includes("gateway")) add(groupLabel("models"));
-    for (const section of sectionsOf(plugin, "models")) {
-      if (section === "gateway") add(categoryLabel("gateway"));
-      else add(t(`settings.providerKinds.${section}`));
-    }
+    for (const kind of modelMediaKindsOf(categories, plugin.provides)) add(t(`settings.providerKinds.${kind}`));
   }
   if (agent && !categories.includes("agent")) add(groupLabel("agents"));
   if (!labels.length) add(groupLabel(primaryGroupOf(plugin)));
@@ -917,11 +921,8 @@ export function Plugins({ selected }: { selected?: string }) {
     const inPrimaryGroup = (group: GroupId, rows = shown) => rows.filter((plugin) => primaryGroupOf(plugin) === group);
     const inGroup = (group: GroupId, rows = shown) =>
       rows.filter((plugin) => (group === "more" ? primaryGroupOf(plugin) === "more" : groupsOf(plugin).includes(group)));
-    const gateway = (plugin: Listed) => (plugin.categories?.includes("gateway") ? 1 : 0);
     const inSection = (group: GroupId, section: string, rows = shown) =>
-      inGroup(group, rows)
-        .filter((plugin) => sectionsOf(plugin, group).includes(section))
-        .sort((left, right) => (section === "gateway" ? 0 : gateway(left) - gateway(right)));
+      inGroup(group, rows).filter((plugin) => sectionsOf(plugin, group).includes(section));
     const present = GROUPS.filter((group) => inGroup(group.id, listed).length);
     const hasMoreGroup = inPrimaryGroup("more", listed).length > 0;
     const sectionsHere = (group: GroupId) => {

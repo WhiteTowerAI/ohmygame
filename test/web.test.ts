@@ -4541,6 +4541,8 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery({ name: "volcengine", categories: ["model"], provides: ["image", "video", "audio"] }, "video")).toBe(true);
+    expect(matchesPluginQuery({ name: "fal", categories: ["gateway"], provides: ["image", "video", "audio", "3d"] }, "video")).toBe(true);
+    expect(matchesPluginQuery({ name: "openrouter", categories: ["gateway"], provides: ["image", "video"] }, "image")).toBe(true);
     expect(matchesPluginQuery({ name: "openai", categories: ["model", "art"] }, "image")).toBe(true);
     expect(matchesPluginQuery({ name: "godot", categories: ["engine"] }, "游戏引擎")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
@@ -4573,7 +4575,11 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const elevenlabs = { name: "elevenlabs", categories: ["model", "audio"], keys: 1 };
     const hybridModel = { name: "ai-level", categories: ["model", "art", "design"], keys: 1 };
     const volcengine = { name: "volcengine", categories: ["model"], keys: 3, provides: ["image", "video", "audio"] };
+    const hybridMediaModel = { name: "hybrid-media", categories: ["model", "art"], keys: 1, provides: ["video"] };
     const fal = { name: "fal", categories: ["gateway"], keys: 1, provides: ["image", "video", "audio", "3d"] };
+    const openrouter = { name: "openrouter", categories: ["gateway"], keys: 1, provides: ["image", "video"] };
+    const uninstalledGateway = { name: "router-x", categories: ["gateway"], keys: 1 };
+    const imageGateway = { name: "img-router", categories: ["gateway", "art"], keys: 1, provides: ["image", "video"] };
     const cfWorkers = { name: "cloudflare-workers-ai", categories: [], keys: 2 };
 
     expect(pluginsMod.groupsOf(galgame)).toEqual(["engine", "create"]);
@@ -4595,14 +4601,21 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(pluginsMod.sectionsOf(hybridModel, "create")).toEqual(["design"]);
     expect(pluginsMod.groupsOf(volcengine)).toEqual(["models"]);
     expect(pluginsMod.sectionsOf(volcengine, "models")).toEqual(["image", "video", "audio"]);
-    expect(pluginsMod.sectionsOf(fal, "models")).toEqual(["gateway", "image", "video", "audio", "3d"]);
+    expect(pluginsMod.sectionsOf(hybridMediaModel, "models")).toEqual(["image", "video"]);
+    expect(pluginsMod.sectionsOf(fal, "models")).toEqual(["gateway"]);
+    expect(pluginsMod.sectionsOf(openrouter, "models")).toEqual(["gateway"]);
+    expect(pluginsMod.sectionsOf(uninstalledGateway, "models")).toEqual(["gateway"]);
+    expect(pluginsMod.sectionsOf(imageGateway, "models")).toEqual(["gateway", "image"]);
     expect(pluginsMod.groupsOf(cfWorkers)).toEqual(["models"]);
 
     expect(pluginsMod.informationCategoriesOf(galgame)).toEqual(["Game engines", "Story & text"]);
     expect(pluginsMod.informationCategoriesOf(mdReader)).toEqual(["Workflow"]);
     expect(pluginsMod.informationCategoriesOf(polypizza)).toEqual(["3D", "Art"]);
     expect(pluginsMod.informationCategoriesOf(elevenlabs)).toEqual(["AI models", "settings.providerKinds.audio"]);
+    expect(pluginsMod.informationCategoriesOf(hybridMediaModel)).toEqual(["AI models", "settings.providerKinds.image", "settings.providerKinds.video"]);
     expect(pluginsMod.informationCategoriesOf(fal)).toEqual(["Model gateways", "settings.providerKinds.image", "settings.providerKinds.video", "settings.providerKinds.audio", "settings.providerKinds.3d"]);
+    expect(pluginsMod.informationCategoriesOf(openrouter)).toEqual(["Model gateways", "settings.providerKinds.image", "settings.providerKinds.video"]);
+    expect(pluginsMod.informationCategoriesOf(imageGateway)).toEqual(["Model gateways", "settings.providerKinds.image", "settings.providerKinds.video"]);
 
     expect(pluginsMod.rankRelatedPlugins(galgame, [mdReader, roblox, maker, polypizza], 3).map((each) => each.name)).toEqual(["roblox", "taptap-maker", "polypizza"]);
 
