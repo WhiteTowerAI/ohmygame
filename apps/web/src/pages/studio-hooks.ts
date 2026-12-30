@@ -7,7 +7,7 @@ import type { Words } from "../i18n.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
 import { refreshProjects } from "../shell.tsx";
 import type { Used } from "./plugin-shared.tsx";
-import { shouldReloadPluginBuilder, shouldReloadSkillStudio } from "./project-refresh.ts";
+import { shouldReloadPluginBuilder, shouldReloadPluginStudio, shouldReloadSkillStudio } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 type Client = ReturnType<typeof projectClient>;
@@ -123,7 +123,8 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
         }
       } else if (event.type === "project.changed") {
         const data = event.data as ProjectChangedEvent;
-        if (data.project === root) scheduleReload();
+        const current = pluginRef.current;
+        if (data.project === root && shouldReloadPluginStudio(data, current?.relative)) scheduleReload();
       } else if (event.type === "chat.status") {
         const data = event.data as { project?: string; status?: string };
         if (data.project === root && data.status === "idle") scheduleReload();

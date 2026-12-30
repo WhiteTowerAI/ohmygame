@@ -21,8 +21,8 @@ import { isOfficialSource, officialMarketSource, officialSharedProvider, PROVIDE
 import { Secret } from "../core/secrets.ts";
 import { parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored } from "../core/stored.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
-import { BUNDLED_NAME, bundledFolder, bundledPluginsSync } from "./seeds.ts";
-import { checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, readManifest, tooNew, validatePluginCategories, wordsIn } from "./manifest.ts";
+import { BUNDLED_NAME, bundledFolder, bundledPluginsSync, providerMediaKinds } from "./seeds.ts";
+import { categoryNotes, checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, readManifest, tooNew, validatePluginCategories, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
 import { ManagedProcesses } from "./processes.ts";
 import { agentPrograms, invalidatePluginAgents, pluginAgents, pluginProgram, pluginPrograms, setProgram } from "../chat/agents.ts";
@@ -34,7 +34,7 @@ import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles, syncPluginSki
 import { pluginFiles, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
 import { download, fetchReleaseMeta, hashFolder, parseGitHubSource, unpack } from "./archive.ts";
-import { categoryNotes, folderProblems } from "./check.ts";
+import { folderProblems } from "./check.ts";
 import { publishPlugin } from "./publish.ts";
 import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
@@ -2015,10 +2015,10 @@ export function pluginsModule(): EngineModule {
           const login = GitHubAccount.for(home).view().login;
           if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
           const override = input.categories ? validatePluginCategories(input.categories) : undefined;
-          const { manifest, files, size } = await checked(input.folder, context);
+          const { root, manifest, files, size } = await checked(input.folder, context);
           const effectiveCategories = override ?? manifest.categories ?? [];
           const repository = `github.com/${login}/${input.repository ?? manifest.name}`;
-          const warnings = effectiveCategories.length ? [] : [`No categories set; pass --categories or add 1–${MAX_PLUGIN_CATEGORIES} categories in ${MANIFEST} so Discover lists it cleanly.`];
+          const warnings = override ? [] : await categoryNotes(root);
           return {
             text: [
               `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and OhMyGame's plugin index lists it as ${login.toLowerCase()}/${manifest.name}.`,
@@ -2344,7 +2344,7 @@ export function pluginsModule(): EngineModule {
             const current = loaded.get(name);
             const manifest = manifests.get(name);
             const liveProvides = madeBy(current?.entries ?? []);
-            const providerKinds = isOfficialSource(name, installed.source) ? (PROVIDERS.find((provider) => provider.plugin?.name === name)?.plugin?.kinds ?? []) : [];
+            const providerKinds = isOfficialSource(name, installed.source) ? (providerMediaKinds(name) ?? []) : [];
             const provides = liveProvides.length ? liveProvides : installed.disabled ? (installed.provides?.length ? installed.provides : providerKinds) : providerKinds;
             const hasCommands = (current?.entries ?? []).some((entryName) => {
               const descriptor = catalog.get(entryName)?.descriptor;
@@ -2422,7 +2422,7 @@ export function pluginsModule(): EngineModule {
             (input.all ? bundled : [])
               .filter(({ manifest, provides }) => !state.plugins[manifest.name] && comesInstalled(manifest, provides))
               .map(async ({ folder: shippedFolder, manifest, provides: seedProvides }) => {
-              const made = seedProvides?.length ? seedProvides : (PROVIDERS.find((provider) => provider.plugin?.name === manifest.name)?.plugin?.kinds ?? []);
+              const made = seedProvides?.length ? seedProvides : (providerMediaKinds(manifest.name) ?? []);
               const icon = await iconOf(shippedFolder, manifest);
               const incompatible = tooNew(manifest, release);
               return {
@@ -2540,7 +2540,7 @@ export function pluginsModule(): EngineModule {
           const url = indexUrl(config.get("plugins.url").value);
           if (!url) {
             await refreshGitHubUpdates(state, input.refresh === true);
-            return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, categories: PLUGIN_CATEGORIES, plugins: [], featured: [] } };
+            return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
           }
           const [{ index, saved, problem }] = await Promise.all([
             readIndex(home, url, release, input.refresh === true, refreshIntervalMs(config.get("plugins.refresh").value)),
@@ -2569,7 +2569,7 @@ export function pluginsModule(): EngineModule {
           const note = saved ? [`The plugin index can't be reached (${problem}); this is the one read before.`] : [];
           return {
             text: [...note, ...(lines.length ? lines : ["The plugin index lists no plugins yet."]), ...(lines.length ? ["", "omg plugin add <owner/name> installs one."] : [])].join("\n"),
-            data: { categories: PLUGIN_CATEGORIES, plugins, featured: index.featured, ...(saved ? { saved: true } : {}) },
+            data: { plugins, featured: index.featured, ...(saved ? { saved: true } : {}) },
           };
         },
       }),

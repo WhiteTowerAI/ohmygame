@@ -2,12 +2,11 @@
 // size. `omg plugin check` and installing add what needs this engine (its name, what it "uses", its entries module);
 // the plugin index (WhiteTowerAI/ohmygame-plugins) runs this alone on the releases it lists, as it can't run their code.
 import { existsSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { MAX_PLUGIN_CATEGORIES } from "@omg/protocol";
-import { parseJson } from "../core/stored.ts";
 import { SEMVER_TAG } from "./archive.ts";
-import { CATEGORIES, categoryAdvisories, MANIFEST, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
+import { CATEGORIES, MANIFEST, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
 import { type IndexedPlugin, MAX_ARCHIVE_BYTES } from "./market.ts";
 import { readTemplate, templatesOf } from "../project/templates.ts";
 import { readSkill, skillsOf } from "../skills/library.ts";
@@ -72,16 +71,6 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
   if (totalEntries > MAX_INDEX_ENTRIES) problems.push(`Its files and folders come to ${totalEntries}; a plugin can hold at most ${MAX_INDEX_ENTRIES}`);
   if (bytes > MAX_ARCHIVE_BYTES) problems.push(`Its files come to ${Math.round(bytes / 1024 / 1024)} MB; a plugin can be at most ${MAX_ARCHIVE_BYTES / 1024 / 1024} MB`);
   return { problems, files, bytes, templates, skills };
-}
-
-/** Reads the raw manifest's `categories` field and returns non-blocking Discover taxonomy advisories. */
-export async function categoryNotes(root: string): Promise<string[]> {
-  try {
-    const raw = parseJson(await readFile(path.join(root, MANIFEST), "utf8")) as Record<string, unknown>;
-    return categoryAdvisories(raw?.categories);
-  } catch {
-    return [];
-  }
 }
 
 /**

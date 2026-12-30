@@ -1338,8 +1338,9 @@ export const PLUGIN_CATEGORIES: readonly { id: string; group: PluginCategoryGrou
   { id: "integration", group: "connect", name: { en: "Services", "zh-CN": "服务集成" } },
 ];
 export const PLUGIN_CATEGORY_IDS: readonly string[] = PLUGIN_CATEGORIES.map((category) => category.id);
-const PLUGIN_CATEGORY_GROUP_MAP = new Map<string, PluginCategoryGroup>(PLUGIN_CATEGORIES.map((category) => [category.id, category.group]));
-export const pluginCategoryGroup = (id: string): PluginCategoryGroup | undefined => PLUGIN_CATEGORY_GROUP_MAP.get(id);
+const PLUGIN_CATEGORY_BY_ID = new Map(PLUGIN_CATEGORIES.map((category) => [category.id, category]));
+export const pluginCategoryGroup = (id: string): PluginCategoryGroup | undefined => PLUGIN_CATEGORY_BY_ID.get(id)?.group;
+export const pluginCategoryName = (id: string): LocalizedText | undefined => PLUGIN_CATEGORY_BY_ID.get(id)?.name;
 
 /** Toggles a Discover category chip against a bounded multi-select list while preserving primary-first order. */
 export function toggleCategoryChip(selected: readonly string[], id: string, max = MAX_PLUGIN_CATEGORIES): string[] {

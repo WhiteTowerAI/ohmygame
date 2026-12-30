@@ -32,9 +32,6 @@ const readPicture = (file: File) =>
     reader.readAsDataURL(file);
   });
 
-/** Toggles a Discover category chip against the reconciled current selection (max 3 when adding). */
-export const togglePublishCategory = toggleCategoryChip;
-
 /** Resolves Discover category options and effective publish categories for one or more chosen Skills. */
 export function resolvePublishCategories({
   chosen,
@@ -126,7 +123,7 @@ export function SkillPublish({
   const selectedCategories = resolvedCategories.selected;
   const ready = chosen.length > 0 && resolvedCategories.valid && (!many || (/^[A-Za-z0-9._-]+$/.test(target) && title.trim().length > 0));
   const categoryName = (each: { id: string; name: Record<string, string> }) => localizedText(each.name, each.id);
-  const toggleCategory = (id: string) => setCustomCategories(togglePublishCategory(selectedCategories, id));
+  const toggleCategory = (id: string) => setCustomCategories(toggleCategoryChip(selectedCategories, id));
 
   const read = () =>
     client.run("github_status", {}).then((result) => {

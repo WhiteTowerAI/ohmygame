@@ -2,7 +2,7 @@
 // writes in plugin/, with Check (`omg plugin check`), Use (`omg plugin dev`: linked, it loads again on every save)
 // and Publish (`omg plugin publish`, from the person's GitHub). Once in use its commands can be tried with a form made
 // from their input schema, and its pages show as they will in the app. What it asks for is listed beside them.
-import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, toggleCategoryChip, type EntryDescriptor } from "@omg/protocol";
+import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_IDS, pluginCategoryName, toggleCategoryChip, type EntryDescriptor } from "@omg/protocol";
 import { Fragment, useEffect, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { pluginTitle, type projectClient, useCanManageHost } from "../engine.ts";
@@ -22,6 +22,8 @@ type Schema = { type?: string | string[]; enum?: unknown[]; description?: string
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
+const KNOWN_PLUGIN_CATEGORY_IDS = new Set<string>(PLUGIN_CATEGORY_IDS);
+
 /** Resolves Discover category chips and publish override for a Plugin Studio project (1–3 canonical categories, primary first). */
 export function resolvePluginPublishCategories({
   manifestCategories,
@@ -31,26 +33,21 @@ export function resolvePluginPublishCategories({
   /** Explicit user selection after clicking category chips; undefined inherits from omg-plugin.json. */
   customCategories?: readonly string[];
 }): {
-  options: typeof PLUGIN_CATEGORIES;
   selected: string[];
-  /** Categories to pass to `plugin_publish` when customized (omitted when untouched so manifest stays authoritative). */
+  /** Categories to pass to `plugin_publish` when customized or when manifest categories need canonical sanitization. */
   override?: string[];
   /** True when 1–3 valid Discover categories are selected. */
   valid: boolean;
 } {
-  const known = new Set(PLUGIN_CATEGORIES.map((each) => each.id));
-  const inherited: string[] = [];
-  for (const id of manifestCategories ?? []) {
-    if (known.has(id) && !inherited.includes(id)) inherited.push(id);
-  }
-  const source = customCategories ?? inherited;
+  const raw = manifestCategories ?? [];
   const selected: string[] = [];
-  for (const id of source) {
-    if (known.has(id) && !selected.includes(id) && selected.length < MAX_PLUGIN_CATEGORIES) selected.push(id);
+  for (const id of customCategories ?? raw) {
+    if (KNOWN_PLUGIN_CATEGORY_IDS.has(id) && !selected.includes(id) && selected.length < MAX_PLUGIN_CATEGORIES) selected.push(id);
   }
   const valid = selected.length > 0;
-  const override = customCategories && selected.length > 0 ? selected : undefined;
-  return { options: PLUGIN_CATEGORIES, selected, override, valid };
+  const manifestDirty = raw.length !== selected.length || raw.some((id, idx) => id !== selected[idx]);
+  const override = valid && (customCategories !== undefined || manifestDirty) ? selected : undefined;
+  return { selected, override, valid };
 }
 
 export function PluginBuilder({
@@ -100,11 +97,11 @@ export function PluginBuilder({
   const title = pluginTitle(plugin);
   const pages = plugin.pages;
   const categoryLabels = (plugin.categories ?? []).map((id) => {
-    const match = PLUGIN_CATEGORIES.find((each) => each.id === id);
-    return match ? wordsIn(match.name) : id;
+    const name = pluginCategoryName(id);
+    return name ? wordsIn(name) : id;
   });
   const warnings = plugin.warnings ?? [];
-  const askAiToFix = (details: string) => onPrompt?.(t("pluginBuilder.fixPrompt", { details }));
+  const askAiToFix = (details: string) => onPrompt?.(t("pluginBuilder.fixPrompt", { folder: plugin.relative, details }));
 
   const check = async () => {
     setBusy("check");
@@ -497,6 +494,7 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
     customCategories,
   });
   const selectedCategories = resolvedCategories.selected;
+  const primaryCategory = selectedCategories[0] ? pluginCategoryName(selectedCategories[0]) : undefined;
   const toggleCategory = (id: string) => setCustomCategories(toggleCategoryChip(selectedCategories, id, MAX_PLUGIN_CATEGORIES));
   const read = () =>
     client.run("github_status", {}).then((result) => {
@@ -636,10 +634,13 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
             </dl>
             <fieldset className="skill-publish-skills">
               <legend>
-                {t("plugins.categoriesLabel")} · {t("pluginBuilder.categoriesHint")}
+                {t("plugins.categoriesLabel")} ·{" "}
+                {primaryCategory
+                  ? t("pluginBuilder.primaryCategory", { name: wordsIn(primaryCategory), count: selectedCategories.length, max: MAX_PLUGIN_CATEGORIES })
+                  : t("pluginBuilder.categoriesHint")}
               </legend>
               <div className="skills-chips" role="group" aria-label={t("plugins.categoriesLabel")}>
-                {resolvedCategories.options.map((each) => (
+                {PLUGIN_CATEGORIES.map((each) => (
                   <button
                     key={each.id}
                     type="button"

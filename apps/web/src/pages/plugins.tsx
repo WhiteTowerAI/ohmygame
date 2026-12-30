@@ -7,7 +7,7 @@ import { type CSSProperties, Fragment, type PointerEvent as ReactPointerEvent, t
 import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
-import { PLUGIN_CATEGORY_IDS, pluginCategoryGroup, type PluginCategoryGroup } from "@omg/protocol";
+import { pluginCategoryGroup, pluginCategoryName, type PluginCategoryGroup } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
@@ -264,7 +264,6 @@ interface MarketMeta {
 
 const EMPTY_MARKET: MarketMeta = { featured: [], stars: {}, repos: {} };
 
-const KNOWN_PLUGIN_CATEGORIES = new Set(PLUGIN_CATEGORY_IDS);
 const MODEL_MEDIA_TAGS = new Set(["art", "3d", "audio", "video"]);
 
 export interface PluginSearchable {
@@ -295,9 +294,14 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
       ? githubSource.split("/")[0]
       : undefined;
   const repoOwner = plugin.repository?.includes("/") ? plugin.repository.split("/")[0] : undefined;
-  const categoryTerms = (plugin.categories ?? []).flatMap((category) => (KNOWN_PLUGIN_CATEGORIES.has(category) ? [category, t(`plugins.categories.${category}`)] : [category]));
-  const provideTerms = (plugin.provides ?? []).flatMap((kind) => [kind, t(`settings.providerKinds.${kind}`)]);
-  const groupTerms = groupsOf({ categories: plugin.categories, keys: 0, provides: plugin.provides, agents: plugin.agents }).flatMap((group) => [group, groupLabel(group)]);
+  const facts: Facts = { categories: plugin.categories, keys: 0, provides: plugin.provides, agents: plugin.agents };
+  const categoryTerms = (plugin.categories ?? []).flatMap((category) => {
+    const name = pluginCategoryName(category);
+    return name ? [category, everyWord(name)] : [category];
+  });
+  const modelSections = isModelPlugin(facts) ? sectionsOf(facts, "models").filter((section) => section !== "gateway") : [];
+  const provideTerms = [...new Set([...(plugin.provides ?? []), ...modelSections])].flatMap((kind) => [kind, t(`settings.providerKinds.${kind}`)]);
+  const groupTerms = groupsOf(facts).flatMap((group) => [group, groupLabel(group)]);
   const haystack = [
     plugin.id,
     marketId,
@@ -374,9 +378,11 @@ export function sectionsOf(plugin: Facts, group: GroupId): string[] {
   const spec = GROUPS.find((each) => each.id === group);
   if (!spec?.sections.length) return [];
   const allowed = new Set<string>(spec.sections);
+  const model = isModelPlugin(plugin);
   const seen = new Set<string>();
   const matched: string[] = [];
   for (const category of categories) {
+    if (group === "create" && model && MODEL_MEDIA_TAGS.has(category)) continue;
     if (!allowed.has(category) || seen.has(category)) continue;
     seen.add(category);
     matched.push(category);
@@ -385,7 +391,12 @@ export function sectionsOf(plugin: Facts, group: GroupId): string[] {
 }
 
 const groupLabel = (group: GroupId) => t(`plugins.groups.${group}`);
-const sectionLabel = (group: GroupId, section: string) => (group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : t(`plugins.categories.${section}`));
+const categoryLabel = (id: string) => {
+  const name = pluginCategoryName(id);
+  return name ? wordsIn(name) : id;
+};
+const sectionLabel = (group: GroupId, section: string) =>
+  group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : categoryLabel(section);
 
 /** Deduplicated category labels shown in the detail Information rail across all groups. */
 export function informationCategoriesOf(plugin: Facts): string[] {
@@ -397,14 +408,14 @@ export function informationCategoriesOf(plugin: Facts): string[] {
     if (label && !labels.includes(label)) labels.push(label);
   };
   for (const category of categories) {
-    if (!KNOWN_PLUGIN_CATEGORIES.has(category)) continue;
     if (model && MODEL_MEDIA_TAGS.has(category)) continue;
-    add(t(`plugins.categories.${category}`));
+    const name = pluginCategoryName(category);
+    if (name) add(wordsIn(name));
   }
   if (model) {
     if (!categories.includes("model") && !categories.includes("gateway")) add(groupLabel("models"));
     for (const section of sectionsOf(plugin, "models")) {
-      if (section === "gateway") add(t("plugins.categories.gateway"));
+      if (section === "gateway") add(categoryLabel("gateway"));
       else add(t(`settings.providerKinds.${section}`));
     }
   }
@@ -1143,7 +1154,7 @@ export function Plugins({ selected }: { selected?: string }) {
             <div className="plugins-sections-stack">
               {sections.map((block) => {
                 const items = picked === "all" && !words ? block.plugins.slice(0, SHELF) : block.plugins;
-                const hasMore = Boolean(block.more && items.length < block.plugins.length);
+                const hasMore = Boolean(block.more && items.length < count(block.more));
                 return (
                   <section key={block.id} className="plugins-section" aria-label={block.title}>
                     {hasMore ? (

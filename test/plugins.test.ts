@@ -1476,9 +1476,25 @@ describe("working on a plugin", () => {
       expect(preview).toMatchObject({
         confirm: {
           text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"),
-          data: { id: "octo/tinter", files: 6, warnings: [expect.stringContaining("No categories set")] },
+          data: { id: "octo/tinter", files: 6, warnings: [expect.stringContaining("Add 1–3 categories")] },
         },
       });
+      // Excess/unknown categories in manifest surface the same category advisories in publish preview.
+      const tinterManifest = path.join(folder, "omg-plugin.json");
+      const savedManifestText = readFileSync(tinterManifest, "utf8");
+      writeFileSync(tinterManifest, JSON.stringify({ ...JSON.parse(savedManifestText), categories: ["art", "art", "bogus", "design", "workflow", "testing"] }));
+      expect(await client(home).call("plugin_publish", { folder: "tinter" })).toMatchObject({
+        confirm: {
+          data: {
+            warnings: [
+              expect.stringContaining("Unrecognized category"),
+              expect.stringContaining("Duplicate category"),
+              expect.stringContaining("lists 4 categories; keep 1–3"),
+            ],
+          },
+        },
+      });
+      writeFileSync(tinterManifest, savedManifestText);
       expect(await client(home).call("plugin_publish", { folder: "tinter", categories: ["not-a-category"] })).toMatchObject({ ok: false, error: { code: "invalid_input" } });
       expect(await client(home).call("plugin_publish", { folder: "tinter", categories: ["art", "design"] })).toMatchObject({
         confirm: { text: expect.stringContaining("Categories: art, design"), data: { categories: ["art", "design"] } },
@@ -2149,7 +2165,7 @@ describe("the plugin index", () => {
     });
     const { icon: _projectedIcon, ...projectedFields } = projected;
     index.add("ada/rich", "0.1.0", "Rich plugin", projectedFields, "ada/rich-plugin");
-    index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" } }, "ada/badurl-plugin");
+    index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" }, categories: ["art", "art", "theme", "3d", "workflow", "testing"] }, "ada/badurl-plugin");
     const richMarket = (await client().run("plugin_market", { refresh: true })).data as { plugins: Record<string, unknown>[] };
     expect(richMarket.plugins.find((plugin) => plugin.id === "ada/rich")).toMatchObject({
       about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
@@ -2163,6 +2179,7 @@ describe("the plugin index", () => {
     const badUrlPlugin = richMarket.plugins.find((plugin) => plugin.id === "ada/badurl");
     expect(badUrlPlugin).toBeDefined();
     expect(badUrlPlugin).not.toHaveProperty("homepage");
+    expect(badUrlPlugin?.categories).toEqual(["art", "3d", "workflow"]);
     expect(badUrlPlugin).not.toHaveProperty("about");
   });
 

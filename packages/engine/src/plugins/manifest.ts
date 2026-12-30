@@ -223,6 +223,16 @@ export function categoryAdvisories(raw: unknown): string[] {
   return notes;
 }
 
+/** Reads the raw manifest's `categories` field and returns non-blocking Discover taxonomy advisories. */
+export async function categoryNotes(root: string): Promise<string[]> {
+  try {
+    const raw = parseJson(await readFile(path.join(root, MANIFEST), "utf8")) as Record<string, unknown>;
+    return categoryAdvisories(raw?.categories);
+  } catch {
+    return [];
+  }
+}
+
 export interface Program {
   /** What it is and where to get it. */
   about: Words;
