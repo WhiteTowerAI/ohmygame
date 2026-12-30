@@ -385,7 +385,9 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           autoName: Type.Boolean({ default: false, description: `Pick the next free numbered folder (my-game-2) and seed ${PROJECT_FILE} with the default "${UNTITLED_PROJECT}" title` }),
         }),
         async run(input, context) {
-          if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
+          // kind=web is the default web game start (STARTS.web) and is compatible with template / example / --from.
+          const exclusiveKind = input.kind && input.kind !== "web" ? input.kind : undefined;
+          if ([input.example, input.template, input.from, exclusiveKind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
           const start = input.kind ? STARTS[input.kind] : undefined;
           const availableExamples = input.example ? exampleCatalog(examplesSource()).examples : [];
           const example = input.example ? availableExamples.find((candidate) => candidate.id === input.example) : undefined;
@@ -393,7 +395,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const templates = await allTemplates(home, plugins.snapshot());
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
-          if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
+          if (!template && !example && !(start && !start.template)) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
           const defaultStudioFolder = start?.plugin
             ? path.join(home, "plugin-projects", "plugin")
             : start?.skill
