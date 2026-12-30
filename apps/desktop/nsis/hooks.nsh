@@ -2,6 +2,46 @@
 
 Var OmgDesktopWasRunning
 Var OmgPowerShell
+Var OmgInstallMutex
+
+; Coordinates installation with `omg.exe` engine startup: acquired after `/AFTER=<pid>` and before stopping/deleting
+; `$INSTDIR\lib\omg`, and released in `NSIS_HOOK_POSTINSTALL` once all files are extracted (before `/OMG_RESTART`).
+; A session-local Windows named mutex is kernel-owned, so installer crashes or aborts wake waiters via `WAIT_ABANDONED`.
+!macro OMG_ACQUIRE_INSTALL_MUTEX
+  Push $1
+  Push $2
+  StrCpy $OmgInstallMutex 0
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\OhMyGameInstall") p .r1'
+  ${If} $1 == 0
+    Pop $2
+    Pop $1
+    Abort "Could not create install mutex."
+  ${EndIf}
+  System::Call 'kernel32::WaitForSingleObject(p r1, i 60000) i .r2'
+  ${If} $2 == 0
+  ${OrIf} $2 == 128
+    StrCpy $OmgInstallMutex $1
+  ${Else}
+    System::Call 'kernel32::CloseHandle(p r1)'
+    Pop $2
+    Pop $1
+    Abort "Another OhMyGame installation is already in progress."
+  ${EndIf}
+  Pop $2
+  Pop $1
+!macroend
+
+!macro OMG_RELEASE_INSTALL_MUTEX
+  ${If} $OmgInstallMutex != ""
+  ${AndIf} $OmgInstallMutex != 0
+    Push $1
+    StrCpy $1 $OmgInstallMutex
+    System::Call 'kernel32::ReleaseMutex(p r1)'
+    System::Call 'kernel32::CloseHandle(p r1)'
+    StrCpy $OmgInstallMutex 0
+    Pop $1
+  ${EndIf}
+!macroend
 
 ; Removes DIR recursively, retrying briefly when Defender or Explorer transiently locks files.
 !macro OMG_RMDIR_RETRY DIR
@@ -33,7 +73,7 @@ Var OmgPowerShell
   ${If} ${FileExists} "${DIR}\bin\omg.exe"
     nsExec::ExecToLog '"${DIR}\bin\omg.exe" stop --no-start --maintenance'
     Pop $0
-    ${If} $0 != "0"
+    ${If} $0 == "2"
       nsExec::ExecToLog '"${DIR}\bin\omg.exe" stop --no-start'
       Pop $0
     ${EndIf}
@@ -87,11 +127,18 @@ Var OmgPowerShell
     ${EndIf}
   ${EndIf}
 
+  !insertmacro OMG_ACQUIRE_INSTALL_MUTEX
+
   !insertmacro OMG_STOP_RUNNING "$INSTDIR"
   Pop $0
   ${If} $0 == "2"
     StrCpy $OmgDesktopWasRunning "1"
   ${EndIf}
+
+  ; Unlink the old CLI before clearing lib\omg so no old bin\omg.exe can launch during
+  ; OMG_RMDIR_RETRY and hold its executable mapped while waiting on the install mutex.
+  ClearErrors
+  Delete "$INSTDIR\bin\omg.exe"
 
   ; Clear the previous engine/web bundle before extracting the new one so removed plugins, templates,
   ; or stale hashed Vite chunks from an earlier version are never left behind on upgrades.
@@ -103,6 +150,9 @@ Var OmgPowerShell
   FileOpen $0 "$INSTDIR\bin\ohmygame.cmd" w
   FileWrite $0 '@"%~dp0omg.exe" %*$\r$\n'
   FileClose $0
+
+  ; All files are now extracted; release before PATH broadcast, legacy cleanup, or `/OMG_RESTART` (`omg.exe status`).
+  !insertmacro OMG_RELEASE_INSTALL_MUTEX
 
   !insertmacro OMG_EDIT_PATH "add" "$INSTDIR\bin"
 

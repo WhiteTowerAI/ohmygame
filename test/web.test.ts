@@ -124,6 +124,50 @@ describe("web UI", () => {
     expect(await (await fetch(`${engine.url}/`)).text()).toBe("<title>app</title>");
   });
 
+  test("web UI recovers once index.html appears and distinguishes packaged vs checkout 503 copy", async () => {
+    const lateDir = path.join(home, "late-app");
+    mkdirSync(lateDir, { recursive: true });
+    const prevDir = process.env.OMG_WEB_DIR;
+    const prevNoUpdate = process.env.OMG_NO_UPDATE_CHECK;
+    const fakeInstall = path.join(home, "fake-install");
+    mkdirSync(path.join(fakeInstall, "lib", "omg"), { recursive: true });
+    writeFileSync(path.join(fakeInstall, "lib", "omg", "VERSION"), "0.1.0\n");
+
+    const started: RunningEngine[] = [];
+    process.env.OMG_WEB_DIR = lateDir;
+    process.env.OMG_NO_UPDATE_CHECK = "1";
+    try {
+      const checkoutEngine = await startEngine({ home: path.join(home, "checkout-late"), installRoot: undefined });
+      started.push(checkoutEngine);
+      const packagedEngine = await startEngine({ home: path.join(home, "packaged-late"), installRoot: fakeInstall });
+      started.push(packagedEngine);
+
+      const checkoutRes = await fetch(`${checkoutEngine.url}/`);
+      expect(checkoutRes.status).toBe(503);
+      expect(await checkoutRes.text()).toContain("bun run --cwd apps/web build");
+
+      const packagedRes = await fetch(`${packagedEngine.url}/`);
+      expect(packagedRes.status).toBe(503);
+      expect(packagedRes.headers.get("retry-after")).toBe("1");
+      const packagedText = await packagedRes.text();
+      expect(packagedText).not.toContain("bun run --cwd apps/web build");
+      expect(packagedText).toContain("reinstall OhMyGame");
+
+      writeFileSync(path.join(lateDir, "index.html"), "<title>recovered</title>");
+      expect(await (await fetch(`${checkoutEngine.url}/`)).text()).toBe("<title>recovered</title>");
+      expect(await (await fetch(`${packagedEngine.url}/`)).text()).toBe("<title>recovered</title>");
+    } finally {
+      try {
+        await Promise.allSettled(started.map((instance) => instance.close()));
+      } finally {
+        if (prevDir === undefined) delete process.env.OMG_WEB_DIR;
+        else process.env.OMG_WEB_DIR = prevDir;
+        if (prevNoUpdate === undefined) delete process.env.OMG_NO_UPDATE_CHECK;
+        else process.env.OMG_NO_UPDATE_CHECK = prevNoUpdate;
+      }
+    }
+  });
+
   test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
     // The real index.html: its first script picks the appearance before anything paints.
     writeFileSync(path.join(home, "app", "index.html"), readFileSync(path.join(import.meta.dirname, "../apps/web/index.html"), "utf8"));

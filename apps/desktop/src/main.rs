@@ -380,22 +380,46 @@ fn smoke() -> bool {
     std::env::var("OMG_DESKTOP_SMOKE").is_ok_and(|value| value == "1")
 }
 
+#[cfg(windows)]
+static QUIT_BY_INSTALLER: AtomicBool = AtomicBool::new(false);
+
+fn resolve_omg_in(
+    folder: Option<&Path>,
+    env_bin: Option<&std::ffi::OsStr>,
+    installed: Option<PathBuf>,
+    windows: bool,
+    macos: bool,
+) -> PathBuf {
+    if let Some(path) = env_bin.filter(|value| !value.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let name = if windows { "omg.exe" } else { "omg" };
+    if let Some(folder) = folder {
+        // Keep packaged desktop shells bound to their own bundled CLI so a missing/updating CLI never escapes to
+        // another installation or PATH.
+        if macos && folder.ends_with("Contents/MacOS") {
+            return folder.join(name);
+        }
+        if windows && (folder.join("uninstall.exe").is_file() || folder.join("lib").join("omg").exists()) {
+            return folder.join("bin").join(name);
+        }
+    }
+    // Beside this binary first (bin/omg.exe), then Windows NSIS (<dir>/bin/omg.exe), then legacy layout.
+    let beside = folder.into_iter().flat_map(|folder| [folder.join(name), folder.join("bin").join(name), folder.join("../../../bin/omg")]);
+    beside.chain(installed).find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("omg"))
+}
+
 /// The `omg` to run: `OMG_BIN` first (dev/test override), then beside this executable (including `Contents/MacOS/omg`
 /// inside a self-contained macOS `.app`), then the legacy package/install folder, else on `PATH`.
 fn omg() -> PathBuf {
-    if let Some(path) = std::env::var_os("OMG_BIN").filter(|value| !value.is_empty()) {
-        return PathBuf::from(path);
-    }
+    let env_bin = std::env::var_os("OMG_BIN");
     let folder = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()).and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let name = format!("omg{}", std::env::consts::EXE_SUFFIX);
-    // Beside this binary first (self-contained OhMyGame.app/Contents/MacOS/omg or bin/omg.exe), then Windows NSIS (<dir>/bin/omg.exe), then legacy layout.
-    let beside = folder.iter().flat_map(|folder| [folder.join(&name), folder.join("bin").join(&name), folder.join("../../../bin/omg")]);
     let installed = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join(&name))
+        std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join("omg.exe"))
     } else {
         std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/omg"))
     };
-    beside.chain(installed).find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("omg"))
+    resolve_omg_in(folder.as_deref(), env_bin.as_deref(), installed, cfg!(windows), cfg!(target_os = "macos"))
 }
 
 /// A command-line program, run without a console window flashing up on Windows.
@@ -411,23 +435,29 @@ pub(crate) fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
-    let output = quiet(omg())
-        .args(args)
-        .arg("--json")
-        .output()
-        .map_err(|cause| format!("Could not run {}: {cause}", omg().display()))?;
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| String::from_utf8_lossy(&output.stderr).trim().to_owned())?;
-    if value["ok"].as_bool() == Some(true) {
-        Ok(value["result"]["data"].clone())
-    } else {
-        Err(value["error"]["message"].as_str().unwrap_or("The engine refused.").to_owned())
-    }
+fn run_omg_raw(args: &[&str]) -> Result<(Option<i32>, Result<serde_json::Value, String>), String> {
+    let program = omg();
+    let output = quiet(&program).args(args).arg("--json").output().map_err(|cause| format!("Could not run {}: {cause}", program.display()))?;
+    let parsed = match serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+        Ok(value) if value["ok"].as_bool() == Some(true) => Ok(value["result"]["data"].clone()),
+        Ok(value) => Err(value["error"]["message"].as_str().unwrap_or("The engine refused.").to_owned()),
+        Err(_) => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+    };
+    Ok((output.status.code(), parsed))
 }
 
-/// Stops a conflicting or mismatched engine without triggering exit auto-update (falling back for older `omg` engines).
+fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
+    run_omg_raw(args)?.1
+}
+
+/// Stops a conflicting or mismatched engine without triggering exit auto-update (falling back only when an older
+/// engine rejects `--maintenance` with usage exit code 2).
 pub(crate) fn stop_engine_for_maintenance() -> bool {
-    run_omg(&["stop", "--no-start", "--maintenance"]).is_ok() || run_omg(&["stop", "--no-start"]).is_ok()
+    match run_omg_raw(&["stop", "--no-start", "--maintenance"]) {
+        Ok((_, Ok(_))) => true,
+        Ok((Some(2), Err(_))) => run_omg(&["stop", "--no-start"]).is_ok(),
+        _ => false,
+    }
 }
 
 /// Asks an idle engine to stop and apply a staged auto-update when the desktop shell exits cleanly.
@@ -2738,6 +2768,7 @@ fn watch_quit_event(app: AppHandle) {
         let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
         unsafe { CloseHandle(handle) };
         if waited == WAIT_OBJECT_0 {
+            QUIT_BY_INSTALLER.store(true, Ordering::Release);
             app.exit(0);
         }
     });
@@ -2891,7 +2922,11 @@ fn main() {
             let relaunching = mac_install::restart_on_exit(_app);
             #[cfg(not(target_os = "macos"))]
             let relaunching = false;
-            if !relaunching {
+            #[cfg(windows)]
+            let installer_quit = QUIT_BY_INSTALLER.load(Ordering::Acquire);
+            #[cfg(not(windows))]
+            let installer_quit = false;
+            if !relaunching && !installer_quit {
                 stop_engine_if_update_ready();
             }
         }
@@ -3249,5 +3284,42 @@ mod tests {
             assert!(matches!(decide_permission("game-main", false, kind), PermissionResponse::Default));
             assert!(matches!(decide_permission("play-abcd1234", false, kind), PermissionResponse::Default));
         }
+    }
+
+    #[test]
+    fn resolve_omg_keeps_packaged_shells_bound_to_bundled_cli() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("omg-desktop-cli-resolve-{stamp}"));
+        let fallback = root.join("fallback/omg.exe");
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        std::fs::write(&fallback, "").unwrap();
+
+        // Windows NSIS folder (has uninstall.exe) stays pinned to <dir>/bin/omg.exe even if bin/omg.exe is temporarily absent.
+        let win_app = root.join("OhMyGame");
+        std::fs::create_dir_all(&win_app).unwrap();
+        std::fs::write(win_app.join("uninstall.exe"), "").unwrap();
+        assert_eq!(
+            resolve_omg_in(Some(&win_app), None, Some(fallback.clone()), true, false),
+            win_app.join("bin/omg.exe")
+        );
+
+        // macOS self-contained bundle stays pinned to Contents/MacOS/omg even if missing.
+        let mac_bin = root.join("OhMyGame.app/Contents/MacOS");
+        std::fs::create_dir_all(&mac_bin).unwrap();
+        assert_eq!(
+            resolve_omg_in(Some(&mac_bin), None, Some(fallback.clone()), false, true),
+            mac_bin.join("omg")
+        );
+
+        // Unpackaged dev folder falls back to installed copy, and OMG_BIN always wins.
+        let dev_dir = root.join("target/debug");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        assert_eq!(resolve_omg_in(Some(&dev_dir), None, Some(fallback.clone()), true, false), fallback);
+        assert_eq!(
+            resolve_omg_in(Some(&win_app), Some(std::ffi::OsStr::new("/custom/omg")), Some(fallback), true, false),
+            PathBuf::from("/custom/omg")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

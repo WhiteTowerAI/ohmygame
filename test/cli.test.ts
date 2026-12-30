@@ -3094,6 +3094,22 @@ describe("installed as `bun run package` lays it out", () => {
       expect(refused.code).not.toBe(0);
       expect(refused.stderr).toContain("later needs OhMyGame 9.0.0 or newer; this is 0.1.0. Update OhMyGame first.");
       expect(refused.stderr).toContain("omg update");
+
+      // A packaged install missing its bundled Node refuses to fall back to system `node` on PATH (e.g. mid-update).
+      const incomplete = path.join(home, "incomplete-installed");
+      mkdirSync(path.join(incomplete, "bin"), { recursive: true });
+      mkdirSync(path.join(incomplete, "lib/omg/engine"), { recursive: true });
+      const incompleteOmg = path.join(incomplete, windows ? "bin/omg.exe" : "bin/omg");
+      copyFileSync(path.join(installed, windows ? "bin/omg.exe" : "bin/omg"), incompleteOmg);
+      writeFileSync(path.join(incomplete, "lib/omg/engine/main.mjs"), "// bundle\n");
+      const withSystemNode = spawnSync(incompleteOmg, ["status"], {
+        cwd: home,
+        encoding: "utf8",
+        env: { ...process.env, OMG_HOME: path.join(home, "incomplete-home"), NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...own.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${own.env.PATH}` },
+        timeout: 30_000,
+      });
+      expect(withSystemNode.status).toBe(3);
+      expect(withSystemNode.stderr).toContain("bundled runtime is missing or still updating");
     } finally {
       omgThere("stop", "--no-start");
     }

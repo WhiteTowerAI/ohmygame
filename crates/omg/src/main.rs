@@ -386,17 +386,22 @@ fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Res
 }
 
 fn serve(home: &Path, rest: &[String]) -> Result<Exit, CliError> {
-    let mut command = engine::engine_command(home)?;
-    command.args(rest);
+    #[cfg(windows)]
+    let lock = engine::acquire_install_lock()?;
+    let mut launch = engine::engine_command(home)?;
+    launch.command.args(rest);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let error = command.exec();
-        Err(CliError::new(Exit::Unavailable, format!("Could not run the engine with {}: {error}", engine::node())))
+        let error = launch.command.exec();
+        Err(launch.spawn_error("run", error))
     }
     #[cfg(not(unix))]
     {
-        let status = command.status().map_err(|error| CliError::new(Exit::Unavailable, format!("Could not run the engine: {error}")))?;
+        let mut child = launch.command.spawn().map_err(|error| launch.spawn_error("run", error))?;
+        #[cfg(windows)]
+        drop(lock);
+        let status = child.wait().map_err(|error| launch.spawn_error("run", error))?;
         Ok(if status.success() { Exit::Ok } else { Exit::Failed })
     }
 }
