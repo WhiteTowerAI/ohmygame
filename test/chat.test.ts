@@ -3945,4 +3945,164 @@ describe("chats", () => {
       { effort: "high", speed: undefined },
     ]);
   });
+
+  test("all three chat_send paths emit job.progress after persistence and chat_show returns { boot, event }", async () => {
+    await engine.close();
+    let releaseTurn!: () => void;
+    let turnStarted!: () => void;
+    const onTurnStarted = new Promise<void>((resolve) => (turnStarted = resolve));
+    const gate = new Promise<void>((resolve) => (releaseTurn = resolve));
+    const steerDriver: AgentDriver = {
+      title: "Steerable agent",
+      steers: true,
+      models: async () => [{ id: "m1", title: "Model 1", default: true }],
+      start: (_start, sink) => {
+        let turn = 0;
+        return {
+          send: (message) => {
+            const current = ++turn;
+            if (current === 1) {
+              turnStarted();
+              void gate.then(() => {
+                sink.text("r1", `done:${message.text}`);
+                sink.ended({});
+              });
+            } else {
+              sink.text(`r${current}`, `done:${message.text}`);
+              sink.ended({});
+            }
+          },
+          steer: async (_message, onAccepted) => {
+            onAccepted?.();
+            return true;
+          },
+          stop: () => {},
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), previewModule(), chatModule({ drivers: { steerable: steerDriver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const allEvents: EngineEvent[] = [];
+    const controller = new AbortController();
+    const listening = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        allEvents.push(event);
+      }
+    })();
+    try {
+      // 1. Idle turn path (`#run`): user item + working status precede `job.progress(job1)`.
+      const job1 = await sendLater("first turn");
+      await onTurnStarted;
+      await expect
+        .poll(() => allEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job1.id), { timeout: 3_000 })
+        .toBe(true);
+      const user1Idx = allEvents.findIndex(
+        (e) => e.type === "chat.item" && (e.data as { item?: ChatItem }).item?.kind === "user" && ((e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.text === "first turn"),
+      );
+      const workingIdx = allEvents.findIndex((e) => e.type === "chat.status" && (e.data as { status?: string }).status === "working");
+      const progress1Idx = allEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job1.id);
+      expect(user1Idx).toBeGreaterThan(-1);
+      expect(workingIdx).toBeGreaterThan(user1Idx);
+      expect(progress1Idx).toBeGreaterThan(workingIdx);
+      expect((allEvents[progress1Idx]!.data as { progress?: { message?: string } }).progress?.message).toBe("Sent.");
+
+      const show1 = (await client.run("chat_show")).data as { chat: ChatSummary; items: ChatItem[]; boot?: string; event?: number };
+      expect(show1.boot).toMatch(/^[0-9a-f]{12}$/);
+      expect(typeof show1.event).toBe("number");
+      expect(show1.event!).toBeGreaterThanOrEqual(allEvents[progress1Idx]!.id);
+      const job1State = await client.job(job1.id, 0);
+      expect("job" in job1State && job1State.job.progress?.message).toBe("Sent.");
+
+      // 2. Queued path (`#wait`): `chat.queue` precedes `job.progress(job2)`.
+      const job2 = await sendLater("queued turn", { chat: show1.chat.id });
+      await expect
+        .poll(() => allEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job2.id), { timeout: 3_000 })
+        .toBe(true);
+      const queueIdx = allEvents.findIndex(
+        (e) => e.type === "chat.queue" && (e.data as { queued?: { text: string }[] }).queued?.some((q) => q.text === "queued turn"),
+      );
+      const progress2Idx = allEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job2.id);
+      expect(queueIdx).toBeGreaterThan(-1);
+      expect(progress2Idx).toBeGreaterThan(queueIdx);
+
+      // 3. Steered path (`#trySteer` via `--now`): steered `chat.item` precedes `job.progress(job3)`.
+      const job3 = await sendLater("steered turn", { chat: show1.chat.id, now: true });
+      await expect
+        .poll(() => allEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job3.id), { timeout: 3_000 })
+        .toBe(true);
+      const steeredIdx = allEvents.findIndex(
+        (e) =>
+          e.type === "chat.item" &&
+          (e.data as { item?: ChatItem }).item?.kind === "user" &&
+          (e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.text === "steered turn" &&
+          (e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.steered === true,
+      );
+      const progress3Idx = allEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job3.id);
+      expect(steeredIdx).toBeGreaterThan(-1);
+      expect(progress3Idx).toBeGreaterThan(steeredIdx);
+
+      const show2 = (await client.run("chat_show", { chat: show1.chat.id })).data as { boot?: string; event?: number };
+      expect(show2.boot).toBe(show1.boot);
+      expect(show2.event!).toBeGreaterThanOrEqual(allEvents[progress3Idx]!.id);
+
+      releaseTurn();
+      expect((await finished(job1)).status).toBe("succeeded");
+      expect((await finished(job3)).status).toBe("succeeded");
+      expect((await finished(job2)).status).toBe("succeeded");
+
+      // 4. `chat_edit` also flows through `#run` and emits `job.progress("Sent.")` after the edited user item + `working`.
+      const beforeEditLen = allEvents.length;
+      const editResp = await client.call("chat_edit", { chat: show1.chat.id, item: "1", text: "edited turn" }, { wait: 0 });
+      if (!("job" in editResp)) throw new Error(`Expected edit job, got ${JSON.stringify(editResp)}`);
+      await expect
+        .poll(() => allEvents.slice(beforeEditLen).some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === editResp.job.id), { timeout: 3_000 })
+        .toBe(true);
+      const editEvents = allEvents.slice(beforeEditLen);
+      const editedUserIdx = editEvents.findIndex(
+        (e) => e.type === "chat.item" && (e.data as { item?: ChatItem }).item?.kind === "user" && (e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.text === "edited turn",
+      );
+      const editedProgressIdx = editEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === editResp.job.id);
+      expect(editedUserIdx).toBeGreaterThan(-1);
+      expect(editedProgressIdx).toBeGreaterThan(editedUserIdx);
+      expect((await finished(editResp.job)).status).toBe("succeeded");
+
+      // 5. Non-steering `--now` fallback queues at front and emits `job.progress` after `chat.queue`.
+      controller.abort();
+      await listening.catch(() => {});
+      await engine.close();
+      await start();
+      const nonSteerEvents: EngineEvent[] = [];
+      const nonSteerAbort = new AbortController();
+      const nonSteerListening = (async () => {
+        for await (const event of client.events({ signal: nonSteerAbort.signal })) nonSteerEvents.push(event);
+      })();
+      try {
+        const slowJob = await sendLater("slow please", { agent: "fake" });
+        await expect.poll(() => nonSteerEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === slowJob.id), { timeout: 3_000 }).toBe(true);
+        const cutJob = await sendLater("cut in fallback", { now: true });
+        await expect.poll(() => nonSteerEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === cutJob.id), { timeout: 3_000 }).toBe(true);
+        const cutQueueIdx = nonSteerEvents.findIndex(
+          (e) => e.type === "chat.queue" && (e.data as { queued?: { text: string }[] }).queued?.some((q) => q.text === "cut in fallback"),
+        );
+        const cutProgressIdx = nonSteerEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === cutJob.id);
+        expect(cutQueueIdx).toBeGreaterThan(-1);
+        expect(cutProgressIdx).toBeGreaterThan(cutQueueIdx);
+        expect((nonSteerEvents[cutProgressIdx]!.data as { progress?: { message?: string } }).progress?.message).toContain("Stopping the turn;");
+        expect((await finished(slowJob)).status).toBe("succeeded");
+        expect((await finished(cutJob)).status).toBe("succeeded");
+      } finally {
+        nonSteerAbort.abort();
+        await nonSteerListening.catch(() => {});
+      }
+    } finally {
+      releaseTurn();
+      controller.abort();
+      await listening.catch(() => {});
+    }
+  });
 });

@@ -379,6 +379,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           loading,
           publish: (type, data) => void events.publish(type, data),
           subscribe: (listener) => void events.subscribe(listener),
+          eventCursor: () => ({ boot: events.boot, latest: events.latest }),
           activity: () => touch(),
           job: (entry, about, work, jobOptions) => jobs.startHandle(entry, (signal, progress, id) => work(signal, progress, id), about, jobOptions),
           onCall: (listener) => void callListeners.push(listener),

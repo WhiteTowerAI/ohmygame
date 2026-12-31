@@ -1832,6 +1832,7 @@ export class Chats {
       turn.user = user.id;
       turn.plan = Boolean(message.plan);
       turn.delegated = Boolean(message.delegated);
+      turn.progress("Sent.");
     }
     const planState = message.plan ? { mutated: false } : undefined;
     if (planState) chat.activePlan = planState;
