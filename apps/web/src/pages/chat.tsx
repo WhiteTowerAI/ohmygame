@@ -23,7 +23,7 @@ import {
 import { useChoiceValue } from "../choices.ts";
 import { isComposing } from "../keys.ts";
 import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
-import { engine, listProjects, onNewEvents, onResync, skillCoverUrl } from "../engine.ts";
+import { engine, listProjects, onNewEvents, onResync, skillCoverUrl, wakeEventStream } from "../engine.ts";
 import { pathName, samePath } from "../paths.ts";
 import { projectPath } from "../shell.tsx";
 import { type FileDiff } from "../diff-view.tsx";
@@ -621,7 +621,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     () => () => {
       for (const entry of pendingAdmission.current.values()) {
         clearTimeout(entry.timer);
-        entry.accept("timeout");
+        entry.accept("cancelled");
       }
       pendingAdmission.current.clear();
       pendingJobPicks.current.clear();
@@ -1309,7 +1309,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           pendingJobPicks.current.set(jobId, submittedPicked);
         }
       }
-      if (isTargetActive(targetChat, id)) {
+      if (admitted === "timeout") wakeEventStream();
+      if (mountedRef.current && isTargetActive(targetChat, id)) {
+        if (admitted === "timeout") resyncChat(id);
         setSentCount((count) => count + 1);
       }
       return id;
