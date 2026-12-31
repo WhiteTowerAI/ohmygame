@@ -117,6 +117,14 @@ export const language = (): Language => current;
 export type Words = string | Record<string, string>;
 /** Words in the page's language, else in English. */
 export const wordsIn = (value: Words) => (typeof value === "string" ? value : (value[current] ?? value.en ?? ""));
+/** Every non-empty localized string in `value` (deduplicated), for cross-locale search. */
+export function wordValues(value: Words | undefined): string[] {
+  if (!value) return [];
+  if (typeof value === "string") return [value];
+  return [...new Set(Object.values(value).filter(Boolean))];
+}
+/** Flattens every localized string in `value` into a single space-separated search string. */
+export const allWords = (value: Words | undefined): string => wordValues(value).join(" ");
 export function setLanguage(choice: LanguageChoice): Promise<void> {
   keepChoice(KEY, choice === "system" ? null : choice);
   return apply();

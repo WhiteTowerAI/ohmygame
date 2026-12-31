@@ -286,8 +286,34 @@ describe("chats", () => {
     expect(starredSaid).toContain("- @kit is the plugin kit (use Skill: kit-maps)");
     writeFileSync(path.join(project, "ohmygame.json"), "{}");
     expect(said.split("(The person names")[1]).not.toMatch(/nobody|example/);
-    // Quoted or in code, it's what was said, not asked for.
-    expect(texts((await send("> try @level-tips\nwhat does `@preview` do?")).items)[1]).not.toContain("(The person names");
+    // CJK-adjacent and bracketed mentions resolve cleanly, while emails (including ASCII `s`/`k` endings and
+    // accented European locals), scoped packages, domain continuations, and homoglyphs stay ignored.
+    const cjkSaid = texts(
+      (
+        await send(
+          "帮我用@kit-maps做地图，参考（@preview）和(@level-tips)。" +
+            "忽略 docs@kit.com work@kit.io ops@ohmygame.ai feedback@ohmygame.ai josé@kit.com café@kit @Kit " +
+            "请安装@ohmygame/game-sdk 帮我用@kit/foo 帮我用@kit.com @kit@preview",
+        )
+      ).items,
+    )[1]!;
+    expect(cjkSaid).toContain("- @kit-maps is the Skill kit-maps (from plugin kit; read it with `omg skill show kit-maps --plugin kit`): use it");
+    expect(cjkSaid).toContain("- @preview is the plugin preview;");
+    expect(cjkSaid).toContain("- @level-tips is the Skill level-tips: use it");
+    expect(cjkSaid).not.toContain("- @kit is the plugin kit");
+    expect(cjkSaid).not.toContain("- @ohmygame is the Skill ohmygame");
+    // Sentence-final punctuation still resolves a valid mention.
+    expect(texts((await send("try @kit.")).items)[1]).toContain("- @kit is the plugin kit");
+    // Quoted, inline code (including adjacent `@` without gluing), and multiline fenced code blocks are ignored.
+    expect(
+      texts(
+        (
+          await send(
+            "> try @level-tips\nwhat does `@preview` do?\n用`code`@kit 和 @ki`x`t\n```js\nconst a = 1;\n// @kit\n```",
+          )
+        ).items,
+      )[1],
+    ).not.toContain("(The person names");
   });
 
   test("tool calls show as items, and a question waits for whoever answers first", async () => {

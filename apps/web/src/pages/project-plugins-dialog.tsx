@@ -7,7 +7,7 @@ import { navigate } from "../app.tsx";
 import { openInNewWindow } from "../appearance.ts";
 import { keepChoice, PLUGIN_NOTICE_DISMISSED_PREFIX, readChoice, useChoice } from "../choices.ts";
 import { engine, onNewEvents, onResync, pluginTitle, type Project, projectClient, projectKind, useCanManageHost } from "../engine.ts";
-import { t, type Words, wordsIn } from "../i18n.ts";
+import { allWords, t, type Words, wordsIn } from "../i18n.ts";
 import { ChevronRight, Search, Sparkles, Spinner, Star, StarBold, X } from "../icons.ts";
 import { within } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
@@ -842,7 +842,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
   const unstarredRows = toolPlugins.filter((plugin) => !starredSet.has(plugin.name));
   const lowered = query.trim().toLowerCase();
   const filteredUnstarred = lowered
-    ? unstarredRows.filter((plugin) => `${plugin.name} ${titleOf(plugin)} ${plugin.description ? wordsIn(plugin.description) : ""}`.toLowerCase().includes(lowered))
+    ? unstarredRows.filter((plugin) => `${plugin.name} ${allWords(plugin.displayName)} ${allWords(plugin.description)}`.toLowerCase().includes(lowered))
     : unstarredRows;
 
   const busy = starring !== undefined || actions.pending !== undefined;

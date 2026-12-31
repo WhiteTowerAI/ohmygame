@@ -3,7 +3,7 @@
 import { isComposing } from "../keys.ts";
 import { sendNowShortcut, sendsMessage, sendsNow } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatCommand, ChatItem, ChatLater, ChatPermissionMode, ChatQueued, ChatTodo } from "@omg/protocol";
+import { findMentions, mentionQueryAt, type ChatCommand, type ChatItem, type ChatLater, type ChatPermissionMode, type ChatQueued, type ChatTodo } from "@omg/protocol";
 import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
@@ -12,7 +12,7 @@ import { fileUrl, upload } from "../engine.ts";
 import { freshId } from "../fresh-id.ts";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
-import { language, t } from "../i18n.ts";
+import { language, t, wordsIn, wordValues } from "../i18n.ts";
 import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { SkillTile } from "../skill-tile.tsx";
@@ -923,10 +923,7 @@ export interface MenuRow {
   pick: () => void;
 }
 
-/** Same rule as the engine's `mentionContext`: skips fenced code, inline code and quote lines. */
-const MENTION_TOKEN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|^[ \t]*>.*$)|(^|\s)(@([a-z0-9][a-z0-9_-]*))/gim;
-
-/** Renders `text` with recognized `@plugin` and `@skill` mentions highlighted. */
+/** Renders `text` with recognized `@plugin` and `@skill` mentions highlighted (using the same scanner as the engine). */
 export function renderMentions(text: string, mentions: Mention[] | "loading" | "failed" | undefined, as: "mirror" | "message"): ReactNode {
   if (!Array.isArray(mentions) || !mentions.length || !text.includes("@")) {
     return as === "mirror" && text.endsWith("\n") ? `${text}\u200b` : text;
@@ -935,27 +932,26 @@ export function renderMentions(text: string, mentions: Mention[] | "loading" | "
   for (const each of mentions) byName.set(each.name.toLowerCase(), each);
   const parts: ReactNode[] = [];
   let last = 0;
-  MENTION_TOKEN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = MENTION_TOKEN.exec(text))) {
-    const [whole, skip, lead, token, rawName] = match;
-    if (skip || !token || !rawName) continue;
-    const hit = byName.get(rawName.toLowerCase());
+  for (const span of findMentions(text)) {
+    const hit = byName.get(span.name);
     if (!hit) continue;
-    const start = match.index + (lead?.length ?? 0);
-    if (start > last) parts.push(text.slice(last, start));
-    parts.push(
-      as === "mirror" ? (
-        <mark key={start} className="prompt-mention">
+    const token = text.slice(span.start, span.end);
+    if (span.start > last) parts.push(text.slice(last, span.start));
+    if (as === "mirror") {
+      parts.push(
+        <mark key={span.start} className="prompt-mention">
           {token}
-        </mark>
-      ) : (
-        <span key={start} className="prompt-mention" title={hit.title && hit.title !== hit.name ? hit.title : undefined}>
+        </mark>,
+      );
+    } else {
+      const title = hit.displayName ? wordsIn(hit.displayName) : undefined;
+      parts.push(
+        <span key={span.start} className="prompt-mention" title={title && title !== hit.name ? title : undefined}>
           {token}
-        </span>
-      ),
-    );
-    last = match.index + whole.length;
+        </span>,
+      );
+    }
+    last = span.end;
   }
   if (!parts.length) return as === "mirror" && text.endsWith("\n") ? `${text}\u200b` : text;
   if (last < text.length) parts.push(text.slice(last));
@@ -998,34 +994,55 @@ function PromptMentionMirror({ text, mentions, textarea }: { text: string; menti
   );
 }
 
-/** Matches `query` (prefix matches first) and builds the `@` menu rows for plugins and Skills. */
+/** Matches `query` across canonical slug and localized titles (prefix matches first) and builds the `@` menu rows. */
 export function mentionMenuRows(mentions: Mention[], query: string, onPick: (name: string) => void): MenuRow[] {
   const lowered = query.toLowerCase();
-  const startsWith = (mention: Mention) => mention.name.toLowerCase().startsWith(lowered) || (mention.title?.toLowerCase().startsWith(lowered) ?? false);
+  const matchRank = (mention: Mention): 0 | 1 | 2 => {
+    if (!lowered) return 0;
+    let matched = false;
+    for (const term of [mention.name, ...wordValues(mention.displayName)]) {
+      const candidate = term.toLowerCase();
+      if (candidate.startsWith(lowered)) return 0;
+      if (candidate.includes(lowered)) matched = true;
+    }
+    return matched ? 1 : 2;
+  };
   const sort = (list: Mention[]) =>
     list
-      .filter((each) => `${each.name} ${each.title ?? ""}`.toLowerCase().includes(lowered))
-      .sort((a, b) => {
-        if (lowered) {
-          const prefixDiff = Number(!startsWith(a)) - Number(!startsWith(b));
-          if (prefixDiff !== 0) return prefixDiff;
-        }
-        return Number(Boolean(b.starred)) - Number(Boolean(a.starred));
-      });
-  const row = (mention: Mention): MenuRow => ({
-    key: `${mention.kind}:${mention.name}`,
-    section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),
-    icon:
-      mention.kind === "plugin" ? (
-        <PluginTile size="xs" slug={mention.name} name={mention.title ?? mention.name} icon={mention.icon} />
-      ) : (
-        <SkillTile size="xs" slug={mention.name} name={mention.title ?? mention.name} cover={mention.cover} plugin={mention.plugin} />
-      ),
-    label: mention.title ?? mention.name,
-    ...(mention.description ? { description: mention.description } : {}),
-    pick: () => onPick(mention.name),
-  });
+      .map((mention) => ({ mention, rank: matchRank(mention) }))
+      .filter(({ rank }) => rank < 2)
+      .sort((a, b) => a.rank - b.rank || Number(Boolean(b.mention.starred)) - Number(Boolean(a.mention.starred)))
+      .map(({ mention }) => mention);
+  const row = (mention: Mention): MenuRow => {
+    const label = (mention.displayName ? wordsIn(mention.displayName) : "") || mention.name;
+    return {
+      key: `${mention.kind}:${mention.name}`,
+      section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),
+      icon:
+        mention.kind === "plugin" ? (
+          <PluginTile size="xs" slug={mention.name} name={label} icon={mention.icon} />
+        ) : (
+          <SkillTile size="xs" slug={mention.name} name={label} cover={mention.cover} plugin={mention.plugin} />
+        ),
+      label,
+      ...(mention.description ? { description: mention.description } : {}),
+      pick: () => onPick(mention.name),
+    };
+  };
   return [...sort(mentions.filter((mention) => mention.kind === "plugin")), ...sort(mentions.filter((mention) => mention.kind === "skill"))].map(row);
+}
+
+/** Whether the composer popup should stay visible (hides empty non-loading inline `@` queries so prose never traps the user). */
+export function isComposerMenuOpen(state: {
+  suppress?: boolean;
+  triggerKey?: string;
+  closedTrigger?: string;
+  query: string;
+  loading: boolean;
+  rowCount: number;
+}): boolean {
+  if (state.suppress || !state.triggerKey || state.closedTrigger === state.triggerKey) return false;
+  return state.triggerKey === "/" || state.loading || state.rowCount > 0 || state.query.length === 0;
 }
 
 /**
@@ -1035,8 +1052,9 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
  */
 function useComposerMenu(text: string, caret: number, state: ChatState, picks: { command: (command: MenuCommand) => void; mention: (name: string, from: number) => void }, suppress = false) {
   const slash = /^\/(\S*)$/.exec(text);
-  const at = slash ? undefined : /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
-  const [closedFor, setClosedFor] = useState<string>();
+  const at = slash ? undefined : mentionQueryAt(text, caret);
+  const triggerKey = slash ? "/" : at ? `@:${at.from}` : undefined;
+  const [closedTrigger, setClosedTrigger] = useState<string>();
   const [selected, setSelected] = useState(0);
   const { loadCommands, loadMentions } = state;
   useEffect(() => {
@@ -1046,7 +1064,10 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   useEffect(() => {
     if (hasAt) loadMentions();
   }, [hasAt, loadMentions]);
-  const query = (slash?.[1] ?? at?.[1] ?? "").toLowerCase();
+  useEffect(() => {
+    if (!triggerKey || (closedTrigger !== undefined && closedTrigger !== triggerKey)) setClosedTrigger(undefined);
+  }, [triggerKey, closedTrigger]);
+  const query = (slash?.[1] ?? at?.query ?? "").toLowerCase();
   useEffect(() => setSelected(0), [query, Boolean(slash), Boolean(at)]);
   const first = <T,>(list: T[], name: (each: T) => string) => list.filter((each) => name(each).toLowerCase().includes(query)).sort((a, b) => Number(!name(a).toLowerCase().startsWith(query)) - Number(!name(b).toLowerCase().startsWith(query)));
   let rows: MenuRow[] = [];
@@ -1070,23 +1091,24 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
       pick: () => picks.command(command),
     }));
   } else if (at) {
-    const from = caret - at[1]!.length - 1;
-    rows = mentionMenuRows(Array.isArray(state.mentions) ? state.mentions : [], query, (name) => picks.mention(name, from));
+    rows = mentionMenuRows(Array.isArray(state.mentions) ? state.mentions : [], query, (name) => picks.mention(name, at.from));
   }
-  const open = !suppress && Boolean(slash || at) && closedFor !== text;
+  const loading = slash ? state.commands === "loading" : state.mentions === "loading";
+  const open = isComposerMenuOpen({ suppress, triggerKey, closedTrigger, query, loading, rowCount: rows.length });
   const index = Math.min(selected, Math.max(0, rows.length - 1));
   /** Handles the menu's keys; true when the key was its. */
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (!open || isComposing(event)) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (!rows.length) return false;
       event.preventDefault();
-      if (rows.length) setSelected((index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
+      setSelected((index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
       return true;
     }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      setClosedFor(text);
+      setClosedTrigger(triggerKey);
       return true;
     }
     // With nothing matching, Enter sends what was written.
@@ -1097,9 +1119,8 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
     }
     return false;
   };
-  const loading = slash ? state.commands === "loading" : state.mentions === "loading";
-  const dismiss = useCallback(() => setClosedFor(text), [text]);
-  const reopen = useCallback(() => setClosedFor(undefined), []);
+  const dismiss = useCallback(() => setClosedTrigger(triggerKey), [triggerKey]);
+  const reopen = useCallback(() => setClosedTrigger(undefined), []);
   return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown, dismiss, reopen };
 }
 

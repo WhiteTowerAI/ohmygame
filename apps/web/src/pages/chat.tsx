@@ -125,7 +125,8 @@ export interface ChatExportData {
 export interface Mention {
   kind: "plugin" | "skill";
   name: string;
-  title?: string;
+  /** Localized display title (shown in the current UI language, searched across every locale). */
+  displayName?: Words;
   description?: string;
   icon?: string;
   cover?: string;
@@ -166,7 +167,7 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
         {
           kind: "plugin",
           name: plugin.name,
-          ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}),
+          ...(plugin.displayName ? { displayName: plugin.displayName } : {}),
           ...(plugin.description ? { description: wordsIn(plugin.description) } : {}),
           ...(plugin.icon ? { icon: plugin.icon } : {}),
           ...(plugin.starred ? { starred: true } : {}),
@@ -197,7 +198,7 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
           return {
             kind: "skill",
             name: skill.name,
-            ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
+            ...(skill.displayName ? { displayName: skill.displayName } : {}),
             description: skill.summary ? wordsIn(skill.summary) : skill.description,
             ...(cover ? { cover } : {}),
             ...(skill.scope === "plugin" && skill.plugin

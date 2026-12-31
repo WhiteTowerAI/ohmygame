@@ -33,6 +33,7 @@ import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRec
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
+import { findMentions, mentionQueryAt } from "../packages/protocol/src/index.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
 import { parseHttpUrl, parseInline, parseLocalUrl, splitPlainTextUrls } from "../apps/web/src/markdown-inline.ts";
@@ -4972,12 +4973,45 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
 
     // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins,
-    // and resolves local Skill covers via `/v1/skill-cover` for both global and project Skills.
+    // resolves local Skill covers via `/v1/skill-cover` for both global and project Skills, searches localized titles
+    // across locales, and shares one canonical mention scanner/query parser with the engine.
+    const { allWords, wordValues } = await loadTsx<{
+      allWords: (value: string | Record<string, string> | undefined) => string;
+      wordValues: (value: string | Record<string, string> | undefined) => string[];
+    }>("../apps/web/src/i18n.ts");
+    expect(wordValues(undefined)).toEqual([]);
+    expect(wordValues("Solo")).toEqual(["Solo"]);
+    expect(wordValues({ en: "Pixel Art", "zh-CN": "像素美术", "zh-TW": "像素美术", empty: "" })).toEqual(["Pixel Art", "像素美术"]);
+    expect(allWords({ en: "Pixel Art", "zh-CN": "像素美术" })).toBe("Pixel Art 像素美术");
+
     const { fetchMentions } = await loadTsx<{
-      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; cover?: string; starred?: boolean }[]>;
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{
+        kind: string;
+        name: string;
+        displayName?: string | Record<string, string>;
+        cover?: string;
+        starred?: boolean;
+      }[]>;
     }>("../apps/web/src/pages/chat.tsx");
-    const { mentionMenuRows } = await loadTsx<{
-      mentionMenuRows: (mentions: { kind: string; name: string; cover?: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
+    const { isComposerMenuOpen, mentionMenuRows, renderMentions } = await loadTsx<{
+      isComposerMenuOpen: (state: {
+        suppress?: boolean;
+        triggerKey?: string;
+        closedTrigger?: string;
+        query: string;
+        loading: boolean;
+        rowCount: number;
+      }) => boolean;
+      mentionMenuRows: (
+        mentions: { kind: string; name: string; displayName?: string | Record<string, string>; cover?: string; starred?: boolean }[],
+        query: string,
+        onPick: (name: string) => void,
+      ) => { key: string; label: string; pick: () => void }[];
+      renderMentions: (
+        text: string,
+        mentions: { kind: string; name: string; displayName?: string | Record<string, string> }[],
+        as: "mirror" | "message",
+      ) => unknown;
     }>("../apps/web/src/pages/chat-composer.tsx");
     const fakeClient = {
       run: async (name: string) => ({
@@ -4987,7 +5021,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
                 plugins: [
                   { name: "skill-kit", hasCommands: false, skills: ["level-design"] },
                   { name: "starred-kit", starred: true, hasCommands: false, skills: ["shader"] },
-                  { name: "cli-tool", hasCommands: true },
+                  { name: "cli-tool", displayName: { en: "TapTap Developer", "zh-CN": "TapTap 开发者" }, hasCommands: true },
                   { name: "media-only", provides: ["image"], hasCommands: false, skills: ["prompting"] },
                   { name: "ui-only", hasCommands: false, skills: [] },
                   { name: "off-tool", disabled: true, hasCommands: true },
@@ -4996,9 +5030,10 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
             : {
                 project: "/games/demo",
                 skills: [
-                  { name: "pixel", description: "Pixel art", scope: "global", cover: "cover.png", coverVersion: "123-45", on: true },
+                  { name: "pixel", description: "Pixel art", displayName: { en: "Pixel Art", "zh-CN": "像素美术" }, scope: "global", cover: "cover.png", coverVersion: "123-45", on: true },
                   { name: "waves", description: "Wave pacing", scope: "project", cover: "cover.webp", coverVersion: "678-90", on: true },
                   { name: "plain", description: "Plain skill", scope: "global", on: true },
+                  { name: "incremental-game", description: "Active incrementals", displayName: { en: "Indie Incremental Game", "zh-CN": "独立增量游戏设计" }, scope: "global", on: false, off: "on-demand" },
                 ],
               },
       }),
@@ -5010,6 +5045,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       "skill:pixel",
       "skill:waves",
       "skill:plain",
+      "skill:incremental-game",
     ]);
     expect(projectMentions.find((m) => m.name === "pixel")?.cover).toBe("/v1/skill-cover?name=pixel&scope=global&v=123-45");
     expect(projectMentions.find((m) => m.name === "waves")?.cover).toBe("/v1/skill-cover?name=waves&scope=project&root=%2Fgames%2Fdemo&v=678-90");
@@ -5018,6 +5054,97 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       skillCoverUrl: (skill: { name: string; scope?: string; cover?: string; coverVersion?: string }, root?: string) => string | undefined;
     }>("../apps/web/src/engine.ts");
     expect(skillCoverUrl({ name: "waves", scope: "project", cover: "cover.webp", coverVersion: "678-90" })).toBeUndefined();
+
+    // Cross-locale search matches localized titles (and ranks prefix matches ahead of substring matches) while picking the canonical slug.
+    let pickedMention = "";
+    const zhRows = mentionMenuRows(projectMentions, "独立增量", (name) => {
+      pickedMention = name;
+    });
+    expect(zhRows.map((row) => row.key)).toEqual(["skill:incremental-game"]);
+    zhRows[0]!.pick();
+    expect(pickedMention).toBe("incremental-game");
+    expect(mentionMenuRows(projectMentions, "像素", () => {}).map((row) => row.key)).toEqual(["skill:pixel"]);
+    expect(mentionMenuRows(projectMentions, "indie", () => {}).map((row) => row.key)).toEqual(["skill:incremental-game"]);
+    expect(mentionMenuRows(projectMentions, "开发者", () => {}).map((row) => row.key)).toEqual(["plugin:cli-tool"]);
+    expect(
+      mentionMenuRows(
+        [
+          { kind: "skill", name: "sub-match", displayName: { en: "Sub", "zh-CN": "核心设计指南" }, starred: true },
+          { kind: "skill", name: "prefix-match", displayName: { en: "Prefix", "zh-CN": "设计系统" } },
+        ],
+        "设计",
+        () => {},
+      ).map((row) => row.key),
+    ).toEqual(["skill:prefix-match", "skill:sub-match"]);
+
+    // Shared `mentionQueryAt` supports Unicode queries, CJK-adjacent & bracketed `@`, surrogate pairs,
+    // closes on prose punctuation/paths/emails/double `@`, and stays inactive inside code or quote lines.
+    expect(mentionQueryAt("@", 1)).toEqual({ from: 0, query: "" });
+    expect(mentionQueryAt("@独立增量", 5)).toEqual({ from: 0, query: "独立增量" });
+    expect(mentionQueryAt("@日本語", 4)).toEqual({ from: 0, query: "日本語" });
+    expect(mentionQueryAt("@한국어", 4)).toEqual({ from: 0, query: "한국어" });
+    expect(mentionQueryAt("@café", 5)).toEqual({ from: 0, query: "café" });
+    expect(mentionQueryAt("请用 @独立", 6)).toEqual({ from: 3, query: "独立" });
+    expect(mentionQueryAt("请用@独立", 5)).toEqual({ from: 2, query: "独立" });
+    expect(mentionQueryAt("请用@独立 做一个游戏", 5)).toEqual({ from: 2, query: "独立" });
+    expect(mentionQueryAt("（@独立", 4)).toEqual({ from: 1, query: "独立" });
+    expect(mentionQueryAt("(@独立", 4)).toEqual({ from: 1, query: "独立" });
+    expect(mentionQueryAt("😀 @独立", 6)).toEqual({ from: 3, query: "独立" });
+    expect(mentionQueryAt("请用@incremental-game ", 20)).toBeUndefined();
+    expect(mentionQueryAt("请安装@types/react，然后帮我写游戏", 23)).toBeUndefined();
+    expect(mentionQueryAt("联系@张三，帮我写代码", 11)).toBeUndefined();
+    expect(mentionQueryAt("@pixel.", 7)).toBeUndefined();
+    expect(mentionQueryAt("@独立。", 4)).toBeUndefined();
+    expect(mentionQueryAt("user@example", 12)).toBeUndefined();
+    expect(mentionQueryAt("docs@kit", 8)).toBeUndefined();
+    expect(mentionQueryAt("work@kit", 8)).toBeUndefined();
+    expect(mentionQueryAt("josé@kit", 8)).toBeUndefined();
+    expect(mentionQueryAt("foo@独立", 6)).toBeUndefined();
+    expect(mentionQueryAt("@foo@bar", 8)).toBeUndefined();
+    expect(mentionQueryAt("@@bar", 5)).toBeUndefined();
+    expect(mentionQueryAt("```js\n@kit", 10)).toBeUndefined();
+    expect(mentionQueryAt("use `@kit", 9)).toBeUndefined();
+    expect(mentionQueryAt("> @kit", 6)).toBeUndefined();
+    expect(mentionQueryAt("use `code` and @kit", 19)).toEqual({ from: 15, query: "kit" });
+    expect(mentionQueryAt("> quote\n@kit", 12)).toEqual({ from: 8, query: "kit" });
+
+    // Shared `findMentions` aligns engine and web highlighting across CJK, emails (including `s`/`k` endings & accented),
+    // scoped packages, domains, multiline fences, inline code without gluing, and quote lines.
+    expect(findMentions("帮我用@incremental-game和（@pixel）及(@waves).").map((span) => span.name)).toEqual([
+      "incremental-game",
+      "pixel",
+      "waves",
+    ]);
+    expect(
+      findMentions(
+        "docs@kit.com work@kit.io ops@ohmygame.ai feedback@ohmygame.ai josé@kit.com café@kit привет@kit @Kit " +
+          "请安装@ohmygame/game-sdk 帮我用@kit/foo 帮我用@kit.com @kit@pixel @@kit " +
+          "用`code`@kit @ki`x`t\n> @kit\n```js\nconst a = 1;\n// @kit\n```",
+      ),
+    ).toEqual([]);
+    expect(findMentions("```js\n// @kit\n```\n@pixel").map((span) => span.name)).toEqual(["pixel"]);
+
+    // Composer menu auto-hides unmatched non-empty inline `@` queries (so prose like `请用@kit-maps做地图` never traps
+    // the user), stays dismissed per trigger after Esc, keeps `/` empty-state visible, and reopens on a new trigger.
+    expect(isComposerMenuOpen({ triggerKey: "@:0", query: "", loading: false, rowCount: 0 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "@:0", query: "独立", loading: true, rowCount: 0 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "@:2", query: "独立", loading: false, rowCount: 1 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "@:2", query: "kit-maps做地图", loading: false, rowCount: 0 })).toBe(false);
+    expect(isComposerMenuOpen({ triggerKey: "@:2", closedTrigger: "@:2", query: "kit", loading: false, rowCount: 1 })).toBe(false);
+    expect(isComposerMenuOpen({ triggerKey: "@:9", closedTrigger: "@:2", query: "kit", loading: false, rowCount: 1 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "/", query: "unknown", loading: false, rowCount: 0 })).toBe(true);
+
+    // Mention highlighting recognizes CJK-adjacent `@slug` while ignoring emails, scoped packages, and multiline code fences.
+    const renderedMentions = renderMentions(
+      "帮我用@incremental-game和docs@pixel.com及josé@pixel.com和@pixel/sub\n```js\n// @pixel\n```",
+      projectMentions,
+      "message",
+    );
+    expect(Array.isArray(renderedMentions)).toBe(true);
+    expect((renderedMentions as unknown[]).length).toBe(3);
+    expect((renderedMentions as unknown[])[0]).toBe("帮我用");
+    expect(((renderedMentions as { props?: { children?: string } }[])[1])?.props?.children).toBe("@incremental-game");
+    expect((renderedMentions as unknown[])[2]).toBe("和docs@pixel.com及josé@pixel.com和@pixel/sub\n```js\n// @pixel\n```");
 
     // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
     // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, inspect image headers,
