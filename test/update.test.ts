@@ -180,6 +180,10 @@ describe("applying an update", () => {
     }
     await expect(applyUpdate(root, "http://downloads.example.test")).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
     await expect(newest(["http://downloads.example.test"])).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
+    // Strict IPv4 validation in nearby(): attacker domains starting with RFC1918 prefixes must NOT bypass HTTPS.
+    await expect(newest(["http://10.evil.com"])).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://10.evil.com." });
+    await expect(newest(["http://192.168.evil.com"])).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://192.168.evil.com." });
+    await expect(newest(["http://127.attacker.example"])).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://127.attacker.example." });
   });
 
   test("Windows NSIS update arguments keep /D= last and unquoted and toggle post-update restart", () => {

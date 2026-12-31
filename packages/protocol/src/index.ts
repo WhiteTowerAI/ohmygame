@@ -51,6 +51,8 @@ export interface EntryDescriptor {
    * command of its own.
    */
   provides?: Provides;
+  /** True when a `provides` entry refreshes its model list dynamically via a declared `modelSource` entry. */
+  dynamicModels?: true;
   tool?: Tool;
   /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
   agents?: false;
@@ -758,22 +760,28 @@ export interface ChatFinishedEvent {
   project: string;
 }
 
+/** True when `hostname` addresses this computer directly (`127.0.0.1`, `localhost`, or `[::1]`). */
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "[::1]";
+}
+
 /** The events plugin pages may subscribe to (`{ omg: "subscribe", events }`). */
-export const PLUGIN_EVENTS = ["job.finished", "chat.finished", "process.changed"] as const;
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished", "process.changed", "secret.changed"] as const;
 export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
 
 /**
  * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. Project-scoped
  * events carry `project` (absolute path, with files relative to it); plugin-private events such as `process.changed`
- * also carry `plugin` so only that plugin's pages receive them.
+ * and `secret.changed` also carry `plugin` so only that plugin's pages receive them.
  */
 export interface PluginEventData {
   event: PluginEvent;
-  /** The project's folder, absolute; omitted for global plugin process events. */
+  /** The project's folder, absolute; omitted for global plugin events. */
   project?: string;
   /** Restricts delivery to pages belonging to this plugin. */
   plugin?: string;
-  /** Event payload: job.finished (entry, status, subject?, files), chat.finished (chat), process.changed (id, program, status, pid?, exitCode?, signal?). */
+  /** Event payload: job.finished (entry, status, subject?, files), chat.finished (chat), process.changed (id, program, status, pid?, exitCode?, signal?), secret.changed (key, configured). */
   data: Record<string, unknown>;
 }
 

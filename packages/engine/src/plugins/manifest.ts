@@ -16,6 +16,11 @@ export const PACKAGED_BUNDLE = import.meta.url.endsWith("/main.mjs");
 /** Becomes the first word of its commands (`omg pixel-sprites search`) and, with `_`, its entries' prefix. */
 export const PLUGIN_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;
+/** Slug identifying one user-configured endpoint for a plugin. */
+export const ENDPOINT_ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+export const MAX_PLUGIN_ENDPOINTS = 20;
+/** Internal key in `plugin-keys` for an endpoint credential (disjoint from `SECRET_NAME`, which forbids `:`). */
+export const endpointSecretKey = (id: string) => `endpoint:${id}`;
 /** A host name, or `*.` and a domain for all its subdomains. */
 const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 const ENTRY_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
@@ -39,6 +44,8 @@ export interface Manifest {
   homepage?: string;
   /** Name → what it is and where to get it, and the only hosts `host.fetch` puts it into requests for. */
   secrets: Record<string, Secret>;
+  /** Opt-in declaration for user-configured BYO servers (HTTPS with optional credential, or exact-origin unauthenticated HTTP). */
+  endpoints?: EndpointsSpec;
   /** The entries module, relative to the plugin's folder. */
   entries?: string;
   /** Its pages: self-contained HTML files, each shown in one place of the web UI. */
@@ -121,6 +128,43 @@ export interface Secret {
   about: Words;
   /** Host names, or `*.` and a domain for all its subdomains. */
   hosts: string[];
+  /** True when this key is an alternative or optional credential (setting any one optional secret/endpoint configures the plugin). */
+  optional?: boolean;
+}
+
+export interface EndpointsSpec {
+  /** Short heading shown in Settings; defaults to "Endpoints". */
+  title?: Words;
+  /** One sentence explaining what user-configured servers this plugin connects to. */
+  about: Words;
+}
+
+/**
+ * Computes plugin-level configuration readiness from declared secrets (and optional user-configured endpoints).
+ * Required secrets (`!optional`) must all be set; when every declared secret is `optional: true`, any one set secret
+ * or configured endpoint marks the plugin configured.
+ */
+export function pluginSecretsStatus(
+  secrets: Record<string, Secret>,
+  configured: Record<string, boolean>,
+  options?: { endpointsDeclared?: boolean; endpointCount?: number },
+): { ready: boolean; missingKeys: string[]; optionalKeys: string[] } {
+  const allKeys = Object.keys(secrets);
+  const optionalKeys = allKeys.filter((key) => Boolean(secrets[key]?.optional));
+  const requiredKeys = allKeys.filter((key) => !secrets[key]?.optional);
+  const endpointCount = options?.endpointCount ?? 0;
+  if (requiredKeys.length > 0) {
+    const missingKeys = requiredKeys.filter((key) => !configured[key]);
+    return { ready: missingKeys.length === 0, missingKeys, optionalKeys };
+  }
+  if (optionalKeys.length > 0) {
+    const anySet = optionalKeys.some((key) => Boolean(configured[key])) || endpointCount > 0;
+    return { ready: anySet, missingKeys: anySet ? [] : allKeys, optionalKeys };
+  }
+  if (options?.endpointsDeclared) {
+    return { ready: endpointCount > 0, missingKeys: [], optionalKeys: [] };
+  }
+  return { ready: true, missingKeys: [], optionalKeys: [] };
 }
 
 /** Where a page goes: a whole page from the sidebar, a section of Settings, a panel of the project page, a card on Home. */
@@ -267,6 +311,8 @@ export interface EntrySpec {
   input: Record<string, unknown>;
   positional?: string[];
   provides?: (typeof MEDIA)[number];
+  /** Local global read-only entry in the same plugin whose `data.models` refreshes this generator's model choices. */
+  modelSource?: string;
   tool?: Tool;
   /** Only its pages call it (writing their own files): left out of agents' MCP tools and a panel chat's list. */
   agents?: false;
@@ -295,10 +341,22 @@ export function parseManifest(raw: Record<string, unknown>, folder: string): Man
     const secret = value as Partial<Secret>;
     const title = secret?.title === undefined ? undefined : words(secret.title, 60);
     if (secret?.title !== undefined && !title) throw bad(`Secret "${key}" "title" must be text (at most 60 characters)`);
+    if (secret?.optional !== undefined && typeof secret.optional !== "boolean")
+      throw bad(`Secret "${key}" "optional" must be a boolean`);
     const about = words(secret?.about, 400);
     if (!SECRET_NAME.test(key) || !about || !hostList(secret.hosts))
       throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);
-    secrets[key] = { ...(title ? { title } : {}), about, hosts: secret.hosts! };
+    secrets[key] = { ...(title ? { title } : {}), about, hosts: secret.hosts!, ...(secret.optional ? { optional: true } : {}) };
+  }
+  let endpoints: EndpointsSpec | undefined;
+  if (raw.endpoints !== undefined) {
+    const spec = raw.endpoints as Partial<EndpointsSpec> | null;
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw bad(`${MANIFEST} "endpoints" must be { "about", "title"? }`);
+    const title = spec.title === undefined ? undefined : words(spec.title, 60);
+    if (spec.title !== undefined && !title) throw bad(`${MANIFEST} "endpoints.title" must be text (at most 60 characters)`);
+    const about = words(spec.about, 400);
+    if (!about) throw bad(`${MANIFEST} "endpoints" needs "about" (what user-configured servers this plugin connects to)`);
+    endpoints = { ...(title ? { title } : {}), about };
   }
   let entries: string | undefined;
   if (raw.entries !== undefined) {
@@ -389,7 +447,7 @@ export function parseManifest(raw: Record<string, unknown>, folder: string): Man
   const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   const agents = readAgents(raw.agents);
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(endpoints ? { endpoints } : {}), ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
 /** Synchronously reads and validates the manifest in `folder`. */
@@ -476,6 +534,12 @@ export function checkEntry(value: unknown): EntrySpec | string {
   const patternIssue = schemaPatternProblem(input);
   if (patternIssue) return `Entry ${spec.name} schema ${patternIssue}`;
   if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
+  if (spec.modelSource !== undefined) {
+    if (!spec.provides) return `Entry ${spec.name} sets modelSource, which is only valid on entries with provides`;
+    if (typeof spec.modelSource !== "string" || !ENTRY_NAME.test(spec.modelSource)) {
+      return `Entry ${spec.name} modelSource must name a snake_case entry in the same plugin`;
+    }
+  }
   let tool: Tool | undefined;
   if (spec.tool !== undefined) {
     const { media, title } = spec.tool as { media?: unknown; title?: unknown };
@@ -498,6 +562,7 @@ export function checkEntry(value: unknown): EntrySpec | string {
     input: input as Record<string, unknown>,
     ...(Array.isArray(spec.positional) ? { positional: spec.positional.filter((item): item is string => typeof item === "string") } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(spec.modelSource ? { modelSource: spec.modelSource } : {}),
     ...(tool ? { tool } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
     ...(examples.length ? { examples: examples.map(({ input, about }) => ({ input, ...(about ? { about } : {}) })) } : {}),

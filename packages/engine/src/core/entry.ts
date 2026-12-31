@@ -47,6 +47,8 @@ interface EntrySpecBase<S extends TObject> {
   input: S;
   experimental?: boolean;
   provides?: Provides;
+  /** True when a `provides` entry refreshes its model list dynamically via a declared `modelSource` entry. */
+  dynamicModels?: true;
   tool?: Tool;
   /** Only a person does it: left out of agents' MCP tools (see EntryDescriptor). Keys to set are left out anyway. */
   agents?: false;
@@ -104,6 +106,7 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     input: spec.input as unknown as Record<string, unknown>,
     ...(spec.experimental ? { experimental: true } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(spec.dynamicModels ? { dynamicModels: true as const } : {}),
     ...(spec.tool ? { tool: spec.tool } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
     ...(spec.ai ? { ai: true as const } : {}),

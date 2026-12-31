@@ -12,6 +12,7 @@ import type { DevicesChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { listenHttp, rememberedHttpPort } from "../core/listen.ts";
+import { parseIpv4Octets } from "../core/network.ts";
 import { readStored, replaceFile } from "../core/stored.ts";
 import { browserMayAsk, formatCookie, homeCookie, readCookie } from "../core/web.ts";
 
@@ -235,7 +236,9 @@ export function pickLanAddress(interfaces: NodeJS.Dict<Pick<os.NetworkInterfaceI
 }
 
 function isPrivate(address: string): boolean {
-  const [a = 0, b = 0] = address.split(".").map(Number);
+  const octets = parseIpv4Octets(address);
+  if (!octets) return false;
+  const [a, b] = octets;
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 

@@ -19,9 +19,11 @@
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { CWD_HEADER, type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
 import { canManageHost, fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { freshId } from "../fresh-id.ts";
 import { language, t } from "../i18n.ts";
+import { findPluginPage, pluginPagePath, pluginSection, pluginSettingsPath } from "../plugin-pages.tsx";
 import { Button, Dialog, Empty, Loading, useConfirm } from "../ui/index.ts";
 import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
 import { validatePluginOpenUrl } from "./plugin-url.ts";
@@ -128,7 +130,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 }
 
 /** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
-export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, deferProject, trackPresence = true, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; deferProject?: string; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void }) {
+export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, deferProject, trackPresence = true, onAttach, onOpenPage }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; deferProject?: string; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void; onOpenPage?: (pageId?: string) => string | undefined | Promise<string | undefined> }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
   const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
@@ -137,6 +139,8 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   loaded.current = page;
   const attachRef = useRef(onAttach);
   attachRef.current = onAttach;
+  const openPageRef = useRef(onOpenPage);
+  openPageRef.current = onOpenPage;
   // This frame, for what it says it shows: the same page open twice says what each shows.
   const [instance] = useState(freshId);
   // The events the page asked for (`subscribe`).
@@ -218,7 +222,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
       if (!window || event.source !== window) return;
-      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; url?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
+      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; url?: unknown; page?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
       if (raw?.type === "omg:page-error") {
         if (!trackPresence || !canManageHost()) return;
         const msg = typeof raw.message === "string" ? raw.message.trim() : "";
@@ -271,6 +275,49 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       if (message.omg === "copy") {
         try {
           await copyFromPlugin(message);
+          answer({ omg: "result", result: { ok: true } });
+        } catch (cause) {
+          answer({ omg: "error", message: cause instanceof Error ? cause.message : String(cause) });
+        }
+        return;
+      }
+      if (message.omg === "open-page") {
+        if (!trackPresence) {
+          answer({ omg: "error", message: "Page navigation isn't available here" });
+          return;
+        }
+        let targetPage: string | undefined;
+        if (message.page !== undefined) {
+          if (typeof message.page !== "string" || !message.page.trim()) {
+            answer({ omg: "error", message: "Page id must be a non-empty string" });
+            return;
+          }
+          targetPage = message.page.trim();
+        }
+        try {
+          if (openPageRef.current) {
+            const refused = await openPageRef.current(targetPage);
+            if (refused) answer({ omg: "error", message: refused });
+            else answer({ omg: "result", result: { ok: true } });
+            return;
+          }
+          if (targetPage === undefined) {
+            const dest = pluginSettingsPath(plugin);
+            if (`${location.pathname}${location.search}` !== dest) navigate(dest);
+            answer({ omg: "result", result: { ok: true } });
+            return;
+          }
+          const found = await findPluginPage(plugin, targetPage);
+          if (!found) {
+            answer({ omg: "error", message: `${plugin} has no page ${targetPage}` });
+            return;
+          }
+          if (found.place === "project") {
+            answer({ omg: "error", message: "Open a project to view this panel" });
+            return;
+          }
+          const dest = found.place === "sidebar" ? pluginPagePath(found) : found.place === "settings" ? `/settings/${pluginSection(found)}` : "/";
+          if (location.pathname !== dest) navigate(dest);
           answer({ omg: "result", result: { ok: true } });
         } catch (cause) {
           answer({ omg: "error", message: cause instanceof Error ? cause.message : String(cause) });

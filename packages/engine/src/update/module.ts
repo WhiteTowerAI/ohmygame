@@ -18,7 +18,7 @@ import type { Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
-import { netFetch, fetchErrorReason, readResponseText, ResponseTooLargeError } from "../core/network.ts";
+import { netFetch, fetchErrorReason, parseIpv4Octets, readResponseText, ResponseTooLargeError } from "../core/network.ts";
 import { isProcessAlive, TAR, tarFailure, tarPath } from "../core/process.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
@@ -253,8 +253,11 @@ export function newer(candidate: string, current: string): boolean {
 
 /** This computer or the local network (where a maintainer serves a test build), the only places plain http is used. */
 function nearby(host: string): boolean {
-  if (["localhost", "[::1]"].includes(host)) return true;
-  const [a = -1, b = -1] = host.split(".").map(Number);
+  const normalized = host.toLowerCase();
+  if (["localhost", "[::1]"].includes(normalized)) return true;
+  const octets = parseIpv4Octets(normalized);
+  if (!octets) return false;
+  const [a, b] = octets;
   return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 

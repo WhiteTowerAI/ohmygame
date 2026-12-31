@@ -1179,23 +1179,40 @@ describe("with the engine", () => {
     // Another plugin that makes media is a provider once it is installed, its key the plugin's.
     const pics = path.join(home, "pics-plugin");
     mkdirSync(pics);
-    writeFileSync(path.join(pics, "omg-plugin.json"), JSON.stringify({ name: "pics", displayName: { en: "Pics", "zh-CN": "图片" }, version: "0.1.0", description: "Pictures", about: { en: "Creates and flips game images.", "zh-CN": "生成并翻转游戏图片。" }, homepage: "https://pics.example.test", secrets: { token: { about: "Its token", hosts: ["pics.example.test"] } }, entries: "entries.mjs" }));
+    writeFileSync(path.join(pics, "omg-plugin.json"), JSON.stringify({ name: "pics", displayName: { en: "Pics", "zh-CN": "图片" }, version: "0.1.0", description: "Pictures", about: { en: "Creates and flips game images.", "zh-CN": "生成并翻转游戏图片。" }, homepage: "https://pics.example.test", secrets: { token: { about: "Its token", hosts: ["pics.example.test"] } }, endpoints: { about: "Custom image servers" }, entries: "entries.mjs" }));
     // And a tool for pictures, offered on them; one that needs more than the file isn't.
     const tool = (name: string, extra = {}) => `{ name: "${name}", summary: "Flip", risk: "write", scope: "project", tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } }, input: { type: "object", properties: { file: { type: "string" }, ...${JSON.stringify(extra)} }, required: ["file", ...Object.keys(${JSON.stringify(extra)})] }, run: async () => "flipped" }`;
-    writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", input: { type: "object", properties: { prompt: { type: "string" } } }, run: async () => "drew" }, ${tool("flip")}, ${tool("turn", { degrees: { type: "integer" } })}];\n`);
+    writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", modelSource: "list_models", input: { type: "object", properties: { prompt: { type: "string" }, model: { anyOf: [{ const: "base", title: "Base" }], default: "base" } } }, run: async () => "drew" }, { name: "list_models", summary: "List models", risk: "read", scope: "global", input: { type: "object", properties: {} }, run: async () => ({ text: "2 models", data: { models: [{ id: "dyn-1", title: "Dynamic 1" }, { id: "dyn-2", title: "Dynamic 2" }] } }) }, ${tool("flip")}, ${tool("turn", { degrees: { type: "integer" } })}];\n`);
     const providers = () => (JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { providers: { id: string }[] } } }).result.data.providers;
     expect(providers().map((provider) => provider.id)).not.toContain("pics");
     expect(omg("plugin", "add", pics, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Entry turn is a tool, so it takes the file as a string \"file\" and needs nothing else") });
     expect((JSON.parse(omg("plugin", "list", "--json").stdout) as { result: { data: { plugins: Record<string, unknown>[] } } }).result.data.plugins.find((plugin) => plugin.name === "pics")).toMatchObject({
       about: { en: "Creates and flips game images.", "zh-CN": "生成并翻转游戏图片。" },
       homepage: "https://pics.example.test",
+      dynamicModels: true,
     });
+    // Dynamic model refresh updates catalog + omg models end-to-end across Rust CLI and TS engine.
+    expect(omg("plugin", "refresh-models", "pics")).toMatchObject({ code: 0, stdout: expect.stringContaining("Updated Pics: added 2, removed 1 model.") });
+    const refreshedModels = (JSON.parse(omg("models", "image", "--json").stdout) as { result: { data: { media: { models: { name: string }[] }[] } } }).result.data.media[0]!.models;
+    expect(refreshedModels.filter((m) => m.name.startsWith("pics/")).map((m) => m.name)).toEqual(["pics/dyn-1", "pics/dyn-2"]);
     expect(JSON.parse(omg("schema", "pics", "flip").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } } });
-    expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, enabled: true, plugin: "pics", pluginKey: "token" });
+    expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, enabled: true, plugin: "pics", pluginKey: "token", dynamicModels: true });
     expect(omg("provider", "list").stdout).toMatch(/pics +not set +Pics: image/);
     expect(omg("provider", "key", "pics", "pics-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set pics token") });
     expect(omg("plugin", "config", "pics").stdout).toMatch(/token +set/);
     expect(providers().find((provider) => provider.id === "pics")).toMatchObject({ set: true });
+    // User-bound plugin endpoints work end-to-end across Rust CLI and TS engine without ever printing secrets.
+    expect(omg("plugin", "endpoint", "set", "pics", "srv", "--url", "https://srv.example.test", "--label", "My Server", "--secret", "ep-top-secret")).toMatchObject({
+      code: 0,
+      stdout: expect.stringContaining("Added pics endpoint srv (https://srv.example.test, secret set)"),
+    });
+    const epList = omg("plugin", "endpoint", "list", "pics", "--json");
+    expect(epList.code).toBe(0);
+    expect(epList.stdout).not.toContain("ep-top-secret");
+    expect((JSON.parse(epList.stdout) as { result: { data: { endpoints: unknown[] } } }).result.data.endpoints).toEqual([
+      { id: "srv", label: "My Server", url: "https://srv.example.test", hasSecret: true },
+    ]);
+    expect(omg("plugin", "endpoint", "remove", "pics", "srv").code).toBe(0);
     expect(omg("plugin", "remove", "pics", "--yes").code).toBe(0);
     expect(providers().map((provider) => provider.id)).not.toContain("pics");
     // A provider's id is its address: a plugin named as a custom provider added before isn't a provider, and the key stays the custom one's.

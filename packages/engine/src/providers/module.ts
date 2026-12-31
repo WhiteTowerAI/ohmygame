@@ -8,7 +8,8 @@ import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
 import { fetchErrorReason } from "../core/network.ts";
-import { entryPrefix, iconOf, type Words, wordsIn } from "../plugins/manifest.ts";
+import { entryPrefix, iconOf, pluginSecretsStatus, type Words, wordsIn } from "../plugins/manifest.ts";
+import { readPluginEndpoints } from "../plugins/store.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, refuseUnreadable, stringMapsOf, stringsOf } from "../core/stored.ts";
 import { refreshPiCatalog } from "../chat/pi.ts";
@@ -234,6 +235,8 @@ interface Listed {
   extraModels?: BuiltInExtraModels;
   plugin?: string;
   pluginKey?: string;
+  /** True when the backing media plugin declares `modelSource` entries that refresh dynamically. */
+  dynamicModels?: true;
   /** Added by an installed plugin that makes media, not one of OhMyGame's: its name in the plugin's own words. */
   displayName?: Words;
   /** Optional custom icon (`data:` URL) from a third-party media provider plugin's manifest. */
@@ -466,6 +469,14 @@ function summarizeAuthSnapshot(title: string, snapshot: AuthOperationSnapshot): 
   return `Started ${title} authentication (${snapshot.operationId}).`;
 }
 
+const pluginHasDynamicModels = (entries: readonly { command: string[]; name: string; dynamicModels?: true }[], pluginName: string): boolean => {
+  const prefix = `${entryPrefix(pluginName)}_`;
+  return entries.some((entry) => entry.command[0] === pluginName && entry.name.startsWith(prefix) && entry.dynamicModels === true);
+};
+
+/**
+ * The provider settings module: keys, custom endpoints, dynamic media plugins, and model catalogs.
+ */
 export function providersModule(options: ProvidersModuleOptions = {}): EngineModule {
   return ({ home, catalog, log, account, publish, plugins }) => {
     const keys = providerKeys(home);
@@ -517,6 +528,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
       const piById = new Map(piBuiltins.map((info) => [info.id, info]));
       const set = keys.read();
       const pluginKeys = parseStored(pluginKeyStore.read(), {}, stringMapsOf).value;
+      const pluginEndpoints = readPluginEndpoints(home);
       const piAuth = readPiAuth(home);
       const state = readProvidersState(home);
       const disabled = new Set(state.disabled);
@@ -529,6 +541,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           ),
         ];
       };
+      const hasDynamicModels = (pluginName: string): boolean => pluginHasDynamicModels(catalogEntries, pluginName);
       // A provider's id is its address (`omg provider key <id>`, its page): a plugin named as another provider isn't one.
       const knownPiIds = new Set(PROVIDERS.flatMap((provider) => (provider.pi ? [provider.pi.provider] : [])));
       const dynamicPi = piBuiltins.filter((info) => !knownPiIds.has(info.id) && !PROVIDERS.some((provider) => provider.id === info.id) && !state.custom.some((provider) => provider.id === info.id));
@@ -538,6 +551,26 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
         ...dynamicPi.map((info) => info.id),
         ...state.custom.map((provider) => provider.id),
       ]);
+      const pluginConfiguredReady = (
+        pluginName: string,
+        manifest: { secrets: Parameters<typeof pluginSecretsStatus>[0]; endpoints?: unknown },
+        sharedKey?: { key: string; set: boolean },
+      ) => {
+        const own = pluginKeys[pluginName] ?? {};
+        return pluginSecretsStatus(
+          manifest.secrets,
+          Object.fromEntries(
+            Object.keys(manifest.secrets).map((key) => [
+              key,
+              Boolean(own[key] || (sharedKey && key === sharedKey.key && sharedKey.set)),
+            ]),
+          ),
+          {
+            endpointsDeclared: Boolean(manifest.endpoints),
+            endpointCount: Object.keys(pluginEndpoints[pluginName] ?? {}).length,
+          },
+        ).ready;
+      };
       // Installed plugins (and future official media-only seeds outside PROVIDERS) that make media: each is a provider of its own, its key the plugin's.
       const dynamicCandidates = [...snapshot.installed.values()].filter((record) => !taken.has(record.name));
       const added = (
@@ -549,6 +582,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             if (!kinds.length) return undefined;
             const secrets = Object.keys(record.manifest.secrets);
             const own = pluginKeys[record.name] ?? {};
+            const ready = pluginConfiguredReady(record.name, record.manifest);
             const icon = await iconOf(record.folder, record.manifest);
             return {
               id: record.name,
@@ -556,10 +590,12 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
               ...(record.manifest.displayName ? { displayName: record.manifest.displayName } : {}),
               ...(icon ? { icon } : {}),
               kinds,
-              set: secrets.every((key) => Boolean(own[key])),
+              set: ready,
+              ...(secrets.length === 1 && ready && !own[secrets[0]!] ? { keySet: false } : {}),
               enabled: !disabled.has(record.name) && record.enabled,
               plugin: record.name,
               ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}),
+              ...(record.enabled && hasDynamicModels(record.name) ? { dynamicModels: true } : {}),
             };
           }),
         )
@@ -572,8 +608,9 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             .map(async (seed): Promise<Listed> => {
               const secrets = Object.keys(seed.manifest.secrets);
               const own = pluginKeys[seed.name] ?? {};
+              const ready = pluginConfiguredReady(seed.name, seed.manifest);
               const icon = await iconOf(seed.folder, seed.manifest);
-              const isSet = secrets.length > 0 && secrets.every((key) => Boolean(own[key]));
+              const isSet = (secrets.length > 0 || Boolean(seed.manifest.endpoints)) && ready;
               return {
                 id: seed.name,
                 title: seed.manifest.displayName ? wordsIn(seed.manifest.displayName) : seed.name,
@@ -581,6 +618,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
                 ...(icon ? { icon } : {}),
                 kinds: PROVIDER_KINDS.filter((kind) => kind !== "language" && seed.provides!.includes(kind)),
                 set: isSet,
+                ...(secrets.length === 1 && isSet && !own[secrets[0]!] ? { keySet: false } : {}),
                 enabled: !disabled.has(seed.name) && !isSet,
                 plugin: seed.name,
                 ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}),
@@ -600,9 +638,16 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
         const extra = provider.pi ? state.extraModels[provider.id] : undefined;
         const piInfo = provider.pi ? piById.get(provider.pi.provider) : undefined;
         const storedAuth = provider.pi ? piAuth[provider.pi.provider] : undefined;
-        const authFields = piAuthProjection(piInfo, storedAuth, Boolean(set[provider.id]));
         const installedPlugin = plugin ? snapshot.installed.get(plugin.name) : undefined;
-        const mediaOnlyInactive = Boolean(!provider.pi && ((installedPlugin && !installedPlugin.enabled) || (!installedPlugin && authFields.set)));
+        const pluginManifest = plugin ? (installedPlugin?.manifest ?? snapshot.seeds.get(plugin.name)?.manifest) : undefined;
+        const ownKeySet = Boolean(set[provider.id]);
+        // Media-only multi-secret built-in providers (such as Volcengine) are configured when any optional plugin key or endpoint is set.
+        const pluginMediaConfigured = Boolean(
+          !provider.pi && plugin && pluginManifest && pluginConfiguredReady(plugin.name, pluginManifest, { key: plugin.secret, set: ownKeySet }),
+        );
+        const authFields = piAuthProjection(piInfo, storedAuth, ownKeySet);
+        const configured = authFields.set || pluginMediaConfigured;
+        const mediaOnlyInactive = Boolean(!provider.pi && ((installedPlugin && !installedPlugin.enabled) || (!installedPlugin && configured)));
         return [
           {
             id: provider.id,
@@ -611,6 +656,8 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             ...(provider.keyUrl ? { keyUrl: provider.keyUrl } : {}),
             ...(provider.gateway ? { gateway: true } : {}),
             ...authFields,
+            set: configured,
+            ...(configured && !ownKeySet && !storedAuth ? { keySet: false } : {}),
             ...(provider.pi?.multiStepApiKey ? { multiStepApiKey: true } : {}),
             ...(provider.pi?.oauthOnly ? { oauthOnly: true } : {}),
             ...(provider.pi?.requiresBaseUrl ? { requiresBaseUrl: true } : {}),
@@ -624,7 +671,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
                 }
               : {}),
             ...(extra?.models.length ? { extraModels: extra } : {}),
-            ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}),
+            ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret, ...(hasDynamicModels(plugin.name) ? { dynamicModels: true } : {}) } : {}),
           },
         ];
       }).concat(
@@ -1049,17 +1096,44 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           const before = readProvidersState(home);
           const existing = input.provider ? before.custom.find((each) => each.id === input.provider) : undefined;
           const builtIn = !existing && input.provider ? await resolveBuiltInPi(input.provider) : undefined;
-          if (input.provider && !existing && !builtIn) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
+          const catalogEntries = catalog.document().entries;
+          const hasPluginDynamicModels = (pluginName: string) => pluginHasDynamicModels(catalogEntries, pluginName);
+          if (input.provider && !existing && !builtIn) {
+            if (input.refresh && hasPluginDynamicModels(input.provider)) {
+              const refresher = catalog.get("plugin_refresh_models");
+              if (!refresher) throw new EngineError("unavailable", "Plugins are not loaded on this engine.");
+              return refresher.run({ plugin: input.provider }, context);
+            }
+            throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
+          }
           if (builtIn && input.refresh) {
             const prefix = `${builtIn.pi}/`;
             const prior = ((await catalog.get("chat_models")?.run({ agent: "pi", all: true }, context).catch(() => undefined))?.data as { models?: { id: string }[] } | undefined)?.models ?? [];
             const known = new Set(prior.filter((model) => model.id.startsWith(prefix)).map((model) => model.id.slice(prefix.length)));
             const refreshed = await refreshPiCatalog(home, builtIn.pi, context.signal);
             const added = refreshed.filter((id) => !known.has(id));
+            const removed: string[] = [];
+            const mediaPlugin = PROVIDERS.find((each) => each.id === builtIn.id)?.plugin?.name;
+            if (mediaPlugin && keys.get(builtIn.id) && hasPluginDynamicModels(mediaPlugin)) {
+              const refresher = catalog.get("plugin_refresh_models");
+              if (refresher) {
+                const pluginResult = (await refresher.run({ plugin: mediaPlugin }, context)).data as { added?: string[]; removed?: string[] } | undefined;
+                if (pluginResult?.added?.length) added.push(...pluginResult.added);
+                if (pluginResult?.removed?.length) removed.push(...pluginResult.removed);
+              }
+            }
             notify(builtIn.id);
+            const summary =
+              added.length && removed.length
+                ? `Updated ${builtIn.title}: added ${added.length}, removed ${removed.length} model${removed.length === 1 ? "" : "s"}.`
+                : added.length
+                  ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${builtIn.title}.`
+                  : removed.length
+                    ? `Removed ${removed.length} unavailable model${removed.length === 1 ? "" : "s"} from ${builtIn.title}.`
+                    : `No new models found for ${builtIn.title}.`;
             return {
-              text: added.length ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${builtIn.title}.` : `No new models found for ${builtIn.title}.`,
-              data: { models: refreshed, added },
+              text: summary,
+              data: { models: refreshed, added, ...(removed.length ? { removed } : {}) },
             };
           }
           const builtInUrl = builtIn ? (before.urls[builtIn.id] ?? builtIn.defaultUrl) : undefined;

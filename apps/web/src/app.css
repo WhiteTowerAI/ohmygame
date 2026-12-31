@@ -1721,6 +1721,21 @@ input.canvas-node-rename.canvas-group-name {
   border-radius: var(--radius-lg);
 }
 
+.settings-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.plugin-settings-links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 .home-section-head-actions {
   display: inline-flex;
   align-items: center;
@@ -5910,6 +5925,10 @@ a.project-row-open {
 .plugin-settings > .settings-group h2 {
   margin: 0;
   font-size: var(--text-lg);
+}
+
+.plugin-settings > .settings-group header p {
+  margin-bottom: 0;
 }
 
 .plugin-about {

@@ -208,8 +208,8 @@ export const omg = {
     parent.postMessage({ omg: "state", summary, ...(state === undefined ? {} : { state }) }, "*");
   },
   /**
-   * Subscribes to `"job.finished"` and/or `"chat.finished"` events; returns an unsubscribe function.
-   * @param {Array<"job.finished" | "chat.finished">} events
+   * Subscribes to `"job.finished"`, `"chat.finished"`, `"process.changed"`, and/or `"secret.changed"` events; returns an unsubscribe function.
+   * @param {Array<"job.finished" | "chat.finished" | "process.changed" | "secret.changed">} events
    * @param {(event: { type: string; data: unknown }) => void} handler
    */
   subscribe(events, handler) {
@@ -240,6 +240,19 @@ export const omg = {
    */
   openUrl(url) {
     return ask("open-url", { url });
+  },
+  /**
+   * Navigates within OhMyGame to another declared page of this same plugin (e.g. a `sidebar`, `settings`, or `project` page).
+   * @param {string} pageId
+   */
+  openPage(pageId) {
+    return ask("open-page", { page: String(pageId) });
+  },
+  /**
+   * Opens this plugin's native Settings tab in OhMyGame (where API keys, programs, AI access, and embedded settings pages live).
+   */
+  openSettings() {
+    return ask("open-page", {});
   },
   /**
    * Binds pointer-capture dragging across the sandboxed iframe boundary into OhMyGame's chat or canvas.

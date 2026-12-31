@@ -14,10 +14,10 @@ import { navigate } from "../app.tsx";
 import { framelessWindow } from "../appearance.ts";
 import { engine } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowLeft, ChevronLeft } from "../icons.ts";
-import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
+import { ArrowLeft, ArrowRight, ChevronLeft } from "../icons.ts";
+import { PluginPageIcon, pluginPagePath, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { Empty, IconButton } from "../ui/index.ts";
+import { Button, Empty, IconButton } from "../ui/index.ts";
 import { McpServer } from "./mcp-server-settings.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -35,7 +35,9 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
   const shown = section ?? (narrow ? undefined : "general");
   // Plugins' settings pages, after the app's own sections.
   const pluginPages = usePluginPages("settings") ?? [];
+  const sidebarPluginPages = usePluginPages("sidebar") ?? [];
   const pluginShown = pluginPages.find((page) => pluginSection(page) === shown);
+  const pluginSidebarPages = pluginShown ? sidebarPluginPages.filter((page) => page.plugin === pluginShown.plugin) : [];
   const hasSubpage = Boolean(detail) && (shown === "agents" || shown === "providers");
   return (
     <div className="page-frame is-bare">
@@ -93,6 +95,15 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
                     </IconButton>
                   ) : null}
                   <h1>{isPluginSection(shown) ? (pluginShown?.title ?? "") : t(`settings.nav.${shown}`)}</h1>
+                  {pluginSidebarPages.length ? (
+                    <div className="settings-head-actions">
+                      {pluginSidebarPages.map((page) => (
+                        <Button key={page.id} size="sm" variant="secondary" icon={<ArrowRight size="sm" />} onClick={() => navigate(pluginPagePath(page))}>
+                          {t("plugins.openPage", { title: page.title })}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
                 </header>
               )}
               {shown === "general" ? <General /> : null}

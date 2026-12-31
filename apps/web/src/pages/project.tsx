@@ -74,7 +74,7 @@ import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import type { ChatDropItem } from "./chat-drop.ts";
 import { addPanel, type AreaId, areaOf, defaultLayout, isOwnPagePanel, isPluginPanel, type Layout, ownPageId, pageOfPanel, type PanelId, showPanel, visiblePanels } from "./panel-layout.ts";
 import { BUILT_INS, builtInPanel, Dock, hasOwnLayout, loadLayout, ownPagePanel, type PanelDef, pluginPanel, saveLayout } from "./panels.tsx";
-import { usePluginPages } from "../plugin-pages.tsx";
+import { findPluginPage, pluginPagePath, pluginSection, pluginSettingsPath, usePluginPages } from "../plugin-pages.tsx";
 import { isKind, openNewGame, startProject } from "./new-game.tsx";
 import { useProjectPlugin, useProjectSkill } from "./studio-hooks.ts";
 import { type GitState, type HiddenEntry, CodePanel, EXPLORER_COLLAPSED_KEY, MEDIA, extensionOf, fileIcon, isPreviewableMedia } from "./project-code.tsx";
@@ -1660,6 +1660,16 @@ function Workspace({
                       page={each.id}
                       reloadKey={previewReloads[each.id] ?? 0}
                       deferProject={project.root}
+                      onOpenPage={(targetPage) => {
+                        if (targetPage === undefined) {
+                          show("plugin");
+                          return undefined;
+                        }
+                        const found = (validOwnPlugin.pages ?? []).find((item) => item.id === targetPage);
+                        if (!found) return `${validOwnPlugin.name} has no page ${targetPage}`;
+                        show(`page:${found.id}`);
+                        return undefined;
+                      }}
                     />
                   </div>
                 </div>
@@ -1702,6 +1712,22 @@ function Workspace({
           plugin={page.plugin}
           page={page.id}
           onAttach={attachToChat}
+          onOpenPage={async (targetPage) => {
+            if (targetPage === undefined) {
+              navigate(pluginSettingsPath(page.plugin));
+              return undefined;
+            }
+            const found = await findPluginPage(page.plugin, targetPage);
+            if (!found) return `${page.plugin} has no page ${targetPage}`;
+            if (found.place === "project") {
+              show(`plugin:${found.plugin}:${found.id}`);
+              return undefined;
+            }
+            if (found.place === "sidebar") navigate(pluginPagePath(found));
+            else if (found.place === "settings") navigate(`/settings/${pluginSection(found)}`);
+            else if (found.place === "home") navigate("/");
+            return undefined;
+          }}
         />
       )),
     ),

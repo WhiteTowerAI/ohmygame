@@ -10,16 +10,18 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, engine, onEvents, onNewEvents, pluginSecretTitle, pluginTitle, useCanManageHost } from "../engine.ts";
 import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Ban, Box, ChevronLeft, ChevronRight, CirclePlus, Code2, Copy, ExternalLink, Eye, Film, Image, Music2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles } from "../icons.ts";
+import { ArrowRight, Ban, Box, ChevronLeft, ChevronRight, CirclePlus, Code2, Copy, ExternalLink, Eye, Film, Image, Music2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles } from "../icons.ts";
 import { Alert, Badge, Button, Checkbox, Dialog, Disclosure, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Spinner, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
+import { pluginPagePath } from "../plugin-pages.tsx";
 import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, modelVendorLabel, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { type PluginEndpointRow, PluginEndpointsSection, type PluginEndpointsSpec } from "./plugin-endpoints.tsx";
 import {
   includedQuotaMeter,
   money,
@@ -148,7 +150,7 @@ function ProviderList() {
   }, []);
   // Signing in or out changes OhMyGame's models; the engine says when it has them.
   useEffect(() => void load(), [load, user?.id]);
-  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") && void load()), [load]);
   const error = failed ?? config.failed;
   // Defaults matter once some model can be picked: from a provider, the OhMyGame app, or one set before.
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
@@ -1137,10 +1139,14 @@ interface PluginRow {
   icon?: string;
   builtIn?: true;
   disabled?: true;
+  problems?: string[];
   pages?: { id: string; place: "sidebar" | "settings" | "project" | "home"; title?: Words }[];
   keys: Record<string, boolean>;
+  configured?: boolean;
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
+  endpointsSpec?: PluginEndpointsSpec;
+  endpoints?: PluginEndpointRow[];
 }
 
 const isOfficialPluginRow = (plugin: PluginRow) =>
@@ -1171,7 +1177,7 @@ export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; 
     }
   }, [plugin]);
   useEffect(() => void load(), [load]);
-  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") && void load()), [load]);
   const toggle = async (id: string, enabled: boolean) => {
     try {
       await engine.run("provider_enable", { provider: id, enabled });
@@ -1233,7 +1239,13 @@ function ProviderFields({
                 : undefined
           }
           secret
-          set={Boolean(provider.keySet ?? (provider.set && !isOAuth))}
+          set={
+            provider.keySet !== undefined
+              ? provider.keySet
+              : provider.pluginKey && from
+                ? Boolean(from.keys[provider.pluginKey])
+                : Boolean(provider.set && !isOAuth)
+          }
           defaultOpen={(!provider.set && !provider.custom && !oauthMethod) || switchingToKey}
           editable={local}
           placeholder={t("plugins.keyPlaceholder")}
@@ -1394,13 +1406,13 @@ function ProviderDetail({ id }: { id: string }) {
       loadSeq.current += 1;
     };
   }, [load]);
-  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") && void load()), [load]);
   if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
   if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
   const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
-  const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
+  const hasPluginKey = from?.configured !== undefined ? from.configured : pluginKeys.some((key) => from?.keys[key]);
   const signOut = async () => {
     setSigningOut(true);
     setFailed(undefined);
@@ -1424,7 +1436,7 @@ function ProviderDetail({ id }: { id: string }) {
     }
   };
   const refreshModels = async () => {
-    if (!provider.custom && !provider.pi) return;
+    if (!provider.custom && !provider.pi && !provider.dynamicModels) return;
     setRefreshing(true);
     try {
       if (provider.custom) {
@@ -1495,6 +1507,7 @@ function ProviderDetail({ id }: { id: string }) {
     : provider.kinds.filter((kind) => kind === "language" || media[kind]?.length || !provider.set);
   const hasConnectionFields = Boolean(provider.custom || oauthMethod || isMultiStep || ownKey || pluginKeys.length || provider.canBaseUrl);
   const pluginSettingsPages = from && !from.disabled ? (from.pages ?? []).filter((page) => page.place === "settings") : [];
+  const pluginSidebarPages = from && !from.disabled && !from.problems?.length ? (from.pages ?? []).filter((page) => page.place === "sidebar") : [];
   const hasDeclaredSettingsPages = Boolean(from && (from.pages ?? []).some((page) => page.place === "settings"));
   return (
     <div className="settings-provider-detail">
@@ -1569,13 +1582,26 @@ function ProviderDetail({ id }: { id: string }) {
             <Kinds provider={provider} />
           </p>
         </div>
-        {(configured || hasPluginKey) && local ? (
+        {pluginSidebarPages.length || ((configured || hasPluginKey) && local) ? (
           <div className="settings-detail-actions">
-            <Switch
-              checked={provider.enabled}
-              label={t("settings.providerEnableName", { name })}
-              onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
-            />
+            {pluginSidebarPages.map((page) => (
+              <Button
+                key={page.id}
+                size="sm"
+                variant="secondary"
+                icon={<ArrowRight size="sm" />}
+                onClick={() => navigate(pluginPagePath({ plugin: from!.name, id: page.id }))}
+              >
+                {t("plugins.openPage", { title: page.title ? wordsIn(page.title) : name })}
+              </Button>
+            ))}
+            {(configured || hasPluginKey) && local ? (
+              <Switch
+                checked={provider.enabled}
+                label={t("settings.providerEnableName", { name })}
+                onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
+              />
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -1670,6 +1696,15 @@ function ProviderDetail({ id }: { id: string }) {
           <ProviderFields provider={provider} from={from} switchingToKey={switchingToKey} onKeySaved={() => setSwitchingToKey(false)} load={load} />
         </Group>
       ) : null}
+      {from?.endpointsSpec ? (
+        <PluginEndpointsSection
+          plugin={from.name}
+          spec={from.endpointsSpec}
+          endpoints={from.endpoints ?? []}
+          local={local}
+          onChanged={load}
+        />
+      ) : null}
       {pluginSettingsPages.map((page) => (
         <Group
           key={page.id}
@@ -1685,15 +1720,20 @@ function ProviderDetail({ id }: { id: string }) {
         title={t("settings.providerModelsTitle")}
         bare={provider.enabled && (configured || hasPluginKey) && (kinds.length > 0 || Boolean(customModelsByKind?.unassigned.length))}
         actions={
-          local && (provider.custom || (builtInLanguage && configured && provider.enabled)) ? (
+          local &&
+          (provider.custom ||
+            (builtInLanguage && configured && provider.enabled) ||
+            (provider.dynamicModels && provider.enabled && (configured || hasPluginKey))) ? (
             <>
-              <IconButton
-                size="sm"
-                label={t("settings.providerAddModel")}
-                onClick={() => (provider.custom ? setAddingCustomModel(true) : setAddingBuiltInModels(true))}
-              >
-                <Plus size="sm" />
-              </IconButton>
+              {provider.custom || (builtInLanguage && configured && provider.enabled) ? (
+                <IconButton
+                  size="sm"
+                  label={t("settings.providerAddModel")}
+                  onClick={() => (provider.custom ? setAddingCustomModel(true) : setAddingBuiltInModels(true))}
+                >
+                  <Plus size="sm" />
+                </IconButton>
+              ) : null}
               <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={refreshing} onClick={() => void refreshModels()}>
                 <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
               </IconButton>
@@ -1758,7 +1798,7 @@ function ProviderDetail({ id }: { id: string }) {
       {from ? (
         <Group title={t("settings.providerPlugin")}>
           {(() => {
-            const pluginHasKey = Object.values(from.keys).some(Boolean);
+            const pluginHasKey = Object.values(from.keys).some(Boolean) || Boolean(from.endpoints?.length);
             const pluginInactive = Boolean(from.disabled || (from.builtIn && pluginHasKey));
             return (
               <Row
