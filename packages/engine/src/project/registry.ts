@@ -142,7 +142,7 @@ export async function readPluginInfo(pluginFolder: string): Promise<ProjectPlugi
   return value;
 }
 
-export async function readSkillInfo(root: string, skillFolder: string, settings?: Record<string, unknown>): Promise<ProjectSkillInfo | undefined> {
+export function readSkillInfo(root: string, skillFolder: string, settings?: Record<string, unknown>): ProjectSkillInfo | undefined {
   const dirs = discoverSkillDirs(skillFolder);
   const found = dirs.map((dir) => {
     const read = readSkill(dir);
@@ -153,7 +153,6 @@ export async function readSkillInfo(root: string, skillFolder: string, settings?
       description: read?.description || "",
       summary: read?.summary,
       categories: read?.categories,
-      coverFile: findLocalCover(dir),
     };
   });
   const rawCol = settings?.collection;
@@ -172,12 +171,13 @@ export async function readSkillInfo(root: string, skillFolder: string, settings?
   const isCollection = found.length > 1;
   const categories = [...new Set(found.flatMap((each) => each.categories ?? []))];
   const rootCover = findLocalCover(root);
-  const coverAbs =
-    (isCollection && rootCover ? path.join(root, rootCover) : undefined) ??
-    (primary?.coverFile ? path.join(primary.dir, primary.coverFile) : undefined) ??
-    (rootCover ? path.join(root, rootCover) : undefined);
-  const cover = coverAbs ? relativePath(root, coverAbs) : undefined;
-  const coverVersion = coverAbs ? await pictureVersion(coverAbs) : undefined;
+  const primaryCover = !(isCollection && rootCover) && primary ? findLocalCover(primary.dir) : undefined;
+  const pickedCover =
+    (isCollection && rootCover ? { abs: path.join(root, rootCover.file), version: rootCover.version } : undefined) ??
+    (primary && primaryCover ? { abs: path.join(primary.dir, primaryCover.file), version: primaryCover.version } : undefined) ??
+    (rootCover ? { abs: path.join(root, rootCover.file), version: rootCover.version } : undefined);
+  const cover = pickedCover ? relativePath(root, pickedCover.abs) : undefined;
+  const coverVersion = pickedCover?.version;
   const canonicalSlug = isCollection
     ? collection?.repository || folderName
     : primary?.name && primary.name !== "my-skill"
@@ -331,7 +331,7 @@ export class ProjectRegistry {
           : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
       const symbol = !visuals || missing || kind !== "game" ? undefined : await chosenSymbol(record.root, settings);
       const pluginInfo = visuals && pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
-      const skillInfo = visuals && skillFolder ? await readSkillInfo(record.root, skillFolder, settings) : undefined;
+      const skillInfo = visuals && skillFolder ? readSkillInfo(record.root, skillFolder, settings) : undefined;
       return {
         ...record,
         name: path.basename(record.root),

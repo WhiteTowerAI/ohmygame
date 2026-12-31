@@ -453,7 +453,7 @@ export function SkillBuilder({
         ) : null}
 
         <header className="plugin-head">
-          <SkillTile size="lg" slug={selectedSlug} name={selectedTitle} cover={selectedCover} preferMonogram />
+          <SkillTile size="lg" slug={selectedSlug} name={selectedTitle} cover={selectedCover} />
           <div>
             <h1>
               <span>{selectedTitle}</span>

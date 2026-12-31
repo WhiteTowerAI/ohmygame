@@ -20,8 +20,15 @@ export const SKILL_COVER_MAX_BYTES = 5 * 1024 * 1024;
 export const SKILL_COVER_FILE = /^cover\.(?:webp|png|jpe?g)$/i;
 const COVER_EXTENSION_PRIORITY = [".webp", ".png", ".jpg", ".jpeg"];
 
-/** Finds a top-level regular non-symlink `cover.{webp,png,jpg,jpeg}` file (≤ 5 MB) inside a Skill folder. */
-export function findLocalCover(folder: string): string | undefined {
+export interface LocalCover {
+  /** Top-level filename inside the Skill folder (e.g. `cover.webp`). */
+  file: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) matching `/v1/files` and `/v1/skill-cover`'s `?v=` immutable check. */
+  version: string;
+}
+
+/** Finds a top-level regular non-symlink `cover.{webp,png,jpg,jpeg}` file (≤ 5 MB) inside a Skill folder with its cache revision token. */
+export function findLocalCover(folder: string): LocalCover | undefined {
   let root: string;
   try {
     root = realpathSync(folder);
@@ -48,7 +55,7 @@ export function findLocalCover(folder: string): string | undefined {
     try {
       const info = lstatSync(full);
       if (info.isSymbolicLink() || !info.isFile() || info.size <= 0 || info.size > SKILL_COVER_MAX_BYTES) continue;
-      return name;
+      return { file: name, version: `${Math.trunc(info.mtimeMs)}-${info.size}` };
     } catch {
       continue;
     }
@@ -565,6 +572,49 @@ export function listProjectOwnSkills(project: string, sharedNames: ReadonlySet<s
     ...own.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: EVERY_AGENT })),
     ...claudes.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: ["claude" as const] })),
   ];
+}
+
+/** True when `name` is a single non-hidden directory segment safe to join under a Skill root. */
+const isSafeSkillFolderName = (name: string) => Boolean(name) && !name.startsWith(".") && !/[/\\\0]/.test(name);
+
+/** Resolves a single Skill folder directly under `baseDir` without scanning sibling Skills. */
+function directSkillFolder(baseDir: string, name: string): string | undefined {
+  if (!isSafeSkillFolderName(name)) return undefined;
+  const folder = path.join(baseDir, name);
+  if (!isInsidePath(baseDir, folder)) return undefined;
+  if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+  return readSkill(folder) ? folder : undefined;
+}
+
+/**
+ * Resolves a single Skill's folder in O(1) when `scope` is known (avoiding full-library `SKILL.md` scans on
+ * concurrent `GET /v1/skill-cover` requests), falling back to `listSkills` only when `scope` is omitted.
+ */
+export function resolveSkillFolder(
+  home: string,
+  target: { name: string; scope?: SkillScope; plugin?: string; root?: string },
+  snapshot?: PluginSnapshot,
+): string | undefined {
+  const { name, scope, plugin, root } = target;
+  if (!isSafeSkillFolderName(name)) return undefined;
+  if (scope === "builtin") return name === "ohmygame" ? builtinSkill() : undefined;
+  if (scope === "global") return name === "ohmygame" ? undefined : directSkillFolder(globalSkills(home), name);
+  if (scope === "project") {
+    if (!root) return undefined;
+    return directSkillFolder(path.join(root, PROJECT_SKILLS), name) ?? directSkillFolder(path.join(root, ".claude", "skills"), name);
+  }
+  if (scope === "plugin" && plugin) {
+    if (name === "ohmygame") return undefined;
+    const owner = (snapshot ?? readPluginSnapshot(home)).active.find((entry) => entry.name === plugin);
+    if (!owner || typeof owner.manifest.skills !== "string") return undefined;
+    const base = path.resolve(owner.folder, owner.manifest.skills);
+    if (!isInsidePath(owner.folder, base)) return undefined;
+    return directSkillFolder(base, name);
+  }
+  const matching = listSkills(home, root, snapshot).filter(
+    (skill) => skill.name === name && (!scope || skill.scope === scope) && (!plugin || skill.plugin === plugin),
+  );
+  return (matching.find((each) => each.on) ?? matching[0])?.folder;
 }
 
 /** The folders of the Skills a chat in `project` hands to its agent. */

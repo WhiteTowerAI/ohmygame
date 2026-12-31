@@ -99,6 +99,7 @@ export interface CheckedSkill {
   categories?: string[];
   displayVersion?: string;
   cover?: string;
+  coverVersion?: string;
   descriptionChars: number;
   estimatedTokens: number;
   bodyTokens: number;
@@ -396,7 +397,7 @@ export function checkSkillFolder(root: string): SkillCheckResult {
       ...(parsed?.summary ? { summary: parsed.summary } : {}),
       ...(parsed?.categories?.length ? { categories: parsed.categories } : {}),
       ...(parsed?.displayVersion ? { displayVersion: parsed.displayVersion } : {}),
-      ...(cover ? { cover } : {}),
+      ...(cover ? { cover: cover.file, coverVersion: cover.version } : {}),
       descriptionChars: description.length,
       estimatedTokens,
       bodyTokens,

@@ -2695,17 +2695,34 @@ describe("with the engine", () => {
       );
       writeFileSync(path.join(skillSrc, "README.md"), "# Retro FX\n\nEnglish guide.\n");
       writeFileSync(path.join(skillSrc, "README.zh-CN.md"), "# 复古特效\n\n中文指南。\n");
-      writeFileSync(path.join(skillSrc, "shot.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]));
+      const retroCoverBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]);
+      writeFileSync(path.join(skillSrc, "shot.png"), retroCoverBytes);
+      writeFileSync(path.join(skillSrc, "cover.png"), retroCoverBytes);
       expect(there("skill", "add", skillSrc, "--yes").code).toBe(0);
       const inGame = (...args: string[]) => run({ home: pluginHome, cwd: gameDir }, args);
-      expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({
+      const retroListed = JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx") as {
+        name: string;
+        cover?: string;
+        coverVersion?: string;
+      };
+      expect(retroListed).toMatchObject({
         name: "retro-fx",
         description: "Retro shader tips",
         displayName: { "zh-CN": "复古特效" },
         summary: { "zh-CN": "复古像素与着色器技巧" },
         categories: ["art-style", "feel"],
+        cover: "cover.png",
+        coverVersion: expect.stringMatching(/^\d+-\d+$/),
       });
+      const endpoint = JSON.parse(readFileSync(path.join(pluginHome, "run", "endpoint.json"), "utf8")) as { url: string; token: string };
+      const retroCoverRes = await fetch(
+        `${endpoint.url}/v1/skill-cover?${new URLSearchParams({ name: "retro-fx", scope: "global", v: retroListed.coverVersion! })}`,
+        { headers: { authorization: `Bearer ${endpoint.token}` } },
+      );
+      expect(retroCoverRes.status).toBe(200);
+      expect(Buffer.from(await retroCoverRes.arrayBuffer()).equals(retroCoverBytes)).toBe(true);
       expect(JSON.parse(inGame("skill", "show", "retro-fx", "--locale", "zh-CN", "--json").stdout).result.data).toMatchObject({
+        skill: { cover: "cover.png", coverVersion: retroListed.coverVersion },
         readmeFile: "README.zh-CN.md",
         readme: "# 复古特效\n\n中文指南。\n",
       });
@@ -2819,6 +2836,13 @@ describe("with the engine", () => {
       expect(JSON.parse(inGame("skill", "show", "retro-fx", "--file", "shot.png", "--json").stdout).result.data.image).toMatch(/^data:image\/png;base64,/);
       expect(inGame("skill", "move", "retro-fx", "--to", "project", "--yes").code).toBe(0);
       expect(existsSync(path.join(gameDir, ".agents", "skills", "retro-fx", "SKILL.md"))).toBe(true);
+      const everywhereAfterMove = JSON.parse(there("skill", "list", "--everywhere", "--json").stdout).result.data.projects as {
+        root: string;
+        skills: { name: string; scope: string; cover?: string; coverVersion?: string }[];
+      }[];
+      expect(everywhereAfterMove.find((each) => realpathSync(each.root) === realpathSync(gameDir))?.skills).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "retro-fx", scope: "project", cover: "cover.png", coverVersion: expect.stringMatching(/^\d+-\d+$/) })]),
+      );
 
       // Skill Studio & Plugin Studio CLI e2e: new --kind skill, project skill, skill check/dev/mode/lab/studio, plugin studio.
       const studioCreated = JSON.parse(there("new", "--kind", "skill", "--json").stdout).result.data as { root: string; kind: string };

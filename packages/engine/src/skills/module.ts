@@ -1,12 +1,13 @@
 // The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts.
 import { createHash } from "node:crypto";
 import { expandTilde, isWithinPath, nameProblem, relativePath, samePath } from "../core/relative.ts";
-import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch } from "node:fs";
+import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, watch } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { isSkillReadmeFile, rankLocalSkillReadmes, rankMarketSkillReadmes, SKILL_CATEGORY_IDS } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
+import { serveFile } from "../core/files.ts";
 import type { EngineModule } from "../core/module.ts";
 import { openFolder } from "../core/process.ts";
 import { UPLOADS } from "../core/server.ts";
@@ -21,7 +22,7 @@ import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
 import { ReviewStore } from "../plugins/store.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, hashSkillFolder, install, installedIds, type InstallExpectation, loadRecords, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkills, stageSource } from "./install.ts";
-import { activeProjectPlugins, globalSkills, listProjectOwnSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, readSkillText, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { activeProjectPlugins, findLocalCover, globalSkills, listProjectOwnSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, readSkillText, resolveSkillFolder, type Skill, SKILL_COVER_MAX_BYTES, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { cachedMarket, type MarketIndex, type MarketSkill, marketUrl, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap, withLinks } from "./market.ts";
 import { type Collection, prepare, publish, type PublishCover, type PublishOptions, remoteCollectionSkills, slug } from "./publish.ts";
 import { SKILL_STUDIO_NOTES, syncSkillAuthoringSkill } from "./authoring-skill.ts";
@@ -185,8 +186,50 @@ export async function initSkillStudioBase(root: string): Promise<void> {
 }
 
 export function skillsModule(): EngineModule {
-  return ({ home, catalog, config, log, publish: emit, onRelease, plugins }) => {
+  return ({ home, catalog, config, log, publish: emit, onRelease, plugins, route }) => {
     const notifyChanged = (project?: string) => emit("skills.changed", project ? { project } : {});
+    // GET /v1/skill-cover?name=<skill>[&scope=<scope>][&plugin=<plugin>][&root=<project>][&v=<rev>]: local cover.{webp,png,jpg,jpeg}
+    // for an installed or project Skill, streamed with ETag/immutable caching and strict containment checks.
+    route("skill-cover", async (url, response, request) => {
+      const notFound = (message: string) => {
+        const body = Buffer.from(message);
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "content-length": body.length, "cache-control": "no-store" });
+        response.end(body);
+      };
+      const name = url.searchParams.get("name") ?? "";
+      const scope = url.searchParams.get("scope") ?? "";
+      const plugin = url.searchParams.get("plugin") ?? "";
+      const root = url.searchParams.get("root") ?? "";
+      if (!name) return notFound("Missing Skill name");
+      if (scope && scope !== "builtin" && scope !== "plugin" && scope !== "global" && scope !== "project") {
+        return notFound("Unknown Skill scope");
+      }
+      if (scope === "project" && !root) return notFound("Missing project root");
+      if (root) {
+        const known = (await ProjectRegistry.for(home).has(root)) && existsSync(path.join(root, PROJECT_FILE));
+        if (!known) return notFound("Not a known project");
+      }
+      const folder = resolveSkillFolder(
+        home,
+        {
+          name,
+          ...(scope ? { scope: scope as Skill["scope"] } : {}),
+          ...(plugin ? { plugin } : {}),
+          ...(root ? { root } : {}),
+        },
+        plugins.snapshot(),
+      );
+      if (!folder) return notFound("No such Skill");
+      const cover = findLocalCover(folder);
+      if (!cover) return notFound("No cover");
+      const version = url.searchParams.get("v");
+      const query = version ? `?v=${encodeURIComponent(version)}` : "";
+      await serveFile(folder, `/${encodeURIComponent(cover.file)}${query}`, response, {
+        cacheable: true,
+        headers: { "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff" },
+        request,
+      });
+    });
     const reviews = new ReviewStore("Skill");
     const watchers = new Map<string, () => void>();
     const unwatchDev = (name: string) => {
@@ -262,18 +305,20 @@ export function skillsModule(): EngineModule {
       if (!root) throw new EngineError("invalid_input", "--project needs a folder inside a project", { next: "omg skill add <source> (for every project)" });
       return { scope: "project", root };
     };
-    /** A Skill with where it was installed from, install timestamp, dev/mode flags, and any newer market version in the cached index. */
+    /** A Skill with its local cover metadata, install provenance, dev/mode flags, and any newer market version in the cached index. */
     const withRecords = (root: string | undefined, marketSkills?: Map<string, MarketSkill>, places = loadRecords(home).value.places) => {
       const globalPlace = places.global;
       const projectPlace = root ? places[root] : undefined;
       return (skill: Skill) => {
+        const localCover = findLocalCover(skill.folder);
+        const base = localCover ? { ...skill, cover: localCover.file, coverVersion: localCover.version } : skill;
         const record = skill.scope === "global" ? globalPlace?.[skill.name] : skill.scope === "project" ? projectPlace?.[skill.name] : undefined;
         const marketEntry = record?.id && record.version ? marketSkills?.get(record.id) : undefined;
         const latest = marketEntry?.release.version;
         const update = latest && latest !== record!.version ? latest : undefined;
         return record
           ? {
-              ...skill,
+              ...base,
               source: record.source,
               ...(record.dev ? { dev: true as const } : {}),
               ...(skill.scope === "global" ? { mode: record.mode === "on-demand" ? ("on-demand" as const) : ("always" as const) } : {}),
@@ -283,7 +328,7 @@ export function skillsModule(): EngineModule {
               ...(update && marketEntry?.displayVersion ? { updateDisplayVersion: marketEntry.displayVersion } : {}),
               ...(update && marketEntry?.updatedAt ? { updateAt: marketEntry.updatedAt } : {}),
             }
-          : skill;
+          : base;
       };
     };
     const cachedMarketSkills = (): Map<string, MarketSkill> => {
@@ -1356,15 +1401,12 @@ export function skillsModule(): EngineModule {
               const linked = Boolean(rec?.dev && rec.source === realSkill && linkExists);
               const installedFrom = !linked && existsSync(path.join(globalRoot, skill.name, "SKILL.md")) ? (rec?.source ?? "global") : undefined;
               const skillRel = relativePath(root, skill.folder);
-              const coverStat = skill.cover ? statSync(path.join(skill.folder, skill.cover), { throwIfNoEntry: false }) : undefined;
-              const coverVersion = coverStat?.isFile() ? `${Math.trunc(coverStat.mtimeMs)}-${coverStat.size}` : undefined;
               const filesList = filesOf(skill.folder);
               const readableReadmes = await readableReadmesOf(realSkill, filesList);
               return {
                 ...skill,
                 relative: skillRel,
                 ...(skill.cover ? { cover: `${skillRel}/${skill.cover}` } : {}),
-                ...(coverVersion ? { coverVersion } : {}),
                 linked,
                 mode: linked && rec?.mode === "on-demand" ? ("on-demand" as const) : ("always" as const),
                 ...(installedFrom ? { installedFrom } : {}),

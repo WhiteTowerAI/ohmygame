@@ -1019,7 +1019,7 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
       mention.kind === "plugin" ? (
         <PluginTile size="xs" slug={mention.name} name={mention.title ?? mention.name} icon={mention.icon} />
       ) : (
-        <SkillTile size="xs" slug={mention.name} name={mention.title ?? mention.name} categories={mention.categories} plugin={mention.plugin} />
+        <SkillTile size="xs" slug={mention.name} name={mention.title ?? mention.name} cover={mention.cover} plugin={mention.plugin} />
       ),
     label: mention.title ?? mention.name,
     ...(mention.description ? { description: mention.description } : {}),

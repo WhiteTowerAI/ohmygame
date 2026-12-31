@@ -1411,7 +1411,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             {preview.skills.map((skill) => {
               const row = (
                 <span className="skills-open-row">
-                  <SkillTile size="sm" slug={skill.name} name={skill.name} preferMonogram />
+                  <SkillTile size="sm" slug={skill.name} name={skill.name} />
                   <span className="skills-open-row-text">
                     <strong>{skill.name}</strong>
                     <small>{skill.description || t("skills.noDescription")}</small>

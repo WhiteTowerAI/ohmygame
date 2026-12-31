@@ -655,7 +655,6 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
         slug={info?.slug ?? project.name}
         name={projectDisplayName(project)}
         cover={cover}
-        preferMonogram
       />
     );
   }

@@ -7973,15 +7973,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   padding: 6px var(--space-2);
 }
 
-.skills-dir-bare-icon {
-  display: inline-grid;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  color: var(--color-text-tertiary);
-}
-
 .skills-dir-open:focus-visible {
   outline: var(--focus-ring);
   outline-offset: -2px;
@@ -7991,6 +7982,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   width: 36px;
   height: 36px;
   border-radius: 9px;
+}
+
+.skills-dir-row.is-compact .skills-dir-open .plugin-tile {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.skills-open-row > .plugin-tile:not(.plugin-tile-sm) {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
 }
 
 .skills-dir-label {

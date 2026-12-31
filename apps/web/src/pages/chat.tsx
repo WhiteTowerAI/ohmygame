@@ -23,7 +23,7 @@ import {
 import { useChoiceValue } from "../choices.ts";
 import { isComposing } from "../keys.ts";
 import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
-import { engine, listProjects, onNewEvents, onResync } from "../engine.ts";
+import { engine, listProjects, onNewEvents, onResync, skillCoverUrl } from "../engine.ts";
 import { pathName, samePath } from "../paths.ts";
 import { projectPath } from "../shell.tsx";
 import { type FileDiff } from "../diff-view.tsx";
@@ -128,7 +128,7 @@ export interface Mention {
   title?: string;
   description?: string;
   icon?: string;
-  categories?: string[];
+  cover?: string;
   plugin?: { slug: string; name: string; icon?: string };
   starred?: boolean;
 }
@@ -173,36 +173,40 @@ export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
         },
       ];
     }),
-    ...(
-      skills.data as {
+    ...(() => {
+      const skillData = skills.data as {
+        project?: string;
         skills: {
           name: string;
           description: string;
           displayName?: Record<string, string>;
           summary?: Record<string, string>;
-          categories?: string[];
+          cover?: string;
+          coverVersion?: string;
           scope?: string;
           plugin?: string;
           on: boolean;
           off?: string;
         }[];
-      }
-    ).skills
-      .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
-      .map((skill): Mention => {
-        const owner = skill.scope === "plugin" && skill.plugin ? pluginByName.get(skill.plugin) : undefined;
-        return {
-          kind: "skill",
-          name: skill.name,
-          ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
-          description: skill.summary ? wordsIn(skill.summary) : skill.description,
-          ...(skill.categories?.length ? { categories: skill.categories } : {}),
-          ...(skill.scope === "plugin" && skill.plugin
-            ? { plugin: { slug: skill.plugin, name: owner?.displayName ? wordsIn(owner.displayName) : skill.plugin, ...(owner?.icon ? { icon: owner.icon } : {}) } }
-            : {}),
-          ...(skill.on ? { starred: true } : {}),
-        };
-      }),
+      };
+      return skillData.skills
+        .filter((skill) => skill.on || skill.off === "unstarred" || skill.off === "on-demand")
+        .map((skill): Mention => {
+          const owner = skill.scope === "plugin" && skill.plugin ? pluginByName.get(skill.plugin) : undefined;
+          const cover = skillCoverUrl(skill, skill.scope === "project" ? skillData.project : undefined);
+          return {
+            kind: "skill",
+            name: skill.name,
+            ...(skill.displayName ? { title: wordsIn(skill.displayName) } : {}),
+            description: skill.summary ? wordsIn(skill.summary) : skill.description,
+            ...(cover ? { cover } : {}),
+            ...(skill.scope === "plugin" && skill.plugin
+              ? { plugin: { slug: skill.plugin, name: owner?.displayName ? wordsIn(owner.displayName) : skill.plugin, ...(owner?.icon ? { icon: owner.icon } : {}) } }
+              : {}),
+            ...(skill.on ? { starred: true } : {}),
+          };
+        });
+    })(),
   ];
 }
 
