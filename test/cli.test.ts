@@ -3325,7 +3325,19 @@ describe("generating", () => {
       if (req.url === "/v1/models") {
         seen.push({ path: req.url, multipart: false, hasMask: false, auth: req.headers.authorization });
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ object: "list", data: [{ id: "llama3.2:latest" }] }));
+        res.end(
+          JSON.stringify({
+            object: "list",
+            data:
+              req.headers.authorization === "Bearer newapi-key"
+                ? [
+                    { id: "gpt-5.4", supported_endpoint_types: ["openai"] },
+                    { id: "claude-only", supported_endpoint_types: ["anthropic"] },
+                    { id: "bytedance-seed/seed-audio-1-5", supported_endpoint_types: ["audio-generation"] },
+                  ]
+                : [{ id: "llama3.2:latest" }],
+          }),
+        );
         return;
       }
       const multipart = (req.headers["content-type"] ?? "").startsWith("multipart/form-data");
@@ -3360,6 +3372,18 @@ describe("generating", () => {
       expect(edit).toMatchObject({ code: 0, stdout: expect.stringContaining("Drew it with Edit Lab img-1:") });
       expect(seen.at(-1)).toEqual({ path: "/v1/images/edits", multipart: true, hasMask: true, auth: "Bearer lab-key" });
 
+      // NewAPI relay auto-discovery keeps dedicated audio models out of Pi and wires alternate language endpoints.
+      const addedRelay = await runAsync({ home: genHome }, ["provider", "add", "NewAPI Relay", url, "--key", "newapi-key"]);
+      expect(addedRelay.code).toBe(0);
+      const piRelayModels = JSON.parse(readFileSync(path.join(genHome, "pi", "models.json"), "utf8")).providers["newapi-relay"].models as {
+        id: string;
+        api?: string;
+        baseUrl?: string;
+      }[];
+      expect(piRelayModels.map((m) => m.id)).toEqual(["gpt-5.4", "claude-only"]);
+      expect(piRelayModels.find((m) => m.id === "claude-only")).toMatchObject({ api: "anthropic-messages", baseUrl: url.replace(/\/v1$/, "") });
+
+      expect(withCodex("provider", "remove", "newapi-relay").code).toBe(0);
       expect(withCodex("provider", "remove", "ollama").code).toBe(0);
       expect(withCodex("provider", "remove", "edit-lab").code).toBe(0);
     } finally {

@@ -639,6 +639,215 @@ describe("network.proxy", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  test("netFetch strips auth headers on cross-origin redirects and preserves Request semantics without a proxy", async () => {
+    const targetReqs: { method?: string; headers: Record<string, string | string[] | undefined>; body: string }[] = [];
+    const target = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      targetReqs.push({ method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") });
+      res.writeHead(200).end("ok");
+    });
+    await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+    const targetUrl = `http://127.0.0.1:${(target.address() as AddressInfo).port}/dest`;
+    const sameOriginReqs: { method?: string; headers: Record<string, string | string[] | undefined>; body: string }[] = [];
+    const pendingResponses: import("node:http").ServerResponse[] = [];
+    const source = createServer(async (req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (reqUrl.pathname === "/hang") {
+        pendingResponses.push(res);
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      if (reqUrl.pathname === "/echo") {
+        res.writeHead(200).end(Buffer.concat(chunks).toString("utf8"));
+        return;
+      }
+      if (reqUrl.pathname === "/rel-start") {
+        res.writeHead(307, { location: "/rel-dest" }).end();
+        return;
+      }
+      if (reqUrl.pathname === "/rel-dest") {
+        sameOriginReqs.push({ method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") });
+        res.writeHead(200).end("same-origin-ok");
+        return;
+      }
+      if (reqUrl.pathname === "/temp-307") {
+        res.writeHead(307, { location: targetUrl }).end();
+        return;
+      }
+      if (reqUrl.pathname === "/perm-308") {
+        res.writeHead(308, { location: targetUrl }).end();
+        return;
+      }
+      if (reqUrl.pathname === "/see-other") {
+        res.writeHead(303, { location: targetUrl }).end();
+        return;
+      }
+      res.writeHead(302, { location: targetUrl }).end();
+    });
+    await new Promise<void>((resolve) => source.listen(0, "127.0.0.1", resolve));
+    const sourceOrigin = `http://127.0.0.1:${(source.address() as AddressInfo).port}`;
+    try {
+      // 1. Cross-origin 302 strips authorization, x-api-key, x-goog-api-key, and POST body headers on GET rewrite.
+      const response = await netFetch(`${sourceOrigin}/start`, {
+        method: "POST",
+        body: "payload",
+        headers: {
+          authorization: "Bearer top-secret",
+          "x-api-key": "anthropic-secret",
+          "x-goog-api-key": "google-secret",
+          "content-type": "text/plain",
+          "content-encoding": "identity",
+          "content-language": "en",
+          "content-location": "/orig",
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(targetReqs[0]?.method).toBe("GET");
+      expect(targetReqs[0]?.headers.authorization).toBeUndefined();
+      expect(targetReqs[0]?.headers["x-api-key"]).toBeUndefined();
+      expect(targetReqs[0]?.headers["x-goog-api-key"]).toBeUndefined();
+      expect(targetReqs[0]?.headers["content-type"]).toBeUndefined();
+      expect(targetReqs[0]?.headers["content-encoding"]).toBeUndefined();
+      expect(targetReqs[0]?.headers["content-language"]).toBeUndefined();
+      expect(targetReqs[0]?.headers["content-location"]).toBeUndefined();
+
+      // 2. Cross-origin 303 on HEAD preserves HEAD method and strips auth headers.
+      const headRes = await netFetch(`${sourceOrigin}/see-other`, {
+        method: "HEAD",
+        headers: { "x-api-key": "anthropic-secret" },
+      });
+      expect(headRes.status).toBe(200);
+      expect(targetReqs[1]?.method).toBe("HEAD");
+      expect(targetReqs[1]?.headers["x-api-key"]).toBeUndefined();
+
+      // 3. Authenticated Request input consumes `bodyUsed` synchronously and preserves body across 200, cross-origin 307/308 (stripping auth), and same-origin relative 307 (keeping auth).
+      const echoReq = new Request(`${sourceOrigin}/echo`, {
+        method: "POST",
+        body: "stream-body",
+        headers: { "x-api-key": "anthropic-secret" },
+      });
+      const echoedPromise = netFetch(echoReq);
+      expect(echoReq.bodyUsed).toBe(true);
+      const echoed = await echoedPromise;
+      expect(echoed.status).toBe(200);
+      expect(await echoed.text()).toBe("stream-body");
+
+      const redir307 = await netFetch(
+        new Request(`${sourceOrigin}/temp-307`, {
+          method: "POST",
+          body: "replay-307",
+          headers: { "x-api-key": "anthropic-secret" },
+        }),
+      );
+      expect(redir307.status).toBe(200);
+      expect(targetReqs[2]?.method).toBe("POST");
+      expect(targetReqs[2]?.body).toBe("replay-307");
+      expect(targetReqs[2]?.headers["x-api-key"]).toBeUndefined();
+
+      const redir308 = await netFetch(
+        new Request(`${sourceOrigin}/perm-308`, {
+          method: "POST",
+          body: "replay-308",
+          headers: { "x-goog-api-key": "google-secret" },
+        }),
+      );
+      expect(redir308.status).toBe(200);
+      expect(targetReqs[3]?.method).toBe("POST");
+      expect(targetReqs[3]?.body).toBe("replay-308");
+      expect(targetReqs[3]?.headers["x-goog-api-key"]).toBeUndefined();
+
+      const relRes = await netFetch(
+        new Request(`${sourceOrigin}/rel-start`, {
+          method: "POST",
+          body: "same-origin-body",
+          headers: { "x-api-key": "anthropic-secret" },
+        }),
+      );
+      expect(relRes.status).toBe(200);
+      expect(sameOriginReqs[0]?.method).toBe("POST");
+      expect(sameOriginReqs[0]?.body).toBe("same-origin-body");
+      expect(sameOriginReqs[0]?.headers["x-api-key"]).toBe("anthropic-secret");
+
+      // 4. redirect: "manual", redirect: "error", and inherited AbortSignal are honored on authenticated Requests.
+      const manual = await netFetch(
+        new Request(`${sourceOrigin}/start`, {
+          redirect: "manual",
+          headers: { "x-goog-api-key": "google-secret" },
+        }),
+      );
+      expect(manual.status).toBe(302);
+
+      await expect(
+        netFetch(
+          new Request(`${sourceOrigin}/start`, {
+            redirect: "error",
+            headers: { "x-api-key": "anthropic-secret" },
+          }),
+        ),
+      ).rejects.toThrow();
+
+      const aborted = new AbortController();
+      aborted.abort();
+      await expect(
+        netFetch(
+          new Request(`${sourceOrigin}/echo`, {
+            signal: aborted.signal,
+            headers: { "x-api-key": "anthropic-secret" },
+          }),
+        ),
+      ).rejects.toThrow();
+      await expect(
+        netFetch(
+          new Request(`${sourceOrigin}/echo`, {
+            method: "POST",
+            body: "never-sent",
+            signal: aborted.signal,
+            headers: { "x-api-key": "anthropic-secret" },
+          }),
+        ),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      await expect(
+        netFetch(
+          new Request(`${sourceOrigin}/echo`, {
+            method: "POST",
+            body: new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("never-sent-stream"));
+                controller.close();
+              },
+            }),
+            duplex: "half",
+            signal: aborted.signal,
+            headers: { "x-api-key": "anthropic-secret" },
+          } as RequestInit),
+        ),
+      ).rejects.toMatchObject({ name: "AbortError" });
+
+      const inFlight = new AbortController();
+      const abortTimer = setTimeout(() => inFlight.abort(), 30);
+      try {
+        await expect(
+          netFetch(
+            new Request(`${sourceOrigin}/hang`, {
+              method: "POST",
+              body: "in-flight-body",
+              signal: inFlight.signal,
+              headers: { "x-api-key": "anthropic-secret" },
+            }),
+          ),
+        ).rejects.toMatchObject({ name: "AbortError" });
+      } finally {
+        clearTimeout(abortTimer);
+      }
+    } finally {
+      for (const res of pendingResponses) res.destroy();
+      await new Promise<void>((resolve) => source.close(() => resolve()));
+      await new Promise<void>((resolve) => target.close(() => resolve()));
+    }
+  });
 });
 
 describe("file watching", () => {

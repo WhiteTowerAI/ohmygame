@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import { Type, type TSchema } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -17,6 +18,7 @@ import {
   CUSTOM_IMAGE_RESOLUTIONS,
   CUSTOM_VIDEO_ASPECT_RATIOS,
   CUSTOM_VIDEO_RESOLUTIONS,
+  matchesHostDomain,
   sameOrigin,
   type CustomImageUsage,
   type CustomProvider,
@@ -25,9 +27,12 @@ import {
 
 const MAX_VIDEO = 256 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 5 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 2 * 60_000;
 const VIDEO_MAX_WAIT_MS = 15 * 60_000;
 const VIDEO_POLL_TIMEOUT_MS = 60_000;
 const MAX_POLL_FAILURES = 3;
+const MAX_PICTURE_BASE64_CHARS = Math.ceil(MAX_PICTURE_BYTES / 3) * 4 + 64;
+const PNG_HEADER = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 6, 8, 10, 12];
 
@@ -116,9 +121,48 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function downloadBytes(url: string, maxBytes: number, headers: Record<string, string>, signal: AbortSignal, label: string): Promise<Buffer> {
-  if (!/^https?:\/\//i.test(url)) throw new EngineError("failed", `${label} returned an invalid download URL`);
-  const response = await netFetch(url, { headers, signal, redirect: "follow" });
+/** Permits HTTPS URLs, loopback HTTP URLs, or HTTP URLs on the provider's own configured origin (blocks third-party HTTP SSRF). */
+function isSafeRemoteUrl(raw: string, baseUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "https:") return true;
+  if (parsed.protocol !== "http:") return false;
+  if (["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) return true;
+  return sameOrigin(raw, baseUrl);
+}
+
+/** Fetches a remote URL while validating `isSafeRemoteUrl` and stripping auth headers on every redirect hop. */
+async function fetchSafeRemote(
+  url: string,
+  baseUrl: string,
+  authHeaders: Record<string, string>,
+  signal: AbortSignal,
+  label: string,
+): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop < 5; hop++) {
+    if (!isSafeRemoteUrl(current, baseUrl)) throw new EngineError("failed", `${label} returned an invalid download URL`);
+    const headers = sameOrigin(current, baseUrl) ? authHeaders : {};
+    const response = await netFetch(current, { headers, signal, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    await response.body?.cancel().catch(() => {});
+    try {
+      current = new URL(location, current).toString();
+    } catch {
+      throw new EngineError("failed", `${label} returned an invalid download URL`);
+    }
+  }
+  throw new EngineError("failed", `${label} redirected too many times`);
+}
+
+async function downloadBytes(url: string, baseUrl: string, maxBytes: number, authHeaders: Record<string, string>, signal: AbortSignal, label: string): Promise<Buffer> {
+  const response = await fetchSafeRemote(url, baseUrl, authHeaders, AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]), label);
   if (!response.ok) throw new EngineError("failed", `Couldn't download from ${label} (HTTP ${response.status})`);
   try {
     const raw = await readResponseBytes(response, maxBytes, label);
@@ -127,6 +171,14 @@ async function downloadBytes(url: string, maxBytes: number, headers: Record<stri
     if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", `File returned by ${label} is too large`);
     throw cause;
   }
+}
+
+function decodeBase64Picture(raw: string, providerName: string): Buffer {
+  const compact = raw.replace(/\r?\n/g, "").trim();
+  if (compact.length > MAX_PICTURE_BASE64_CHARS) throw new EngineError("failed", `${providerName} returned an image that is too large`);
+  const bytes = Buffer.from(compact, "base64");
+  if (bytes.length > MAX_PICTURE_BYTES) throw new EngineError("failed", `${providerName} returned an image that is too large`);
+  return bytes;
 }
 
 async function decodeImagePayload(
@@ -139,16 +191,14 @@ async function decodeImagePayload(
   let bytes: Buffer | undefined;
   if (typeof payload?.b64_json === "string" && payload.b64_json.trim()) {
     const cleaned = payload.b64_json.trim().replace(/^data:[^,]*,/, "");
-    if (cleaned.length > Math.ceil(MAX_PICTURE_BYTES / 3) * 4 + 64) throw new EngineError("failed", `${providerName} returned an image that is too large`);
-    bytes = Buffer.from(cleaned, "base64");
+    bytes = decodeBase64Picture(cleaned, providerName);
   } else if (typeof payload?.url === "string" && payload.url.trim()) {
     const trimmed = payload.url.trim();
     if (trimmed.startsWith("data:")) {
-      const match = /^data:image\/[^;]+;base64,(.+)$/i.exec(trimmed);
-      if (match?.[1]) bytes = Buffer.from(match[1], "base64");
+      const match = /^data:image\/[^;]+;base64,(.+)$/is.exec(trimmed);
+      if (match?.[1]) bytes = decodeBase64Picture(match[1], providerName);
     } else {
-      const headers = sameOrigin(trimmed, baseUrl) ? authHeaders : {};
-      bytes = await downloadBytes(trimmed, MAX_PICTURE_BYTES, headers, signal, providerName);
+      bytes = await downloadBytes(trimmed, baseUrl, MAX_PICTURE_BYTES, authHeaders, signal, providerName);
     }
   }
   const type = bytes && pictureType(bytes);
@@ -217,6 +267,17 @@ async function readMask(file: string | undefined, cwd: string, root: string): Pr
   return bytes;
 }
 
+/** Validates PNG IHDR signature, CRC, and dimensions before paying for a masked edit. */
+function pngSize(bytes: Buffer, label: string): string {
+  if (bytes.length < 57 || !bytes.subarray(0, 16).equals(PNG_HEADER) || bytes.readUInt32BE(29) !== crc32(bytes.subarray(12, 29))) {
+    throw new EngineError("invalid_input", `${label} must be a PNG for a masked edit`);
+  }
+  const width = bytes.readInt32BE(16);
+  const height = bytes.readInt32BE(20);
+  if (width <= 0 || height <= 0) throw new EngineError("invalid_input", `${label} has invalid PNG dimensions`);
+  return `${width}x${height}`;
+}
+
 async function runOpenAiImages(
   provider: CustomProvider,
   baseUrl: string,
@@ -235,6 +296,16 @@ async function runOpenAiImages(
   const authHeaders: Record<string, string> = secret ? { authorization: `Bearer ${secret}` } : {};
   let response: Response;
   if (refs.length) {
+    if (mask) {
+      const firstSize = pngSize(refs[0]!.bytes, "The first picture");
+      const maskSize = pngSize(mask, "The mask");
+      if (maskSize !== firstSize) {
+        throw new EngineError("invalid_input", `The mask must match the first picture's dimensions (${firstSize})`);
+      }
+      if (mask[25] !== 4 && mask[25] !== 6) {
+        throw new EngineError("invalid_input", "The mask needs a PNG alpha channel. Make the area to redraw transparent.");
+      }
+    }
     const form = new FormData();
     form.set("model", model);
     form.set("prompt", prompt);
@@ -270,7 +341,7 @@ async function runGeminiImages(
   signal: AbortSignal,
 ): Promise<{ bytes: Buffer; type: PictureType }> {
   const endpoint = geminiGenerateContentUrl(baseUrl, model);
-  const googleNative = provider.api === "google-generative-ai" || new URL(endpoint).hostname.endsWith("googleapis.com");
+  const googleNative = provider.api === "google-generative-ai" || matchesHostDomain(endpoint, "googleapis.com");
   const headers: Record<string, string> = {
     "content-type": "application/json",
     ...(secret ? (googleNative ? { "x-goog-api-key": secret } : { authorization: `Bearer ${secret}`, "x-goog-api-key": secret }) : {}),
@@ -313,7 +384,7 @@ async function runGeminiImages(
     const detail = reason && reason !== "STOP" ? ` (${String(reason)})` : "";
     throw new EngineError("failed", `${provider.name} returned no picture${detail}${said ? `: ${said.slice(0, 300)}` : ""}`);
   }
-  const bytes = Buffer.from(inline.data, "base64");
+  const bytes = decodeBase64Picture(inline.data, provider.name);
   const type = pictureType(bytes);
   if (!type) throw new EngineError("failed", `${provider.name} returned an unsupported picture format`);
   return { bytes, type };
@@ -377,14 +448,15 @@ function extractChatImageRef(message: Record<string, unknown> | undefined): { b6
   // 3. String `message.content` (common on NewAPI / OneAPI relays wrapping Gemini Image or GPT-4o Image).
   if (typeof message.content === "string" && message.content.trim()) {
     const text = message.content;
-    const dataUri = /data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\s]+/i.exec(text);
+    const markdownDataUri = /!\[[^\]]*\]\((data:image\/(?:png|jpe?g|webp);base64,[^)]+)\)/i.exec(text);
+    if (markdownDataUri?.[1]) return { url: markdownDataUri[1].replace(/\s+/g, "") };
+    // Allow MIME line breaks (including indented continuation lines) inside wrapped base64 without consuming space-separated prose.
+    const dataUri = /data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]+)*={0,2}/i.exec(text);
     if (dataUri?.[0]) return { url: dataUri[0].replace(/\s+/g, "") };
     const markdownImage = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/i.exec(text);
     if (markdownImage?.[1]) return { url: markdownImage[1] };
     const directImageUrl = /https?:\/\/[^\s<>"')]+?\.(?:png|jpe?g|webp)(?:\?[^\s<>"')]*)?/i.exec(text);
     if (directImageUrl?.[0]) return { url: directImageUrl[0] };
-    const anyUrl = /https?:\/\/[^\s<>"')]+/i.exec(text);
-    if (anyUrl?.[0]) return { url: anyUrl[0] };
   }
   return undefined;
 }
@@ -472,11 +544,11 @@ function modelConstraints<T extends { id: string }>(
 export function customImageEntry(provider: CustomProvider, models: CustomImageModelSpec[], key: () => string | undefined): Entry {
   const byId = new Map(models.map((item) => [item.id, item]));
   const ratios = uniqueStrings(
-    models.flatMap((item) => item.usage.aspectRatios ?? []),
+    models.flatMap((item) => (item.usage.aspectRatios?.length ? item.usage.aspectRatios : CUSTOM_IMAGE_ASPECT_RATIOS)),
     CUSTOM_IMAGE_ASPECT_RATIOS,
   );
   const resolutions = uniqueStrings(
-    models.flatMap((item) => item.usage.resolutions ?? []),
+    models.flatMap((item) => (item.usage.resolutions?.length ? item.usage.resolutions : CUSTOM_IMAGE_RESOLUTIONS)),
     CUSTOM_IMAGE_RESOLUTIONS,
   );
   const maxImages = Math.max(...models.map((item) => item.usage.maxReferenceImages ?? 8));
@@ -505,8 +577,8 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
       {
         prompt: Type.String({ minLength: 1, description: "What to draw" }),
         model: modelChoiceSchema(models),
-        aspectRatio: Type.Optional(Type.Union(ratios.map((ratio) => Type.Literal(ratio)), { description: "1:1 when left out" })),
-        resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)), { description: "1K when left out" })),
+        aspectRatio: Type.Optional(Type.Union(ratios.map((ratio) => Type.Literal(ratio)), { description: "Model default (1:1 when supported)" })),
+        resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)), { description: "Model default (1K when supported)" })),
         ...(maxImages > 0 ? { images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxImages, description: "Reference pictures in the project" })) } : {}),
         ...(supportsMask ? { mask: Type.Optional(Type.String({ minLength: 1, description: "PNG mask in the project whose transparent area gets redrawn (with images)" })) } : {}),
       },
@@ -539,6 +611,8 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
         throw new EngineError("invalid_input", `${provider.id}/${modelId} does not support edit masks.`);
       }
       const [refs, mask] = await Promise.all([readReferencePictures(rawImages, cwd, root), readMask(rawMask, cwd, root)]);
+      const effectiveRatio = input.aspectRatio ?? (allowedRatios?.length && !allowedRatios.includes("1:1") ? allowedRatios[0] : undefined);
+      const effectiveRes = input.resolution ?? (allowedRes?.length && !allowedRes.includes("1K") ? allowedRes[0] : undefined);
       const baseUrl = (spec.usage.baseUrl ?? provider.url).replace(/\/+$/, "");
       const secret = key();
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
@@ -546,16 +620,16 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
       let result: { bytes: Buffer; type: PictureType };
       switch (spec.usage.protocol) {
         case "gemini-generate-content":
-          result = await runGeminiImages(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, refs, secret, signal);
+          result = await runGeminiImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, signal);
           break;
         case "openrouter-images":
-          result = await runOpenRouterImages(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, refs, secret, signal);
+          result = await runOpenRouterImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, signal);
           break;
         case "openai-chat-images":
-          result = await runOpenAiChatImages(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, refs, secret, signal);
+          result = await runOpenAiChatImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, signal);
           break;
         default:
-          result = await runOpenAiImages(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, refs, mask, secret, signal);
+          result = await runOpenAiImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, mask, secret, signal);
           break;
       }
       const file = path.join(root, ".ohmygame", "media", provider.id, `${safeFileSegment(modelId)}-${hashBytes(result.bytes)}.${result.type}`);
@@ -570,7 +644,8 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
 async function pollVideoJob(
   provider: CustomProvider,
   pollUrl: string,
-  headers: Record<string, string>,
+  baseUrl: string,
+  authHeaders: Record<string, string>,
   signal: AbortSignal,
   progress: (text: string) => void,
   onStatus: (body: Record<string, unknown>) => string | undefined,
@@ -583,10 +658,13 @@ async function pollVideoJob(
     let statusRes: Response | undefined;
     let statusBody: Record<string, unknown>;
     try {
-      statusRes = await netFetch(pollUrl, {
-        headers,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(VIDEO_POLL_TIMEOUT_MS)]),
-      });
+      statusRes = await fetchSafeRemote(
+        pollUrl,
+        baseUrl,
+        authHeaders,
+        AbortSignal.any([signal, AbortSignal.timeout(VIDEO_POLL_TIMEOUT_MS)]),
+        provider.name,
+      );
       const parsed = (await statusRes.json().catch(() => ({}))) as Record<string, unknown>;
       if (!statusRes.ok) throwProviderHttpError(provider, statusRes.status, parsed);
       statusBody = parsed;
@@ -644,14 +722,21 @@ async function runOpenRouterVideo(
   const created = (await createRes.json().catch(() => ({}))) as { id?: unknown; polling_url?: unknown; error?: unknown };
   if (!createRes.ok) throwProviderHttpError(provider, createRes.status, created);
   const jobId = typeof created.id === "string" && created.id.trim() ? created.id.trim() : undefined;
-  const pollingUrl = typeof created.polling_url === "string" && /^https?:\/\//i.test(created.polling_url) ? created.polling_url : jobId ? `${baseUrl}/videos/${encodeURIComponent(jobId)}` : undefined;
+  const pollingUrl =
+    typeof created.polling_url === "string" && isSafeRemoteUrl(created.polling_url, baseUrl)
+      ? created.polling_url
+      : jobId
+        ? `${baseUrl}/videos/${encodeURIComponent(jobId)}`
+        : undefined;
   if (!jobId || !pollingUrl) throw new EngineError("failed", `${provider.name} returned no video job ID`);
 
-  const contentUrl = await pollVideoJob(provider, pollingUrl, sameOrigin(pollingUrl, baseUrl) ? authHeaders : {}, signal, progress, (statusBody) => {
+  const contentUrl = await pollVideoJob(provider, pollingUrl, baseUrl, authHeaders, signal, progress, (statusBody) => {
     const state = String(statusBody.status ?? "").toLowerCase();
     if (state === "completed" || state === "succeeded" || state === "success") {
-      const unsigned = Array.isArray(statusBody.unsigned_urls) ? statusBody.unsigned_urls.find((item): item is string => typeof item === "string" && /^https?:\/\//i.test(item)) : undefined;
-      return unsigned ?? (typeof statusBody.content_url === "string" && /^https?:\/\//i.test(statusBody.content_url) ? statusBody.content_url : `${baseUrl}/videos/${encodeURIComponent(jobId)}/content`);
+      const unsigned = Array.isArray(statusBody.unsigned_urls)
+        ? statusBody.unsigned_urls.find((item): item is string => typeof item === "string" && isSafeRemoteUrl(item, baseUrl))
+        : undefined;
+      return unsigned ?? (typeof statusBody.content_url === "string" && isSafeRemoteUrl(statusBody.content_url, baseUrl) ? statusBody.content_url : `${baseUrl}/videos/${encodeURIComponent(jobId)}/content`);
     }
     if (["failed", "failure", "error", "expired", "cancelled", "canceled"].includes(state)) {
       throw new EngineError("failed", `${provider.name}: ${errorMessage(statusBody, `video generation ${state}`)}`);
@@ -659,7 +744,7 @@ async function runOpenRouterVideo(
     return undefined;
   });
   progress("Downloading video");
-  return downloadBytes(contentUrl, MAX_VIDEO, sameOrigin(contentUrl, baseUrl) ? authHeaders : {}, signal, provider.name);
+  return downloadBytes(contentUrl, baseUrl, MAX_VIDEO, authHeaders, signal, provider.name);
 }
 
 async function runSeedanceVideo(
@@ -705,11 +790,11 @@ async function runSeedanceVideo(
   const taskId = typeof created.id === "string" && created.id.trim() ? created.id.trim() : undefined;
   if (!taskId) throw new EngineError("failed", `${provider.name} returned no task ID`);
 
-  const videoUrl = await pollVideoJob(provider, `${baseUrl}/contents/generations/tasks/${encodeURIComponent(taskId)}`, authHeaders, signal, progress, (task) => {
+  const videoUrl = await pollVideoJob(provider, `${baseUrl}/contents/generations/tasks/${encodeURIComponent(taskId)}`, baseUrl, authHeaders, signal, progress, (task) => {
     const state = String(task.status ?? "").toLowerCase();
     if (state === "succeeded" || state === "completed") {
       const found = (task.content as { video_url?: unknown } | undefined)?.video_url;
-      if (typeof found !== "string" || !/^https?:\/\//i.test(found)) throw new EngineError("failed", `${provider.name} finished without a video URL`);
+      if (typeof found !== "string" || !isSafeRemoteUrl(found, baseUrl)) throw new EngineError("failed", `${provider.name} finished without a video URL`);
       return found;
     }
     if (["failed", "expired", "cancelled", "canceled"].includes(state)) {
@@ -718,18 +803,18 @@ async function runSeedanceVideo(
     return undefined;
   });
   progress("Downloading video");
-  return downloadBytes(videoUrl, MAX_VIDEO, sameOrigin(videoUrl, baseUrl) ? authHeaders : {}, signal, provider.name);
+  return downloadBytes(videoUrl, baseUrl, MAX_VIDEO, authHeaders, signal, provider.name);
 }
 
 /** `<id> video`: video generation for all models on a custom provider configured with `video` usage. */
 export function customVideoEntry(provider: CustomProvider, models: CustomVideoModelSpec[], key: () => string | undefined): Entry {
   const byId = new Map(models.map((item) => [item.id, item]));
   const ratios = uniqueStrings(
-    models.flatMap((item) => item.usage.aspectRatios ?? []),
+    models.flatMap((item) => (item.usage.aspectRatios?.length ? item.usage.aspectRatios : CUSTOM_VIDEO_ASPECT_RATIOS)),
     CUSTOM_VIDEO_ASPECT_RATIOS,
   );
   const resolutions = uniqueStrings(
-    models.flatMap((item) => item.usage.resolutions ?? []),
+    models.flatMap((item) => (item.usage.resolutions?.length ? item.usage.resolutions : CUSTOM_VIDEO_RESOLUTIONS)),
     CUSTOM_VIDEO_RESOLUTIONS,
   );
   const durations = [...new Set(models.flatMap((item) => item.usage.durations ?? DEFAULT_VIDEO_DURATIONS))].sort((a, b) => a - b);
@@ -792,14 +877,20 @@ export function customVideoEntry(provider: CustomProvider, models: CustomVideoMo
       if (rawImages?.length && rawImages.length > refLimit) {
         throw new EngineError("invalid_input", refLimit ? `${provider.id}/${modelId} takes up to ${refLimit} reference picture${refLimit === 1 ? "" : "s"}.` : `${provider.id}/${modelId} takes no reference pictures.`);
       }
-      const refs = await readReferencePictures(rawImages, cwd, root);
       const mode = (input as { imagesAs?: "frame" | "reference" }).imagesAs ?? spec.usage.referenceMode ?? (spec.usage.protocol === "seedance" ? "frame" : "reference");
+      if (mode === "frame" && (rawImages?.length ?? 0) > 2) {
+        throw new EngineError("invalid_input", `${provider.id}/${modelId} takes at most 2 reference pictures in frame mode (first and last frame).`);
+      }
+      const effectiveRatio = input.aspectRatio ?? (allowedRatios?.length ? allowedRatios[0] : undefined);
+      const effectiveResolution = input.resolution ?? (allowedRes?.length ? allowedRes[0] : undefined);
+      const effectiveSeconds = input.seconds ?? (allowedDurations?.length ? allowedDurations[0] : undefined);
+      const refs = await readReferencePictures(rawImages, cwd, root);
       const baseUrl = (spec.usage.baseUrl ?? provider.url).replace(/\/+$/, "");
       const secret = key();
       const bytes =
         spec.usage.protocol === "seedance"
-          ? await runSeedanceVideo(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, input.seconds, refs, mode, secret, context.signal, context.progress)
-          : await runOpenRouterVideo(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, input.seconds, refs, mode, secret, context.signal, context.progress);
+          ? await runSeedanceVideo(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveResolution, effectiveSeconds, refs, mode, secret, context.signal, context.progress)
+          : await runOpenRouterVideo(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveResolution, effectiveSeconds, refs, mode, secret, context.signal, context.progress);
       const file = path.join(root, ".ohmygame", "media", provider.id, `${safeFileSegment(modelId)}-${hashBytes(bytes)}.mp4`);
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, bytes);
