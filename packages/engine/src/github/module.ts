@@ -103,7 +103,11 @@ export function githubModule(): EngineModule {
           }
           if (!gh) return starFallback();
           try {
-            const ran = await execProgram(gh, ["api", "--hostname", "github.com", "-X", "PUT", `user/starred/${REPO}`], { timeout: GH_TIMEOUT_MS, signal: context.signal });
+            const ran = await execProgram(gh, ["api", "--hostname", "github.com", "-X", "PUT", `user/starred/${REPO}`], {
+              timeout: GH_TIMEOUT_MS,
+              signal: context.signal,
+              env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+            });
             if (ran.code === 0) return { text: `Starred ${REPO} on GitHub.`, data: { starred: true, via: "gh", url: REPO_URL } };
           } catch (cause) {
             if (context.signal.aborted) throw cause;

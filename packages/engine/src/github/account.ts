@@ -166,9 +166,13 @@ export class GitHubAccount {
     this.#signIn = undefined;
   }
 
-  /** True when a GitHub credential record is present on disk, even if unreadable or expired. */
+  /** True when a GitHub credential record is present or locked/unreadable in the secret store. */
   hasStoredAccount(): boolean {
-    return this.#secret.read() !== undefined;
+    try {
+      return this.#secret.read({ strict: true }) !== undefined;
+    } catch {
+      return true;
+    }
   }
 
   /** Runs `task` with GitHub's API as the person. A token GitHub no longer takes signs them out. */
@@ -178,7 +182,7 @@ export class GitHubAccount {
     try {
       return await task(client(saved.token, signal));
     } catch (cause) {
-      if (cause instanceof SignedOut) this.#secret.delete();
+      if (cause instanceof SignedOut) this.invalidateToken(saved.token);
       throw cause;
     }
   }

@@ -615,6 +615,16 @@ describe("installing", () => {
       const account = GitHubAccount.for(home);
       expect(account.invalidateToken("gho_stale")).toBe(false);
       expect(account.token()).toBe("gho_fresh");
+      // A delayed 401 inside session() must not delete a newer token rotated in concurrently.
+      writeFileSync(path.join(home, "github.json"), JSON.stringify({ token: "gho_old", login: "Octo" }));
+      mode = "401-then-tarball-403";
+      await expect(
+        account.session(async (github) => {
+          writeFileSync(path.join(home, "github.json"), JSON.stringify({ token: "gho_fresh", login: "Octo" }));
+          return github.ok("GET", "/repos/maker/demo/releases/latest");
+        }),
+      ).rejects.toMatchObject({ code: "auth_required" });
+      expect(account.token()).toBe("gho_fresh");
       mode = "redirect-429";
       const redir = await client().run("plugin_add", { source: "maker/demo" }, { yes: true }).catch((e) => e);
       expect(redir).toMatchObject({ body: { reason: "github_rate_limit", retryable: true } });

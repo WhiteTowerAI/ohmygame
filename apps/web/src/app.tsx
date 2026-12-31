@@ -3,7 +3,7 @@
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { lazy, type ReactNode, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { syncWindowMeta } from "./appearance.ts";
-import { advanceVersionChoice, type ChoiceSyncState, followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
+import { advanceVersionChoice, followChoices, keepChoice, keepChoicesHere, readChoice, useChoicesSyncState } from "./choices.ts";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { CommunityFaultsNotice } from "./community-faults.tsx";
 import { engine, onNewEvents, onResync, onUnauthorized, projectClient, useCanManageHost, useHostAccessScope } from "./engine.ts";
@@ -75,7 +75,7 @@ export function App() {
   const [onboardingDone, setOnboardingDone] = useState(readOnboardingDone);
   const [choicesReady, setChoicesReady] = useState(() => readOnboardingDone());
   // The engine's choices sync state: only `"synced"` proves `/v1/ui` answered with readable values.
-  const [choicesSync, setChoicesSync] = useState<ChoiceSyncState>("loading");
+  const choicesSync = useChoicesSyncState();
 
   const authPage = path === "/login" || path === "/pair";
   useEffect(() => {
@@ -183,11 +183,14 @@ export function App() {
     }
     if (!host || !signedIn) return;
     if (!readOnboardingDone()) setChoicesReady(false);
-    return followChoices(onNewEvents, (syncState) => {
-      setOnboardingDone(readOnboardingDone());
-      setChoicesReady(true);
-      setChoicesSync(syncState);
-    });
+    return followChoices(
+      onNewEvents,
+      () => {
+        setOnboardingDone(readOnboardingDone());
+        setChoicesReady(true);
+      },
+      onResync,
+    );
   }, [signedIn, shotPage, host, access]);
 
   useEffect(() => {

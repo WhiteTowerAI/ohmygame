@@ -3802,7 +3802,7 @@ describe("omg mcp", () => {
     const ghLog = path.join(starHome, "gh-args.json");
     writeProgram(
       path.join(bin, "gh"),
-      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ghLog)}, JSON.stringify(process.argv.slice(2)));\n`,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ghLog)}, JSON.stringify({ args: process.argv.slice(2), promptDisabled: process.env.GH_PROMPT_DISABLED }));\n`,
     );
     const github = await startFakeGitHub("Octo", [{ access_token: "gho_valid" }], 0);
     const baseEnv = {
@@ -3835,24 +3835,43 @@ describe("omg mcp", () => {
       });
       expect(existsSync(ghLog)).toBe(false);
 
-      // 4. Signed out from OhMyGame GitHub: falls back to local `gh api --hostname github.com -X PUT user/starred/WhiteTowerAI/ohmygame`.
+      // 4. Signed out from OhMyGame GitHub: falls back to local `gh api --hostname github.com -X PUT user/starred/WhiteTowerAI/ohmygame` with prompting disabled.
       const viaGh = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star", "--yes", "--json"]);
       expect(viaGh.code, viaGh.stderr).toBe(0);
       expect(JSON.parse(viaGh.stdout)).toMatchObject({
         result: { data: { starred: true, via: "gh", url: "https://github.com/WhiteTowerAI/ohmygame" } },
       });
-      expect(JSON.parse(readFileSync(ghLog, "utf8"))).toEqual(["api", "--hostname", "github.com", "-X", "PUT", "user/starred/WhiteTowerAI/ohmygame"]);
+      expect(JSON.parse(readFileSync(ghLog, "utf8"))).toEqual({
+        args: ["api", "--hostname", "github.com", "-X", "PUT", "user/starred/WhiteTowerAI/ohmygame"],
+        promptDisabled: "1",
+      });
 
-      // 5. Unreadable stored OhMyGame GitHub credential does not silently fall through to ambient gh CLI.
+      // 5. Corrupt or locked/unreadable stored OhMyGame GitHub credential does not silently fall through to ambient gh CLI.
       rmSync(ghLog, { force: true });
-      writeFileSync(path.join(starHome, "github.json"), "{corrupt", { mode: 0o600 });
+      const credFile = path.join(starHome, "github.json");
+      writeFileSync(credFile, "{corrupt", { mode: 0o600 });
       const corruptOauth = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star", "--yes", "--json"]);
       expect(corruptOauth.code, corruptOauth.stderr).toBe(0);
       expect(JSON.parse(corruptOauth.stdout)).toMatchObject({
         result: { data: { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" } },
       });
       expect(existsSync(ghLog)).toBe(false);
-      rmSync(path.join(starHome, "github.json"), { force: true });
+
+      if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+        writeFileSync(credFile, JSON.stringify({ token: "gho_locked", login: "Octo" }), { mode: 0o600 });
+        chmodSync(credFile, 0o000);
+        try {
+          const lockedOauth = await runAsync({ home: starHome, env: { ...baseEnv, PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, ["github", "star", "--yes", "--json"]);
+          expect(lockedOauth.code, lockedOauth.stderr).toBe(0);
+          expect(JSON.parse(lockedOauth.stdout)).toMatchObject({
+            result: { data: { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" } },
+          });
+          expect(existsSync(ghLog)).toBe(false);
+        } finally {
+          chmodSync(credFile, 0o600);
+        }
+      }
+      rmSync(credFile, { force: true });
 
       // 6. Neither OAuth nor gh on PATH: degrades gracefully with browser URL.
       run({ home: starHome }, ["stop"]);

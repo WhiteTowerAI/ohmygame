@@ -41,6 +41,8 @@ const NAMES = new Set([
   "omg.onboarding",
   "omg.setupBannerDismissed",
   "omg.starPromptDismissed",
+  "omg.starPromptEligible",
+  "omg.starPromptSnoozeUntil",
   "omg.letterSeen",
   "omg.whatsNew.lastSeenVersion",
 ]);
@@ -268,6 +270,26 @@ const unsent = (flushed?: ReadonlyMap<string, string | null>) => {
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** A page on a paired phone: its choices stay in its browser. */
 let here = false;
+let choiceSyncState: ChoiceSyncState = "loading";
+const syncWatchers = new Set<() => void>();
+
+function setChoiceSyncState(next: ChoiceSyncState): void {
+  if (choiceSyncState === next) return;
+  choiceSyncState = next;
+  for (const watcher of syncWatchers) watcher();
+}
+
+function subscribeChoiceSync(changed: () => void): () => void {
+  syncWatchers.add(changed);
+  return () => {
+    syncWatchers.delete(changed);
+  };
+}
+
+/** Current engine `/v1/ui` synchronization state (`"synced"` once authoritative choices or LAN-local mode settled). */
+export function useChoicesSyncState(): ChoiceSyncState {
+  return useSyncExternalStore(subscribeChoiceSync, () => choiceSyncState);
+}
 
 /** For a page that isn't on this computer (a phone's): nothing goes to the engine. */
 export function keepChoicesHere(): void {
@@ -275,6 +297,7 @@ export function keepChoicesHere(): void {
   const cleared = new Map(pending);
   pending.clear();
   unsent(cleared);
+  setChoiceSyncState("synced");
 }
 let send: ((values: Record<string, string | null>) => Promise<unknown>) | undefined;
 let sendConditional: ((values: Record<string, string | null>, ifValues: Record<string, string | null>) => Promise<unknown>) | undefined;
@@ -360,60 +383,102 @@ async function answer(request: Promise<Response>): Promise<unknown> {
 export function followChoices(
   onEvents: (listener: (event: EngineEvent) => void) => () => void,
   onSettled?: (state: Exclude<ChoiceSyncState, "loading">) => void,
+  onResync?: (listener: () => void) => () => void,
 ): () => void {
   here = false;
+  setChoiceSyncState("loading");
   let stopped = false;
+  let syncSeq = 0;
+  let settledOnce = false;
   // The page hears the engine's recent events as it loads: only the changes after the values read count, the ones
   // already in them would replay old choices. Until they are read, changes wait.
-  let since: number | undefined;
+  let syncing = true;
+  let since = -1;
   const waiting: EngineEvent[] = [];
   const hear = (event: EngineEvent) => {
     if (event.type !== "ui.changed") return;
-    if (since === undefined) return void waiting.push(event);
+    if (syncing) return void waiting.push(event);
     if (event.id <= since) return;
     for (const [key, value] of Object.entries((event.data as { values: Record<string, string | null> }).values)) if (isChoice(key)) take(key, value);
   };
-  const stopEvents = onEvents(hear);
-  void answer(fetch("/v1/ui")).then(
-    (result) => {
-      if (stopped) return;
-      const { values, event, unreadable } = result as { values: Record<string, string>; event: number; unreadable?: boolean };
-      if (unreadable) {
-        waiting.length = 0;
-        stopEvents();
-        onSettled?.("unavailable");
-        return;
-      }
-      // Never let stale unconditional pending writes overwrite monotonic version keys.
-      for (const key of MONOTONIC_VERSION_KEYS) pending.delete(key);
-      if (values[MOVED]) {
-        for (const key of Object.keys(localChoices())) if (!(key in values)) take(key, null);
-        for (const [key, value] of Object.entries(values)) if (isChoice(key)) take(key, value);
-      } else {
-        for (const [key, value] of Object.entries({ ...localChoices(), [MOVED]: "1" })) {
-          if (!MONOTONIC_VERSION_KEYS.has(key) && !pending.has(key)) pending.set(key, value);
+  let stopEvents: (() => void) | undefined;
+  const ensureEvents = () => {
+    stopEvents ??= onEvents(hear);
+  };
+  const haltEvents = () => {
+    stopEvents?.();
+    stopEvents = undefined;
+  };
+
+  const syncFromEngine = () => {
+    const seq = ++syncSeq;
+    ensureEvents();
+    // Buffer incoming events while fetching so events from a restarted engine (IDs restarting at 1) apply after the snapshot.
+    syncing = true;
+    waiting.length = 0;
+    void answer(fetch("/v1/ui")).then(
+      (result) => {
+        if (stopped || seq !== syncSeq) return;
+        const { values, event, unreadable } = result as { values: Record<string, string>; event: number; unreadable?: boolean };
+        if (unreadable) {
+          syncing = false;
+          waiting.length = 0;
+          haltEvents();
+          setChoiceSyncState("unavailable");
+          onSettled?.("unavailable");
+          return;
         }
-        unsent();
-      }
-      hydrateUntouchedWindowChoices();
-      since = event;
-      for (const heard of waiting.splice(0)) hear(heard);
-      send = (changed) => answer(fetch("/v1/ui", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body: JSON.stringify({ values: changed }) }));
-      sendConditional = (changed, ifValues) =>
-        answer(fetch("/v1/ui", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body: JSON.stringify({ values: changed, ifValues }) }));
-      flush();
-      onSettled?.("synced");
-    },
-    () => {
-      waiting.length = 0;
-      stopEvents();
-      if (!stopped) onSettled?.("unavailable");
-    },
-  );
+        // Never let stale unconditional pending writes overwrite monotonic version keys.
+        for (const key of MONOTONIC_VERSION_KEYS) pending.delete(key);
+        if (values[MOVED]) {
+          for (const key of Object.keys(localChoices())) if (!(key in values)) take(key, null);
+          for (const [key, value] of Object.entries(values)) if (isChoice(key)) take(key, value);
+        } else {
+          for (const [key, value] of Object.entries({ ...localChoices(), [MOVED]: "1" })) {
+            if (!MONOTONIC_VERSION_KEYS.has(key) && !pending.has(key)) pending.set(key, value);
+          }
+          unsent();
+        }
+        hydrateUntouchedWindowChoices();
+        syncing = false;
+        since = event;
+        for (const heard of waiting.splice(0)) hear(heard);
+        send = (changed) => answer(fetch("/v1/ui", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body: JSON.stringify({ values: changed }) }));
+        sendConditional = (changed, ifValues) =>
+          answer(fetch("/v1/ui", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body: JSON.stringify({ values: changed, ifValues }) }));
+        flush();
+        settledOnce = true;
+        setChoiceSyncState("synced");
+        onSettled?.("synced");
+      },
+      () => {
+        if (stopped || seq !== syncSeq) return;
+        syncing = false;
+        if (settledOnce) {
+          // Drop the old watermark on a transient resync error (the engine may have restarted from ID 1) so live events still apply.
+          since = -1;
+          for (const heard of waiting.splice(0)) hear(heard);
+        } else {
+          waiting.length = 0;
+          haltEvents();
+          setChoiceSyncState("unavailable");
+          onSettled?.("unavailable");
+        }
+      },
+    );
+  };
+
+  syncFromEngine();
+  const stopResync = onResync?.(() => {
+    if (!stopped) syncFromEngine();
+  });
+
   return () => {
     stopped = true;
     send = undefined;
     sendConditional = undefined;
-    stopEvents();
+    setChoiceSyncState("loading");
+    stopResync?.();
+    haltEvents();
   };
 }

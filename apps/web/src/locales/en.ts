@@ -3047,11 +3047,12 @@ export default {
     viewChanges: "View changes",
   },
   starPrompt: {
-    title: "Enjoying OhMyGame?",
+    title: "Support open-source OhMyGame",
     body: "OhMyGame is open source. If it helped today, a GitHub star helps more game developers find it.",
     whyLabel: "About starring OhMyGame",
     star: "Star",
     starring: "Starring…",
+    fallbackHint: "Finish starring on GitHub",
     openGitHub: "Open GitHub",
     starred: "Starred — thank you!",
     dismiss: "Dismiss",

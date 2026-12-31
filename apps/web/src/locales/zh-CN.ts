@@ -3048,11 +3048,12 @@ const zhCN: typeof en = {
     viewChanges: "查看变更",
   },
   starPrompt: {
-    title: "喜欢 OhMyGame 吗？",
+    title: "喜欢开源的 OhMyGame？",
     body: "OhMyGame 是开源项目。如果今天帮到了你，一颗 Star 能让更多游戏开发者发现它。",
     whyLabel: "关于开源说明",
     star: "点 Star",
     starring: "正在 Star…",
+    fallbackHint: "前往 GitHub 页面完成 Star",
     openGitHub: "打开 GitHub",
     starred: "已点亮 Star，感谢支持！",
     dismiss: "关闭",
