@@ -782,7 +782,20 @@ function cloud3DEntry(
         await waitAbortablePoll(delayMs, signal);
       }
       const download = await cloud.getCloudJobResult(remoteJobId, signal);
-      const raw = await readResponseBytes(download, MAX_MEDIA_BYTES, "The 3D model OhMyGame Cloud sent");
+      let raw: Uint8Array;
+      try {
+        raw = await readResponseBytes(download, MAX_MEDIA_BYTES, "The 3D model OhMyGame Cloud sent");
+      } catch (cause) {
+        if (cause instanceof Error && cause.name === "TimeoutError") {
+          throw new EngineError(
+            "unavailable",
+            "Downloading the 3D model timed out. Run the same request again to resume without charging again.",
+            { retryable: true },
+          );
+        }
+        if (signal.aborted) throw stopped(signal);
+        throw cause;
+      }
       const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
       const file = await saveGeneratedMediaFile(root, "3d", "glb", bytes);
       deleteReceipt(home, receiptKey, remoteJobId);

@@ -429,6 +429,7 @@ async function runOnCanvas(
   context: CallContext,
   placing: Placing = {},
   reconcile?: JobReconcileContext,
+  notifyCanvasChanged?: (project: string, boardId: string) => void,
 ): Promise<CallResult> {
   const cwd = context.cwd ?? process.cwd();
   const root = await projectRoot(cwd);
@@ -461,6 +462,7 @@ async function runOnCanvas(
       value.prompt ?? "",
       context.chat ? "agent" : undefined,
     );
+    if (run) notifyCanvasChanged?.(root, run.boardId);
   } catch (cause) {
     // Asked for a node that isn't there, or is busy: nothing is spent.
     if (value.node || value.board) throw cause;
@@ -475,7 +477,10 @@ async function runOnCanvas(
     if (context.signal.aborted) throw cancelReason();
     result = await finish(rawResult, value, context);
   } catch (cause) {
-    if (run) await finishRun(run, { error: message(cause), ...extractFailureMeta(cause, context.home), cancelled: context.signal.aborted }).catch(() => {});
+    if (run) {
+      await finishRun(run, { error: message(cause), ...extractFailureMeta(cause, context.home), cancelled: context.signal.aborted }).catch(() => {});
+      notifyCanvasChanged?.(root, run.boardId);
+    }
     throw cause;
   }
   const billed = effectiveModel(choice, call);
@@ -483,12 +488,15 @@ async function runOnCanvas(
   if (run) {
     if (!result.file) {
       await finishRun(run, { error: "The model named no file" }).catch(() => {});
+      notifyCanvasChanged?.(root, run.boardId);
       if (placing.strictCanvas) throw new EngineError("failed", "The model named no file");
     } else {
       try {
         await finishRun(run, { file: result.file, prompt: value.prompt ?? "" });
+        notifyCanvasChanged?.(root, run.boardId);
       } catch (cause) {
         await finishRun(run, { error: `Generated ${relativePath(root, result.file)}, but could not attach it to canvas: ${message(cause)}` }).catch(() => {});
+        notifyCanvasChanged?.(root, run.boardId);
         if (placing.strictCanvas) {
           throw new EngineError("failed", `Generated ${relativePath(root, result.file)}, but could not attach it to canvas node ${run.nodeId}: ${message(cause)}`);
         }
@@ -828,7 +836,9 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       context: CallContext,
       placing: Placing = {},
     ) => {
-      const work = runOnCanvas(media, choice, call, value, context, placing, reconcile);
+      const work = runOnCanvas(media, choice, call, value, context, placing, reconcile, (project, boardId) => {
+        publish("canvas.changed", { project, board: boardId });
+      });
       const settled = work.catch(() => {}).finally(() => running.delete(settled));
       running.add(settled);
       return work;
