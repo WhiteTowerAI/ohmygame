@@ -148,6 +148,8 @@ interface TurnActions {
 // Let controls follow busy changes without rerendering the history's Markdown and steps.
 const ThreadBusy = createContext(false);
 
+const isTerminalNote = (each: Entry) => !Array.isArray(each) && each.kind === "note" && Boolean(each.about) && each.about !== "stopped" && each.about !== "retrying";
+
 export function Thread({
   state,
   items,
@@ -430,7 +432,7 @@ export function Thread({
             active={active}
             busy={busy && Boolean(
               activePlanId || hasUserId(activeEditing?.id) || hasUserId(activeRetrying) || hasUserId(activeConflict?.id) ||
-              turn.entries.some((entry) => !Array.isArray(entry) && entry.kind === "note" && entry.about)
+              turn.entries.some(isTerminalNote)
             )}
             waiting={active && waiting}
             quiet={active && quiet}
@@ -961,7 +963,6 @@ const Turn = memo(function Turn({
   const { files: made, times: madeTimes } = collectStepFiles(workTools);
   // Always lift trailing terminal error/limit notes out of the `.work-items` vertical rail so instant 0-step failures
   // never sit under an empty "Worked for 3s" rail and multi-step failures render cleanly below the work list.
-  const isTerminalNote = (each: Entry) => !Array.isArray(each) && each.kind === "note" && Boolean(each.about) && each.about !== "stopped" && each.about !== "retrying";
   let splitErrorAt = work.length;
   while (splitErrorAt > 0 && isTerminalNote(work[splitErrorAt - 1]!)) splitErrorAt -= 1;
   const priorWork = work.slice(0, splitErrorAt);

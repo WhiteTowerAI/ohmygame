@@ -7788,6 +7788,7 @@ import { Thread } from ${JSON.stringify(threadPath)};
 import { CommandMenu, Input, ToastProvider } from ${JSON.stringify(uiPath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
 
+window.__historyReads = 0;
 const makeItems = (prefix) => [
   { id: "1", kind: "user", text: prefix + " first message", at: "2026-12-29T00:00:00Z" },
   { id: "2", kind: "agent", text: Array.from({ length: 14 }, (_, i) => "Line " + (i + 1) + " of reply").join("\\n\\n"), at: "2026-12-29T00:00:01Z" },
@@ -7796,10 +7797,20 @@ const makeItems = (prefix) => [
 ];
 
 function Harness() {
-  const [chatId, setChatId] = useState("chat-1");
+  const [chatId, setChatId] = useState("history");
   const [status, setStatus] = useState("idle");
   const [mentions] = useState([]);
-  const [itemsByChat] = useState(() => ({ "chat-1": makeItems("Alpha"), "chat-2": makeItems("Beta") }));
+  const [itemsByChat] = useState(() => ({
+    "chat-1": makeItems("Alpha"),
+    "chat-2": makeItems("Beta"),
+    history: [
+      { id: "10", kind: "user", text: "Historical request", at: "2026-12-28T00:00:00Z" },
+      { id: "11", kind: "agent", get text() { window.__historyReads++; return "Historical reply"; }, at: "2026-12-28T00:00:01Z" },
+      { id: "12", kind: "changes", count: 1, files: [], added: 1, removed: 0, at: "2026-12-28T00:00:02Z" },
+      { id: "13", kind: "note", about: "stopped", at: "2026-12-28T00:00:03Z" },
+      ...makeItems("Recent"),
+    ],
+  }));
   const [paneEscapes, setPaneEscapes] = useState(0);
   const [formSubmits, setFormSubmits] = useState(0);
   const [inputVal, setInputVal] = useState("");
@@ -7925,16 +7936,27 @@ void initLanguage("en").then(() => {
     await page.waitForSelector(".user-message");
     expect(errors).toEqual([]);
 
-    // 1. Editing near the bottom keeps the entire editor (including Cancel/Send actions) clear of the bottom composer fade.
-    await page.evaluate("document.getElementById('body').scrollTop = document.getElementById('body').scrollHeight;");
+    // The oldest of three turns stays memoized even as the latest answered turn moves.
     const editButtons = page.locator("button[data-edit-message]");
     const branch = page.locator(".assistant-response-footer").first().locator("button").last();
-    await page.evaluate('window.__ctrl.setStatus("working")');
+    await page.locator(".turn-changes-toggle").click();
+    const undo = page.locator(".turn-changes-undo");
+    await undo.waitFor();
+    expect(await page.evaluate("window.__historyReads")).toBeGreaterThan(0);
+    await page.evaluate('window.__historyReads = 0; window.__ctrl.setStatus("working")');
     await expect.poll(() => editButtons.count()).toBe(0);
     expect(await branch.isDisabled()).toBe(true);
+    expect(await undo.isDisabled()).toBe(true);
     await page.evaluate('window.__ctrl.setStatus("idle")');
-    await expect.poll(() => editButtons.count()).toBe(2);
+    await expect.poll(() => editButtons.count()).toBe(3);
     expect(await branch.isEnabled()).toBe(true);
+    expect(await undo.isEnabled()).toBe(true);
+    expect(await page.evaluate("window.__historyReads")).toBe(0);
+
+    // 1. Editing near the bottom keeps the entire editor (including Cancel/Send actions) clear of the bottom composer fade.
+    await page.evaluate('window.__ctrl.setChat("chat-1")');
+    await expect.poll(() => editButtons.count()).toBe(2);
+    await page.evaluate("document.getElementById('body').scrollTop = document.getElementById('body').scrollHeight;");
     await editButtons.nth(1).click({ force: true });
     const editor = page.locator(".user-message-editor");
     const textarea = editor.locator("textarea");
