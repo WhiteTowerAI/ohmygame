@@ -9,7 +9,7 @@ import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, skillCoverUrl, useCanManageHost } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { language, t, type Words, wordsIn } from "../i18n.ts";
+import { allWords, language, t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
@@ -27,7 +27,6 @@ import {
   type MarketCollection,
   MarketCover,
   type MarketReadmeTarget,
-  searchableWords,
   SkillDiscover,
   skillRepoLink,
   type Target,
@@ -452,7 +451,7 @@ export function Skills() {
   const words = query.trim().toLowerCase();
   const matches = (skill: Skill) =>
     !words ||
-    `${skill.name} ${skill.description} ${searchableWords(displayNameOf(skill))} ${searchableWords(summaryMapOf(skill))} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
+    `${skill.name} ${skill.description} ${allWords(displayNameOf(skill))} ${allWords(summaryMapOf(skill))} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
   const groupEntries = (skills: Skill[], scope: "global" | "project", root?: string): InstalledEntry[] => {
     const byPack = new Map<string, { collection: MarketCollection; skills: Skill[] }>();
     const singles: InstalledSingle[] = [];
@@ -470,7 +469,7 @@ export function Skills() {
     for (const { collection, skills: members } of byPack.values()) {
       const packMatches =
         !words ||
-        `${collection.title} ${collection.description} ${searchableWords(collection.displayName)} ${searchableWords(collection.summary)}`.toLowerCase().includes(words) ||
+        `${collection.title} ${collection.description} ${allWords(collection.displayName)} ${allWords(collection.summary)}`.toLowerCase().includes(words) ||
         members.some(matches);
       if (!packMatches) continue;
       // Lead skill first, then remaining skills in the collection's own order.

@@ -8,7 +8,7 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { language, t, wordsIn } from "../i18n.ts";
+import { allWords, language, t, wordsIn } from "../i18n.ts";
 import {
   Check,
   ChevronDown,
@@ -80,8 +80,6 @@ export interface Market {
 
 /** Picks localized UI text from a Skill or collection locale map, falling back to its canonical string. */
 export const localizedText = (map: Record<string, string> | undefined, fallback: string) => (map ? wordsIn(map) : "") || fallback;
-/** Joins every locale entry so search matches English, Chinese, and canonical slugs alike. */
-export const searchableWords = (map: Record<string, string> | undefined) => (map ? Object.values(map).join(" ") : "");
 
 const GITHUB_REPO_SLUG = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
@@ -335,7 +333,7 @@ export function SkillDiscover({
   const used = new Set(skills.flatMap((skill) => skill.categories));
   const marketCategories = (market.categories ?? []).filter(({ id }) => !SKILL_CATEGORY_ALIASES[id] && used.has(id));
   const nameOf = (id: string) => localizedText(market.categories?.find((each) => each.id === id)?.name, id);
-  const categoryWords = (id: string) => `${id} ${searchableWords(market.categories?.find((each) => each.id === id)?.name)}`;
+  const categoryWords = (id: string) => `${id} ${allWords(market.categories?.find((each) => each.id === id)?.name)}`;
 
   // Build active discipline super-groups (plus any unknown future marketplace category as a passthrough group).
   const groupedCategoryIds = new Set(SKILL_SUPER_GROUPS.flatMap((each) => each.categories));
@@ -358,7 +356,7 @@ export function SkillDiscover({
     if (!words) return true;
     const rawCats = rawCategoriesById.get(skill.id) ?? skill.categories;
     const catText = new Set([...skill.categories, ...rawCats]);
-    return `${skill.name} ${skill.publisher} ${skill.description} ${searchableWords(skill.displayName)} ${searchableWords(skill.summary)} ${[...catText].map((id) => `${categoryWords(id)} ${groupTitleForCat(id)}`).join(" ")}`.toLowerCase().includes(words);
+    return `${skill.name} ${skill.publisher} ${skill.description} ${allWords(skill.displayName)} ${allWords(skill.summary)} ${[...catText].map((id) => `${categoryWords(id)} ${groupTitleForCat(id)}`).join(" ")}`.toLowerCase().includes(words);
   };
   const inFilter = (skill: MarketSkill) => {
     if (activeSub) return skill.categories.includes(activeSub);
@@ -380,7 +378,7 @@ export function SkillDiscover({
   const collections = (market.collections ?? []).filter(
     (each) =>
       membersOf(each).some((skill) => inFilter(skill) && matches(skill)) ||
-      (!activeGroup && !!words && `${each.title} ${each.description} ${each.publisher ?? ""} ${searchableWords(each.displayName)} ${searchableWords(each.summary)}`.toLowerCase().includes(words)),
+      (!activeGroup && !!words && `${each.title} ${each.description} ${each.publisher ?? ""} ${allWords(each.displayName)} ${allWords(each.summary)}`.toLowerCase().includes(words)),
   );
   const inCollections = new Set((market.collections ?? []).flatMap((each) => each.skills));
   const loose = skills.filter((skill) => !inCollections.has(skill.id) && inFilter(skill) && matches(skill));

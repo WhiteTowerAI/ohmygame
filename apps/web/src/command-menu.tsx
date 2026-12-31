@@ -6,7 +6,7 @@ import { navigate } from "./app.tsx";
 import { inShell, openInNewWindow, setAppearance } from "./appearance.ts";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { engine, listProjects, type Project, pluginTitle, projectDisplayName, projectKind, skillCoverUrl } from "./engine.ts";
-import { t, wordsIn, type Words } from "./i18n.ts";
+import { allWords, t, wordsIn, type Words } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded, WindowFrame } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
@@ -56,12 +56,6 @@ function parseRecents(raw: string | null): string[] {
 function recordRecent(command: Command): void {
   const next = [command.id, ...parseRecents(readChoice(RECENTS_KEY)).filter((item) => item !== command.id)].slice(0, MAX_STORED_RECENTS);
   keepChoice(RECENTS_KEY, JSON.stringify(next));
-}
-
-function allWords(value: Words | Record<string, string> | undefined): string {
-  if (!value) return "";
-  if (typeof value === "string") return value;
-  return Object.values(value).filter(Boolean).join(" ");
 }
 
 /** Opens the command menu from anywhere, such as the sidebar's Search. */

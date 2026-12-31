@@ -1510,3 +1510,68 @@ export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] 
   if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
   return rows;
 }
+
+/** One recognized `@<slug>` mention in chat text (`start` points at `@`; `name` is canonical lowercase ASCII). */
+export interface MentionSpan {
+  start: number;
+  end: number;
+  name: string;
+}
+
+/**
+ * Leading boundary characters allowed immediately before `@` (in addition to start of string):
+ * whitespace, CJK scripts (Han/Hiragana/Katakana/Hangul), CJK/fullwidth punctuation (excluding fullwidth `＠`),
+ * and opening brackets/quotes. Explicitly avoids `\P{ASCII}` so accented Latin/Cyrillic emails (`josé@kit.com`)
+ * and Unicode case folding (`/iu` matching ASCII `s`/`k`) never false-match.
+ */
+const MENTION_LEAD =
+  "\\s\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}" +
+  "\\u3000-\\u303F\\uFF01-\\uFF0F\\uFF1A-\\uFF1F\\uFF3B-\\uFF40\\uFF5B-\\uFF65([{\"“‘";
+
+const MENTION_FENCE = "```[\\s\\S]*?(?:```|(?![\\s\\S]))";
+const MENTION_QUOTE = "^[ \\t]*>.*$";
+
+/**
+ * Single-pass mention scanner: skips fenced code blocks (using `(?![\s\S])` instead of `$` so `/m` never stops a
+ * multiline fence on line 1), single-line inline code, and `>` quote lines without gluing adjacent text together.
+ * Uses explicit ASCII `[A-Za-z0-9]` (no `/i`) and rejects email/domain/path continuations (`@kit.com`, `@kit/foo`,
+ * `@kit@bar`, `@ki`x`t`) while allowing prose punctuation (`@kit.`, `(@kit)`, `帮我用@kit-maps做地图`).
+ */
+const MENTION_SCAN = new RegExp(
+  `(${MENTION_FENCE}|\`[^\`\\n]*\`|${MENTION_QUOTE})|` +
+    `(^|[${MENTION_LEAD}])(@([A-Za-z0-9][A-Za-z0-9_-]*))(?![A-Za-z0-9_/@\`-]|\\.[A-Za-z0-9])`,
+  "gmu",
+);
+
+const MENTION_SKIP = new RegExp(`${MENTION_FENCE}|\`[^\`\\n]*(?:\`|$)|${MENTION_QUOTE}`, "gm");
+const MENTION_QUERY = new RegExp(`(?:^|[${MENTION_LEAD}])@([\\p{L}\\p{N}\\p{M}_-]*)$`, "u");
+
+/** Extracts every `@<slug>` mention in `text` outside fenced code, inline code, and quote lines. */
+export function findMentions(text: string): MentionSpan[] {
+  if (!text.includes("@")) return [];
+  const spans: MentionSpan[] = [];
+  for (const match of text.matchAll(MENTION_SCAN)) {
+    const [, skip, lead, token, rawName] = match;
+    if (skip || !token || !rawName) continue;
+    const start = match.index + (lead?.length ?? 0);
+    spans.push({ start, end: start + token.length, name: rawName.toLowerCase() });
+  }
+  return spans;
+}
+
+/**
+ * Extracts the active `@query` directly before `caret` for composer autocomplete (supports ASCII slugs, localized
+ * Unicode titles like CJK, and CJK-adjacent `@` without spaces), ignoring code blocks, inline code, and quote lines.
+ */
+export function mentionQueryAt(text: string, caret: number): { from: number; query: string } | undefined {
+  const end = Number.isFinite(caret) ? Math.max(0, Math.min(caret, text.length)) : 0;
+  const before = text.slice(0, end);
+  const match = MENTION_QUERY.exec(before);
+  if (!match) return undefined;
+  const query = match[1]!;
+  const from = before.length - query.length - 1;
+  for (const skipped of before.matchAll(MENTION_SKIP)) {
+    if (from >= skipped.index && from < skipped.index + skipped[0].length) return undefined;
+  }
+  return { from, query };
+}

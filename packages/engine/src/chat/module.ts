@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
-import { effectiveChatConfig, type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
+import { effectiveChatConfig, findMentions, type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -222,8 +222,7 @@ const commandsOf = (plugin: string, entries: EntryDescriptor[], usesMcp = false)
 function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false, snapshot?: PluginSnapshot): string {
   const isLab = isSkillLabPanel(panel);
   const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
-  const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
-  const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
+  const named = new Set(findMentions(text).map((mention) => mention.name));
   const plugins = named.size ? pluginFolders(home, snapshot) : new Map<string, string>();
   const allSkills = named.size ? listSkills(home, project, snapshot) : [];
   const labSkillNames = panel === SKILL_LAB_PANEL ? new Set(studioSkillFolders(project).map((folder) => path.basename(folder))) : new Set<string>();

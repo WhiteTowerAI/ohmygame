@@ -11,7 +11,7 @@ import { pluginCategoryGroup, pluginCategoryName, type PluginCategoryGroup } fro
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
-import { t, type Words, wordsIn } from "../i18n.ts";
+import { allWords, t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import {
   Ban,
@@ -279,9 +279,6 @@ export interface PluginSearchable {
   agents?: string[];
 }
 
-/** Flattens a localized `Words` value across every locale so English queries still match on localized UIs. */
-const everyWord = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
-
 /** Matches a plugin search query against id, name, title/description, repository/source, categories, groups, and media kinds. */
 export function matchesPluginQuery(plugin: PluginSearchable, query: string): boolean {
   const words = query.trim().toLowerCase();
@@ -297,7 +294,7 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
   const facts: Facts = { categories: plugin.categories, keys: 0, provides: plugin.provides, agents: plugin.agents };
   const categoryTerms = (plugin.categories ?? []).flatMap((category) => {
     const name = pluginCategoryName(category);
-    return name ? [category, everyWord(name)] : [category];
+    return name ? [category, allWords(name)] : [category];
   });
   const provideTerms = (isModelPlugin(facts) ? modelMediaKindsOf(plugin.categories, plugin.provides) : []).flatMap((kind) => [kind, t(`settings.providerKinds.${kind}`)]);
   const groupTerms = groupsOf(facts).flatMap((group) => [group, groupLabel(group)]);
@@ -307,8 +304,8 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
     githubSource,
     plugin.name,
     plugin.title,
-    everyWord(plugin.displayName),
-    everyWord(plugin.description),
+    allWords(plugin.displayName),
+    allWords(plugin.description),
     plugin.repository,
     repoOwner,
     sourceOwner,
