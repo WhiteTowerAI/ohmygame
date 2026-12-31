@@ -2,15 +2,14 @@
 // folder; a game with package.json shares what its build script puts in
 // dist/, build/ or out/. Never tools, history or OhMyGame's own files. Packed
 // as a zip, as the cloud's deployments take it.
-import { killProcessTree, onPath, refreshUserPath, runnable, spawnProgram, userPathRead } from "../core/process.ts";
+import { killProcessTree, mergeEnv, onPath, refreshUserPath, runnable, spawnProgram, userPathRead } from "../core/process.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, lstatSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { stripVTControlCharacters } from "node:util";
-import { redactSecrets } from "../core/redact.ts";
+import { createTerminalLineStream, sliceTail } from "../core/redact.ts";
 import { isOsMetadata, isWithinPath, userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
@@ -441,24 +440,66 @@ export async function buildGame(
   });
 }
 
-const MAX_BUILD_OUTPUT = 16_000;
+const MAX_KEPT_BUILD_LINES = 64;
+const MAX_PENDING_BUILD_CHARS = 64_000;
+const MAX_BUILD_ERROR_CHARS = 4_000;
 
-function formatBuildOutput(raw: string, maxLines: number): string {
-  return redactSecrets(stripVTControlCharacters(raw))
-    .replace(/\r\n?/g, "\n")
-    .replace(/(?![\t\n])\p{Cc}/gu, "")
-    .trim()
-    .split("\n")
-    .slice(-maxLines)
-    .join("\n");
+/**
+ * Buffers package-manager stdout/stderr by stream using the shared terminal line stream, preserving cross-stream
+ * chronology when unterminated lines flush at exit and collapsing blank spinner floods.
+ */
+export function createBuildOutputBuffer() {
+  let seq = 0;
+  const entries: Array<{ seq: number; text: string }> = [];
+
+  const record = (text: string, lineSeq: number) => {
+    // Collapse consecutive blank lines (e.g. carriage-return spinner clears) so they cannot evict real error lines.
+    if (!text.trim()) {
+      if (!entries.length || !entries[entries.length - 1]!.text) return;
+      entries.push({ seq: lineSeq, text: "" });
+    } else {
+      entries.push({ seq: lineSeq, text });
+    }
+    if (entries.length > MAX_KEPT_BUILD_LINES) entries.shift();
+  };
+
+  const makeStream = () =>
+    createTerminalLineStream({
+      maxLineChars: MAX_BUILD_ERROR_CHARS,
+      maxPendingChars: MAX_PENDING_BUILD_CHARS,
+      onLine: record,
+    });
+  const streams = { stdout: makeStream(), stderr: makeStream() };
+
+  return {
+    push(stream: "stdout" | "stderr", chunk: Buffer): void {
+      streams[stream].push(chunk, ++seq);
+    },
+    format(maxLines: number): string {
+      const flushed: Array<{ seq: number; text: string }> = [];
+      for (const stream of ["stdout", "stderr"] as const) {
+        streams[stream].flush((text, lineSeq) => {
+          if (text.trim()) flushed.push({ seq: lineSeq, text });
+        });
+      }
+      if (flushed.length) {
+        entries.push(...flushed);
+        entries.sort((a, b) => a.seq - b.seq);
+        if (entries.length > MAX_KEPT_BUILD_LINES) entries.splice(0, entries.length - MAX_KEPT_BUILD_LINES);
+      }
+      const trimmed = entries
+        .map((entry) => entry.text)
+        .join("\n")
+        .trim();
+      if (!trimmed) return "";
+      return sliceTail(trimmed.split("\n").slice(-maxLines).join("\n"), MAX_BUILD_ERROR_CHARS);
+    },
+  };
 }
 
-function buildEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, BROWSER: "none", CI: "1", NO_COLOR: "1" };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === "FORCE_COLOR") delete env[key];
-  }
-  return env;
+/** Non-interactive, color-disabled environment for package-manager installs and builds (case-deduplicated on Windows). */
+export function buildEnv(base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  return mergeEnv(base, { BROWSER: "none", CI: "1", NO_COLOR: "1", FORCE_COLOR: undefined, CLICOLOR_FORCE: undefined }, { platform });
 }
 
 async function runIn(
@@ -480,18 +521,15 @@ async function runIn(
     killing ??= killProcessTree(child, { graceMs: 500 });
   };
   signal.addEventListener("abort", stop, { once: true });
-  let output = "";
+  const output = createBuildOutputBuffer();
   const startedAt = Date.now();
   let lastOutputAt = startedAt;
-  const append = (text: string) => {
-    if (!text) return;
-    lastOutputAt = Date.now();
-    output = `${output}${text}`.slice(-MAX_BUILD_OUTPUT);
+  const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
+    if (chunk.length > 0) lastOutputAt = Date.now();
+    output.push(stream, chunk);
   };
-  const stdoutDecoder = new TextDecoder("utf-8");
-  const stderrDecoder = new TextDecoder("utf-8");
-  child.stdout!.on("data", (chunk: Buffer) => append(stdoutDecoder.decode(chunk, { stream: true })));
-  child.stderr!.on("data", (chunk: Buffer) => append(stderrDecoder.decode(chunk, { stream: true })));
+  child.stdout!.on("data", take("stdout"));
+  child.stderr!.on("data", take("stderr"));
   const timeoutMs = options.timeoutMs ?? BUILD_TIMEOUT_MS;
   const timer = timeoutMs > 0
     ? setTimeout(() => {
@@ -526,11 +564,9 @@ async function runIn(
     signal.removeEventListener("abort", stop);
   });
   if (killing) await killing;
-  append(stdoutDecoder.decode());
-  append(stderrDecoder.decode());
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   if (timedOut) {
-    const tail = formatBuildOutput(output, 10);
+    const tail = output.format(10);
     throw new EngineError(
       "failed",
       `${shown} timed out after ${Math.round(timeoutMs / 1000)}s in ${root}.${tail ? `\n${tail}` : ""}`,
@@ -538,7 +574,7 @@ async function runIn(
     );
   }
   if (code !== 0) {
-    const tail = formatBuildOutput(output, 20);
+    const tail = output.format(20);
     throw new EngineError("failed", tail ? `${shown} failed:\n${tail}` : `${shown} failed.`);
   }
 }

@@ -1625,6 +1625,24 @@ describe("reliability and boundary hardening", () => {
       }
     }
   }, 15_000);
+
+  test("runProgram sanitizes ANSI escapes and credentials in live progress and flushes EOF once", async () => {
+    const progress: string[] = [];
+    const script = [
+      `process.stdout.write("Step \\x1b[31m1\\x1b[0m https://user:live_secret@proxy.local Bearer live_bearer_123456\\n");`,
+      `process.stdout.write("Done sk-ant-\\x00hidden_live_999");`,
+    ].join("\n");
+    const answer = await runProgram(process.execPath, { program: "node", args: ["-e", script], options: {} }, home, new AbortController().signal, (line) => {
+      progress.push(line);
+    });
+    expect(answer).toMatchObject({ exitCode: 0 });
+    expect(progress.every((line) => !line.includes("\u001b"))).toBe(true);
+    expect(progress.every((line) => !line.includes("live_secret") && !line.includes("live_bearer_123456") && !line.includes("hidden_live_999"))).toBe(true);
+    expect(progress).toEqual([
+      "Step 1 https://user:[redacted]@proxy.local Bearer [redacted]",
+      "Done [redacted]",
+    ]);
+  });
 });
 
 describe("MCP probe, OAuth, and WebSearch hardening", () => {

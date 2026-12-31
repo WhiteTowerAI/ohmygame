@@ -2,13 +2,13 @@
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
 import { isInsidePath } from "../core/relative.ts";
-import { envValue, inheritedPath, killProcessTree, normalizeWindowsDrives, onPath, programAt, refreshUserPath, runnable, spawnProgram, windowsAppPath, windowsFixedDrives } from "../core/process.ts";
+import { envValue, inheritedPath, killProcessTree, mergeEnv, normalizeWindowsDrives, onPath, programAt, refreshUserPath, runnable, spawnProgram, windowsAppPath, windowsFixedDrives } from "../core/process.ts";
 import { readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import { EngineError } from "../core/errors.ts";
-import { clampProgressMessage } from "../core/jobs.ts";
+import { MAX_PROGRESS_MESSAGE } from "../core/jobs.ts";
+import { createTerminalLineStream, sliceTail } from "../core/redact.ts";
 import { pluginProgram } from "../chat/agents.ts";
 import type { Program } from "./manifest.ts";
 import type { ExecAnswer, ExecRequest } from "./runner.ts";
@@ -280,23 +280,7 @@ export function environment(
       throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
     if (typeof value !== "string" || value.includes("\0")) throw new EngineError("invalid_input", `host.run: ${name} has an invalid value`);
   }
-  const merged: NodeJS.ProcessEnv = Object.create(null);
-  if (platform !== "win32") {
-    for (const [name, value] of Object.entries(base)) if (!name.toUpperCase().startsWith("OMG_")) merged[name] = value;
-    for (const [name, value] of Object.entries(extra)) merged[name] = value;
-    return merged;
-  }
-  const keys = new Map<string, string>();
-  const put = (name: string, value: string | undefined) => {
-    const upper = name.toUpperCase();
-    const previous = keys.get(upper);
-    if (previous !== undefined && previous !== name) delete merged[previous];
-    keys.set(upper, name);
-    merged[name] = value;
-  };
-  for (const [name, value] of Object.entries(base)) if (!name.toUpperCase().startsWith("OMG_")) put(name, value);
-  for (const [name, value] of Object.entries(extra)) put(name, value);
-  return merged;
+  return mergeEnv(base, extra, { platform, omit: (_, upper) => upper.startsWith("OMG_") });
 }
 
 /** Runs `executable` in `cwd` until it exits (or the time runs out, or the call is cancelled), or starts it in the background. */
@@ -319,24 +303,37 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     const child = spawnProgram(executable, request.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     let output = "";
     const streams = { stdout: "", stderr: "" };
-    const pendingLine = { stdout: "", stderr: "" };
+    const reportProgress = request.options.progress !== false;
+    let seq = 0;
+    let latestProgress = "";
+    const makeLineStream = () =>
+      createTerminalLineStream({
+        maxLineChars: MAX_PROGRESS_MESSAGE,
+        onLine: (line) => {
+          const trimmed = line.trim();
+          if (trimmed) latestProgress = trimmed;
+        },
+      });
+    const lineStreams = reportProgress ? { stdout: makeLineStream(), stderr: makeLineStream() } : undefined;
+    const rawDecoders = reportProgress ? undefined : { stdout: new TextDecoder("utf-8"), stderr: new TextDecoder("utf-8") };
     let timedOut = false;
     let stopping: Promise<void> | undefined;
-    const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      output = (output + text).slice(-OUTPUT_MAX);
-      streams[stream] = (streams[stream] + text).slice(-OUTPUT_MAX);
-      if (request.options.progress === false) return;
-      const combined = pendingLine[stream] + text;
-      const lines = combined.split(/\r?\n|\r/);
-      const tail = lines.pop() ?? "";
-      pendingLine[stream] = clampProgressMessage(tail);
-      const cleanLine = (line: string) => stripVTControlCharacters(line).replace(/(?![\t\n])\p{Cc}/gu, "").trim();
-      const latest = cleanLine(tail) || [...lines].reverse().map(cleanLine).find(Boolean);
-      if (latest) progress(clampProgressMessage(latest));
+    const appendRaw = (stream: "stdout" | "stderr", text: string) => {
+      if (!text) return;
+      output = sliceTail(output + text, OUTPUT_MAX);
+      streams[stream] = sliceTail(streams[stream] + text, OUTPUT_MAX);
     };
-    child.stdout!.on("data", take("stdout"));
-    child.stderr!.on("data", take("stderr"));
+    const record = (stream: "stdout" | "stderr", chunk: Buffer) => {
+      if (!lineStreams) {
+        appendRaw(stream, rawDecoders![stream].decode(chunk, { stream: true }));
+        return;
+      }
+      latestProgress = "";
+      appendRaw(stream, lineStreams[stream].push(chunk, ++seq));
+      if (latestProgress) progress(latestProgress);
+    };
+    child.stdout!.on("data", (chunk: Buffer) => record("stdout", chunk));
+    child.stderr!.on("data", (chunk: Buffer) => record("stderr", chunk));
     const stop = () => {
       stopping ??= killProcessTree(child);
     };
@@ -355,6 +352,24 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     });
     child.once("close", (exitCode) => {
       done();
+      if (lineStreams) {
+        const flushed: Array<{ seq: number; text: string }> = [];
+        for (const stream of ["stdout", "stderr"] as const) {
+          appendRaw(
+            stream,
+            lineStreams[stream].flush((line, lineSeq) => {
+              const trimmed = line.trim();
+              if (trimmed) flushed.push({ seq: lineSeq, text: trimmed });
+            }),
+          );
+        }
+        if (flushed.length) {
+          flushed.sort((a, b) => a.seq - b.seq);
+          for (const item of flushed) progress(item.text);
+        }
+      } else {
+        for (const stream of ["stdout", "stderr"] as const) appendRaw(stream, rawDecoders![stream].decode());
+      }
       const finish = () => {
         if (signal.aborted) reject(new EngineError("cancelled", "Cancelled."));
         else resolve({ exitCode, output: timedOut ? `${output}\n(stopped after ${Math.round(timeout / 1000)} s)` : output, ...streams });
