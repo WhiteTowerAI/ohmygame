@@ -137,6 +137,35 @@ describe("building", () => {
 
     write("build.js", `console.error("Cannot find module './missing.js'"); process.exit(1);`);
     await expect(buildGame(game, new AbortController().signal)).rejects.toMatchObject({ code: "failed", message: expect.stringMatching(/^npm run build failed:\n[\s\S]*Cannot find module '\.\/missing\.js'/) });
+
+    // Build failures disable terminal color via env, strip raw ANSI/VT escape sequences, and redact secrets.
+    const previousForceColor = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = "1";
+    try {
+      write(
+        "build.js",
+        `console.error("NO_COLOR=" + process.env.NO_COLOR + " FORCE_COLOR=" + String(process.env.FORCE_COLOR));
+console.error("\\x1b[31m✗\\x1b[39m Build failed in 7ms");
+console.error("Bearer super_secret_token_123456");
+process.exit(1);`,
+      );
+      let failure: { code?: string; message?: string } | undefined;
+      try {
+        await buildGame(game, new AbortController().signal);
+      } catch (cause) {
+        failure = cause as { code?: string; message?: string };
+      }
+      expect(failure).toMatchObject({ code: "failed" });
+      expect(failure?.message).toContain("NO_COLOR=1 FORCE_COLOR=undefined");
+      expect(failure?.message).toContain("✗ Build failed in 7ms");
+      expect(failure?.message).not.toContain("\u001b");
+      expect(failure?.message).not.toMatch(/\[(?:31|39)m/);
+      expect(failure?.message).not.toContain("super_secret_token_123456");
+      expect(failure?.message).toContain("Bearer [redacted]");
+    } finally {
+      if (previousForceColor === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = previousForceColor;
+    }
   });
 
   test("a cancelled build stops with everything it started, before the cancel is reported", async () => {
