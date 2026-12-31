@@ -2671,9 +2671,20 @@ describe("the Unity plugin", () => {
     delete process.env.FAKE_UNITY_PLAIN_XML;
   });
   const install = async () => {
-    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule(), skillsModule()] });
     await client().run("plugin_add", { source: path.join(home, "unity-plugin") }, { yes: true });
   };
+
+  test("offers the Unity workflow only to projects that enable it", async () => {
+    await install();
+    await client(project).run("plugin_star", { name: "unity" });
+    for (const [cwd, on] of [[project, true], [game, false]] as const) {
+      const { data } = await client(cwd).run("skill_list", {});
+      expect(data).toMatchObject({
+        skills: expect.arrayContaining([expect.objectContaining({ name: "unity-game", plugin: "unity", on })]),
+      });
+    }
+  });
 
   test("uses the Editor of the project's version: checks scripts, runs tests, opens it, and says what's missing", async () => {
     await install();

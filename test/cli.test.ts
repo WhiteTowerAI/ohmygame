@@ -1346,7 +1346,7 @@ describe("with the engine", () => {
     mkdirSync(path.join(game, "Assets"));
     writeFileSync(path.join(game, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.9.99f1\nm_EditorVersionWithRevision: 6000.9.99f1 (abc123def456)\n");
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    expect(omg("plugin", "add", path.join(root, "plugins/unity"), "--yes").stdout).toContain("Installed unity 0.1.2: 5 entries");
+    expect(omg("plugin", "add", path.join(root, "plugins/unity"), "--yes").stdout).toContain("Installed unity 0.1.3: 5 entries");
     const inGame = (...args: string[]) => run({ home, cwd: game }, args);
     expect(inGame("unity", "status").stdout).toContain("The project needs Unity 6000.9.99f1, which isn't here. Install it with Unity Hub: unityhub://6000.9.99f1/abc123def456");
     const check = inGame("unity", "check");
