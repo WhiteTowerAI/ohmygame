@@ -9,6 +9,8 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from "
 import path from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { stripVTControlCharacters } from "node:util";
+import { redactSecrets } from "../core/redact.ts";
 import { isOsMetadata, isWithinPath, userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
@@ -439,6 +441,26 @@ export async function buildGame(
   });
 }
 
+const MAX_BUILD_OUTPUT = 16_000;
+
+function formatBuildOutput(raw: string, maxLines: number): string {
+  return redactSecrets(stripVTControlCharacters(raw))
+    .replace(/\r\n?/g, "\n")
+    .replace(/(?![\t\n])\p{Cc}/gu, "")
+    .trim()
+    .split("\n")
+    .slice(-maxLines)
+    .join("\n");
+}
+
+function buildEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, BROWSER: "none", CI: "1", NO_COLOR: "1" };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "FORCE_COLOR") delete env[key];
+  }
+  return env;
+}
+
 async function runIn(
   root: string,
   command: PackageManager,
@@ -451,7 +473,7 @@ async function runIn(
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   // A cancel stops the build with everything it started (on POSIX its process group), not only npm's wrapper, and is
   // reported once the build has ended, so it can't write into a build started again.
-  const child = spawnProgram(executable, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+  const child = spawnProgram(executable, args, { cwd: root, env: buildEnv(), stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   let timedOut = false;
   let killing: Promise<void> | undefined;
   const stop = () => {
@@ -461,12 +483,15 @@ async function runIn(
   let output = "";
   const startedAt = Date.now();
   let lastOutputAt = startedAt;
-  const keep = (chunk: Buffer) => {
+  const append = (text: string) => {
+    if (!text) return;
     lastOutputAt = Date.now();
-    output = `${output}${String(chunk)}`.slice(-4000);
+    output = `${output}${text}`.slice(-MAX_BUILD_OUTPUT);
   };
-  child.stdout!.on("data", keep);
-  child.stderr!.on("data", keep);
+  const stdoutDecoder = new TextDecoder("utf-8");
+  const stderrDecoder = new TextDecoder("utf-8");
+  child.stdout!.on("data", (chunk: Buffer) => append(stdoutDecoder.decode(chunk, { stream: true })));
+  child.stderr!.on("data", (chunk: Buffer) => append(stderrDecoder.decode(chunk, { stream: true })));
   const timeoutMs = options.timeoutMs ?? BUILD_TIMEOUT_MS;
   const timer = timeoutMs > 0
     ? setTimeout(() => {
@@ -501,16 +526,21 @@ async function runIn(
     signal.removeEventListener("abort", stop);
   });
   if (killing) await killing;
+  append(stdoutDecoder.decode());
+  append(stderrDecoder.decode());
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   if (timedOut) {
-    const tail = output.trim().split("\n").slice(-10).join("\n");
+    const tail = formatBuildOutput(output, 10);
     throw new EngineError(
       "failed",
       `${shown} timed out after ${Math.round(timeoutMs / 1000)}s in ${root}.${tail ? `\n${tail}` : ""}`,
       { next: `check network/proxy settings or run \`${shown}\` in a terminal` },
     );
   }
-  if (code !== 0) throw new EngineError("failed", `${shown} failed:\n${output.trim().split("\n").slice(-20).join("\n")}`);
+  if (code !== 0) {
+    const tail = formatBuildOutput(output, 20);
+    throw new EngineError("failed", tail ? `${shown} failed:\n${tail}` : `${shown} failed.`);
+  }
 }
 
 /** Where the game's build script put the game: the first of dist/, build/, out/ with an index.html; undefined without a build script. */

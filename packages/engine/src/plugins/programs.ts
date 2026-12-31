@@ -6,6 +6,7 @@ import { envValue, inheritedPath, killProcessTree, normalizeWindowsDrives, onPat
 import { readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { EngineError } from "../core/errors.ts";
 import { clampProgressMessage } from "../core/jobs.ts";
 import { pluginProgram } from "../chat/agents.ts";
@@ -330,7 +331,8 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
       const lines = combined.split(/\r?\n|\r/);
       const tail = lines.pop() ?? "";
       pendingLine[stream] = clampProgressMessage(tail);
-      const latest = tail.trim() || [...lines].reverse().find((item) => item.trim())?.trim();
+      const cleanLine = (line: string) => stripVTControlCharacters(line).replace(/(?![\t\n])\p{Cc}/gu, "").trim();
+      const latest = cleanLine(tail) || [...lines].reverse().map(cleanLine).find(Boolean);
       if (latest) progress(clampProgressMessage(latest));
     };
     child.stdout!.on("data", take("stdout"));
