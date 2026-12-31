@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "./app.tsx";
 import { setAppearance } from "./appearance.ts";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
-import { engine, listProjects, type Project, pluginTitle, projectDisplayName, projectKind } from "./engine.ts";
+import { engine, listProjects, type Project, pluginTitle, projectDisplayName, projectKind, skillCoverUrl } from "./engine.ts";
 import { t, wordsIn, type Words } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded } from "./icons.ts";
@@ -33,7 +33,8 @@ interface ListedSkill {
   name: string;
   description?: string;
   displayName?: Record<string, string>;
-  categories?: string[];
+  cover?: string;
+  coverVersion?: string;
   scope?: string;
   plugin?: string;
   root?: string;
@@ -286,7 +287,7 @@ export function CommandMenuHost() {
               size="xs"
               slug={skill.name}
               name={title}
-              categories={skill.categories}
+              cover={skillCoverUrl(skill, skill.root)}
               plugin={
                 skill.scope === "plugin" && skill.plugin
                   ? (() => {

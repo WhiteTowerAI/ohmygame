@@ -2376,14 +2376,6 @@
 .skill-icon:has(> img) {
   box-shadow: var(--shadow-hairline);
 }
-.skill-icon {
-  color: var(--color-text-secondary);
-}
-.skill-icon.plugin-tile-large svg {
-  width: 28px;
-  height: 28px;
-  stroke-width: 1.5;
-}
 .skills-cover-icon {
   display: grid;
   width: 100%;

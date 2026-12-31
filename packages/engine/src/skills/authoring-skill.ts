@@ -154,7 +154,7 @@ OhMyGame's \`stageSkills()\` strips top-level \`README*.md\`, \`cover.*\`, and \
 ### Visual Identity & No Custom \`icon\` Field
 
 Unlike plugins (\`omg-plugin.json\` \`icon\`), **Skills intentionally have no \`icon\` field**:
-- Without a \`cover.*\`, OhMyGame automatically renders a deterministic colored monogram in Studios/Mine and a semantic category icon in Discover/Installed.
+- Without a \`cover.*\`, OhMyGame automatically renders a deterministic colored monogram across Studios, Mine, Installed, project pickers, \`⌘K\`, and \`@\` mentions, and a semantic category icon in Discover.
 - Do **not** add an \`icon\` key to \`SKILL.md\`, do **not** create a plugin-style \`icon.svg\`, and do **not** run \`omg project icon\` or \`omg project cover\` in a Skill Studio (those belong to game projects only).
 
 ## 3. Linking & Publishing Commands (Only When User Asks)

@@ -7,7 +7,7 @@ import { ConfirmRequired } from "@omg/client";
 import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
-import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
+import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, skillCoverUrl, useCanManageHost } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
@@ -15,7 +15,7 @@ import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOp
 import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
-import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
+import { SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Skeleton, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
 import {
@@ -62,6 +62,8 @@ interface Skill {
   update?: string;
   updateDisplayVersion?: string;
   updateAt?: string;
+  cover?: string;
+  coverVersion?: string;
   size?: number;
   scripts?: boolean;
 }
@@ -392,7 +394,7 @@ export function Skills() {
     const id = marketIdOf(skill);
     return id ? marketSkillById.get(id) : undefined;
   };
-  const coverOf = (skill: Skill) => marketEntryOf(skill)?.cover;
+  const coverOf = (skill: Skill, root?: string) => skillCoverUrl(skill, root) ?? marketEntryOf(skill)?.cover;
   const motionOf = (skill: Skill) => marketEntryOf(skill)?.motion;
   const marketReadmeTargetOf = (skill: Skill): MarketReadmeTarget | undefined => {
     const entry = marketEntryOf(skill);
@@ -565,7 +567,7 @@ export function Skills() {
           aria-current={active ? "true" : undefined}
           onClick={() => setChosen({ kind: "pack", collectionId: pack.collection.id, scope: pack.scope, ...(pack.root ? { root: pack.root } : {}) })}
         >
-          <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} categories={packCategoriesOf(pack)} />
+          <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} />
           <span className="skills-dir-label">
             <span className="skills-dir-title">
               <span className="skills-dir-name">{packTitle}</span>
@@ -606,7 +608,7 @@ export function Skills() {
     const skillTitle = titleOf(skill);
     const skillDesc = summaryOf(skill);
     const pluginTile = pluginTileOf(skill);
-    const cover = coverOf(skill);
+    const cover = coverOf(skill, root);
     return (
       <li key={rowKey} className={`skills-dir-row${compact ? " is-compact" : ""}${disabled ? " is-disabled" : ""}`}>
         <button
@@ -615,13 +617,7 @@ export function Skills() {
           aria-current={open?.kind === "skill" && open.skill === skill && open.root === root ? "true" : undefined}
           onClick={() => setChosen({ kind: "skill", name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), ...(root ? { root } : {}) })}
         >
-          {compact && !cover && !pluginTile ? (
-            <span className="skills-dir-bare-icon" aria-hidden="true">
-              <SkillCategoryIcon categories={categoriesOf(skill)} size="sm" />
-            </span>
-          ) : (
-            <SkillTile slug={skill.name} name={skillTitle} cover={cover} categories={categoriesOf(skill)} plugin={pluginTile} />
-          )}
+          <SkillTile size={compact ? "sm" : "md"} slug={skill.name} name={skillTitle} cover={cover} plugin={pluginTile} />
           <span className="skills-dir-label">
             <span className="skills-dir-title">
               <span className="skills-dir-name">{skillTitle}</span>
@@ -808,7 +804,7 @@ export function Skills() {
                 narrow={narrow}
                 titleOf={titleOf}
                 summaryOf={summaryOf}
-                categoriesOf={categoriesOf}
+                coverOf={(skill) => coverOf(skill, open.pack.root)}
                 toggling={toggling !== undefined}
                 onToggle={(names, enabled) => toggleGlobal(`pack:${open.pack.collection.id}`, names, enabled)}
                 onOpenSkill={(skill) => setChosen({ kind: "skill", name: skill.name, scope: skill.scope, ...(open.pack.root ? { root: open.pack.root } : {}) })}
@@ -830,7 +826,7 @@ export function Skills() {
                 skill={open.skill}
                 displayTitle={titleOf(open.skill)}
                 displaySummary={summaryOf(open.skill)}
-                cover={coverOf(open.skill)}
+                cover={coverOf(open.skill, open.root)}
                 motion={motionOf(open.skill)}
                 marketReadmeTarget={marketReadmeTargetOf(open.skill)}
                 categories={categoriesOf(open.skill)}
@@ -943,7 +939,7 @@ export function Skills() {
             {rows.map((row) => (
               <div key={row.key} className="skills-store-row" role="listitem">
                 <button className="skills-row-main" type="button" onClick={row.open}>
-                  <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" preferMonogram />
+                  <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" />
                   <span className="skills-row-body">
                     <span className="skills-row-title-line">
                       <strong className="skills-row-name">{row.title}</strong>
@@ -1076,7 +1072,7 @@ function InstalledCollectionPage({
   narrow,
   titleOf,
   summaryOf,
-  categoriesOf,
+  coverOf,
   toggling,
   onToggle,
   onOpenSkill,
@@ -1089,7 +1085,7 @@ function InstalledCollectionPage({
   narrow: boolean;
   titleOf: (skill: Skill) => string;
   summaryOf: (skill: Skill) => string;
-  categoriesOf: (skill: Skill) => readonly string[] | undefined;
+  coverOf: (skill: Skill) => string | undefined;
   toggling: boolean;
   onToggle: (names: string[], enabled: boolean) => Promise<void>;
   onOpenSkill: (skill: Skill) => void;
@@ -1160,9 +1156,7 @@ function InstalledCollectionPage({
         return (
           <li key={skill.name} className={`skills-open-item${skillDisabled ? " is-disabled" : ""}`}>
             <button type="button" className="skills-open-row" onClick={() => onOpenSkill(skill)}>
-              <span className="skills-open-row-mark" aria-hidden="true">
-                <SkillCategoryIcon categories={categoriesOf(skill)} size="sm" />
-              </span>
+              <SkillTile slug={skill.name} name={memberTitle} cover={coverOf(skill)} />
               <span className="skills-open-row-text">
                 <strong>
                   {memberTitle}
@@ -1193,7 +1187,7 @@ function InstalledCollectionPage({
   return (
     <article className="skills-reader-article">
       <header className="skills-reader-head">
-        <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} categories={categories} size="lg" />
+        <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} size="lg" />
         <div className="skills-reader-head-copy">
           <h1>
             <span>{packTitle}</span>
@@ -1527,7 +1521,7 @@ function SkillPage({
         </button>
       ) : null}
       <header className="skills-reader-head">
-        <SkillTile slug={skill.name} name={displayTitle} cover={cover} categories={categories} plugin={pluginTile} size="lg" />
+        <SkillTile slug={skill.name} name={displayTitle} cover={cover} plugin={pluginTile} size="lg" />
         <div className="skills-reader-head-copy">
           <h1>
             <span>{displayTitle}</span>

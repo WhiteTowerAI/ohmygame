@@ -299,6 +299,20 @@ export function fileUrl(root: string, file: string, options?: string | { id: str
 /** The project path a `fileUrl` address is for. */
 export const fileOfUrl = (url: string) => new URL(url, location.href).searchParams.get("path") ?? undefined;
 
+/** Engine-served local cover URL for an installed or project Skill (`GET /v1/skill-cover`). */
+export function skillCoverUrl(
+  skill: { name: string; scope?: string; plugin?: string; cover?: string; coverVersion?: string },
+  root?: string,
+): string | undefined {
+  if (!skill.cover || (skill.scope === "project" && !root)) return undefined;
+  const params: Record<string, string> = { name: skill.name };
+  if (skill.scope) params.scope = skill.scope;
+  if (skill.plugin) params.plugin = skill.plugin;
+  if (skill.scope === "project" && root) params.root = root;
+  if (skill.coverVersion) params.v = skill.coverVersion;
+  return `/v1/skill-cover?${new URLSearchParams(params)}`;
+}
+
 const pageLoaded = new Promise<void>((resolve) => {
   if (document.readyState === "complete") resolve();
   else addEventListener("load", () => resolve(), { once: true });

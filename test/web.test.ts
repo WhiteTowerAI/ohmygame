@@ -4930,12 +4930,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
 
-    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins.
+    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins,
+    // and resolves local Skill covers via `/v1/skill-cover` for both global and project Skills.
     const { fetchMentions } = await loadTsx<{
-      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; cover?: string; starred?: boolean }[]>;
     }>("../apps/web/src/pages/chat.tsx");
     const { mentionMenuRows } = await loadTsx<{
-      mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
+      mentionMenuRows: (mentions: { kind: string; name: string; cover?: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
     }>("../apps/web/src/pages/chat-composer.tsx");
     const fakeClient = {
       run: async (name: string) => ({
@@ -4951,7 +4952,14 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
                   { name: "off-tool", disabled: true, hasCommands: true },
                 ],
               }
-            : { skills: [{ name: "pixel", description: "Pixel art", on: true }] },
+            : {
+                project: "/games/demo",
+                skills: [
+                  { name: "pixel", description: "Pixel art", scope: "global", cover: "cover.png", coverVersion: "123-45", on: true },
+                  { name: "waves", description: "Wave pacing", scope: "project", cover: "cover.webp", coverVersion: "678-90", on: true },
+                  { name: "plain", description: "Plain skill", scope: "global", on: true },
+                ],
+              },
       }),
     };
     const projectMentions = await fetchMentions(fakeClient);
@@ -4959,7 +4967,16 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       "plugin:starred-kit",
       "plugin:cli-tool",
       "skill:pixel",
+      "skill:waves",
+      "skill:plain",
     ]);
+    expect(projectMentions.find((m) => m.name === "pixel")?.cover).toBe("/v1/skill-cover?name=pixel&scope=global&v=123-45");
+    expect(projectMentions.find((m) => m.name === "waves")?.cover).toBe("/v1/skill-cover?name=waves&scope=project&root=%2Fgames%2Fdemo&v=678-90");
+    expect(projectMentions.find((m) => m.name === "plain")?.cover).toBeUndefined();
+    const { skillCoverUrl } = await loadTsx<{
+      skillCoverUrl: (skill: { name: string; scope?: string; cover?: string; coverVersion?: string }, root?: string) => string | undefined;
+    }>("../apps/web/src/engine.ts");
+    expect(skillCoverUrl({ name: "waves", scope: "project", cover: "cover.webp", coverVersion: "678-90" })).toBeUndefined();
 
     // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
     // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, inspect image headers,

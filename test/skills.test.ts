@@ -1366,6 +1366,29 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     ]);
     expect(existsSync(path.join(made.root, ".agents", "skills", "ohmygame-skill", "references", "sandbox-lab.md"))).toBe(true);
     await client(made.root).run("skill_dev", { folder: initialStudio.folder }, { yes: true });
+    // `skill_list`, `skill_show`, and `GET /v1/skill-cover` expose local covers for dev-linked Studio Skills and reject unauthenticated/unsafe requests.
+    const coverBytes = readFileSync(path.join(studioSkillDir, "cover.png"));
+    const listedGlobal = ((await client(temp).run("skill_list", {})).data as { skills: { name: string; scope: string; cover?: string; coverVersion?: string }[] }).skills.find(
+      (each) => each.name === "my-skill" && each.scope === "global",
+    );
+    expect(listedGlobal).toMatchObject({ name: "my-skill", scope: "global", cover: "cover.png", coverVersion: expect.stringMatching(/^\d+-\d+$/) });
+    expect((await client(temp).run("skill_show", { name: "my-skill", scope: "global" })).data).toMatchObject({
+      skill: { name: "my-skill", cover: "cover.png", coverVersion: listedGlobal!.coverVersion },
+    });
+    const coverQuery = new URLSearchParams({ name: "my-skill", scope: "global", v: listedGlobal!.coverVersion! });
+    const unauthCover = await fetch(`${engine.url}/v1/skill-cover?${coverQuery}`);
+    expect(unauthCover.status).toBe(401);
+    const devCoverRes = await fetch(`${engine.url}/v1/skill-cover?${coverQuery}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect(devCoverRes.status).toBe(200);
+    expect(devCoverRes.headers.get("content-type")).toBe("image/png");
+    expect(devCoverRes.headers.get("cache-control")).toContain("immutable");
+    expect(devCoverRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(devCoverRes.headers.get("content-security-policy")).toContain("sandbox");
+    expect(Buffer.from(await devCoverRes.arrayBuffer()).equals(coverBytes)).toBe(true);
+    const etag = devCoverRes.headers.get("etag")!;
+    expect((await fetch(`${engine.url}/v1/skill-cover?${coverQuery}`, { headers: { authorization: `Bearer ${engine.token}`, "if-none-match": etag } })).status).toBe(304);
+    expect((await fetch(`${engine.url}/v1/skill-cover?name=my-skill&scope=bogus`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(404);
+    expect((await fetch(`${engine.url}/v1/skill-cover?name=..%2Fmy-skill&scope=global`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(404);
     // `project_skill` and `skill_show` share one strict local README policy (skipping invalid UTF-8 and interior symlinks).
     const linkedReadme = linkIfAllowed(path.join(studioSkillDir, "README.md"), path.join(studioSkillDir, "README.fr.md"));
     expect(((await client(made.root).run("project_skill", {})).data as { studio: { skills: { readableReadmes: string[] }[] } }).studio.skills[0]?.readableReadmes).toEqual([
@@ -1406,7 +1429,37 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
 
     // Promote a game project's own Skill (move vs copy) and adopt `.claude/skills`.
     skill(path.join(game, ".agents/skills"), "shader-tips", "name: shader-tips\ndescription: Shader tricks");
+    const projectCoverBytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    writeFileSync(path.join(game, ".agents/skills/shader-tips/cover.webp"), projectCoverBytes);
+    const listedWithProjectCover = (await client(temp).run("skill_list", { everywhere: true })).data as {
+      projects: { root: string; skills: { name: string; scope: string; cover?: string; coverVersion?: string }[] }[];
+    };
+    const projectSkillMeta = listedWithProjectCover.projects.find((p) => p.root === game)?.skills.find((s) => s.name === "shader-tips");
+    expect(projectSkillMeta).toMatchObject({ name: "shader-tips", scope: "project", cover: "cover.webp", coverVersion: expect.stringMatching(/^\d+-\d+$/) });
+    const projCoverRes = await fetch(
+      `${engine.url}/v1/skill-cover?${new URLSearchParams({ name: "shader-tips", scope: "project", root: game, v: projectSkillMeta!.coverVersion! })}`,
+      { headers: { authorization: `Bearer ${engine.token}` } },
+    );
+    expect(projCoverRes.status).toBe(200);
+    expect(projCoverRes.headers.get("content-type")).toBe("image/webp");
+    expect(Buffer.from(await projCoverRes.arrayBuffer()).equals(projectCoverBytes)).toBe(true);
+    // Reject unregistered project roots, missing project root, and interior symlinked covers.
+    expect(
+      (await fetch(`${engine.url}/v1/skill-cover?${new URLSearchParams({ name: "shader-tips", scope: "project", root: temp })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status,
+    ).toBe(404);
+    expect(
+      (await fetch(`${engine.url}/v1/skill-cover?${new URLSearchParams({ name: "shader-tips", scope: "project" })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status,
+    ).toBe(404);
     skill(path.join(game, ".claude/skills"), "claude-helper", "name: claude-helper\ndescription: Claude notes");
+    const linkedCover = linkIfAllowed(path.join(game, ".agents/skills/shader-tips/cover.webp"), path.join(game, ".claude/skills/claude-helper/cover.webp"));
+    if (linkedCover) {
+      const claudeSkill = ((await client(game).run("skill_list", {})).data as { skills: { name: string; cover?: string }[] }).skills.find((s) => s.name === "claude-helper");
+      expect(claudeSkill?.cover).toBeUndefined();
+      expect(
+        (await fetch(`${engine.url}/v1/skill-cover?${new URLSearchParams({ name: "claude-helper", scope: "project", root: game })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status,
+      ).toBe(404);
+      rmSync(path.join(game, ".claude/skills/claude-helper/cover.webp"));
+    }
 
     // Copy to Studio leaves the project copy intact.
     const copiedStudio = (await client(game).run("skill_studio", { name: "shader-tips", scope: "project", action: "copy" })).data as { root: string; linked: boolean };
