@@ -2,7 +2,7 @@
 // project's name and Share, and the panels in four areas that tabs drag between (panels.tsx): the chat on the left,
 // the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
 // the game first.
-import { forgetProject, IS_MAC, rememberProject } from "../preferences.ts";
+import { forgetProject, forgetWorkspaceRecent, IS_MAC, recentWorkspaceRoots, rememberProject, rememberWorkspace } from "../preferences.ts";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -25,7 +25,9 @@ import {
   Eye,
   FileText,
   FolderOpen,
+  Gamepad2,
   Globe2,
+  House,
   MessageCircle,
   MessageSquarePlus,
   MoreHorizontal,
@@ -46,15 +48,17 @@ import {
   Terminal,
   TriangleAlert,
   Upload,
+  WindowFrame,
   X,
 } from "../icons.ts";
-import { framelessWindow, inShell, macWindow, windowsWindow } from "../appearance.ts";
-import { follow, PageFrame, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
+import { framelessWindow, inShell, macWindow, openInNewWindow, syncWindowMeta, windowsWindow } from "../appearance.ts";
+import { follow, PageFrame, projectPath, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
+import { latestWorkspace } from "../project-order.ts";
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
 import { ProjectPluginsPill, useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, type MenuEntry, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, MenuAtPoint, type MenuEntry, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { copyText, useCopied } from "../clipboard.ts";
 import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
@@ -80,7 +84,7 @@ import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 import { isProjectBusy, projectAlerts, setActiveChatView, subscribeProjectAlerts, useProjectAlerts } from "../run-alerts.ts";
 import { selectProjectChatNotice } from "../run-alert-state.ts";
 import type { ProjectChangedEvent } from "@omg/protocol";
-import { keepChoice, useChoice } from "../choices.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -169,7 +173,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const { projects, error, retry } = useProjectsState();
   const { narrow } = useSidebarLayout();
   // A phone has no room for the rail: hidden until the title bar's button shows it, closing again when switching projects.
-  const desktopRailHidden = useChoice(RAIL_HIDDEN_KEY) === "1";
+  const desktopRailHidden = useWindowChoice(RAIL_HIDDEN_KEY) === "1";
   const [narrowRailRoot, setNarrowRailRoot] = useState<string>();
   const [railChatContext, setRailChatContext] = useState<ProjectNavChatContext>();
   const project = projects?.find((candidate) => candidate.name === name && !candidate.missing);
@@ -177,7 +181,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const railHidden = narrow ? !projectRoot || narrowRailRoot !== projectRoot : desktopRailHidden;
   const toggleRail = useCallback(() => {
     if (narrow) setNarrowRailRoot((open) => (open === projectRoot ? undefined : projectRoot));
-    else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
+    else keepWindowChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
   }, [narrow, desktopRailHidden, projectRoot]);
 
   if (!projects) {
@@ -242,6 +246,7 @@ function FolderGone({ project }: { project: ProjectInfo }) {
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
       forgetProject(project.name);
+      forgetWorkspaceRecent(project.root);
       await refreshProjects();
       navigate(back);
     } catch (cause) {
@@ -288,6 +293,7 @@ function Workspace({
   // Plugin and Skill studio projects live under Plugins/Skills › Mine and don't take over "Open to: Last project".
   useEffect(() => {
     if (isGameProject(project)) rememberProject(project.name);
+    rememberWorkspace(project.root);
   }, [project]);
   const projectMenu = useProjectMenu(project);
   const [preview, setPreview] = useState<string>();
@@ -761,8 +767,8 @@ function Workspace({
   const assetImport = useAssetImport(project.root, loadAssets);
   // A project file a chat reply or turn change links to: preview-only for images, code/text or HTML preview in the Code panel.
   const [codeCompact, setCodeCompact] = useState(false);
-  const codeExplorerCollapsed = useChoice(EXPLORER_COLLAPSED_KEY) === "1";
-  const toggleCodeExplorer = useCallback(() => keepChoice(EXPLORER_COLLAPSED_KEY, codeExplorerCollapsed ? null : "1"), [codeExplorerCollapsed]);
+  const codeExplorerCollapsed = useWindowChoice(EXPLORER_COLLAPSED_KEY) === "1";
+  const toggleCodeExplorer = useCallback(() => keepWindowChoice(EXPLORER_COLLAPSED_KEY, codeExplorerCollapsed ? null : "1"), [codeExplorerCollapsed]);
   const openCodeFile = useCallback(
     (path: string, options?: { mode?: "preview" | "code"; suffix?: string }) => {
       setCodeFile(path);
@@ -1274,10 +1280,10 @@ function Workspace({
   openInDesignRef.current = openInDesign;
 
   const chatArea = areaOf(layout, "chat");
-  const sessionsPreferred = useChoice(SESSIONS_OPEN_KEY) === "1";
-  const sessionsWidth = clampSessionsWidth(Number(useChoice(SESSIONS_WIDTH_KEY)) || SESSIONS_DEFAULT_WIDTH);
-  const setSessionsOpen = useCallback((open: boolean) => keepChoice(SESSIONS_OPEN_KEY, open ? "1" : null), []);
-  const setSessionsWidth = useCallback((width: number | null) => keepChoice(SESSIONS_WIDTH_KEY, width === null ? null : String(clampSessionsWidth(width))), []);
+  const sessionsPreferred = useWindowChoice(SESSIONS_OPEN_KEY) === "1";
+  const sessionsWidth = clampSessionsWidth(Number(useWindowChoice(SESSIONS_WIDTH_KEY)) || SESSIONS_DEFAULT_WIDTH);
+  const setSessionsOpen = useCallback((open: boolean) => keepWindowChoice(SESSIONS_OPEN_KEY, open ? "1" : null), []);
+  const setSessionsWidth = useCallback((width: number | null) => keepWindowChoice(SESSIONS_WIDTH_KEY, width === null ? null : String(clampSessionsWidth(width))), []);
   const toggleSessionsSidebar = useCallback(() => setSessionsOpen(!sessionsPreferred), [sessionsPreferred, setSessionsOpen]);
   const showSessionsSidebar = !narrow && sessionsPreferred && (!maximized || maximized === chatArea);
 
@@ -1584,6 +1590,9 @@ function Workspace({
     ownSkillPrimary?.name ||
     projectDisplayName(project);
   const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
+  useEffect(() => {
+    syncWindowMeta(`${headerTitle} — OhMyGame`, projectPath(project));
+  }, [headerTitle, project]);
   const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
   const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
   const ownPageDefs: PanelDef[] = pluginProject
@@ -2008,6 +2017,7 @@ function WorkspaceChatInput({
 /** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
 function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext?: ProjectNavChatContext }) {
   const [creating, setCreating] = useState(false);
+  const [brandMenu, setBrandMenu] = useState<{ x: number; y: number }>();
   const kind = projectKind(current);
   const isPlugin = kind === "plugin";
   const isSkill = kind === "skill";
@@ -2025,6 +2035,51 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
       setCreating(false);
     }
   };
+  const brandMenuItems: MenuEntry[] = (() => {
+    if (!brandMenu) return [];
+    const live = projects.filter((project) => !project.missing);
+    const recent = recentWorkspaceRoots();
+    const spaceDefs: { kind: "game" | "skill" | "plugin"; label: string; icon: ReactNode }[] = [
+      { kind: "game", label: t("sidebar.spaceGames"), icon: <Gamepad2 size="sm" /> },
+      { kind: "skill", label: t("sidebar.skills"), icon: <SkillMark size="sm" /> },
+      { kind: "plugin", label: t("sidebar.plugins"), icon: <Plug size="sm" /> },
+    ];
+    const spaceItems: MenuEntry[] = [];
+    for (const def of spaceDefs) {
+      if (def.kind === kind) continue;
+      const target = latestWorkspace(
+        live.filter((project) => projectKind(project) === def.kind),
+        recent,
+      );
+      if (!target) continue;
+      const dest = projectPath(target);
+      spaceItems.push({
+        label: def.label,
+        icon: def.icon,
+        onSelect: (event) => {
+          if (event?.metaKey || event?.ctrlKey) void openInNewWindow(dest);
+          else navigate(dest);
+        },
+      });
+    }
+    const footerItems: MenuEntry[] = [];
+    if (isStudio) {
+      footerItems.push({
+        label: t("sidebar.home"),
+        icon: <House size="sm" />,
+        onSelect: (event) => {
+          if (event?.metaKey || event?.ctrlKey) void openInNewWindow("/?home=1", { forceNew: true });
+          else navigate("/");
+        },
+      });
+    }
+    footerItems.push({
+      label: t("sidebar.newWindow"),
+      icon: <WindowFrame size="sm" />,
+      onSelect: () => void openInNewWindow("/?home=1", { forceNew: true }),
+    });
+    return [...spaceItems, ...(spaceItems.length && footerItems.length ? (["separator"] as const) : []), ...footerItems];
+  })();
   return (
     <nav className="sidebar project-rail" aria-label={t("sidebar.projectNavigation")}>
       {/* The rail's corner of the title bar, under the macOS window controls; elsewhere the logo below takes it. */}
@@ -2036,6 +2091,10 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           aria-label={backLabel}
           title={backLabel}
           onClick={(event) => follow(event, backHref)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setBrandMenu({ x: event.clientX, y: event.clientY });
+          }}
         >
           {isStudio ? (
             <span className="sidebar-studio-back-tile" aria-hidden="true">
@@ -2077,6 +2136,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           <AccountMenu avatarSize={28} iconOnly />
         </div>
       </div>
+      <MenuAtPoint point={brandMenu} items={brandMenuItems} onClose={() => setBrandMenu(undefined)} />
     </nav>
   );
 }

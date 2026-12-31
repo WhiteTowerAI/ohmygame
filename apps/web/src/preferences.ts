@@ -65,3 +65,64 @@ export function startPath(): string | undefined {
   const last = readChoice(LAST_PROJECT);
   return openTo() === "last" && last ? `/p/${encodeURIComponent(last)}` : undefined;
 }
+
+const RECENT_WORKSPACES_KEY = "ohmygame:recent-workspaces";
+const MAX_RECENT_WORKSPACES = 20;
+
+function readRecentWorkspacesRaw(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_WORKSPACES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === "string" && item && !seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentWorkspacesRaw(roots: readonly string[]): void {
+  try {
+    if (!roots.length) localStorage.removeItem(RECENT_WORKSPACES_KEY);
+    else localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(roots.slice(0, MAX_RECENT_WORKSPACES)));
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+/** Records a visited workspace (game, Skill Studio, or Plugin Studio) for cross-kind ⌘K recents without mutating `omg.lastProject`. */
+export function rememberWorkspace(root: string): void {
+  if (!root) return;
+  const current = readRecentWorkspacesRaw();
+  if (current[0] === root) return;
+  writeRecentWorkspacesRaw([root, ...current.filter((item) => item !== root)]);
+}
+
+/** Recently visited workspace roots across all kinds, newest first. */
+export function recentWorkspaceRoots(): string[] {
+  return readRecentWorkspacesRaw();
+}
+
+/** Removes a forgotten workspace root from cross-kind recents. */
+export function forgetWorkspaceRecent(root: string): void {
+  if (!root) return;
+  const current = readRecentWorkspacesRaw();
+  if (!current.includes(root)) return;
+  writeRecentWorkspacesRaw(current.filter((item) => item !== root));
+}
+
+/** Keeps cross-kind recent workspace roots aligned when a project folder is renamed. */
+export function renameWorkspaceRecent(from: string, to: string): void {
+  if (!from || !to || from === to) return;
+  const current = readRecentWorkspacesRaw();
+  if (!current.includes(from)) return;
+  writeRecentWorkspacesRaw(current.map((item) => (item === from ? to : item)));
+}

@@ -1,11 +1,13 @@
 // Project Skills dialog: view which Skills are active in a project and toggle shared Skills (global, plugin, built-in)
 // on or off in ohmygame.json (`omg skill enable <name> --enabled/--no-enabled`).
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, onNewEvents, type Project, projectClient, skillCoverUrl, useCanManageHost } from "../engine.ts";
+import { openInNewWindow } from "../appearance.ts";
+import { engine, onNewEvents, type Project, projectClient, projectKind, skillCoverUrl, useCanManageHost } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { Sparkles, Spinner } from "../icons.ts";
-import { projectPath, refreshProjects } from "../shell.tsx";
+import { within } from "../paths.ts";
+import { projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import { SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Empty, Loading, Switch } from "../ui/index.ts";
 
@@ -18,6 +20,8 @@ interface ProjectSkill {
   coverVersion?: string;
   scope: "builtin" | "plugin" | "global" | "project";
   plugin?: string;
+  dev?: boolean;
+  source?: string;
   on: boolean;
   off?: "disabled" | "turned-off" | "shadowed" | "unstarred" | "on-demand";
   mode?: "always" | "on-demand";
@@ -83,6 +87,11 @@ const failure = (cause: unknown) => (cause as { body?: { message?: string } }).b
 
 export function useProjectSkillsPanel(project: Project, onClose: () => void, active = true) {
   const local = useCanManageHost();
+  const allProjects = useProjects();
+  const skillStudios = useMemo(
+    () => (allProjects ?? []).filter((each) => !each.missing && projectKind(each) === "skill"),
+    [allProjects],
+  );
   const [skills, setSkills] = useState<ProjectSkill[]>();
   const [plugins, setPlugins] = useState(() => new Map<string, { name: Words; icon?: string }>());
   const [pending, setPending] = useState<string>();
@@ -176,6 +185,10 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
     const title = skillDisplayName(skill.name, skill.displayName);
     const summary = skillSummary(skill);
     const onDemandTag = skill.scope === "global" && skill.mode === "on-demand" ? t("projectSkills.onDemand") : undefined;
+    const devStudio =
+      local && skill.scope === "global" && skill.dev && skill.source
+        ? skillStudios.find((studio) => within(studio.root, skill.source!) !== undefined)
+        : undefined;
     const pluginMeta = skill.scope === "plugin" && skill.plugin ? plugins.get(skill.plugin) : undefined;
     const pluginLabel = skill.plugin ? wordsIn(pluginMeta?.name ?? skill.plugin) : "";
     const meta = disabledGlobally
@@ -206,13 +219,29 @@ export function useProjectSkillsPanel(project: Project, onClose: () => void, act
             <small>{meta}</small>
           </span>
         </button>
-        <Switch
-          size="sm"
-          checked={!locked && skill.on}
-          disabled={locked || pending !== undefined}
-          label={title}
-          onChange={(on) => void toggle(skill.name, on)}
-        />
+        <div className="project-skill-row-controls">
+          {devStudio ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Sparkles size="xs" />}
+              onClick={(event) => {
+                onClose();
+                if (event.metaKey || event.ctrlKey) void openInNewWindow(projectPath(devStudio));
+                else navigate(projectPath(devStudio));
+              }}
+            >
+              {t("skills.editInStudio")}
+            </Button>
+          ) : null}
+          <Switch
+            size="sm"
+            checked={!locked && skill.on}
+            disabled={locked || pending !== undefined}
+            label={title}
+            onChange={(on) => void toggle(skill.name, on)}
+          />
+        </div>
       </div>
     );
   };

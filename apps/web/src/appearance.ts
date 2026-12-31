@@ -111,6 +111,31 @@ export function tellShellLanguage(language: string): void {
   void shellInvoke("set_menu_language", { language }).catch(() => {});
 }
 
+let lastWindowTitle = "";
+let lastWindowRoute = "";
+
+/** Updates the browser tab / native desktop window title and registers this window's current route for notification & dedup focus. */
+export function syncWindowMeta(title: string, route: string): void {
+  const cleanTitle = title.trim() || "OhMyGame";
+  if (typeof document !== "undefined" && document.title !== cleanTitle) document.title = cleanTitle;
+  if (!inShell()) return;
+  const cleanRoute = route.startsWith("/") && !route.startsWith("//") ? route : "/";
+  if (cleanTitle === lastWindowTitle && cleanRoute === lastWindowRoute) return;
+  lastWindowTitle = cleanTitle;
+  lastWindowRoute = cleanRoute;
+  void shellInvoke("set_window_info", { title: cleanTitle, route: cleanRoute }).catch(() => {});
+}
+
+/** Opens an internal app route in a new desktop window (focusing an existing window already on that project unless `forceNew`), or a new browser tab. */
+export async function openInNewWindow(path: string, options?: { forceNew?: boolean }): Promise<void> {
+  const target = path.startsWith("/") && !path.startsWith("//") ? path : "/?home=1";
+  if (!inShell()) {
+    window.open(target, "_blank");
+    return;
+  }
+  await shellInvoke("open_window", { path: target, ...(options?.forceNew ? { forceNew: true } : {}) });
+}
+
 /** The desktop shell matches the chosen mode, including following the OS in system mode. */
 function tellShell(choice: AppearanceChoice): void {
   if (!inShell()) return;

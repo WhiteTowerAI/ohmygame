@@ -536,7 +536,7 @@ export function ProjectCard({ project, working = false, waiting = false, selecti
       </span>
     </>
   );
-  const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
+  const { menu, dialogs } = useProjectMenu(project, "card");
   const onOpenClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (selection?.selecting) {
       event.preventDefault();
@@ -601,7 +601,7 @@ function LayoutIcon({ label, children }: { label: string; children: ReactNode })
 /** A project as a row of the list layout (OhMyGame's ProjectRow), without the type column. */
 function ProjectRow({ project, working = false, waiting = false, selection, lazy = false }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection; lazy?: boolean }) {
   const display = projectDisplayName(project);
-  const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
+  const { menu, dialogs } = useProjectMenu(project, "card");
   const inside = (
     <>
       <span className="project-card-preview" aria-hidden="true">

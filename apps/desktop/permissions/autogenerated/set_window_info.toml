@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-window-info"
+description = "Enables the set_window_info command without any pre-configured scope."
+commands.allow = ["set_window_info"]
+
+[[permission]]
+identifier = "deny-set-window-info"
+description = "Denies the set_window_info command without any pre-configured scope."
+commands.deny = ["set_window_info"]

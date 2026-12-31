@@ -4,7 +4,7 @@
 // modal); Installed uses a resizable 2-pane split (directory rail with Updates, Added, and a collapsible Built-in
 // models & agents section beside the shared About/Settings detail workspace).
 import { type CSSProperties, Fragment, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { keepChoice, useChoice } from "../choices.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { pluginCategoryGroup, pluginCategoryName, type PluginCategoryGroup } from "@omg/protocol";
@@ -43,7 +43,7 @@ import {
 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageHeader, projectPath, refreshProjects, useProjects } from "../shell.tsx";
+import { follow, PageHeader, projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
@@ -602,7 +602,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const latestListRef = useRef<{ plugins: Installed[]; available?: Available[] } | undefined>(undefined);
   const latestMarketRef = useRef<Indexed[]>(kept<Indexed[]>("plugins:market:items") ?? []);
   const narrow = useSyncExternalStore(subscribeSplitNarrow, () => typeof matchMedia === "function" && matchMedia(SPLIT_NARROW).matches);
-  const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
+  const keptDirWidth = Number(useWindowChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [confirm, confirmDialog] = useConfirm();
   const local = useCanManageHost();
@@ -610,7 +610,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const saveDirWidth = useCallback((width: number) => {
     const clamped = clampDirWidth(width);
     setDirWidth(clamped);
-    keepChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
+    keepWindowChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
   }, []);
 
   const startDirResize = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1407,7 +1407,7 @@ export function Plugins({ selected }: { selected?: string }) {
         const icon = plugin?.icon ?? info?.icon;
         const about = plugin?.description ? wordsIn(plugin.description) : info?.description ? wordsIn(info.description) : t("plugins.pluginProject");
         const status = plugin ? t("pluginBuilder.scopeGlobal") : t("pluginBuilder.scopeStudio");
-        return { key: project.root, slug, title, icon, about, status, externalDev: false, open: () => navigate(projectPath(project)) };
+        return { key: project.root, slug, title, icon, about, status, externalDev: false, href: projectPath(project), open: () => navigate(projectPath(project)) };
       }),
       ...(plugins ?? [])
         .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
@@ -1419,6 +1419,7 @@ export function Plugins({ selected }: { selected?: string }) {
           about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"),
           status: undefined as string | undefined,
           externalDev: true,
+          href: undefined as string | undefined,
           open: () => (local ? void openInStudio(plugin.name, "adopt") : navigate(`/plugins/${encodeURIComponent(plugin.name)}`)),
         })),
     ].filter((row) => matches({ name: `${row.slug} ${row.title}`, description: row.about }));
@@ -1454,23 +1455,36 @@ export function Plugins({ selected }: { selected?: string }) {
             ) : null}
           </div>
           <div className="plugins-store-list">
-            {rows.map((row) => (
-              <article key={row.key} className="plugins-row">
-                <button className="plugins-row-main" type="button" onClick={row.open}>
+            {rows.map((row) => {
+              const rowBody = (
+                <>
                   <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
                   <span className="plugins-row-body">
                     <span className="plugins-row-name">{row.title}</span>
                     <span className="plugins-row-desc">{row.about}</span>
                     {row.status ? <span className="plugins-row-meta">{row.status}</span> : null}
                   </span>
-                </button>
-                <div className="plugins-row-action">
-                  <button type="button" className="plugins-action-pill is-open" disabled={adopting === row.slug} onClick={row.open}>
-                    {adopting === row.slug ? <Spinner size="sm" /> : t("plugins.open")}
-                  </button>
-                </div>
-              </article>
-            ))}
+                </>
+              );
+              return (
+                <article key={row.key} className="plugins-row">
+                  {row.href ? (
+                    <a className="plugins-row-main" href={row.href} onClick={(event) => follow(event, row.href!)}>
+                      {rowBody}
+                    </a>
+                  ) : (
+                    <button className="plugins-row-main" type="button" onClick={row.open}>
+                      {rowBody}
+                    </button>
+                  )}
+                  <div className="plugins-row-action">
+                    <button type="button" className="plugins-action-pill is-open" disabled={adopting === row.slug} onClick={row.open}>
+                      {adopting === row.slug ? <Spinner size="sm" /> : t("plugins.open")}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
       </div>

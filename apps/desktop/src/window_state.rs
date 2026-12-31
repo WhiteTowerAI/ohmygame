@@ -231,6 +231,67 @@ pub fn save_bounds_to(path: &Path, bounds: &WindowBounds) {
     }
 }
 
+/// Offset in logical pixels when cascading an additional desktop window from the active one.
+const CASCADE_STEP_LOGICAL: f64 = 28.0;
+
+/// Computes cascaded bounds for an additional window relative to `anchor`, keeping it inside an available monitor.
+pub fn cascade_from(anchor: WindowBounds, scale: f64, areas: &[WorkArea]) -> WindowBounds {
+    let step = (CASCADE_STEP_LOGICAL * scale.max(0.5)).round() as i32;
+    let candidate = WindowBounds {
+        x: anchor.x.saturating_add(step),
+        y: anchor.y.saturating_add(step),
+        width: anchor.width,
+        height: anchor.height,
+        maximized: false,
+    };
+    if areas.is_empty() || fits_any_monitor(&candidate, areas) {
+        return candidate;
+    }
+    let anchor_area = areas
+        .iter()
+        .find(|area| {
+            let right = i64::from(area.x) + i64::from(area.width);
+            let bottom = i64::from(area.y) + i64::from(area.height);
+            i64::from(anchor.x) >= i64::from(area.x) && i64::from(anchor.x) < right && i64::from(anchor.y) >= i64::from(area.y) && i64::from(anchor.y) < bottom
+        })
+        .copied()
+        .or_else(|| areas.first().copied());
+    if let Some(area) = anchor_area {
+        let wrapped = WindowBounds {
+            x: area.x.saturating_add(step),
+            y: area.y.saturating_add(step),
+            width: anchor.width.min(area.width),
+            height: anchor.height.min(area.height),
+            maximized: false,
+        };
+        if fits_any_monitor(&wrapped, areas) {
+            return wrapped;
+        }
+        return default_bounds(area);
+    }
+    candidate
+}
+
+/// Resolves cascaded bounds for an additional page window opened from `anchor`, falling back to initial bounds.
+pub fn resolve_cascaded_bounds(app: &AppHandle, anchor: Option<&tauri::Window>, smoke: bool) -> WindowBounds {
+    let (_, all) = monitor_work_areas(app);
+    if let Some(window) = anchor {
+        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+            let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+            let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
+            let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
+            if size.width >= min_w && size.height >= min_h {
+                return cascade_from(
+                    WindowBounds { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false },
+                    scale,
+                    &all,
+                );
+            }
+        }
+    }
+    resolve_initial_bounds(app, smoke)
+}
+
 /// Resolves the initial physical bounds for the main window: restored from disk if still on screen, else centered on the primary display.
 pub fn resolve_initial_bounds(app: &AppHandle, smoke: bool) -> WindowBounds {
     let (primary, all) = monitor_work_areas(app);
@@ -489,5 +550,20 @@ mod tests {
         assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"system"}}"#), None);
         assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{}}"#), None);
         assert_eq!(parse_saved_chinese("not json"), None);
+    }
+
+    #[test]
+    fn cascades_additional_windows_within_monitor_work_area() {
+        let monitors = [WorkArea { x: 0, y: 25, width: 1440, height: 875, scale: 1.0 }];
+        let first = WindowBounds { x: 100, y: 60, width: 1000, height: 700, maximized: false };
+        let second = cascade_from(first, 1.0, &monitors);
+        assert_eq!(second, WindowBounds { x: 128, y: 88, width: 1000, height: 700, maximized: false });
+
+        // Near the bottom edge, cascading wraps cleanly near the top-left of the work area.
+        let near_bottom = WindowBounds { x: 200, y: 860, width: 1000, height: 700, maximized: false };
+        let wrapped = cascade_from(near_bottom, 1.0, &monitors);
+        assert!(fits_any_monitor(&wrapped, &monitors));
+        assert_eq!(wrapped.x, 28);
+        assert_eq!(wrapped.y, 53);
     }
 }

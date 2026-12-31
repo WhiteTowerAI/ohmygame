@@ -1,7 +1,7 @@
 // The frame of every page outside a project, as OhMyGame's (app-sidebar.tsx, page-frame.tsx, sidebar-page.tsx):
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
-import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
+import { framelessWindow, inShell, macWindow, openInNewWindow, shellInvoke, windowsWindow } from "./appearance.ts";
 import { type CSSProperties, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { copyText } from "./clipboard.ts";
@@ -53,7 +53,7 @@ import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
 import { UpdatePill } from "./update.tsx";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import { DropdownMenu, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
-import { keepChoice, useChoice } from "./choices.ts";
+import { keepWindowChoice, useWindowChoice } from "./choices.ts";
 import { keepLocal, keptLocal } from "./kept.ts";
 
 const NARROW = "(max-width: 720px)";
@@ -77,21 +77,21 @@ function subscribeNarrow(changed: () => void): () => void {
 /** Collapsed by choice, or because the window is narrow; expanded, as wide as it was dragged (as OhMyGame's). */
 export function useSidebarLayout(): { collapsed: boolean; narrow: boolean; width: number } {
   const narrow = useSyncExternalStore(subscribeNarrow, () => matchMedia(NARROW).matches);
-  const chosen = useChoice(COLLAPSED_KEY) === "1";
-  const width = clampWidth(Number(useChoice(WIDTH_KEY)) || DEFAULT_WIDTH);
+  const chosen = useWindowChoice(COLLAPSED_KEY) === "1";
+  const width = clampWidth(Number(useWindowChoice(WIDTH_KEY)) || DEFAULT_WIDTH);
   return { collapsed: chosen || narrow, narrow, width };
 }
 
 /** Whether Quick access is folded, and how many projects it lists (0: all). */
 function useQuickAccess(): { folded: boolean; count: number } {
-  const folded = useChoice(QUICK_FOLDED_KEY) === "1";
-  const kept = Number(useChoice(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
+  const folded = useWindowChoice(QUICK_FOLDED_KEY) === "1";
+  const kept = Number(useWindowChoice(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
   const count = kept === 0 || QUICK_COUNTS.includes(kept as (typeof QUICK_COUNTS)[number]) ? kept : DEFAULT_QUICK_COUNT;
   return { folded, count };
 }
 
 function setWidth(width: number): void {
-  keepChoice(WIDTH_KEY, String(clampWidth(width)));
+  keepWindowChoice(WIDTH_KEY, String(clampWidth(width)));
 }
 
 /** The expanded sidebar's right edge, as OhMyGame's: drag or use the arrow keys to resize, double-click to go back. */
@@ -150,7 +150,7 @@ function SidebarResizer({ width, frame }: { width: number; frame: RefObject<HTML
 }
 
 function setCollapsed(collapsed: boolean): void {
-  keepChoice(COLLAPSED_KEY, collapsed ? "1" : null);
+  keepWindowChoice(COLLAPSED_KEY, collapsed ? "1" : null);
 }
 
 // The projects, shared by the sidebar and the page that lists them, so one request serves both.
@@ -327,6 +327,11 @@ export function projectPath(project: { name: string }): string {
 
 /** A link inside the page: it navigates in place, unless a modifier asks for a new tab. */
 export function follow(event: React.MouseEvent, to: string): void {
+  if (inShell() && (event.metaKey || event.ctrlKey) && event.button === 0) {
+    event.preventDefault();
+    void openInNewWindow(to === "/" ? "/?home=1" : to, to === "/" ? { forceNew: true } : undefined);
+    return;
+  }
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
   event.preventDefault();
   if (location.pathname + location.search + location.hash === to) return;
@@ -364,14 +369,14 @@ export function PageFrame({
   const quick = list?.filter((project) => !project.missing && isGameProject(project)) ?? [];
   const mac = macWindow();
   const { folded, count } = useQuickAccess();
-  const fold = () => keepChoice(QUICK_FOLDED_KEY, folded ? "0" : "1");
+  const fold = () => keepWindowChoice(QUICK_FOLDED_KEY, folded ? "0" : "1");
   const countMenu: MenuEntry[] = [
     { heading: t("sidebar.quickAccessShown") },
     ...[...QUICK_COUNTS, 0].map((each): MenuEntry => ({
       label: each ? t("sidebar.quickAccessCount", { count: each }) : t("sidebar.quickAccessAll", { count: quick.length }),
       checked: count === each,
       radio: true,
-      onSelect: () => keepChoice(QUICK_COUNT_KEY, String(each)),
+      onSelect: () => keepWindowChoice(QUICK_COUNT_KEY, String(each)),
     })),
   ];
   const sheetContent = bare ? (

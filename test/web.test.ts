@@ -51,7 +51,9 @@ import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, missingRequiredSettings, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { MAX_PLUGIN_OPEN_URL_CHARS, validatePluginOpenUrl } from "../apps/web/src/pages/plugin-url.ts";
 import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, nextCanvasZoomTier, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
-import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { latestWorkspace, revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { keepWindowChoice, readWindowChoice, resetWindowChoicesForTest } from "../apps/web/src/choices.ts";
+import { forgetWorkspaceRecent, recentWorkspaceRoots, rememberWorkspace, renameWorkspaceRecent } from "../apps/web/src/preferences.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
@@ -1240,6 +1242,10 @@ describe("web UI", () => {
     expect(revealScrollTop(0, 90, 484, 854, 886, 4, 4)).toBe(406);
     expect(revealScrollTop(300, 90, 484, 50, 82, 4, 4)).toBe(256);
     expect(revealScrollTop(20, 90, 484, 50, 82, 4, 4)).toBe(0);
+    // Workspace picker returns the most recently visited workspace of a kind, falling back to the first item.
+    expect(latestWorkspace([alpha, beta, gamma], ["/g/gamma", "/g/alpha"])).toBe(gamma);
+    expect(latestWorkspace([alpha, beta], ["/g/unknown"])).toBe(alpha);
+    expect(latestWorkspace([], ["/g/alpha"])).toBeUndefined();
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
@@ -4193,6 +4199,41 @@ test("chat drafts persist text + planning per chat across reloads and guard asyn
     expect(readChatDraft(mainNew)).toEqual({ text: "Main prompt", planning: true });
     expect(readChatDraft(labNew)).toEqual({ text: "Candidate prompt", planning: false });
     expect(readChatDraft(baselineNew)).toEqual({ text: "Baseline prompt", planning: false });
+
+    // Cross-window write isolation: a sibling window updating another chat's draft in localStorage must survive
+    // subsequent edits in this window without being overwritten by stale in-memory state.
+    const keyWinA = chatDraftKey("/proj-a", "chat-1");
+    const keyWinB = chatDraftKey("/proj-b", "chat-2");
+    writeChatDraft(keyWinA, { text: "Window A initial" });
+    const rawFromSibling = JSON.parse(fakeStorage.getItem("ohmygame:chat-drafts") ?? "[]") as [string, unknown][];
+    rawFromSibling.push([keyWinB, { text: "Window B concurrent draft", planning: true }]);
+    fakeStorage.setItem("ohmygame:chat-drafts", JSON.stringify(rawFromSibling));
+    writeChatDraft(keyWinA, { text: "Window A follow-up" });
+    expect(readChatDraft(keyWinA)).toEqual({ text: "Window A follow-up", planning: false });
+    expect(readChatDraft(keyWinB)).toEqual({ text: "Window B concurrent draft", planning: true });
+
+    // Window-scoped chrome choices keep each open window independent while updating the default for new windows.
+    resetWindowChoicesForTest();
+    fakeStorage.setItem("ohmygame:project-rail-hidden", "1");
+    expect(readWindowChoice("ohmygame:project-rail-hidden")).toBe("1");
+    // A sibling window changes localStorage directly; this already-open window keeps its own state.
+    fakeStorage.removeItem("ohmygame:project-rail-hidden");
+    expect(readWindowChoice("ohmygame:project-rail-hidden")).toBe("1");
+    // Mutating in this window updates both this window and the persisted default for newly opened windows.
+    keepWindowChoice("ohmygame:project-rail-hidden", null);
+    expect(readWindowChoice("ohmygame:project-rail-hidden")).toBeNull();
+    expect(fakeStorage.getItem("ohmygame:project-rail-hidden")).toBeNull();
+    resetWindowChoicesForTest();
+
+    // Cross-kind recent workspaces track visits, renames, and removals cleanly.
+    rememberWorkspace("/games/cat");
+    rememberWorkspace("/skills/inc");
+    rememberWorkspace("/games/cat");
+    expect(recentWorkspaceRoots()).toEqual(["/games/cat", "/skills/inc"]);
+    renameWorkspaceRecent("/games/cat", "/games/cat-v2");
+    expect(recentWorkspaceRoots()).toEqual(["/games/cat-v2", "/skills/inc"]);
+    forgetWorkspaceRecent("/skills/inc");
+    expect(recentWorkspaceRoots()).toEqual(["/games/cat-v2"]);
 
     // Bounded LRU keeps at most 50 drafts.
     for (let i = 0; i < 60; i++) writeChatDraft(chatDraftKey("/proj", `c${i}`), { text: `msg ${i}` });

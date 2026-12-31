@@ -14119,3 +14119,16 @@ textarea.skill-builder-textarea {
     animation: none;
   }
 }
+
+/* Studio direct-link action inside Project Plugins & Skills dialogs and Mine row anchors. */
+.project-skill-row-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.skills-row-main,
+.plugins-row-main {
+  text-decoration: none;
+}

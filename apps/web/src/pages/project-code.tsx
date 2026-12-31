@@ -3,7 +3,7 @@ import type { ProjectChangedEvent } from "@omg/protocol";
 import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HighlightedCode } from "../highlighted-code.tsx";
 import { inShell } from "../appearance.ts";
-import { keepChoice, useChoice } from "../choices.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
 import { download } from "../download.ts";
 import { fileUrl, fileVersion, isLocal, onNewEvents, onResync, projectClient } from "../engine.ts";
 import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX } from "../game-frame.ts";
@@ -172,8 +172,8 @@ export function CodePanel({
   const client = useMemo(() => projectClient(root), [root]);
   const ownKnownFiles = useMemo(() => (knownFiles || !files ? undefined : new Set(files.map((item) => item.path))), [knownFiles, files]);
   const fileSet = knownFiles ?? ownKnownFiles;
-  const showHidden = useChoice(SHOW_HIDDEN_KEY) === "1";
-  const toggleShowHidden = useCallback(() => keepChoice(SHOW_HIDDEN_KEY, showHidden ? null : "1"), [showHidden]);
+  const showHidden = useWindowChoice(SHOW_HIDDEN_KEY) === "1";
+  const toggleShowHidden = useCallback(() => keepWindowChoice(SHOW_HIDDEN_KEY, showHidden ? null : "1"), [showHidden]);
   const [filter, setFilter] = useState("");
   // As OhMyGame's: in a Git repository, the files or what changed since the last commit.
   const [view, setView] = useState<"files" | "changes">("files");
