@@ -32,6 +32,7 @@ import { stageBundledPlugins } from "../scripts/package.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { pluginTemplates } from "../packages/engine/src/project/templates.ts";
 import { sessionSkills } from "../packages/engine/src/skills/library.ts";
+import { checkSkillFolder } from "../packages/engine/src/skills/scaffold.ts";
 import { McpServers } from "../packages/engine/src/plugins/mcp.ts";
 import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
 import { PROVIDERS, SEEDED_PROVIDER_PLUGINS } from "../packages/engine/src/providers/specs.ts";
@@ -2685,7 +2686,7 @@ describe("the Unity plugin", () => {
     delete process.env.FAKE_UNITY_PLAIN_XML;
   });
   const install = async () => {
-    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule(), skillsModule()] });
     await client().run("plugin_add", { source: path.join(home, "unity-plugin") }, { yes: true });
   };
 
@@ -2759,6 +2760,22 @@ describe("the Unity plugin", () => {
 
     process.env.FAKE_UNITY_NO_WEBGL = "1";
     await expect(client(project).run("unity_export", {})).rejects.toMatchObject({ body: { message: "Unity 6000.0.23f1 has no WebGL Build Support. Add it in Unity Hub: Installs › 6000.0.23f1 › Add modules › WebGL Build Support." } });
+  });
+
+  test("bundles the unity-game Skill cleanly and activates it when starred", async () => {
+    const checked = checkSkillFolder(path.resolve("plugins/unity/skills"));
+    expect(checked).toMatchObject({ ok: true, errors: [], warnings: [] });
+    expect(checked.skills).toEqual([expect.objectContaining({ name: "unity-game", categories: ["engines", "testing"] })]);
+
+    await install();
+    const unitySkill = async (dir: string) =>
+      ((await client(dir).run("skill_list", {})).data as { skills: { name: string; scope: string; plugin?: string; on: boolean; off?: string }[] }).skills.find(
+        (each) => each.name === "unity-game",
+      );
+    expect(await unitySkill(project)).toMatchObject({ name: "unity-game", scope: "plugin", plugin: "unity", on: false, off: "unstarred" });
+    await client(project).run("plugin_star", { name: "unity" });
+    expect(await unitySkill(project)).toMatchObject({ name: "unity-game", scope: "plugin", plugin: "unity", on: true });
+    expect(await unitySkill(game)).toMatchObject({ name: "unity-game", scope: "plugin", plugin: "unity", on: false, off: "unstarred" });
   });
 });
 
