@@ -65,7 +65,7 @@ each tool's input schema.
   `--engine webkit` to check Safari/iOS/macOS issues.
 - Gameplay demo: plan the shots first (what the player does and what each
   take must show), then capture a take with
-  `omg play --record --no-audio --step "click text=Start" --step "hold ArrowRight 1000" --step shot`
+  `omg play --record --step "click text=Start" --step "hold ArrowRight 1000" --step shot`
   (single-player Chromium). Compare recorded takes with
   `omg playtests --recorded` (or `--json`), verify the chosen take from its
   screenshots, game state and report, and review the recording's playback
