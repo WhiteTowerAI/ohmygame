@@ -268,6 +268,34 @@ describe("before the engine runs", () => {
       expect(board.stdout).not.toContain("replaceSubmission");
       expect((await clip("--options", submission!)).code).not.toBe(0);
       expect(posts()).toBe(2);
+      const previewCli = await runAsync({ home: other, env }, [
+        "account", "checkout-preview", "plus", "--intent", "subscribe", "--mode", "prepaid", "--method", "alipay", "--json",
+      ]);
+      expect(previewCli.code).toBe(0);
+      const previewPayload = JSON.parse(previewCli.stdout).result.data;
+      expect(previewPayload).toMatchObject({
+        plan_key: "plus",
+        billing_mode: "prepaid",
+        payment_method: "alipay",
+        quote_token: "qt_checkout_plus_subscribe_alipay",
+      });
+      const checkoutCli = await runAsync({ home: other, env }, [
+        "account", "checkout", "plus", "--intent", "subscribe", "--mode", "prepaid", "--method", "alipay",
+        "--quote-token", previewPayload.quote_token, "--no-browser", "--json",
+      ]);
+      expect(checkoutCli.code).toBe(0);
+      expect(JSON.parse(checkoutCli.stdout).result.data).toMatchObject({
+        checkout_id: "chk_test_plus",
+        order_id: "ord_test_plus",
+        session_id: "cs_test_plus",
+        url: "https://checkout.stripe.com/c/pay/cs_test_plus",
+        opened: false,
+      });
+      expect(await runAsync({ home: other, env }, ["account", "reconcile", "--checkout-id", "chk_test_plus"])).toMatchObject({
+        code: 0,
+        stdout: expect.stringContaining("Plus"),
+      });
+      expect(cloud.lastReconcileCheckoutId).toBe("chk_test_plus");
       expect(await runAsync({ home: other, env }, ["account", "checkout", "plus", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_plus" });
       expect(await runAsync({ home: other, env }, ["account", "billing", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://billing.stripe.com/p/session/bps_test_123" });
     } finally {

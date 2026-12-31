@@ -34,7 +34,7 @@ import {
 } from "../relay-store.ts";
 import { Alert, Avatar, Badge, Button, IconButton, Input, Loading } from "../ui/index.ts";
 import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./account.tsx";
-import { formatMultiplier } from "./plans-dialog.tsx";
+import { formatMultiplier, PendingCheckoutAlert } from "./plans-dialog.tsx";
 import { failure, Group, Row } from "./settings-shared.tsx";
 
 const PASSIVE_FOCUS_COOLDOWN_MS = 5 * 60_000;
@@ -388,11 +388,11 @@ function SubscriptionSection({ userId }: { userId: string }) {
     }
   }, [userId]);
 
-  const syncPayment = useCallback(async () => {
+  const syncPayment = useCallback(async (checkoutId?: string) => {
     setSyncingPayment(true);
     setPortalError(undefined);
     try {
-      await reconcileAccountBilling(userId);
+      await reconcileAccountBilling(userId, checkoutId ? { checkoutId } : {});
     } finally {
       if (alive.current) setSyncingPayment(false);
     }
@@ -443,14 +443,18 @@ function SubscriptionSection({ userId }: { userId: string }) {
   if (billingUnsupported) return null;
 
   const current = billing?.current ?? null;
-  const granted = current?.managed_by === "admin";
+  const isAdminGrant = current?.managed_by === "admin";
+  const isPrepaid = current?.managed_by === "prepaid";
+  const isStripeSub = current?.managed_by === "stripe";
   const syncFailed = billing?.fulfillment?.state === "failed";
   const activating = billing?.state === "activating" || syncFailed;
   const paymentIssue = billing?.payment_issue ?? null;
   const paused = billing?.paused ?? null;
   const pendingChange = current?.pending_change ?? null;
-  const canPortal = Boolean(
-    (current && !granted) || paymentIssue || paused || (!granted && billing?.has_billing_portal),
+  const pendingCheckout = billing?.pending_checkout ?? null;
+  const canRenewPrepaid = Boolean(isPrepaid && billing?.allowed_actions.includes("renew"));
+  const canManageRecurring = Boolean(
+    isStripeSub || paymentIssue || paused || (!current && billing?.has_billing_portal),
   );
   const suspended = billing?.account_status === "suspended";
   const canChange = !suspended && !paused && (!paymentIssue || paymentIssue.status === "incomplete");
@@ -465,20 +469,28 @@ function SubscriptionSection({ userId }: { userId: string }) {
   const endDate = formatBillingDate(current?.period.ends_at);
   const planDateHint = !current
     ? undefined
-    : granted
+    : isAdminGrant
       ? endDate
         ? t("settings.account.grantedEndsOn", { date: endDate })
         : undefined
-      : current.cancel_at_period_end || !renewDate
-        ? endDate
-          ? t("settings.account.endsOn", { date: endDate })
-          : undefined
-        : t("settings.account.renewsOn", { date: renewDate });
+      : isPrepaid
+        ? [
+            ...(endDate ? [t("settings.account.prepaidExpiresOn", { date: endDate })] : []),
+            ...((current.queued_cycles ?? 0) > 0
+              ? [t("settings.account.prepaidQueuedCycles", { count: current.queued_cycles ?? 0 })]
+              : []),
+          ].join(" · ") || undefined
+        : current.cancel_at_period_end || !renewDate
+          ? endDate
+            ? t("settings.account.endsOn", { date: endDate })
+            : undefined
+          : t("settings.account.renewsOn", { date: renewDate });
 
   const { included, promotionalUsd, creditUsd, extraUsd } = usdQuotas(quotas);
   const { totalUsd = 0, usedUsd = 0, reservedUsd = 0, remainingUsd = 0 } = included ?? {};
   const { usedPct, settledPct, reservedPct, exhausted: usdExhausted, tone: gaugeTone } = includedQuotaMeter(included, Boolean(paymentIssue));
   const usdReset = formatBillingReset(included?.resetsAt);
+  const usdExpires = !usdReset && isPrepaid ? formatBillingReset(current?.period.current_cycle_ends_at ?? current?.period.ends_at) : undefined;
   const initialLoading = billingLoading && !billing && !billingError;
   const hasSubscription = Boolean(current || activating || paymentIssue || paused);
   const isPaidPass = Boolean(current && !suspended);
@@ -489,11 +501,11 @@ function SubscriptionSection({ userId }: { userId: string }) {
       ? { tone: "neutral" as const, label: t("settings.account.passEyebrowPaused") }
       : pendingChange
         ? { tone: "neutral" as const, label: t("settings.account.passEyebrowPending") }
-        : granted
+        : isAdminGrant
           ? { tone: "neutral" as const, label: t("settings.account.grantedByOhMyGame") }
           : undefined;
 
-  const priceSub = current && !granted && current.price !== undefined && current.interval
+  const priceSub = current && !isAdminGrant && current.price !== undefined && current.interval
     ? `${wholeMoney(current.price, billing?.currency)}/${formatBillingInterval(current.interval, current.interval_count ?? 1)}`
     : undefined;
   const subtitleParts = [priceSub, planDateHint].filter(Boolean).join(" · ");
@@ -527,6 +539,13 @@ function SubscriptionSection({ userId }: { userId: string }) {
         />
       ) : null}
       {suspended ? <Alert tone="danger" title={t("settings.account.suspended")}>{t("settings.account.suspendedHint")}</Alert> : null}
+      <PendingCheckoutAlert
+        pendingCheckout={pendingCheckout}
+        userId={userId}
+        suspended={suspended}
+        syncing={syncingPayment}
+        onSync={(checkoutId) => void syncPayment(checkoutId)}
+      />
       {activating && !suspended ? (
         <Alert
           tone={syncFailed ? "danger" : "info"}
@@ -575,6 +594,9 @@ function SubscriptionSection({ userId }: { userId: string }) {
           {isPaidPass ? <img className="studio-pass-watermark" src={mark} alt="" aria-hidden="true" /> : null}
           <div className="studio-pass-top">
             <div className="studio-pass-identity">
+              {!current && !paused && !paymentIssue ? (
+                <span className="studio-pass-eyebrow">{t("settings.account.passEyebrowCurrent")}</span>
+              ) : null}
               <div className="studio-pass-name">
                 <strong>
                   {current
@@ -583,17 +605,33 @@ function SubscriptionSection({ userId }: { userId: string }) {
                       ? t("settings.account.paused", { plan: paused.plan_name })
                       : paymentIssue
                         ? paymentIssue.plan_name
-                        : `${t("settings.account.planFree")} · ${t("settings.account.planFreeTagline")}`}
+                        : t("settings.account.freePassTitle")}
                 </strong>
                 {statusBadge ? <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge> : null}
                 {subtitleParts ? <span className="studio-pass-sub">{subtitleParts}</span> : null}
               </div>
+              {!current && !paymentIssue && !activating ? (
+                <p className="studio-pass-desc">
+                  {paused ? t("settings.account.pausedHint") : t("settings.account.notSubscribedHint")}
+                </p>
+              ) : null}
             </div>
             <div className="studio-pass-actions">
-              <IconButton size="sm" label={t("common.refresh")} disabled={manualRefreshing} onClick={() => void refreshNormally()}>
-                <RefreshCw size="sm" className={manualRefreshing ? "spin" : undefined} />
-              </IconButton>
-              {canPortal && !paymentIssue ? (
+              {hasSubscription ? (
+                <IconButton size="sm" label={t("common.refresh")} disabled={manualRefreshing} onClick={() => void refreshNormally()}>
+                  <RefreshCw size="sm" className={manualRefreshing ? "spin" : undefined} />
+                </IconButton>
+              ) : null}
+              {canRenewPrepaid && current ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => openPlansDialog({ initialCheckout: { planKey: current.plan_key, intent: "renew" } })}
+                >
+                  {t("settings.account.renewPlan")}
+                </Button>
+              ) : null}
+              {canManageRecurring && !paymentIssue ? (
                 <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
                   {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
                   {!portalBusy ? <ExternalLink size="xs" aria-hidden="true" /> : null}
@@ -605,7 +643,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
                   variant={hasSubscription ? "secondary" : "primary"}
                   onClick={() => openPlansDialog()}
                 >
-                  {current && !granted ? t("settings.account.changePlan") : t("settings.account.viewPlans")}
+                  {current && !isAdminGrant ? t("settings.account.changePlan") : t("settings.account.viewPlans")}
                 </Button>
               ) : null}
             </div>
@@ -625,7 +663,11 @@ function SubscriptionSection({ userId }: { userId: string }) {
                   {t("settings.account.percentUsed", { percent: Math.round(usedPct) })}
                   {reservedUsd > 0 ? ` · ${t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })}` : ""}
                 </span>
-                {usdReset ? <span className="studio-pass-reset">{t("settings.account.quotaResets", { time: usdReset })}</span> : null}
+                {usdReset ? (
+                  <span className="studio-pass-reset">{t("settings.account.quotaResets", { time: usdReset })}</span>
+                ) : usdExpires ? (
+                  <span className="studio-pass-reset">{t("settings.account.quotaExpires", { time: usdExpires })}</span>
+                ) : null}
               </div>
               <div
                 className={`studio-pass-gauge${gaugeTone}`}
@@ -639,10 +681,6 @@ function SubscriptionSection({ userId }: { userId: string }) {
                 {reservedPct > 0 ? <span className="is-reserved" style={{ width: `${reservedPct}%` }} /> : null}
               </div>
             </div>
-          ) : !current && !paymentIssue && !activating ? (
-            <p className="studio-pass-desc">
-              {paused ? t("settings.account.pausedHint") : t("settings.account.notSubscribedHint")}
-            </p>
           ) : null}
 
           {extraUsd > 0 ? (
@@ -827,6 +865,7 @@ export function Account() {
               <div className="studio-pass-name">
                 <strong>{t("settings.account.signedOutPlansTitle")}</strong>
               </div>
+              <p className="studio-pass-desc">{t("settings.account.signedOutPlansHint")}</p>
             </div>
             <div className="studio-pass-actions">
               <Button size="sm" variant="secondary" onClick={() => openPlansDialog()}>
@@ -834,7 +873,6 @@ export function Account() {
               </Button>
             </div>
           </div>
-          <p className="studio-pass-desc">{t("settings.account.signedOutPlansHint")}</p>
         </section>
       )}
       {user ? (

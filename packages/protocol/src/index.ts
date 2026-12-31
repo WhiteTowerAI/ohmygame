@@ -275,10 +275,107 @@ export interface RelayStateSnapshot {
   media: { image: string[]; video: string[]; audio: string[]; "3d": string[] };
 }
 
+export type PaymentMethod = "card" | "alipay" | "wechat_pay";
+export type BillingMode = "recurring" | "prepaid";
+export type CheckoutIntent = "subscribe" | "renew" | "upgrade";
+export type CheckoutAttemptState =
+  | "creating"
+  | "open"
+  | "processing"
+  | "fulfilled"
+  | "conflict"
+  | "compensating"
+  | "compensated"
+  | "expired"
+  | "failed";
+
+export interface PurchaseOption {
+  billing_mode: BillingMode;
+  payment_methods: PaymentMethod[];
+  price_minor: number;
+  price: number;
+  currency: string;
+  interval: string;
+  interval_count: number;
+}
+
+export interface PendingCheckout {
+  id: string;
+  order_id?: string;
+  intent: CheckoutIntent;
+  billing_mode: BillingMode;
+  payment_method: PaymentMethod;
+  plan_key: string;
+  plan_name: string;
+  state: CheckoutAttemptState;
+  url?: string;
+  expires_at: string;
+}
+
+export interface CheckoutProgress {
+  id: string;
+  order_id?: string;
+  state: CheckoutAttemptState;
+  fulfilled_revision: number | null;
+  failure_code?: string;
+}
+
+export interface CheckoutPreviewRequest {
+  plan_key: string;
+  intent?: CheckoutIntent;
+  billing_mode?: BillingMode;
+  payment_method?: PaymentMethod;
+}
+
+export interface CheckoutPreview {
+  intent: CheckoutIntent;
+  billing_mode: BillingMode;
+  payment_method: PaymentMethod;
+  available_payment_methods: PaymentMethod[];
+  plan_key: string;
+  plan_name: string;
+  amount_minor: number;
+  amount: number;
+  currency: string;
+  interval: string;
+  interval_count: number;
+  quota_usd: number;
+  resets_cycle: boolean;
+  effective_starts_at: string;
+  effective_ends_at: string;
+  current_ends_at?: string | null;
+  quote_token: string;
+  expires_at: string;
+}
+
+export interface CheckoutAction {
+  type: "redirect";
+  url: string;
+}
+
+export interface CheckoutRequest extends CheckoutPreviewRequest {
+  quote_token?: string;
+}
+
+export interface ReconcileTarget {
+  checkoutId?: string;
+  sessionId?: string;
+  orderId?: string;
+}
+
+export interface CheckoutResult {
+  checkout_id: string;
+  order_id?: string;
+  session_id: string;
+  url: string;
+  action: CheckoutAction;
+}
+
 export interface AccountBillingPeriod {
   started_at: string | null;
   ends_at: string | null;
   renews_at: string | null;
+  current_cycle_ends_at?: string | null;
 }
 
 export interface AccountBillingPendingChange {
@@ -292,7 +389,10 @@ export interface AccountBillingCurrent {
   id: string;
   plan_key: string;
   plan_name: string;
-  managed_by: "stripe" | "admin";
+  managed_by: "stripe" | "prepaid" | "admin";
+  renewal_mode?: "auto" | "manual" | "none";
+  payment_method?: PaymentMethod;
+  queued_cycles?: number;
   price_minor?: number;
   price?: number;
   interval?: string;
@@ -332,7 +432,24 @@ export interface AccountBilling {
   paused: AccountBillingPaused | null;
   allowed_actions: string[];
   has_billing_portal: boolean;
+  pending_checkout?: PendingCheckout | null;
+  checkout?: CheckoutProgress | null;
   dashboard_url?: string;
+}
+
+const TERMINAL_FAILED_CHECKOUT_STATES = new Set<CheckoutAttemptState>(["failed", "expired", "conflict", "compensated"]);
+
+/** Evaluates whether a tracked checkout attempt has settled cleanly, ended terminally, or is still pending. */
+export function checkoutOutcome(billing: AccountBilling | undefined, checkoutId: string): "settled" | "failed" | "pending" {
+  if (!billing) return "pending";
+  const failed = billing.fulfillment?.state === "failed" || billing.account_status === "suspended";
+  const tracked = billing.checkout?.id === checkoutId ? billing.checkout : undefined;
+  if (failed || (tracked && TERMINAL_FAILED_CHECKOUT_STATES.has(tracked.state))) return "failed";
+  const pending = billing.state === "activating" || billing.fulfillment?.state === "pending";
+  const revisionSynced =
+    tracked?.fulfilled_revision == null || (billing.fulfillment?.applied_revision ?? 0) >= tracked.fulfilled_revision;
+  if (tracked?.state === "fulfilled" && !pending && revisionSynced) return "settled";
+  return "pending";
 }
 
 export interface QuotaBucket {
@@ -366,7 +483,8 @@ export interface AccountQuotas {
 /** Plan charges use the payment currency. Usage and credits are denominated in USD. */
 export function billingMoney(amount: number, currency = "USD"): string {
   const code = currency.toUpperCase();
-  return `${code === "USD" ? "$" : code + " "}${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
+  const prefix = code === "USD" ? "$" : code === "CNY" ? "¥" : `${code} `;
+  return `${prefix}${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
 }
 
 /** Cloud returns one current plan bucket and one bucket per additional grant.
@@ -425,6 +543,7 @@ export interface AccountPlan {
   quota_usd: number;
   cloud_3d_daily_credits: number;
   available: boolean;
+  purchase_options?: PurchaseOption[];
   models: AccountPlanModel[];
 }
 

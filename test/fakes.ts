@@ -199,6 +199,12 @@ export interface FakeCloud {
   reconcileCalls: number;
   /** Last `session_id` sent to `POST /api/v1/billing/reconcile`, if any. */
   lastReconcileSessionId?: string;
+  /** Last `checkout_id` sent to `POST /api/v1/billing/reconcile`, if any. */
+  lastReconcileCheckoutId?: string;
+  /** Last `order_id` sent to `POST /api/v1/billing/reconcile`, if any. */
+  lastReconcileOrderId?: string;
+  /** Last body sent to `POST /api/v1/billing/checkout`, if any. */
+  lastCheckoutBody?: Record<string, unknown>;
   /** Optional error returned by `POST /api/v1/billing/checkout` (for testing structured 409/400 reasons). */
   checkoutError?: { status: number; code: string; message: string };
   /** Optional delay in ms on `GET /api/v1/me/billing`, for testing in-flight deduplication. */
@@ -703,18 +709,80 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     if (request.method === "POST" && url.pathname === "/api/v1/billing/reconcile") {
       fake.reconcileCalls += 1;
-      const parsed = JSON.parse(received.toString("utf8") || "{}") as { session_id?: string };
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as {
+        checkout_id?: string;
+        session_id?: string;
+        order_id?: string;
+      };
+      fake.lastReconcileCheckoutId = parsed.checkout_id;
       fake.lastReconcileSessionId = parsed.session_id;
+      fake.lastReconcileOrderId = parsed.order_id;
       return json(200, { data: { ...fake.billing, catalog_revision: fake.relay.catalogRevision, dashboard_url: fake.dashboardUrl } });
+    }
+    if (request.method === "POST" && url.pathname === "/api/v1/billing/checkout-preview") {
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as {
+        plan_key?: string;
+        intent?: "subscribe" | "renew" | "upgrade";
+        billing_mode?: "recurring" | "prepaid";
+        payment_method?: "card" | "alipay" | "wechat_pay";
+      };
+      const plan = fake.plans.find((candidate) => candidate.key === parsed.plan_key && candidate.available);
+      if (!plan) return json(400, { error: { code: "plan_unavailable", message: "Unknown or unavailable billing plan" } });
+      const intent = parsed.intent ?? "subscribe";
+      const method = parsed.payment_method ?? (parsed.billing_mode === "prepaid" ? "alipay" : "card");
+      const mode = parsed.billing_mode ?? (method === "card" ? "recurring" : "prepaid");
+      const now = Date.now();
+      return json(200, {
+        data: {
+          intent,
+          billing_mode: mode,
+          payment_method: method,
+          available_payment_methods: intent === "renew" ? ["alipay", "wechat_pay"] : ["card", "alipay", "wechat_pay"],
+          plan_key: plan.key,
+          plan_name: plan.name,
+          amount_minor: plan.price_minor,
+          amount: plan.price,
+          currency: plan.currency,
+          interval: plan.interval,
+          interval_count: plan.interval_count,
+          quota_usd: plan.quota_usd,
+          resets_cycle: intent === "upgrade",
+          effective_starts_at: new Date(now).toISOString(),
+          effective_ends_at: new Date(now + 30 * 86_400_000).toISOString(),
+          quote_token: `qt_checkout_${plan.key}_${intent}_${method}`,
+          expires_at: new Date(now + 10 * 60_000).toISOString(),
+        },
+      });
     }
     if (request.method === "POST" && url.pathname === "/api/v1/billing/checkout") {
       if (fake.checkoutError) {
         return json(fake.checkoutError.status, { error: { code: fake.checkoutError.code, message: fake.checkoutError.message } });
       }
-      const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan_key?: string };
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as {
+        plan_key?: string;
+        intent?: string;
+        billing_mode?: string;
+        payment_method?: string;
+        quote_token?: string;
+      };
+      fake.lastCheckoutBody = parsed;
       const plan = fake.plans.find((candidate) => candidate.key === parsed.plan_key && candidate.available);
       if (!plan) return json(400, { error: { code: "plan_unavailable", message: "Unknown or unavailable billing plan" } });
-      return json(200, { data: { url: `https://checkout.stripe.com/c/pay/cs_test_${plan.key}` } });
+      if (parsed.quote_token === "qt_stale") {
+        return json(409, { error: { code: "quote_mismatch", message: "Quote expired; refresh preview." } });
+      }
+      const sessionId = `cs_test_${plan.key}`;
+      const checkoutUrl = `https://checkout.stripe.com/c/pay/${sessionId}`;
+      const isPrepaid = parsed.billing_mode === "prepaid" || parsed.payment_method === "alipay" || parsed.payment_method === "wechat_pay";
+      return json(200, {
+        data: {
+          checkout_id: `chk_test_${plan.key}`,
+          ...(isPrepaid ? { order_id: `ord_test_${plan.key}` } : {}),
+          session_id: sessionId,
+          url: checkoutUrl,
+          action: { type: "redirect", url: checkoutUrl },
+        },
+      });
     }
     if (request.method === "POST" && url.pathname === "/api/v1/billing/portal") {
       if ((!fake.billing.current || fake.billing.current.managed_by === "admin") && !fake.billing.payment_issue && !fake.billing.has_billing_portal) {

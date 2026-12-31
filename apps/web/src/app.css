@@ -10283,6 +10283,18 @@ button.game-subpage-path:hover {
   box-shadow: inset 0 0 0 0.5px var(--color-border);
 }
 
+.studio-pass.is-free .studio-pass-top {
+  align-items: center;
+}
+
+.studio-pass.is-free .studio-pass-identity {
+  gap: 5px;
+}
+
+.studio-pass.is-free .studio-pass-desc {
+  margin: 2px 0 0;
+}
+
 .studio-pass.is-free::before {
   opacity: 0.4;
 }
@@ -10785,6 +10797,95 @@ button.game-subpage-path:hover {
   margin: 0;
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+}
+
+.settings-checkout-methods {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.settings-checkout-group {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.settings-checkout-group-label {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+}
+
+.settings-checkout-list {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-checkout-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
+}
+
+.settings-checkout-option:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-raised);
+}
+
+.settings-checkout-option.is-selected {
+  border-color: var(--color-text);
+  background: var(--color-surface-raised);
+}
+
+.settings-checkout-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-checkout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  color: var(--color-text-secondary);
+}
+
+.settings-checkout-copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-checkout-copy > strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.settings-checkout-radio {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 999px;
+  border: 1.5px solid var(--color-border-strong);
+  background: transparent;
+}
+
+.settings-checkout-option.is-selected .settings-checkout-radio {
+  border-color: var(--color-text);
+  box-shadow: inset 0 0 0 3px var(--color-surface-raised);
+  background: var(--color-text);
 }
 
 .settings-plans-matrix-model {

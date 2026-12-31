@@ -1888,7 +1888,7 @@ function hold(entry) {
 let now = Date.now();
 Date.now = () => now;
 window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
-Object.assign(window, { store, calls, menuChanges, hold, billing, modelVendorLabel, userId: "A", decline: true });
+Object.assign(window, { store, calls, menuChanges, hold, billing, plans, modelVendorLabel, userId: "A", decline: true });
 engine.run = async (entry, input) => {
   calls.push([entry, input]);
   if (held.has(entry)) {
@@ -1900,6 +1900,30 @@ engine.run = async (entry, input) => {
   if (entry === "account_plans") return { data: { plans, freeTier } };
   if (entry === "gateway_status") return { data: { models: [{ id: "cloud-voxa3d/mesh", name: "Voxa3D Mesh", vendor: "Voxa3D", tags: [], modalities: { input: ["text"], output: ["3d"] }, endpoints: ["cloud-3d"], capabilities: {}, billing_type: "free_daily_credits", routable: true, health: "operational", entitled: true, active_multiplier: null, upgrade_plans: [] }] } };
   if (entry === "github_status") return { data: {} };
+  if (entry === "account_checkout_preview") {
+    const mode = input.mode ?? (input.method === "card" ? "recurring" : "prepaid");
+    const method = input.method ?? (mode === "prepaid" ? "alipay" : "card");
+    const intent = input.intent ?? "subscribe";
+    const targetPlan = plans.find((p) => p.key === input.plan) ?? plans[0];
+    return { data: {
+      intent, billing_mode: mode, payment_method: method,
+      available_payment_methods: intent === "renew" ? ["alipay", "wechat_pay"] : ["card", "alipay", "wechat_pay"],
+      plan_key: targetPlan.key, plan_name: targetPlan.name,
+      amount_minor: targetPlan.price * 100, amount: targetPlan.price, currency: targetPlan.currency,
+      interval: targetPlan.interval, interval_count: targetPlan.interval_count,
+      quota_usd: targetPlan.quota_usd, resets_cycle: intent === "upgrade",
+      effective_starts_at: "2027-01-01T00:00:00Z", effective_ends_at: "2027-02-01T00:00:00Z",
+      quote_token: "qt_checkout_" + method, expires_at: "2027-01-01T00:10:00Z",
+    } };
+  }
+  if (entry === "account_checkout") {
+    return { data: {
+      checkout_id: "chk_web_1", session_id: "cs_web_1",
+      url: "https://checkout.stripe.com/c/pay/cs_web_1",
+      action: { type: "redirect", url: "https://checkout.stripe.com/c/pay/cs_web_1" },
+      opened: true,
+    } };
+  }
   if (entry === "account_plan_change_preview") return { data: {
     kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
     immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
@@ -2054,6 +2078,61 @@ createRoot(document.getElementById("root")).render(createElement(App));
       expect(await retiredCard.textContent()).toContain("Unavailable");
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
+
+      // Prepaid subscription: Studio Pass shows One-time pass + Renew CTA (never Manage billing),
+      // and PlansDialog transitions in place to Step 2 payment-method selection for Renew and Upgrade.
+      await page.evaluate(`
+        window.userId = "D";
+        for (const p of plans) {
+          if (p.key === "plus" || p.key === "pro") {
+            p.purchase_options = [
+              { billing_mode: "recurring", payment_methods: ["card"], price_minor: p.price * 100, price: p.price, currency: p.currency, interval: p.interval, interval_count: p.interval_count },
+              { billing_mode: "prepaid", payment_methods: ["alipay", "wechat_pay"], price_minor: p.price * 100, price: p.price, currency: p.currency, interval: p.interval, interval_count: p.interval_count },
+            ];
+          }
+        }
+        billing.state = "active";
+        billing.fulfillment.state = "synced";
+        billing.has_billing_portal = true;
+        billing.allowed_actions = ["renew", "upgrade"];
+        billing.current = {
+          ...billing.current,
+          plan_key: "plus",
+          plan_name: "Plus",
+          managed_by: "prepaid",
+          renewal_mode: "manual",
+          payment_method: "alipay",
+          queued_cycles: 0,
+          price: 20,
+          price_minor: 2000,
+          period: { started_at: "2026-12-01T00:00:00Z", current_cycle_ends_at: "2027-01-01T00:00:00Z", ends_at: "2027-01-01T00:00:00Z", renews_at: null },
+        };
+        store.loadPublicPlans(true);
+        window.dispatchEvent(new Event("focus"));
+      `);
+      await page.getByRole("button", { name: "Renew", exact: true }).waitFor();
+      expect(await page.locator(".studio-pass").textContent()).toContain("Expires");
+      expect(await page.locator(".studio-pass").textContent()).not.toContain("One-time pass");
+      expect(await page.getByRole("button", { name: "Change plan", exact: true }).count()).toBe(1);
+      expect(await page.getByRole("button", { name: "Manage billing", exact: true }).count()).toBe(0);
+      await page.getByRole("button", { name: "Renew", exact: true }).click();
+      await dialog.waitFor();
+      await dialog.getByRole("radio", { name: /Alipay/ }).waitFor();
+      expect(await dialog.getByRole("radio", { name: /WeChat Pay/ }).count()).toBe(1);
+      expect(await dialog.getByRole("radio", { name: /Card/ }).count()).toBe(0);
+      await dialog.getByRole("radio", { name: /WeChat Pay/ }).click();
+      await dialog.getByRole("button", { name: "Pay $80 with WeChat Pay", exact: true }).waitFor();
+      await button("Back").click();
+      await dialog.getByRole("button", { name: "Renew Plus", exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "Upgrade to Pro", exact: true }).click();
+      await dialog.getByRole("radio", { name: /Card/ }).waitFor();
+      expect(await dialog.getByRole("radio", { name: /Alipay/ }).count()).toBe(1);
+      await dialog.getByRole("button", { name: "Pay $60 and upgrade", exact: true }).click();
+      await dialog.getByRole("button", { name: "Renew Plus", exact: true }).waitFor();
+      expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_checkout" && input.plan === "pro" && input.intent === "upgrade" && input.quoteToken === "qt_checkout_card")')).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+
       await page.evaluate('window.userId = null; window.dispatchEvent(new Event("focus"))');
       await page.getByRole("button", { name: "View plans", exact: true }).click();
       await dialog.waitFor();

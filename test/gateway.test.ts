@@ -1034,7 +1034,7 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
       risk: "write",
       agents: false,
     });
-    expect(Object.keys((reconcileDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["sessionId"]);
+    expect(Object.keys((reconcileDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["checkoutId", "sessionId", "orderId"]);
 
     process.env.OMG_CLOUD_URL = "bad host name";
     await expect(client().run("account_plans", {})).rejects.toMatchObject({ body: { code: "invalid_input", retryable: false } });
@@ -1094,8 +1094,42 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     expect((await client().run("account_subscription", { refresh: true })).text).toContain("Activate a plan to use your $5.00 credit.");
     expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
     cloud.quotas = originalQuotas;
-    const checkout = await client().run("account_checkout", { plan: "plus", browser: false });
-    expect(checkout.data).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_plus", opened: false });
+    const checkoutPreview = await client().run("account_checkout_preview", {
+      plan: "plus",
+      intent: "subscribe",
+      mode: "prepaid",
+      method: "alipay",
+    });
+    expect(checkoutPreview.data).toMatchObject({
+      plan_key: "plus",
+      intent: "subscribe",
+      billing_mode: "prepaid",
+      payment_method: "alipay",
+      quote_token: "qt_checkout_plus_subscribe_alipay",
+    });
+    const checkout = await client().run("account_checkout", {
+      plan: "plus",
+      intent: "subscribe",
+      mode: "prepaid",
+      method: "alipay",
+      quoteToken: "qt_checkout_plus_subscribe_alipay",
+      browser: false,
+    });
+    expect(checkout.data).toEqual({
+      checkout_id: "chk_test_plus",
+      order_id: "ord_test_plus",
+      session_id: "cs_test_plus",
+      url: "https://checkout.stripe.com/c/pay/cs_test_plus",
+      action: { type: "redirect", url: "https://checkout.stripe.com/c/pay/cs_test_plus" },
+      opened: false,
+    });
+    expect(cloud.lastCheckoutBody).toMatchObject({
+      plan_key: "plus",
+      intent: "subscribe",
+      billing_mode: "prepaid",
+      payment_method: "alipay",
+      quote_token: "qt_checkout_plus_subscribe_alipay",
+    });
 
     // Activation -> subscription read automatically syncs relay models.
     cloud.billing = {
@@ -1196,14 +1230,39 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
       billingUrl: "https://account-staging.ohmygame.ai/billing",
     });
 
-    // When `catalog_revision` drifts during reconcile, `account_reconcile` forwards `sessionId` and refreshes RelayCatalog.
+    // When `catalog_revision` drifts during reconcile, `account_reconcile` forwards `sessionId`/`checkoutId` and refreshes RelayCatalog.
     cloud.relay.catalogRevision = "sha256:cat-v2";
     const catalogReadsBeforeDrift = cloud.relay.catalogReads;
-    await client().run("account_reconcile", { sessionId: "cs_test_reconcile_1" });
+    await client().run("account_reconcile", { checkoutId: "chk_test_reconcile_1", sessionId: "cs_test_reconcile_1" });
     expect(cloud.reconcileCalls).toBe(reconcileBefore + 2);
+    expect(cloud.lastReconcileCheckoutId).toBe("chk_test_reconcile_1");
     expect(cloud.lastReconcileSessionId).toBe("cs_test_reconcile_1");
     expect(cloud.relay.catalogReads).toBeGreaterThan(catalogReadsBeforeDrift);
     expect((await client().run("gateway_status", {})).data).toMatchObject({ revision: "sha256:cat-v2" });
+
+    // Prepaid subscription renders expiry, queued cycles, and payment method accurately.
+    cloud.billing = {
+      ...cloud.billing,
+      has_billing_portal: false,
+      allowed_actions: ["renew", "upgrade"],
+      current: {
+        ...cloud.billing.current!,
+        managed_by: "prepaid",
+        renewal_mode: "manual",
+        payment_method: "alipay",
+        queued_cycles: 2,
+        period: {
+          started_at: "2026-12-05T00:00:00.000Z",
+          current_cycle_ends_at: "2027-01-05T00:00:00.000Z",
+          ends_at: "2027-03-05T00:00:00.000Z",
+          renews_at: null,
+        },
+      },
+    };
+    const prepaidRead = await client().run("account_subscription", { refresh: true });
+    expect(prepaidRead.text).toContain("expires 2027-03-05");
+    expect(prepaidRead.text).toContain("+2 queued");
+    expect(prepaidRead.text).toContain("one-time via Alipay");
 
     // Structured 409 checkout conflict propagates cleanly.
     cloud.checkoutError = { status: 409, code: "subscription_activating", message: "Payment received and activating." };
@@ -2062,7 +2121,8 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
         const localCheckout = await checkout.run({ plan: "plus", browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
         const localBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
         expect(openedUrls).toHaveLength(2);
-        expect(localCheckout.data).toEqual({ opened: true });
+        expect(localCheckout.data).toEqual({ checkout_id: "chk_test_plus", session_id: "cs_test_plus", opened: true });
+        expect(JSON.stringify(localCheckout.data)).not.toContain("stripe.com");
         expect(localCheckout.text).not.toContain("stripe.com");
         expect(localBilling.data).toEqual({ opened: true });
         expect(localBilling.text).not.toContain("stripe.com");
@@ -2188,6 +2248,136 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     } finally {
       seqState.stopActivationPolling();
     }
+
+    // 4b. Correlated checkout settlement on already-active prepaid renewal + boundary-aware cache expiry.
+    let staleCount = 0;
+    let quotaFetchCount = 0;
+    let billingFetchCount = 0;
+    const soonEndIso = new Date(Date.now() + 80).toISOString();
+    const prepaidCloud = new CloudClient({
+      config,
+      account: acc,
+      fetch: async (input, init) => {
+        const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (target.endsWith("/api/v1/billing/checkout")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                checkout_id: "chk_prepaid_renew_1",
+                order_id: "ord_prepaid_renew_1",
+                session_id: "cs_prepaid_renew_1",
+                url: "https://checkout.stripe.com/c/pay/cs_prepaid_renew_1",
+                action: { type: "redirect", url: "https://checkout.stripe.com/c/pay/cs_prepaid_renew_1" },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (target.endsWith("/api/v1/me/quotas") || target.includes("/api/v1/me/quotas?")) {
+          quotaFetchCount += 1;
+          return new Response(JSON.stringify({ data: cloud.quotas }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (target.endsWith("/api/v1/me/billing")) {
+          billingFetchCount += 1;
+          return new Response(
+            JSON.stringify({
+              data: {
+                ...cloud.billing,
+                current: {
+                  ...cloud.billing.current!,
+                  managed_by: "prepaid",
+                  queued_cycles: 0,
+                  period: { started_at: "2026-12-01T00:00:00Z", current_cycle_ends_at: soonEndIso, ends_at: soonEndIso, renews_at: null },
+                },
+                fulfillment: { state: "synced", desired_revision: 4, applied_revision: 4, since: null },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (target.endsWith("/api/v1/billing/reconcile")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { checkout_id?: string };
+          expect(body.checkout_id).toBe("chk_prepaid_renew_1");
+          const settled = staleCount === 0 && quotaFetchCount === 0;
+          return new Response(
+            JSON.stringify({
+              data: {
+                ...cloud.billing,
+                current: {
+                  ...cloud.billing.current!,
+                  managed_by: "prepaid",
+                  queued_cycles: settled ? 1 : 0,
+                  period: { started_at: "2026-12-01T00:00:00Z", current_cycle_ends_at: soonEndIso, ends_at: "2027-02-01T00:00:00Z", renews_at: null },
+                },
+                fulfillment: { state: "synced", desired_revision: 5, applied_revision: 5, since: null },
+                checkout: {
+                  id: "chk_prepaid_renew_1",
+                  order_id: "ord_prepaid_renew_1",
+                  intent: "renew",
+                  billing_mode: "prepaid",
+                  payment_method: "alipay",
+                  plan_key: "plus",
+                  state: "fulfilled",
+                  fulfilled_revision: 5,
+                },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return fetch(input, init);
+      },
+    });
+    const prepaidState = new AccountState({ cloud: prepaidCloud, onCatalogStale: () => { staleCount += 1; } });
+    try {
+      await prepaidState.checkout({ plan_key: "plus", intent: "renew", billing_mode: "prepaid", payment_method: "alipay" });
+      // An active billing read without matching fulfilled checkout must NOT prematurely trigger quota refresh / settle.
+      await prepaidState.getBilling({ fresh: true });
+      expect(quotaFetchCount).toBe(0);
+      // Bare reconcile() automatically correlates the pending checkout_id and settles when fulfilled + applied_revision >= 5.
+      await prepaidState.reconcile();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(quotaFetchCount).toBe(1);
+      expect(staleCount).toBeGreaterThanOrEqual(1);
+      // Boundary-aware cache expiry: once `current_cycle_ends_at` passes, getBilling() fetches fresh without waiting 60s TTL.
+      const beforeBoundaryReads = billingFetchCount;
+      await prepaidState.getBilling({ fresh: true });
+      expect(billingFetchCount).toBe(beforeBoundaryReads + 1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await prepaidState.getBilling();
+      expect(billingFetchCount).toBe(beforeBoundaryReads + 2);
+    } finally {
+      prepaidState.stopActivationPolling();
+    }
+
+    // 4c. Untrusted pending_checkout.url in billing responses is stripped by CloudClient.
+    const untrustedCloud = new CloudClient({
+      config,
+      account: acc,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              ...cloud.billing,
+              pending_checkout: {
+                id: "chk_evil",
+                intent: "subscribe",
+                billing_mode: "prepaid",
+                payment_method: "alipay",
+                plan_key: "plus",
+                plan_name: "Plus",
+                state: "open",
+                url: "https://evil.example/phish",
+                expires_at: "2027-02-01T00:00:00Z",
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    const sanitized = await untrustedCloud.billing();
+    expect(sanitized.pending_checkout?.id).toBe("chk_evil");
+    expect(sanitized.pending_checkout?.url).toBeUndefined();
 
     // 5. Stale 304 Not Modified never regresses a newer concurrent 200 snapshot.
     let releaseSlow304: (() => void) | undefined;

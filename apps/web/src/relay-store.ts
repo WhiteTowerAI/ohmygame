@@ -1,14 +1,18 @@
 // Shared root reactive store for OhMyGame billing, quotas, relay catalog, public plans,
 // global PlansDialog control, and canonical relay error classification across all pages.
 import { useEffect, useSyncExternalStore } from "react";
-import { billingMoney as money } from "@omg/protocol";
+import { billingMoney as money, checkoutOutcome } from "@omg/protocol";
 import type {
   AccountBilling,
   AccountPlan,
   AccountQuotas,
+  BillingMode,
   CatalogWarning,
   ChatErrorDiagnostics,
+  CheckoutIntent,
+  CheckoutPreview,
   FreeTierInfo,
+  PaymentMethod,
   PlanChangePreview,
   RelayModel,
   RelayStateSnapshot,
@@ -51,7 +55,11 @@ interface RelayStoreState {
   plans?: PublicPlansSnapshot;
   plansLoading: boolean;
   plansError?: string;
-  plansDialog: { open: boolean; highlightModel?: string };
+  plansDialog: {
+    open: boolean;
+    highlightModel?: string;
+    initialCheckout?: { planKey: string; intent: CheckoutIntent };
+  };
 }
 
 const INITIAL_STATE: RelayStoreState = {
@@ -74,6 +82,8 @@ const STRIPE_RETURN_EVERY_MS = 10_000;
 let state: RelayStoreState = { ...INITIAL_STATE };
 let stripeOpenedAt = 0;
 let stripeAskedAt = 0;
+let pendingCheckoutId: string | undefined;
+let stripeReturnTimer: ReturnType<typeof setTimeout> | undefined;
 let billingSeq = 0;
 let planChangeSeq = 0;
 let gatewaySeq = 0;
@@ -146,24 +156,62 @@ export function includedQuotaMeter(
 function clearStripeReturn(): void {
   stripeOpenedAt = 0;
   stripeAskedAt = 0;
+  pendingCheckoutId = undefined;
+  if (stripeReturnTimer !== undefined) {
+    clearTimeout(stripeReturnTimer);
+    stripeReturnTimer = undefined;
+  }
 }
 
 function onReturn(): void {
   const now = Date.now();
-  if (!stripeOpenedAt || document.hidden || !state.userId || now - stripeOpenedAt > STRIPE_RETURN_MS || now - stripeAskedAt < STRIPE_RETURN_EVERY_MS) return;
+  if (!stripeOpenedAt || document.hidden || !state.userId) return;
+  if (now - stripeOpenedAt > STRIPE_RETURN_MS) {
+    clearStripeReturn();
+    return;
+  }
+  const waitMs = STRIPE_RETURN_EVERY_MS - (now - stripeAskedAt);
+  if (waitMs > 0) {
+    // Schedule a single deferred check for the remaining cooldown so fast returns after QR payment are not dropped.
+    if (stripeReturnTimer === undefined) {
+      stripeReturnTimer = setTimeout(() => {
+        stripeReturnTimer = undefined;
+        onReturn();
+      }, waitMs);
+    }
+    return;
+  }
+  if (stripeReturnTimer !== undefined) {
+    clearTimeout(stripeReturnTimer);
+    stripeReturnTimer = undefined;
+  }
   stripeAskedAt = now;
   void reconcileAccountBilling(state.userId, { silent: true });
 }
 
 /** Only the account that requested the link can open it or start a return check. */
-export function openStripe(userId: string, { url, opened }: { url?: string; opened: boolean }): string | undefined {
+export function openStripe(
+  userId: string,
+  { url, opened, checkoutId }: { url?: string; opened: boolean; checkoutId?: string },
+): string | undefined {
   if (state.userId !== userId || (!opened && !url)) return;
+  if (stripeReturnTimer !== undefined) {
+    clearTimeout(stripeReturnTimer);
+    stripeReturnTimer = undefined;
+  }
   stripeOpenedAt = Date.now();
   stripeAskedAt = stripeOpenedAt;
+  pendingCheckoutId = checkoutId || undefined;
   if (!opened && url) {
     const handle = window.open(url, "_blank", "noopener,noreferrer");
     if (!inShell() && handle === null) return url;
   }
+}
+
+export function paymentMethodLabel(method?: PaymentMethod): string {
+  if (method === "alipay") return t("settings.account.paymentMethodAlipay");
+  if (method === "wechat_pay") return t("settings.account.paymentMethodWechatPay");
+  return t("settings.account.paymentMethodCard");
 }
 
 export function formatBillingInterval(interval?: string, count?: number): string {
@@ -220,6 +268,8 @@ const BILLING_REASON_MAP: Record<string, { tone: BillingNotice["tone"]; key: str
   checkout_in_progress: { tone: "info", key: "settings.account.billingErrorCheckoutInProgress", shouldRefresh: true },
   checkout_conflict: { tone: "info", key: "settings.account.billingErrorCheckoutConflict", shouldRefresh: true },
   plan_unavailable: { tone: "danger", key: "settings.account.billingErrorPlanUnavailable" },
+  payment_method_unavailable: { tone: "danger", key: "settings.account.billingErrorPaymentMethodUnavailable", shouldRefresh: true },
+  renewal_cap_exceeded: { tone: "info", key: "settings.account.billingErrorRenewalCapExceeded", shouldRefresh: true },
   no_billing_account: { tone: "danger", key: "settings.account.billingErrorNoBillingAccount" },
   billing_unavailable: { tone: "danger", key: "settings.account.billingErrorUnavailable" },
 };
@@ -284,12 +334,20 @@ export function classifyRelayError(
   return undefined;
 }
 
-/** Opens the global root `<PlansDialog />` from any page (optionally highlighting a specific model). */
-export function openPlansDialog(options: { highlightModel?: string } = {}): void {
+/** Opens the global root `<PlansDialog />` from any page (optionally highlighting a specific model or jumping into a checkout intent). */
+export function openPlansDialog(
+  options: { highlightModel?: string; initialCheckout?: { planKey: string; intent: CheckoutIntent } } = {},
+): void {
   const bare = options.highlightModel?.startsWith("ohmygame/")
     ? options.highlightModel.slice("ohmygame/".length)
     : options.highlightModel;
-  setState({ plansDialog: { open: true, ...(bare ? { highlightModel: bare } : {}) } });
+  setState({
+    plansDialog: {
+      open: true,
+      ...(bare ? { highlightModel: bare } : {}),
+      ...(options.initialCheckout ? { initialCheckout: options.initialCheckout } : {}),
+    },
+  });
 }
 
 export function closePlansDialog(): void {
@@ -333,7 +391,11 @@ interface BillingResult {
 
 function commitBilling(data: BillingResult): void {
   const { billing } = data;
-  if ((billing?.state === "active" || billing?.state === "trialing") && billing.fulfillment?.state === "synced") {
+  if (pendingCheckoutId) {
+    if (checkoutOutcome(billing, pendingCheckoutId) !== "pending") {
+      clearStripeReturn();
+    }
+  } else if ((billing?.state === "active" || billing?.state === "trialing") && billing.fulfillment?.state === "synced") {
     clearStripeReturn();
   }
   const dashboardUrl = data.dashboardUrl ?? billing?.dashboard_url ?? state.dashboardUrl;
@@ -420,13 +482,24 @@ export function refreshAccountBilling(
 /** Explicit Stripe payment reconciliation write via `account_reconcile`. */
 export function reconcileAccountBilling(
   userId: string,
-  options: { sessionId?: string; silent?: boolean; throwOnError?: boolean } = {},
+  options: { checkoutId?: string; silent?: boolean; throwOnError?: boolean } = {},
 ): Promise<void> {
-  return runAccountBilling(userId, "account_reconcile", options.sessionId ? { sessionId: options.sessionId } : {}, {
+  const checkoutId = options.checkoutId ?? pendingCheckoutId;
+  return runAccountBilling(userId, "account_reconcile", checkoutId ? { checkoutId } : {}, {
     force: true,
     silent: options.silent,
     throwOnError: options.throwOnError,
   });
+}
+
+export async function previewCheckout(input: {
+  plan: string;
+  intent?: CheckoutIntent;
+  mode?: BillingMode;
+  method?: PaymentMethod;
+}): Promise<CheckoutPreview> {
+  const result = await engine.run("account_checkout_preview", input);
+  return result.data as CheckoutPreview;
 }
 
 function refreshGatewayStatus(options: { refresh?: boolean; ensureFresh?: boolean; silent?: boolean } = {}): Promise<void> {

@@ -771,7 +771,9 @@ function OhMyGameProviderDetail() {
 
   const { included, remainingUsd: remaining, extraUsd } = usdQuotas(quotas);
   const current = billing?.current ?? null;
-  const granted = current?.managed_by === "admin";
+  const isAdminGrant = current?.managed_by === "admin";
+  const isPrepaid = current?.managed_by === "prepaid";
+  const canRenewPrepaid = Boolean(isPrepaid && billing?.allowed_actions.includes("renew"));
   const syncFailed = billing?.fulfillment?.state === "failed";
   const activating = billing?.state === "activating";
   const suspended = billing?.account_status === "suspended";
@@ -883,7 +885,7 @@ function OhMyGameProviderDetail() {
             <div className="settings-ohmygame-sub-main">
               <div className="settings-ohmygame-sub-head">
                 <strong>{current.plan_name}</strong>
-                {granted ? <Badge tone="neutral">{t("settings.account.grantedByOhMyGame")}</Badge> : null}
+                {isAdminGrant ? <Badge tone="neutral">{t("settings.account.grantedByOhMyGame")}</Badge> : null}
                 {paymentIssue ? <Badge tone="danger">{paymentIssueStatusLabel(paymentIssue.status)}</Badge> : null}
               </div>
               {included ? (
@@ -914,9 +916,17 @@ function OhMyGameProviderDetail() {
               ) : null}
             </div>
             <div className="settings-row-control">
-              {canChange ? (
+              {canRenewPrepaid ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => openPlansDialog({ initialCheckout: { planKey: current.plan_key, intent: "renew" } })}
+                >
+                  {t("settings.account.renewPlan")}
+                </Button>
+              ) : canChange ? (
                 <Button size="sm" variant="ghost" onClick={() => openPlansDialog()}>
-                  {granted ? t("settings.account.viewPlans") : t("settings.account.changePlan")}
+                  {isAdminGrant ? t("settings.account.viewPlans") : t("settings.account.changePlan")}
                 </Button>
               ) : null}
               <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
