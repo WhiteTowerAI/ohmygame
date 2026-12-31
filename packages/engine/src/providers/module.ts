@@ -35,6 +35,7 @@ import {
   type CustomProvider,
   cleanBaseUrl,
   cleanModelConfig,
+  combineDiscoveredWithCatalog,
   customId,
   discoverModels,
   effectiveUsages,
@@ -831,6 +832,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           const key = input.auth === "none" ? undefined : input.key?.trim() || (sameBefore && sameOrigin(sameBefore.url, url) ? keys.get(sameBefore.id) : undefined);
           let models = input.models?.map((model) => model.trim()).filter(Boolean);
           let discoveredConfigs: Record<string, CustomModelConfig> = {};
+          let discoveredClassifiedIds: ReadonlySet<string> | undefined;
           let autoDiscovered = false;
           if (!models?.length) {
             if (isImageApi(api)) throw new EngineError("invalid_input", "Name the image models to use: omg provider add <name> <url> <model>... --api openai-images");
@@ -838,13 +840,17 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
               const discovered = await discoverModels(url, api, key, context.signal);
               models = discovered.models;
               discoveredConfigs = discovered.modelConfigs;
+              discoveredClassifiedIds = discovered.classifiedIds;
               if (discovered.resolvedUrl) url = discovered.resolvedUrl;
               autoDiscovered = true;
             } catch (cause) {
               throw new EngineError("failed", `Couldn't list ${trimmedName}'s models (${fetchErrorReason(cause)}); name them: omg provider add "${trimmedName}" ${url} <model>...`);
             }
           }
-          // Reload state after network I/O so concurrent edits to other settings aren't lost.
+          const uniqueModels = [...new Set(models)];
+          const newlyAddedPreview = sameBefore ? uniqueModels.filter((model) => !sameBefore.models.includes(model)) : uniqueModels;
+          const catalogConfigs = await lookupModelsDev(newlyAddedPreview, api, undefined, context.signal, url);
+          // Reload state after all network I/O so concurrent edits to other settings aren't lost.
           const state = readProvidersState(home);
           const custom = state.custom;
           const same = custom.find((provider) => provider.name.toLowerCase() === trimmedName.toLowerCase());
@@ -854,9 +860,6 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           // A command another entry has (a plugin's) can't be a custom media provider's.
           const commands = new Set(catalog.document().entries.filter((entry) => !custom.some((provider) => entry.command[0] === provider.id)).map((entry) => entry.command[0]));
           const id = same?.id ?? customId(trimmedName, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
-          const uniqueModels = [...new Set(models)];
-          const newlyAdded = same ? uniqueModels.filter((model) => !same.models.includes(model)) : uniqueModels;
-          const catalogConfigs = await lookupModelsDev(newlyAdded, api, undefined, context.signal, url);
           const modelConfigs = mergeModelConfigs(
             uniqueModels,
             api,
@@ -865,6 +868,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             same ? new Set(same.models) : undefined,
             catalogConfigs,
             url,
+            discoveredClassifiedIds,
           );
           const discoveredModels = pruneDiscoveredModels(uniqueModels, autoDiscovered ? uniqueModels : (input.discoveredModels ?? same?.discoveredModels));
           const auth = input.auth ?? same?.auth;
@@ -1085,11 +1089,19 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           for (const id of fetched.models) {
             const fromCatalog = Object.hasOwn(catalogConfigs, id) ? catalogConfigs[id] : undefined;
             const fromEndpoint = Object.hasOwn(fetched.modelConfigs, id) ? fetched.modelConfigs[id] : undefined;
-            const usages = fetched.classifiedIds.has(id) ? fromEndpoint?.usages : (fromEndpoint?.usages ?? fromCatalog?.usages);
-            const combined = fromCatalog || fromEndpoint ? cleanModelConfig({ ...fromCatalog, ...fromEndpoint, ...(usages !== undefined ? { usages } : {}) }, api) : undefined;
+            const combined = combineDiscoveredWithCatalog(api, fromEndpoint, fromCatalog, fetched.classifiedIds.has(id), {
+              materializeExplicitLanguage: true,
+            });
             if (combined) mergedMeta[id] = combined;
           }
-          const fetchedMeta = Object.keys(mergedMeta).length ? { modelConfigs: mergedMeta } : {};
+          // Built-in language provider discovery only supports Pi language models; filter out non-language entries.
+          const visibleModels = builtIn
+            ? fetched.models.filter((id) => Boolean(effectiveUsages(api, mergedMeta[id]).language))
+            : fetched.models;
+          const visibleMeta = builtIn
+            ? Object.fromEntries(visibleModels.flatMap((id) => (Object.hasOwn(mergedMeta, id) ? [[id, mergedMeta[id]!]] : [])))
+            : mergedMeta;
+          const fetchedMeta = Object.keys(visibleMeta).length ? { modelConfigs: visibleMeta } : {};
           if (existing && input.refresh) {
             // Only sync if the provider still uses the endpoint we queried.
             const latest = readProvidersState(home);
@@ -1105,13 +1117,11 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             const removed = fetched.truncated ? [] : current.models.filter((id) => previouslyDiscovered.has(id) && !fetchedSet.has(id));
             const removedSet = new Set(removed);
             const nextModels = [...current.models.filter((id) => !removedSet.has(id)), ...added];
-            const nextDiscovered = pruneDiscoveredModels(nextModels, [
-              ...(fetched.truncated ? previouslyDiscovered : []),
-              ...fetched.models,
-            ]);
+            // Keep manual models manual even if the endpoint later advertises them; only track models added via discovery.
+            const nextDiscovered = pruneDiscoveredModels(nextModels, [...previouslyDiscovered, ...added]);
             const discoveredChanged = JSON.stringify(nextDiscovered ?? []) !== JSON.stringify(current.discoveredModels ?? []);
             if (added.length || removed.length || discoveredChanged) {
-              const modelConfigs = mergeModelConfigs(nextModels, current.api, mergedMeta, current.modelConfigs, known, catalogConfigs, current.url);
+              const modelConfigs = mergeModelConfigs(nextModels, current.api, mergedMeta, current.modelConfigs, known, catalogConfigs, current.url, fetched.classifiedIds);
               const hiddenModels = pruneHiddenModels(latest.hiddenModels, current.id, nextModels);
               const updated = buildCustomProvider({
                 ...current,
@@ -1136,7 +1146,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             return {
               text: summary,
               data: {
-                models: fetched.models,
+                models: visibleModels,
                 ...fetchedMeta,
                 added,
                 removed,
@@ -1146,9 +1156,9 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             };
           }
           return {
-            text: `Found ${fetched.models.length} model${fetched.models.length === 1 ? "" : "s"}.`,
+            text: `Found ${visibleModels.length} model${visibleModels.length === 1 ? "" : "s"}.`,
             data: {
-              models: fetched.models,
+              models: visibleModels,
               ...fetchedMeta,
               ...(fetched.resolvedUrl ? { resolvedUrl: fetched.resolvedUrl } : {}),
               ...(fetched.truncated ? { truncated: true } : {}),
@@ -1203,7 +1213,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             if (!found) throw new EngineError("invalid_input", "Use `omg provider update` to remove extra models from a built-in provider.");
             const nextModels = found.models.filter((id) => id !== input.model);
             const nextDiscovered = pruneDiscoveredModels(nextModels, found.discoveredModels);
-            const nextConfigs = pruneModelConfigs(nextModels, found.api, found.modelConfigs);
+            const nextConfigs = pruneModelConfigs(nextModels, found.api, found.modelConfigs, { preserveUnknownProtocols: true });
             const updated = buildCustomProvider({
               ...found,
               models: nextModels,
@@ -1300,10 +1310,10 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
               throw new EngineError("invalid_input", "Max output tokens cannot exceed the context window.");
             }
           }
-          const cleaned = cleanModelConfig(next, providerApi);
+          const cleaned = cleanModelConfig(next, providerApi, input.usages === undefined ? { preserveUnknownProtocols: true } : undefined);
           const nextEntries = Object.entries(providerConfigs ?? {}).filter(([key]) => key !== input.model);
           if (cleaned) nextEntries.push([input.model, cleaned]);
-          const pruned = pruneModelConfigs(providerModels, providerApi, Object.fromEntries(nextEntries));
+          const pruned = pruneModelConfigs(providerModels, providerApi, Object.fromEntries(nextEntries), { preserveUnknownProtocols: true });
           if (found) {
             const updated = buildCustomProvider({
               ...found,

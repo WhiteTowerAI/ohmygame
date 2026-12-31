@@ -188,42 +188,90 @@ function withUserAgent(input: Parameters<typeof fetch>[0], init: RequestInit | u
   return headers;
 }
 
-/** `fetch`, through the proxy when one is set and the address isn't bypassed, re-evaluating bypass on every redirect hop. */
+/** `fetch`, through the proxy when one is set and the address isn't bypassed, re-evaluating bypass and stripping auth headers on cross-origin redirects. */
 export const netFetch: typeof fetch = async (input, init) => {
   const headers = withUserAgent(input, init);
   const activeProxy = proxy;
-  if (!activeProxy) return fetch(input, { ...init, headers });
-  const bypassList = bypass;
+  const hasCustomAuth = headers.has("x-api-key") || headers.has("x-goog-api-key");
   const mode = init?.redirect ?? (input instanceof Request ? input.redirect : "follow");
-  let currentUrl = new URL(input instanceof Request ? input.url : String(input));
-  if (mode !== "follow") return sendWithProxy(currentUrl, { ...init, headers }, bypassList, activeProxy);
-
+  if (!activeProxy && (!hasCustomAuth || mode !== "follow")) return fetch(input, { ...init, headers });
+  const bypassList = bypass;
+  const baseInit: RequestInit =
+    input instanceof Request
+      ? {
+          cache: input.cache,
+          credentials: input.credentials,
+          integrity: input.integrity,
+          mode: input.mode,
+          referrer: input.referrer,
+          referrerPolicy: input.referrerPolicy,
+          signal: input.signal,
+          ...init,
+        }
+      : { ...init };
+  baseInit.signal?.throwIfAborted();
   let method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-  let body: RequestInit["body"] = init?.body ?? (input instanceof Request && method !== "GET" && method !== "HEAD" ? input.body : undefined);
-  for (let hops = 0; hops < 10; hops++) {
-    const hopInit: RequestInit = { ...init, method, headers, body, redirect: "manual" };
-    const response = await sendWithProxy(currentUrl, hopInit, bypassList, activeProxy);
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
-    const location = response.headers.get("location");
-    if (!location) return response;
-    const nextUrl = new URL(location, currentUrl);
-    if (nextUrl.origin !== currentUrl.origin) {
-      headers.delete("authorization");
-      headers.delete("cookie");
-      headers.delete("proxy-authorization");
-      headers.delete("x-api-key");
-      headers.delete("x-goog-api-key");
+  const hasRequestBody = input instanceof Request && init?.body === undefined && input.body !== null && method !== "GET" && method !== "HEAD";
+  let requestBackup: Request | undefined = mode === "follow" && hasRequestBody ? input.clone() : undefined;
+  // Wrapping `input` in `new Request` marks `input.bodyUsed = true` synchronously before the first `await`, matching native `fetch`.
+  const hop0Request = hasRequestBody
+    ? new Request(input, { ...baseInit, method, headers, redirect: mode === "follow" ? "manual" : mode })
+    : undefined;
+  let body: RequestInit["body"] = init?.body !== undefined ? init.body : hop0Request?.body;
+  let currentUrl = new URL(input instanceof Request ? input.url : String(input));
+  const buildInit = (redirect: RequestInit["redirect"], hopBody: RequestInit["body"]): RequestInit => {
+    const next: RequestInit & { duplex?: "half" } = { ...baseInit, method, headers, body: hopBody, redirect };
+    if (hopBody instanceof ReadableStream) next.duplex = "half";
+    return next;
+  };
+  const send = (target: URL, hopInit: RequestInit) =>
+    activeProxy ? sendWithProxy(target, hopInit, bypassList, activeProxy) : fetch(target, hopInit);
+  if (mode !== "follow") return send(currentUrl, buildInit(mode, body));
+
+  let activeHopBody: RequestInit["body"];
+  try {
+    for (let hops = 0; hops < 10; hops++) {
+      // Hop 0 consumes the caller's Request body so `input.bodyUsed` matches native `fetch`; later hops clone `requestBackup`.
+      activeHopBody = hops === 0 ? body : requestBackup ? requestBackup.clone().body : body;
+      const response = await send(currentUrl, buildInit("manual", activeHopBody));
+      activeHopBody = undefined;
+      if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+      const location = response.headers.get("location");
+      if (!location) return response;
+      const nextUrl = new URL(location, currentUrl);
+      if (nextUrl.origin !== currentUrl.origin) {
+        headers.delete("authorization");
+        headers.delete("cookie");
+        headers.delete("proxy-authorization");
+        headers.delete("x-api-key");
+        headers.delete("x-goog-api-key");
+      }
+      const rewriteToGet = (response.status === 303 && method !== "GET" && method !== "HEAD") || ((response.status === 301 || response.status === 302) && method === "POST");
+      if (rewriteToGet) {
+        method = "GET";
+        body = undefined;
+        if (requestBackup) {
+          void requestBackup.body?.cancel().catch(() => {});
+          requestBackup = undefined;
+        }
+        headers.delete("content-length");
+        headers.delete("content-type");
+        headers.delete("content-encoding");
+        headers.delete("content-language");
+        headers.delete("content-location");
+      } else if (!requestBackup && body instanceof ReadableStream) {
+        await response.body?.cancel().catch(() => {});
+        throw new TypeError("Cannot follow redirect with a non-replayable ReadableStream body");
+      }
+      await response.body?.cancel().catch(() => {});
+      currentUrl = nextUrl;
     }
-    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
-      method = "GET";
-      body = undefined;
-      headers.delete("content-length");
-      headers.delete("content-type");
-    }
-    await response.body?.cancel().catch(() => {});
-    currentUrl = nextUrl;
+    throw new TypeError("Too many redirects");
+  } finally {
+    // Cancel without awaiting: awaiting one branch of a tee'd ReadableStream blocks if the other branch was aborted before drain.
+    if (activeHopBody instanceof ReadableStream && !activeHopBody.locked) void activeHopBody.cancel().catch(() => {});
+    if (requestBackup) void requestBackup.body?.cancel().catch(() => {});
   }
-  throw new TypeError("Too many redirects");
 };
 
 const formatByteCap = (maxBytes: number) =>

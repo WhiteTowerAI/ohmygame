@@ -1341,8 +1341,6 @@ function ProviderDetail({ id }: { id: string }) {
     newModels: string[];
     delistedModels: string[];
     fetchedConfigs: Record<string, CustomModelConfig>;
-    fetchedAll: string[];
-    truncated?: boolean;
   }>();
   const [refreshing, setRefreshing] = useState(false);
   const [updatingPlugin, setUpdatingPlugin] = useState(false);
@@ -1430,16 +1428,19 @@ function ProviderDetail({ id }: { id: string }) {
         const fetchedSet = new Set(fetched.models);
         const discoveredSet = new Set(provider.custom.discoveredModels ?? []);
         const newModels = fetched.models.filter((modelId) => !existingSet.has(modelId));
+        const selectableNew = newModels.filter((modelId) => {
+          const usages = effectiveModelUsages(provider.custom!.api, fetched.modelConfigs?.[modelId]);
+          return Boolean(usages.language || usages.image || usages.video);
+        });
         const delistedModels = fetched.truncated ? [] : provider.custom.models.filter((modelId) => discoveredSet.has(modelId) && !fetchedSet.has(modelId));
-        if (!newModels.length && !delistedModels.length) {
+        const canPruneWithoutEmpty = delistedModels.length > 0 && delistedModels.length < provider.custom.models.length;
+        if (!selectableNew.length && !canPruneWithoutEmpty) {
           toast({ title: t("settings.providerNoNewModels") });
         } else {
           setRefreshCandidate({
             newModels,
             delistedModels,
             fetchedConfigs: fetched.modelConfigs ?? {},
-            fetchedAll: fetched.models,
-            truncated: fetched.truncated,
           });
         }
         return;
@@ -1514,8 +1515,6 @@ function ProviderDetail({ id }: { id: string }) {
           newModels={refreshCandidate.newModels}
           delistedModels={refreshCandidate.delistedModels}
           fetchedConfigs={refreshCandidate.fetchedConfigs}
-          fetchedAll={refreshCandidate.fetchedAll}
-          truncated={refreshCandidate.truncated}
           onClose={() => setRefreshCandidate(undefined)}
           onApplied={async ({ added, removed }) => {
             setRefreshCandidate(undefined);
@@ -2354,8 +2353,9 @@ function BuiltInModelsDialog({
         models: string[];
         modelConfigs?: Record<string, CustomModelConfig>;
       };
-      const novel = result.models.filter((id) => !existingBuiltIn.has(id));
-      const pool = novel.length ? novel : result.models;
+      const languageOnly = result.models.filter((id) => Boolean(effectiveModelUsages(provider.piApi ?? "openai-completions", result.modelConfigs?.[id]).language));
+      const novel = languageOnly.filter((id) => !existingBuiltIn.has(id));
+      const pool = novel.length ? novel : languageOnly;
       setKnown((prev) => [...new Set([...prev, ...pool])]);
       if (result.modelConfigs) setFetchedConfigs((prev) => ({ ...prev, ...result.modelConfigs }));
     } catch (cause) {
