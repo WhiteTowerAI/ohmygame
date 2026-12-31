@@ -562,6 +562,17 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     void load();
     // Several writes land together (a node, its job, the registry, or a linked Markdown file): read once they settle.
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleReload = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const activeBoard = boardId ?? dataRef.current?.board?.id ?? "";
+        if (pendingCount(activeBoard) > 0) {
+          reloadAfterEdits.current.add(activeBoard);
+          return;
+        }
+        void load();
+      }, 60);
+    };
     const stop = onNewEvents((event) => {
       if (event.type === "job.finished") {
         const finished = event.data as JobFinishedEvent;
@@ -580,6 +591,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         } else {
           genJobs.current.delete(finished.id);
         }
+        scheduleReload();
         return;
       }
       if (event.type === "canvas.changed") {
@@ -593,15 +605,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           (referencedPaths.current.size > 0 && (Boolean(changed.truncated) || changed.files.some((file) => referencedPaths.current.has(file))));
         if (!relevant) return;
       } else return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        const activeBoard = boardId ?? dataRef.current?.board?.id ?? "";
-        if (pendingCount(activeBoard) > 0) {
-          reloadAfterEdits.current.add(activeBoard);
-          return;
-        }
-        void load();
-      }, 60);
+      scheduleReload();
     });
     return () => {
       stop();
@@ -872,32 +876,64 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     rememberedGeneration.remember(media, settings);
   }, []);
 
+  const markNodesRunning = useCallback(
+    (nodeIds: string[], jobId?: string) => {
+      const currentData = dataRef.current;
+      if (!currentData?.board || !nodeIds.length) return;
+      const at = new Date().toISOString();
+      const nextRuns: CanvasBoardData["runs"] = { ...currentData.runs };
+      for (const id of nodeIds) {
+        const prev = nextRuns[id];
+        nextRuns[id] = {
+          status: "running",
+          at: prev?.status === "running" ? prev.at : at,
+          ...(jobId ? { jobId } : prev?.status === "running" && prev.jobId ? { jobId: prev.jobId } : {}),
+        };
+      }
+      const patched: CanvasBoardData = { ...currentData, runs: nextRuns };
+      dataRef.current = patched;
+      setData(patched);
+      setNodes((before) => toFlow(patched, root, before));
+    },
+    [root, setNodes],
+  );
+
   const startGen = useCallback(
     async (nodeIds: string[]) => {
       if (!current) return;
+      const runnable = nodeIds.filter((id) => dataRef.current?.runs[id]?.status !== "running");
+      if (!runnable.length) return;
       setFailed(undefined);
+      markNodesRunning(runnable);
       try {
         // Ensure any queued prompt, model, or parameter edit finishes persisting before `canvas_gen` reads the board.
         await queue.current;
         // A person's click is their yes; pass `force: true` so explicit UI runs always generate a fresh variant.
-        const response = await client.call("canvas_gen", { board: current, nodes: nodeIds, force: true }, { wait: 0, yes: true });
+        const response = await client.call("canvas_gen", { board: current, nodes: runnable, force: true }, { wait: 0, yes: true });
         if ("error" in response) {
           say(response.error.message);
+          void load();
         } else if ("confirm" in response) {
           say(response.confirm.text);
+          void load();
         } else if ("job" in response && response.job.status === "running") {
+          markNodesRunning(runnable, response.job.id);
           if (recentFailedJobs.current.has(response.job.id)) {
             recentFailedJobs.current.delete(response.job.id);
             void surfaceJobError(response.job.id);
+            void load();
           } else {
             genJobs.current.add(response.job.id);
           }
+        } else {
+          void load();
         }
       } catch (cause) {
         say(cause);
+        void load();
       }
     },
-    [client, current, say, surfaceJobError],
+    [client, current, load, markNodesRunning, say, surfaceJobError],
   );
 
   const run = useCallback((node: string) => startGen([node]), [startGen]);
