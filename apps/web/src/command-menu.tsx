@@ -12,6 +12,7 @@ import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRou
 import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings-shared.tsx";
 import { PluginPageIcon, pluginPagePath, pluginSection, usePluginPages } from "./plugin-pages.tsx";
+import { PluginTile } from "./plugin-tile.tsx";
 import { recentWorkspaceRoots } from "./preferences.ts";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, projectPath } from "./shell.tsx";
@@ -297,16 +298,19 @@ export function CommandMenuHost() {
           openInNewWindow: () => void openInNewWindow(path),
         };
       }),
-      ...plugins.map((plugin) => ({
-        id: `plugin-detail-${plugin.name}`,
-        group: t("commandMenu.plugins"),
-        label: pluginTitle(plugin),
-        subtitle: plugin.description ? wordsIn(plugin.description) : plugin.name,
-        keywords: [plugin.name, allWords(plugin.displayName), ...(plugin.categories ?? []), t("commandMenu.keywords.plugin")].filter(Boolean).join(" "),
-        searchOnly: true,
-        icon: plugin.icon ? <img src={plugin.icon} alt="" className="plugin-page-icon" /> : <Plug size={16} />,
-        run: () => go(`/plugins/${encodeURIComponent(plugin.name)}`),
-      })),
+      ...plugins.map((plugin) => {
+        const title = pluginTitle(plugin);
+        return {
+          id: `plugin-detail-${plugin.name}`,
+          group: t("commandMenu.plugins"),
+          label: title,
+          subtitle: plugin.description ? wordsIn(plugin.description) : plugin.name,
+          keywords: [plugin.name, allWords(plugin.displayName), ...(plugin.categories ?? []), t("commandMenu.keywords.plugin")].filter(Boolean).join(" "),
+          searchOnly: true,
+          icon: <PluginTile size="xs" slug={plugin.name} name={title} icon={plugin.icon} />,
+          run: () => go(`/plugins/${encodeURIComponent(plugin.name)}`),
+        };
+      }),
       ...skills.map((skill) => {
         const title = (skill.displayName && wordsIn(skill.displayName)) || skill.name;
         const params = new URLSearchParams({ name: skill.name });

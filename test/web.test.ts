@@ -53,6 +53,7 @@ import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_
 import { MAX_PLUGIN_OPEN_URL_CHARS, validatePluginOpenUrl } from "../apps/web/src/pages/plugin-url.ts";
 import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, nextCanvasZoomTier, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
 import { latestWorkspace, revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { arrange, splitSidebarEntries, visibleSidebarApps } from "../apps/web/src/sidebar-order.ts";
 import { keepWindowChoice, readWindowChoice, resetWindowChoicesForTest } from "../apps/web/src/choices.ts";
 import { forgetWorkspaceRecent, recentWorkspaceRoots, rememberWorkspace, renameWorkspaceRecent } from "../apps/web/src/preferences.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
@@ -1247,6 +1248,42 @@ describe("web UI", () => {
     expect(latestWorkspace([alpha, beta, gamma], ["/g/gamma", "/g/alpha"])).toBe(gamma);
     expect(latestWorkspace([alpha, beta], ["/g/unknown"])).toBe(alpha);
     expect(latestWorkspace([], ["/g/alpha"])).toBeUndefined();
+
+    // Sidebar entries split cleanly into fixed core navigation and scrollable plugin apps while preserving
+    // each group's saved order and hidden flags from `ui.sidebar`, and overflow previews keep an active app visible.
+    const rawEntries = [
+      { id: "home", kind: "builtin" as const },
+      { id: "projects", kind: "builtin" as const },
+      { id: "plugins", kind: "builtin" as const },
+      { id: "plugin:gpu:main", kind: "plugin" as const },
+      { id: "plugin:fx:main", kind: "plugin" as const },
+      { id: "plugin:audio:main", kind: "plugin" as const },
+      { id: "plugin:assets:main", kind: "plugin" as const },
+      { id: "plugin:shader:main", kind: "plugin" as const },
+    ];
+    const arranged = arrange(rawEntries, "projects,plugin:shader:main,-plugin:fx:main,home");
+    const split = splitSidebarEntries(arranged);
+    expect(split.core.map((entry) => `${entry.hidden ? "-" : ""}${entry.id}`)).toEqual(["projects", "home", "plugins"]);
+    expect(split.apps.map((entry) => `${entry.hidden ? "-" : ""}${entry.id}`)).toEqual([
+      "plugin:shader:main",
+      "-plugin:fx:main",
+      "plugin:gpu:main",
+      "plugin:audio:main",
+      "plugin:assets:main",
+    ]);
+    const visibleApps = split.apps.filter((entry) => !entry.hidden);
+    expect(visibleSidebarApps(visibleApps, 3)).toEqual({
+      shown: visibleApps.slice(0, 3),
+      overflowCount: 1,
+    });
+    expect(visibleSidebarApps(visibleApps, 3, "plugin:assets:main")).toEqual({
+      shown: [...visibleApps.slice(0, 3), visibleApps[3]!],
+      overflowCount: 0,
+    });
+    expect(visibleSidebarApps(visibleApps, 0)).toEqual({
+      shown: visibleApps,
+      overflowCount: 0,
+    });
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
@@ -1680,6 +1717,123 @@ describe("web UI", () => {
       await page.getByRole("option", { name: "简体中文" }).click();
       await page.waitForFunction(`document.documentElement.lang === "zh-CN" && document.querySelector(".settings-head h1")?.textContent === ${JSON.stringify(zhCNLocale.settings.nav.general)}`);
       expect(fetched.some((name) => name.startsWith("zh-CN-"))).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  test("sidebar separates fixed core nav from scrollable plugin apps and Quick access, and Home groups home cards cleanly", async () => {
+    buildWeb();
+    await engine.close();
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    const pluginDir = path.join(home, "suite-src");
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      path.join(pluginDir, "icon.svg"),
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0d7a5f"/><circle cx="32" cy="32" r="14" fill="#9fffe0"/></svg>`,
+    );
+    writeFileSync(
+      path.join(pluginDir, "omg-plugin.json"),
+      JSON.stringify({
+        name: "suite",
+        displayName: "Creator Suite",
+        version: "0.1.0",
+        icon: "icon.svg",
+        description: "Multi-page sidebar and Home card E2E fixture",
+        pages: [
+          { id: "app-1", place: "sidebar", file: "page.html", title: "GPU Workshop" },
+          { id: "app-2", place: "sidebar", file: "page.html", title: "Pixel FX" },
+          { id: "app-3", place: "sidebar", file: "page.html", title: "Audio Lab" },
+          { id: "app-4", place: "sidebar", file: "page.html", title: "Asset Vault" },
+          { id: "app-5", place: "sidebar", file: "page.html", title: "Shader Forge" },
+          { id: "app-6", place: "sidebar", file: "page.html", title: "Publish Desk" },
+          { id: "widget-1", place: "home", file: "card.html", title: "GPU Monitor" },
+          { id: "widget-2", place: "home", file: "card.html", title: "Render Queue" },
+        ],
+      }),
+    );
+    writeFileSync(path.join(pluginDir, "page.html"), `<!doctype html><html><body><p>Sidebar App Page</p></body></html>`);
+    writeFileSync(path.join(pluginDir, "card.html"), `<!doctype html><html><body><p>Home Widget</p></body></html>`);
+    await tokenClient().run("plugin_add", { source: pluginDir }, { yes: true });
+
+    const gameRoot = path.join(home, "games", "star-hopper");
+    await tokenClient().run("project_new", { folder: gameRoot, kind: "web" });
+
+    const cookie = await signIn();
+    await fetch(`${engine.url}/v1/ui`, {
+      method: "PUT",
+      headers: { cookie, "x-omg-web": "1", "content-type": "application/json" },
+      body: JSON.stringify({ values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } }),
+    });
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const openUrl = (data as { url: string }).url;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `if (window === window.top) { localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6"); }`,
+      });
+
+      await page.goto(openUrl);
+      await page.waitForSelector(".home-page");
+
+      // 1. Core nav stays fixed in `.sidebar-core` (5 items only), while plugin apps and Quick access live inside `.sidebar-body`.
+      await page.waitForSelector(".sidebar-body .sidebar-apps");
+      expect(await page.locator(".sidebar-core [data-sidebar-entry]").count()).toBe(5);
+      expect(await page.locator(".sidebar-apps .sidebar-app-row").count()).toBe(4);
+      expect(await page.locator(".sidebar-body .sidebar-recent").count()).toBe(1);
+
+      // 2. Expanding overflow reveals all 6 plugin apps; hiding via inline X removes it from sidebar and Undo restores it.
+      await page.getByRole("button", { name: "Show 2 more" }).click();
+      expect(await page.locator(".sidebar-apps .sidebar-app-row").count()).toBe(6);
+      await page.getByRole("button", { name: "Show less" }).click();
+      expect(await page.locator(".sidebar-apps .sidebar-app-row").count()).toBe(4);
+
+      const firstWrap = page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-1"]');
+      await firstWrap.hover();
+      await firstWrap.locator(".sidebar-item-hide").click();
+      await expect.poll(() => page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-1"]').count()).toBe(0);
+      await page.getByRole("button", { name: enLocale.sidebar.undo }).click();
+      await expect.poll(() => page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-1"]').count()).toBe(1);
+
+      // 3. Navigating directly to an out-of-preview app keeps it visible in Apps and syncs document.title.
+      await page.evaluate(`history.pushState(null, "", "/plugin/suite/app-5"); dispatchEvent(new PopStateEvent("popstate"));`);
+      await page.waitForSelector(".plugin-page-whole");
+      await expect.poll(() => page.title()).toBe("Shader Forge — OhMyGame");
+      expect(await page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-5"]').count()).toBe(1);
+
+      // 4. Collapsed 56px rail separates core nav, up to 3 (+ active) app tiles + overflow trigger, and projects.
+      await page.getByRole("button", { name: enLocale.sidebar.collapse }).click();
+      await page.waitForSelector(".page-frame.is-sidebar-collapsed");
+      expect(await page.locator(".sidebar-apps-rail .sidebar-plugin-app").count()).toBe(4);
+      expect(await page.locator(".sidebar-apps-rail .sidebar-app-more").count()).toBe(1);
+      await page.getByRole("button", { name: enLocale.sidebar.expand }).click();
+
+      // 5. Home groups both `place: "home"` pages under one unified "My apps" grid with card headers and hide/restore.
+      await page.locator('.sidebar-core a[href="/"]').click();
+      await page.waitForSelector(".home-plugins");
+      expect(await page.locator(".home-plugins .home-plugin-card").count()).toBe(2);
+      const firstCard = page.locator(".home-plugins .home-plugin-card").first();
+      await firstCard.hover();
+      await firstCard.getByRole("button", { name: enLocale.home.appCardMenu }).click();
+      await page.getByRole("menuitem", { name: enLocale.home.hideAppCard }).click();
+      await expect.poll(() => page.locator(".home-plugins .home-plugin-card").count()).toBe(1);
+      await page.getByRole("button", { name: "Show 1 hidden" }).click();
+      await expect.poll(() => page.locator(".home-plugins .home-plugin-card").count()).toBe(2);
+
+      // 6. Settings › Appearance › Sidebar groups Navigation and Apps separately.
+      await page.evaluate(`history.pushState(null, "", "/settings/appearance"); dispatchEvent(new PopStateEvent("popstate"));`);
+      await page.waitForSelector(".sidebar-order-subheading");
+      expect(await page.locator(".sidebar-order-subheading").allTextContents()).toEqual([
+        enLocale.settings.sidebarCore,
+        enLocale.settings.sidebarApps,
+      ]);
+      expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
     }

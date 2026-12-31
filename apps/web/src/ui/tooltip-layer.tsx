@@ -23,6 +23,8 @@ const SOURCES = `[title], [${HELD_TITLE}], [data-tooltip]`;
 const CONTROLS = "button, a[href], input, select, textarea, summary, [role=button], [role=tab], [role=link], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=radio], [role=checkbox], [role=switch], [data-tooltip]";
 /** Tips of controls inside it show above them, where a native view below (the desktop's game) can't cover them. */
 const ABOVE = "[data-tips-above]";
+/** Tips of controls inside it show to the right, as in a collapsed vertical rail so hovering down never covers the next icon. */
+const RIGHT = "[data-tips-right]";
 
 /**
  * Shows every control's `title` (and `data-tooltip`) as the app's own tip, in
@@ -192,7 +194,7 @@ function cutOff(element: Element): boolean {
   });
 }
 
-/** Below its control, centred, or above it when there is no room below or the control is in a `data-tips-above`. */
+/** Below its control, centred; to the right inside `data-tips-right`; or above when there is no room below or inside `data-tips-above`. */
 function Tip({ text, anchor }: { text: string; anchor: Element }) {
   const panel = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({ opacity: 0 });
@@ -202,6 +204,12 @@ function Tip({ text, anchor }: { text: string; anchor: Element }) {
       const element = panel.current;
       if (!element) return;
       const { width, height } = element.getBoundingClientRect();
+      if (anchor.closest(RIGHT) && a.right + GAP + width <= innerWidth - EDGE) {
+        const left = a.right + GAP;
+        const nextTop = Math.min(Math.max(EDGE, a.top + a.height / 2 - height / 2), innerHeight - height - EDGE);
+        setStyle((prev) => (prev.opacity === undefined && prev.top === nextTop && prev.left === left ? prev : { top: nextTop, left }));
+        return;
+      }
       const above = a.top - GAP - height;
       let top = anchor.closest(ABOVE) && above > EDGE ? above : a.bottom + GAP;
       if (top + height > innerHeight - EDGE && above > EDGE) top = above;

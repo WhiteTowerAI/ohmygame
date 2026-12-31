@@ -373,23 +373,74 @@ export function Appearance() {
   );
 }
 
-/** The sidebar's entries: drag one, or Alt with an arrow key, to move it; the switch shows or hides it. */
+/** The sidebar's entries, split into primary navigation and plugin apps; drag or use Alt+Arrow within each group. */
 function SidebarOrder() {
-  const { entries, customized, save } = useSidebarEntries();
+  const { core, apps, customized, save } = useSidebarEntries();
+  const [failed, setFailed] = useState<string>();
+  const local = useCanManageHost();
+  const keep = (next: Pick<SidebarEntry, "id" | "hidden">[] | undefined) => {
+    setFailed(undefined);
+    return save(next).catch((cause: unknown) => {
+      setFailed(failure(cause));
+    });
+  };
+  const visibleCoreCount = core.filter((entry) => !entry.hidden).length;
+  return (
+    <>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <Group
+        title={t("settings.sidebar")}
+        actions={
+          customized && local ? (
+            <Button size="sm" variant="ghost" onClick={() => void keep(undefined)}>
+              {t("settings.sidebarReset")}
+            </Button>
+          ) : undefined
+        }
+      >
+        {apps.length ? <div className="sidebar-order-subheading">{t("settings.sidebarCore")}</div> : null}
+        <SidebarOrderList
+          label={apps.length ? t("settings.sidebarCore") : t("settings.sidebar")}
+          entries={core}
+          local={local}
+          canHide={(entry) => entry.hidden || visibleCoreCount > 1}
+          onChange={(nextCore) => keep([...nextCore, ...apps])}
+        />
+        {apps.length ? (
+          <>
+            <div className="sidebar-order-subheading">{t("settings.sidebarApps")}</div>
+            <SidebarOrderList
+              label={t("settings.sidebarApps")}
+              entries={apps}
+              local={local}
+              canHide={() => true}
+              onChange={(nextApps) => keep([...core, ...nextApps])}
+            />
+          </>
+        ) : null}
+      </Group>
+    </>
+  );
+}
+
+function SidebarOrderList({
+  label,
+  entries,
+  local,
+  canHide,
+  onChange,
+}: {
+  label: string;
+  entries: SidebarEntry[];
+  local: boolean;
+  canHide: (entry: SidebarEntry) => boolean;
+  onChange: (next: SidebarEntry[]) => Promise<void>;
+}) {
   const [draft, setDraft] = useState<SidebarEntry[]>();
   const [dragged, setDragged] = useState<string>();
-  const [failed, setFailed] = useState<string>();
   const shown = draft ?? entries;
-  const local = useCanManageHost();
-  const keep = (next: SidebarEntry[] | undefined) => {
-    setFailed(undefined);
-    save(next).then(
-      () => setDraft(undefined),
-      (cause: unknown) => {
-        setDraft(undefined);
-        setFailed(failure(cause));
-      },
-    );
+  const commit = (next: SidebarEntry[]) => {
+    void onChange(next).finally(() => setDraft(undefined));
   };
   const listRef = useRef<HTMLDivElement>(null);
   const cancelDrag = useRef<(() => void) | undefined>(undefined);
@@ -400,12 +451,12 @@ function SidebarOrder() {
     return [...rest.slice(0, to), entry, ...rest.slice(to)];
   };
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
-    if (!local || event.button !== 0 || (event.target as Element).closest("button, input, [role='switch']")) return;
+    if (!local || shown.length < 2 || event.button !== 0 || (event.target as Element).closest("button, input, [role='switch']")) return;
     cancelDrag.current?.();
     const startY = event.clientY;
     let active = false;
     let current = shown;
-    const finish = (commit: boolean) => {
+    const finish = (apply: boolean) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -415,7 +466,7 @@ function SidebarOrder() {
       document.body.style.cursor = "";
       if (!active) return;
       setDragged(undefined);
-      if (commit && current.some((each, at) => each.id !== entries[at]?.id)) keep(current);
+      if (apply && current.some((each, at) => each.id !== entries[at]?.id)) commit(current);
       else setDraft(undefined);
     };
     const onMove = (move: PointerEvent) => {
@@ -456,65 +507,51 @@ function SidebarOrder() {
     window.addEventListener("keydown", onKey);
   };
   return (
-    <>
-      {failed ? <Alert tone="danger" title={failed} /> : null}
-      <Group
-        title={t("settings.sidebar")}
-        actions={
-          customized && local ? (
-            <Button size="sm" variant="ghost" onClick={() => keep(undefined)}>
-              {t("settings.sidebarReset")}
-            </Button>
-          ) : undefined
-        }
-      >
-        <div ref={listRef} className="sidebar-order" role="list" aria-label={t("settings.sidebar")}>
-          {shown.map((entry, index) => (
-            <div
-              key={entry.id}
-              role="listitem"
-              data-sidebar-order={entry.id}
-              data-draggable={local || undefined}
-              className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
-              tabIndex={local ? 0 : undefined}
-              aria-label={local ? entry.label : undefined}
-              aria-keyshortcuts={local ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-              onPointerDown={(event) => startDrag(event, entry.id)}
-              onKeyDown={(event) => {
-                if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.target !== event.currentTarget) return;
-                event.preventDefault();
-                const to = index + (event.key === "ArrowUp" ? -1 : 1);
-                if (to < 0 || to >= shown.length) return;
-                const row = event.currentTarget;
-                keep(moved(shown, entry.id, to));
-                // The row keeps focus where it went.
-                requestAnimationFrame(() => (row.parentElement?.children[to] as HTMLElement | undefined)?.focus());
-              }}
-            >
-              <div className="settings-row-text sidebar-order-name">
-                {local ? (
-                  <span className="sidebar-order-grip" aria-hidden="true">
-                    <GripVertical size="sm" />
-                  </span>
-                ) : null}
-                <span className="sidebar-order-icon" aria-hidden="true">
-                  {entry.icon(false)}
-                </span>
-                <strong>{entry.label}</strong>
-              </div>
-              <div className="settings-row-control">
-                <Switch
-                  checked={!entry.hidden}
-                  disabled={!local}
-                  label={t("settings.sidebarShow", { name: entry.label })}
-                  onChange={(on) => keep(shown.map((each) => (each.id === entry.id ? { ...each, hidden: !on } : each)))}
-                />
-              </div>
-            </div>
-          ))}
+    <div ref={listRef} className="sidebar-order" role="list" aria-label={label}>
+      {shown.map((entry, index) => (
+        <div
+          key={entry.id}
+          role="listitem"
+          data-sidebar-order={entry.id}
+          data-draggable={(local && shown.length > 1) || undefined}
+          className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
+          tabIndex={local && shown.length > 1 ? 0 : undefined}
+          aria-label={local ? entry.label : undefined}
+          aria-keyshortcuts={local && shown.length > 1 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+          onPointerDown={(event) => startDrag(event, entry.id)}
+          onKeyDown={(event) => {
+            if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.target !== event.currentTarget) return;
+            event.preventDefault();
+            const to = index + (event.key === "ArrowUp" ? -1 : 1);
+            if (to < 0 || to >= shown.length) return;
+            const row = event.currentTarget;
+            commit(moved(shown, entry.id, to));
+            // The row keeps focus where it went.
+            requestAnimationFrame(() => (row.parentElement?.children[to] as HTMLElement | undefined)?.focus());
+          }}
+        >
+          <div className="settings-row-text sidebar-order-name">
+            {local ? (
+              <span className={`sidebar-order-grip${shown.length <= 1 ? " is-static" : ""}`} aria-hidden="true">
+                <GripVertical size="sm" />
+              </span>
+            ) : null}
+            <span className="sidebar-order-icon" aria-hidden="true">
+              {entry.icon(false)}
+            </span>
+            <strong>{entry.label}</strong>
+          </div>
+          <div className="settings-row-control">
+            <Switch
+              checked={!entry.hidden}
+              disabled={!local || !canHide(entry)}
+              label={t("settings.sidebarShow", { name: entry.label })}
+              onChange={(on) => commit(shown.map((each) => (each.id === entry.id ? { ...each, hidden: !on } : each)))}
+            />
+          </div>
         </div>
-      </Group>
-    </>
+      ))}
+    </div>
   );
 }
 

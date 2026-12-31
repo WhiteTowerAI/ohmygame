@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { engine, onNewEvents, onResync } from "./engine.ts";
 import { onLanguage, type Words, wordsIn } from "./i18n.ts";
-import { PluginTile } from "./plugin-tile.tsx";
+import { PluginTile, type PluginTileSize } from "./plugin-tile.tsx";
 
 export type PagePlace = "sidebar" | "settings" | "project" | "home";
 
@@ -107,6 +107,6 @@ export const pluginPagePath = (page: Pick<PluginPageInfo, "plugin" | "id">) => `
 export const pluginSection = (page: Pick<PluginPageInfo, "plugin" | "id">) => `plugin:${page.plugin}:${page.id}`;
 
 /** The plugin's icon at an icon's size, or its colored monogram tile. */
-export function PluginPageIcon({ page }: { page: Pick<PluginPageInfo, "plugin" | "title" | "icon"> }) {
-  return <PluginTile size="xs" slug={page.plugin} name={page.title || page.plugin} icon={page.icon} />;
+export function PluginPageIcon({ page, size = "xs" }: { page: Pick<PluginPageInfo, "plugin" | "title" | "icon">; size?: PluginTileSize }) {
+  return <PluginTile size={size} slug={page.plugin} name={page.title || page.plugin} icon={page.icon} />;
 }

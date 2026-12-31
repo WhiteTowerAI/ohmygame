@@ -25,16 +25,17 @@
   grid-area: rail;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
   min-width: 0;
   min-height: 0;
   padding: 0 var(--space-2) var(--space-3);
-  overflow: hidden auto;
+  overflow: hidden;
   color: var(--color-text);
   font-family: var(--font-sans);
   scrollbar-width: none;
 }
 .sidebar::-webkit-scrollbar,
+.sidebar-body::-webkit-scrollbar,
 .sidebar-project-list::-webkit-scrollbar,
 .page-aside::-webkit-scrollbar {
   display: none;
@@ -75,6 +76,37 @@
   gap: 2px;
 }
 
+.sidebar-core,
+.sidebar-collapsed-tools,
+.sidebar-footer {
+  flex: none;
+}
+
+.sidebar-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  min-height: 0;
+  padding-top: var(--space-1);
+  border-top: 1px solid transparent;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  transition: border-color var(--duration-fast);
+}
+
+.sidebar-body.is-scrolled {
+  border-top-color: var(--color-hairline);
+}
+
+.sidebar-rail-divider {
+  flex: none;
+  width: 20px;
+  height: 1px;
+  background: var(--color-hairline);
+}
+
 .sidebar-label {
   padding: 0 var(--space-2) var(--space-1);
   color: var(--color-text-tertiary);
@@ -84,9 +116,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-1);
 }
 
-/* a heading that folds its list: the caret shows on hover, and while folded */
+.sidebar-label-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* a heading that folds its list: the caret shows on hover and keyboard focus */
 .sidebar-label-fold {
   display: flex;
   align-items: center;
@@ -105,6 +144,10 @@
 .sidebar-label-fold:hover {
   color: var(--color-text-secondary);
 }
+.sidebar-label-fold.has-active {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+}
 .sidebar-label-fold:focus-visible {
   outline: var(--focus-ring);
   outline-offset: -2px;
@@ -112,10 +155,10 @@
 .sidebar-label-caret {
   opacity: 0;
   transform: rotate(90deg);
+  transition: opacity var(--duration-reveal), transform var(--duration-fast);
 }
-.sidebar-label-fold:hover .sidebar-label-caret,
-.sidebar-label-fold:focus-visible .sidebar-label-caret,
-.is-folded .sidebar-label-caret {
+.sidebar-label-row:hover .sidebar-label-caret,
+:where(:root[data-focus-modality="keyboard"]) .sidebar-label-fold:focus-visible .sidebar-label-caret {
   opacity: 1;
 }
 .is-folded .sidebar-label-caret {
@@ -125,14 +168,20 @@
 .sidebar-project-menu {
   color: var(--color-text-tertiary);
 }
-/* the heading's row: the list's menu shows on hover, and while it is open */
+/* the heading's row: actions stay quiet at rest, revealing on hover, keyboard focus, open menu, or touch */
 .sidebar-label-row .sidebar-project-menu {
   opacity: 0;
+  transition: opacity var(--duration-reveal);
 }
 .sidebar-label-row:hover .sidebar-project-menu,
-.sidebar-label-row .sidebar-project-menu:focus-visible,
+:where(:root[data-focus-modality="keyboard"]) .sidebar-label-row .sidebar-project-menu:focus-visible,
 .sidebar-label-row .sidebar-project-menu[aria-expanded="true"] {
   opacity: 1;
+}
+@media (hover: none) {
+  .sidebar-label-row .sidebar-project-menu {
+    opacity: 0.72;
+  }
 }
 .sidebar-recent:has(> .sidebar-project-list) {
   min-height: 0;
@@ -143,8 +192,12 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding-block: 3px;
   overflow: hidden auto;
   scrollbar-width: none;
+}
+.sidebar-body .sidebar-project-list {
+  overflow: visible;
 }
 .sidebar-project-list > * {
   flex: none;
@@ -211,7 +264,8 @@
 .sidebar-app-cover {
   display: block;
   overflow: hidden;
-  border: 1px solid var(--color-border-strong);
+  border: 0;
+  box-shadow: inset 0 0 0 0.5px var(--color-border-strong);
   /* A press lands on the row, so dragging reorders it rather than the image. */
   pointer-events: none;
 }
@@ -337,12 +391,38 @@
 .is-sidebar-collapsed .sidebar-recent {
   gap: var(--space-2);
 }
+.is-sidebar-collapsed .sidebar-body {
+  align-items: center;
+  align-self: stretch;
+  gap: var(--space-2);
+  margin-inline: calc(var(--space-2) * -1);
+  padding: 2px var(--space-2) 4px;
+  border-top: 0;
+}
+.is-sidebar-collapsed .sidebar-apps-rail {
+  gap: var(--space-2);
+}
 .is-sidebar-collapsed .sidebar-project-list {
   align-items: center;
   align-self: stretch;
   gap: var(--space-2);
-  margin: -4px -12px;
-  padding: 4px 0;
+  margin: -6px -12px;
+  padding: 6px 0;
+}
+.is-sidebar-collapsed .sidebar-body .sidebar-project-list {
+  margin: 0;
+  padding: 6px 0;
+}
+
+/* Very short viewports fall back to scrolling the whole sidebar rather than clipping fixed chrome or body items. */
+@media (max-height: 520px) {
+  .page-frame > .sidebar {
+    overflow: hidden auto;
+  }
+  .page-frame > .sidebar > .sidebar-body {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
 }
 .sidebar-app {
   display: grid;
@@ -384,7 +464,7 @@
   align-self: stretch;
   gap: 6px;
   height: 42px;
-  margin-bottom: calc(var(--space-4) * -1);
+  margin-bottom: calc(var(--space-3) * -1);
   padding-left: 84px;
   app-region: drag;
   -webkit-app-region: drag;
@@ -969,14 +1049,16 @@
 .sidebar-app.is-active[data-dragged]::before {
   display: none;
 }
-.sidebar-app-new {
+.sidebar-app-new,
+.sidebar-app-more {
   display: grid;
   place-items: center;
   background: transparent;
   color: var(--color-text-tertiary);
   opacity: 1;
 }
-.sidebar-app-new:hover {
+.sidebar-app-new:hover,
+.sidebar-app-more:hover {
   background: var(--color-hover);
   color: var(--color-text);
 }
