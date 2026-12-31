@@ -19,6 +19,7 @@ import { type AccountAccess, fetchWithTokenRetry } from "./module.ts";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const USAGE_TIMEOUT_MS = 15_000;
+const CLOUD_RESULT_TIMEOUT_MS = 5 * 60_000;
 
 const RETRYABLE_BILLING_REASONS = new Set([
   "checkout_conflict",
@@ -555,7 +556,7 @@ export class CloudClient {
 
   /** `GET /api/v1/cloud/jobs/:id/result` (returns the raw binary or signed download response). */
   async getCloudJobResult(jobId: string, signal?: AbortSignal): Promise<Response> {
-    const response = await this.requestAuthed(`/api/v1/cloud/jobs/${encodeURIComponent(jobId)}/result`, {}, signal, 60_000);
+    const response = await this.requestAuthed(`/api/v1/cloud/jobs/${encodeURIComponent(jobId)}/result`, {}, signal, CLOUD_RESULT_TIMEOUT_MS);
     if (!response.ok) {
       const body = (await response.json().catch(() => undefined)) as CloudErrorEnvelope | undefined;
       throw mapCloudError(response, body, "OhMyGame's cloud couldn't download the 3D model");
