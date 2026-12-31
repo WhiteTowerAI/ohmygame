@@ -10,14 +10,16 @@ import { navigate } from "../app.tsx";
 import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, skillCoverUrl, useCanManageHost } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { allWords, language, t, type Words, wordsIn } from "../i18n.ts";
-import { within } from "../paths.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
+import { shortFolderPath, within } from "../paths.ts";
+import { ArrowLeftRight, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
+import { aggregateRunStatus, projectRunStatus, studioAttentionTone, useProjectAlerts } from "../run-alerts.ts";
 import { follow, PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Skeleton, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
+import { classifySkillStudioLifecycle } from "./project-refresh.ts";
 import {
   AddSkill,
   formatSkillDate,
@@ -34,7 +36,7 @@ import {
 } from "./skill-discover.tsx";
 import { cleanSkillReadme, stripSkillFrontmatter } from "./skill-docs.ts";
 import { SkillPublish } from "./skill-publish.tsx";
-import { TryProject } from "./plugin-shared.tsx";
+import { followFromMine, StudioRunActivity, TryProject } from "./plugin-shared.tsx";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 type Scope = "builtin" | "plugin" | "global" | "project";
@@ -99,7 +101,39 @@ const sameSkill = (skill: Skill, root: string | undefined, chosen: Chosen | unde
   chosen?.kind === "skill" && chosen.name === skill.name && chosen.scope === skill.scope && chosen.plugin === skill.plugin && chosen.root === root;
 const samePack = (pack: InstalledPack, chosen: Chosen | undefined) =>
   chosen?.kind === "pack" && chosen.collectionId === pack.collection.id && chosen.scope === pack.scope && chosen.root === pack.root;
-const isGlobalDisabled = (skill: Skill) => skill.scope === "global" && skill.off === "disabled";
+const isGlobalDisabled = (skill: Pick<Skill, "scope" | "off">) => skill.scope === "global" && skill.off === "disabled";
+
+function confirmExternalSkillStudio(
+  confirm: ReturnType<typeof useConfirm>[0],
+  name: string,
+  action: "copy" | "move",
+): Promise<boolean> {
+  return confirm({
+    title: t(action === "copy" ? "skills.copyToStudioTitle" : "skills.moveToStudioTitle", { name }),
+    description: t(action === "copy" ? "skills.copyToStudioHint" : "skills.moveToStudioHint"),
+    confirmLabel: t(action === "copy" ? "skills.copyToStudioAction" : "skills.moveToStudioAction"),
+  });
+}
+
+/** Accurate lifecycle summary for a Skill Studio row in Skills › Mine (count, draft/partial/disabled/activation mode). */
+function skillStudioLifecycleText(totalCount: number, linked: readonly Pick<Skill, "scope" | "off" | "mode">[]): string {
+  const state = classifySkillStudioLifecycle(totalCount, linked);
+  if (state.kind === "partial") return t("skills.linkedPartial", { linked: state.linkedCount, total: state.totalCount });
+  const countLabel = state.totalCount > 1 ? t("skillDiscover.count", { count: state.totalCount }) : undefined;
+  const label =
+    state.kind === "draft"
+      ? t("skills.studioDraft")
+      : state.kind === "disabled"
+        ? t("skills.disabled")
+        : state.kind === "partial-disabled"
+          ? t("skills.disabledPartial", { count: state.disabledCount })
+          : state.kind === "mixed"
+            ? t("skills.modeMixed")
+            : state.kind === "on-demand"
+              ? t("skills.modeOnDemand")
+              : t("skills.modeAlways");
+  return countLabel ? `${countLabel} · ${label}` : label;
+}
 
 type SkillsTab = "discover" | "installed" | "mine";
 
@@ -210,14 +244,17 @@ export function Skills() {
   const [updatingAll, setUpdatingAll] = useState(false);
   const [toggling, setToggling] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [externalBusy, setExternalBusy] = useState<string>();
   const keptDirWidth = Number(useWindowChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [resizingDir, setResizingDir] = useState(false);
   const dragStart = useRef<{ x: number; width: number } | null>(null);
   const [confirm, confirmDialog] = useConfirm();
+  const alerts = useProjectAlerts();
   const allProjects = useProjects();
   const projectList = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && isGameProject(project)), [allProjects]);
   const skillStudios = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && projectKind(project) === "skill"), [allProjects]);
+  const mineActivity = useMemo(() => aggregateRunStatus(alerts, skillStudios.map((studio) => studio.root)), [alerts, skillStudios]);
   const [tab, setTab] = useState<SkillsTab>(() => (chosenSkillFromQuery() ? "installed" : (skillTabFromQuery() ?? "discover")));
   const [discoverOpen, setDiscoverOpen] = useState(discoverOpenFromQuery);
   useEffect(() => {
@@ -870,48 +907,116 @@ export function Skills() {
     );
   };
 
-  // Mine: Skill Studio projects + external dev-linked Skills, aligned with Plugins › Mine.
+  // Mine: two clear sections — managed Skill Studios and externally dev-linked folders, aligned with Plugins › Mine.
+  const openExternalFolder = async (skill: Skill) => {
+    setFailed(undefined);
+    try {
+      await engine.run("skill_open", { name: skill.name, scope: "global" });
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  const transferExternalSkill = async (skill: Skill, action: "copy" | "move") => {
+    if (!(await confirmExternalSkillStudio(confirm, titleOf(skill), action))) return;
+    setExternalBusy(skill.name);
+    setFailed(undefined);
+    try {
+      const result = await engine.run("skill_studio", { name: skill.name, scope: "global", action });
+      const data = result.data as { projectName: string };
+      await refreshProjects();
+      navigate(projectPath({ name: data.projectName }));
+    } catch (cause) {
+      setFailed(failure(cause));
+      setExternalBusy(undefined);
+    }
+  };
+  const unlinkExternalSkill = async (skill: Skill) => {
+    const confirmed = await confirm({
+      title: t("skills.unlinkTitle", { name: titleOf(skill) }),
+      description: t("skills.unlinkHint"),
+      confirmLabel: t("skills.unlink"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setExternalBusy(skill.name);
+    setFailed(undefined);
+    try {
+      await engine.run("skill_remove", { name: skill.name }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setExternalBusy(undefined);
+    }
+  };
+
   const mine = () => {
     const devSkills = globalSkills.filter((skill) => skill.dev);
     const linkedInStudio = (studio: Project) => devSkills.filter((skill) => skill.source && within(studio.root, skill.source) !== undefined);
-    const studioRows = skillStudios.map((studio) => {
-      const linked = linkedInStudio(studio);
-      const info = studio.skillInfo;
-      const count = info?.skills.length ?? 0;
-      const title = projectDisplayName(studio);
-      const about = (info?.summary ? wordsIn(info.summary) : "") || info?.description || t("skills.studioDefaultAbout");
-      const cover = info?.cover ? fileUrl(studio.root, info.cover, info.coverVersion) : undefined;
-      return {
-        key: studio.root,
-        slug: info?.slug ?? studio.name,
-        title,
-        about,
-        cover,
-        count,
-        status: linked.length ? t("skills.studioInUse") : t("skills.studioDraft"),
-        linked: linked.length > 0,
-        href: projectPath(studio),
-        open: () => navigate(projectPath(studio)),
-      };
-    });
+    const studioRows = skillStudios
+      .map((studio) => {
+        const linked = linkedInStudio(studio);
+        const info = studio.skillInfo;
+        const count = info?.skills.length ?? 0;
+        const title = projectDisplayName(studio);
+        const about = (info?.summary ? wordsIn(info.summary) : "") || info?.description || t("skills.studioDefaultAbout");
+        const cover = info?.cover ? fileUrl(studio.root, info.cover, info.coverVersion) : undefined;
+        const searchText = [
+          title,
+          about,
+          studio.name,
+          info?.slug,
+          info?.name,
+          allWords(info?.displayName),
+          allWords(info?.summary),
+          ...(info?.skills ?? []),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return {
+          key: studio.root,
+          slug: info?.slug ?? studio.name,
+          title,
+          about,
+          cover,
+          lifecycle: skillStudioLifecycleText(count, linked),
+          runStatus: projectRunStatus(alerts, studio.root),
+          href: projectPath(studio),
+          searchText,
+        };
+      })
+      .filter((row) => !words || row.searchText.includes(words));
+
     const externalDevRows = devSkills
       .filter((skill) => !skillStudios.some((studio) => skill.source && within(studio.root, skill.source) !== undefined))
-      .map((skill) => ({
-        key: `dev:${skill.name}`,
-        slug: skill.name,
-        title: titleOf(skill),
-        about: summaryOf(skill) || t("skills.noDescription"),
-        cover: coverOf(skill),
-        count: 1,
-        status: t("skills.studioInUse"),
-        linked: true,
-        href: undefined as string | undefined,
-        open: () => {
-          setTab("installed");
-          setChosen({ kind: "skill", name: skill.name, scope: "global" });
-        },
-      }));
-    const rows = [...studioRows, ...externalDevRows].filter((row) => !words || `${row.title} ${row.about}`.toLowerCase().includes(words));
+      .map((skill) => {
+        const title = titleOf(skill);
+        const about = summaryOf(skill) || t("skills.noDescription");
+        const lifecycle = isGlobalDisabled(skill)
+          ? t("skills.disabled")
+          : skill.mode === "on-demand"
+            ? t("skills.modeOnDemand")
+            : t("skills.modeAlways");
+        const searchText = [title, about, skill.name, skill.description, skill.source, allWords(displayNameOf(skill)), allWords(summaryMapOf(skill))]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return {
+          key: `dev:${skill.name}`,
+          skill,
+          slug: skill.name,
+          title,
+          about,
+          cover: coverOf(skill),
+          lifecycle,
+          sourcePath: skill.source ? shortFolderPath(skill.source) : undefined,
+          detailHref: `/skills?${new URLSearchParams({ name: skill.name, scope: "global" })}`,
+          searchText,
+        };
+      })
+      .filter((row) => !words || row.searchText.includes(words));
+
     const createPrimary = (
       <Button variant="primary" icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating || !local} onClick={() => void createWithAi()}>
         {t("skills.makeWithAi")}
@@ -922,7 +1027,7 @@ export function Skills() {
         {t("skills.makeWithAi")}
       </Button>
     );
-    if (!rows.length) {
+    if (!studioRows.length && !externalDevRows.length) {
       return words ? (
         <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} />
       ) : (
@@ -931,47 +1036,103 @@ export function Skills() {
     }
     return (
       <div className="skills-mine">
-        <section className="skills-mine-section" aria-label={t("skills.mineTab")}>
-          <div className="skills-mine-head">
-            <h2>{t("skills.mineTab")}</h2>
-            {local ? createSecondary : null}
-          </div>
-          <div className="skills-store-list" role="list">
-            {rows.map((row) => {
-              const rowBody = (
-                <>
-                  <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" />
-                  <span className="skills-row-body">
-                    <span className="skills-row-title-line">
-                      <strong className="skills-row-name">{row.title}</strong>
-                      <span className={`skills-pill${row.linked ? " is-accent" : ""}`}>{row.status}</span>
-                    </span>
-                    <span className="skills-row-desc">{row.about}</span>
-                    {row.count > 1 ? <span className="skills-row-meta">{t("skillDiscover.count", { count: row.count })}</span> : null}
-                  </span>
-                </>
-              );
-              return (
-                <div key={row.key} className="skills-store-row" role="listitem">
-                  {row.href ? (
-                    <a className="skills-row-main" href={row.href} onClick={(event) => follow(event, row.href!)}>
-                      {rowBody}
+        {studioRows.length || !words ? (
+          <section className="skills-mine-section" aria-label={t("skills.mineStudios")}>
+            <div className="skills-mine-head">
+              <h2>{t("skills.mineStudios")}</h2>
+              {local ? createSecondary : null}
+            </div>
+            {studioRows.length ? (
+              <div className="skills-store-list" role="list">
+                {studioRows.map((row) => (
+                  <div key={row.key} className="skills-store-row" role="listitem">
+                    <a className="skills-row-main" href={row.href} onClick={(event) => follow(event, row.href)}>
+                      <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" />
+                      <span className="skills-row-body">
+                        <span className="skills-row-title-line">
+                          <strong className="skills-row-name">{row.title}</strong>
+                        </span>
+                        <span className="skills-row-desc">{row.about}</span>
+                        <span className="skills-row-meta">
+                          {row.runStatus ? (
+                            <>
+                              <StudioRunActivity status={row.runStatus} />
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                            </>
+                          ) : null}
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                        </span>
+                      </span>
                     </a>
-                  ) : (
-                    <button className="skills-row-main" type="button" onClick={row.open}>
-                      {rowBody}
-                    </button>
-                  )}
-                  <div className="skills-row-action">
-                    <button type="button" className="skills-action-pill is-open" onClick={row.open}>
-                      {t("skills.open")}
-                    </button>
+                    <div className="skills-row-action">
+                      <button type="button" className="skills-action-pill is-open" onClick={() => navigate(row.href)}>
+                        {t("skills.open")}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+        {externalDevRows.length ? (
+          <section className="skills-mine-section" aria-label={t("skills.mineLinked")}>
+            <div className="skills-mine-head">
+              <h2>{t("skills.mineLinked")}</h2>
+            </div>
+            <div className="skills-store-list" role="list">
+              {externalDevRows.map((row) => {
+                const busy = externalBusy === row.skill.name;
+                return (
+                  <div key={row.key} className="skills-store-row" role="listitem">
+                    <a className="skills-row-main" href={row.detailHref} onClick={(event) => followFromMine(row.detailHref, event)}>
+                      <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" />
+                      <span className="skills-row-body">
+                        <span className="skills-row-title-line">
+                          <strong className="skills-row-name">{row.title}</strong>
+                        </span>
+                        <span className="skills-row-desc">{row.about}</span>
+                        <span className="skills-row-meta">
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                          {row.sourcePath ? (
+                            <>
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                              <span className="mine-meta-path" title={row.skill.source}>
+                                {row.sourcePath}
+                              </span>
+                            </>
+                          ) : null}
+                        </span>
+                      </span>
+                    </a>
+                    <div className="skills-row-action">
+                      <button type="button" className="skills-action-pill is-open" disabled={busy} onClick={() => followFromMine(row.detailHref)}>
+                        {t("skills.view")}
+                      </button>
+                      {local ? (
+                        <DropdownMenu
+                          placement="bottom-end"
+                          items={[
+                            { label: t("skills.showInFolder"), icon: <FolderOpen size="sm" />, disabled: busy, onSelect: () => void openExternalFolder(row.skill) },
+                            { label: t("skills.copyToStudio"), icon: <Copy size="sm" />, disabled: busy, onSelect: () => void transferExternalSkill(row.skill, "copy") },
+                            { label: t("skills.moveToStudio"), icon: <ArrowLeftRight size="sm" />, disabled: busy, onSelect: () => void transferExternalSkill(row.skill, "move") },
+                            "separator",
+                            { label: t("skills.unlink"), icon: <Trash2 size="sm" />, danger: true, disabled: busy, onSelect: () => void unlinkExternalSkill(row.skill) },
+                          ]}
+                          trigger={(props) => (
+                            <IconButton {...props} size="sm" label={t("skills.more", { name: row.title })} disabled={busy}>
+                              {busy ? <Spinner size="xs" /> : <MoreHorizontal size="md" />}
+                            </IconButton>
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
       </div>
     );
   };
@@ -996,7 +1157,12 @@ export function Skills() {
               tabs={[
                 { value: "discover", label: t("skills.discoverTab") },
                 { value: "installed", label: t("skills.installedTab"), attention: hasUpdates ? t("skills.updatesAvailable") : undefined },
-                { value: "mine", label: t("skills.mineTab") },
+                {
+                  value: "mine",
+                  label: t("skills.mineTab"),
+                  attention: mineActivity ? t(`projectCard.${mineActivity}`) : undefined,
+                  attentionTone: studioAttentionTone(mineActivity),
+                },
               ]}
             />
           }
@@ -1387,7 +1553,8 @@ function SkillPage({
   const removable = manageable && !claudeOnly;
   const detailed = shown?.skill ?? skill;
   const devStudio = skill.scope === "global" && skill.dev && skill.source ? studios.find((each) => within(each.root, skill.source!) !== undefined) : undefined;
-  const canEditOwnGlobal = local && skill.scope === "global" && isOwn(skill);
+  const externalDev = Boolean(local && skill.scope === "global" && skill.dev && !devStudio);
+  const canEditOwnGlobal = local && skill.scope === "global" && isOwn(skill) && !skill.dev;
   const ownBeside = beside.filter((each) => isOwn(each) && each.scope === skill.scope);
   // Drive update availability from the refreshed `skill_list` entry rather than a cached `skill_show` snapshot.
   const availableUpdate = skill.update;
@@ -1410,6 +1577,9 @@ function SkillPage({
       setFailed(failure(cause));
       setStudioBusy(false);
     }
+  };
+  const confirmExternalStudio = async (action: "copy" | "move") => {
+    if (await confirmExternalSkillStudio(confirm, displayTitle, action)) await openInStudio(action);
   };
   const changeGlobalMode = async (mode: "always" | "on-demand") => {
     setModeBusy(true);
@@ -1450,7 +1620,20 @@ function SkillPage({
 
   const remove = async () => {
     const project = skill.scope === "project";
-    if (!(await confirm({ title: t("skills.removeTitle", { name: skill.name }), description: project ? t("skills.removeFromProject", { project: usedIn }) : t("skills.removeFromEveryProject"), confirmLabel: t("skills.remove"), danger: true }))) return;
+    const confirmed = skill.dev
+      ? await confirm({
+          title: t("skills.unlinkTitle", { name: displayTitle }),
+          description: t("skills.unlinkHint"),
+          confirmLabel: t("skills.unlink"),
+          danger: true,
+        })
+      : await confirm({
+          title: t("skills.removeTitle", { name: skill.name }),
+          description: project ? t("skills.removeFromProject", { project: usedIn }) : t("skills.removeFromEveryProject"),
+          confirmLabel: t("skills.remove"),
+          danger: true,
+        });
+    if (!confirmed) return;
     try {
       await client.run("skill_remove", { name: skill.name, ...(project ? { project: true } : {}) }, { yes: true });
       await onRemoved();
@@ -1602,16 +1785,21 @@ function SkillPage({
               items={[
                 ...(devStudio
                   ? [{ label: t("skills.editInStudio"), icon: <Sparkles size="sm" />, onSelect: () => navigate(projectPath(devStudio)) }]
-                  : canEditOwnGlobal
-                    ? [{ label: t("skills.editInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("move") }]
-                    : skill.scope === "project"
-                      ? [{ label: t(claudeOnly ? "skills.importToStudio" : "skills.openInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => setPromoting(true) }]
-                      : [{ label: t("skills.forkToStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("copy") }]),
+                  : externalDev
+                    ? [
+                        { label: t("skills.copyToStudio"), icon: <Copy size="sm" />, disabled: studioBusy, onSelect: () => void confirmExternalStudio("copy") },
+                        { label: t("skills.moveToStudio"), icon: <ArrowLeftRight size="sm" />, disabled: studioBusy, onSelect: () => void confirmExternalStudio("move") },
+                      ]
+                    : canEditOwnGlobal
+                      ? [{ label: t("skills.editInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("move") }]
+                      : skill.scope === "project"
+                        ? [{ label: t(claudeOnly ? "skills.importToStudio" : "skills.openInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => setPromoting(true) }]
+                        : [{ label: t("skills.forkToStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("copy") }]),
                 ...(manageable && isOwn(skill) ? [{ label: t("skillPublish.action"), onSelect: () => setPublishing(true) }] : []),
                 ...(manageable && !claudeOnly && skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }] : []),
-                ...(manageable && !claudeOnly && skill.scope === "global" && projects.length ? [{ label: t("skills.moveToProject"), onSelect: () => setMoving(true) }] : []),
+                ...(manageable && !claudeOnly && !skill.dev && skill.scope === "global" && projects.length ? [{ label: t("skills.moveToProject"), onSelect: () => setMoving(true) }] : []),
                 ...(manageable ? [{ label: t("skills.showInFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }] : []),
-                ...(removable ? ["separator" as const, { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }] : []),
+                ...(removable ? ["separator" as const, { label: t(skill.dev ? "skills.unlink" : "skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }] : []),
               ]}
               trigger={(props) => (
                 <IconButton {...props} label={t("skills.more", { name: skill.name })}>

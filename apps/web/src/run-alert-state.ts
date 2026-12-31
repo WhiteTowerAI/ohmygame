@@ -469,3 +469,33 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     clearAll,
   };
 }
+
+export type RunActivityStatus = "waiting" | "working" | "unread";
+
+export interface RunAlertSets {
+  working: ReadonlySet<string>;
+  waiting: ReadonlySet<string>;
+  unread: ReadonlySet<string>;
+}
+
+/** Live activity status for a single project root (`waiting > working > unread`). */
+export function projectRunStatus(alerts: RunAlertSets, root: string): RunActivityStatus | undefined {
+  return alerts.waiting.has(root) ? "waiting" : alerts.working.has(root) ? "working" : alerts.unread.has(root) ? "unread" : undefined;
+}
+
+/** Highest-priority live activity across one or more project roots (`waiting > working > unread`). */
+export function aggregateRunStatus(alerts: RunAlertSets, roots: Iterable<string>): RunActivityStatus | undefined {
+  let working = false;
+  let unread = false;
+  for (const root of roots) {
+    if (alerts.waiting.has(root)) return "waiting";
+    if (alerts.working.has(root)) working = true;
+    else if (alerts.unread.has(root)) unread = true;
+  }
+  return working ? "working" : unread ? "unread" : undefined;
+}
+
+/** Maps an aggregate Studio run state (`waiting > working > unread`) to a `<Tabs>` attention dot tone. */
+export function studioAttentionTone(status: RunActivityStatus | undefined): "warning" | "working" | "accent" | undefined {
+  return status === "waiting" ? "warning" : status === "working" ? "working" : status === "unread" ? "accent" : undefined;
+}

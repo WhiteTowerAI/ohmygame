@@ -2632,7 +2632,9 @@ describe("with the engine", () => {
       expect(JSON.parse(run({ home: pluginHome, cwd: created.root }, ["project", "plugin", "--json"]).stdout).result.data).toMatchObject({ plugin: { name: "my-plugin", linked: true, scope: "studio" } });
       expect(JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins).toHaveLength(0);
       expect(JSON.parse(there("project", "list", "--json").stdout).result.data.projects).toHaveLength(0);
-      expect(JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects).toMatchObject([{ plugin: true, pluginInfo: { name: "my-plugin", displayName: "My Plugin" } }]);
+      expect(JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects).toMatchObject([
+        { plugin: true, pluginInfo: { name: "my-plugin", displayName: "My Plugin", linkScope: "studio" } },
+      ]);
       expect(JSON.parse(there("project", "list", "--all", "--json").stdout).result.data.projects).toHaveLength(1);
 
       expect(there("plugin", "add", src, "--yes").code).toBe(0);
@@ -2866,9 +2868,17 @@ describe("with the engine", () => {
       const promoted = JSON.parse(inGame("skill", "studio", "retro-fx", "--scope", "project", "--action", "move", "--json").stdout).result.data as { root: string; linked: boolean };
       expect(promoted.linked).toBe(true);
       expect(existsSync(path.join(promoted.root, "skills", "retro-fx", "SKILL.md"))).toBe(true);
+      // Moving a dev-linked Skill into a game project is refused cleanly via the CLI too.
+      expect(inGame("skill", "move", "retro-fx", "--to", "project", "--yes").code).not.toBe(0);
       const pluginStudio = JSON.parse(there("plugin", "studio", "spark", "--action", "fork", "--name", "spark-studio", "--json").stdout).result.data as { root: string; name: string; linked: boolean };
       expect(pluginStudio).toMatchObject({ name: "spark-studio", linked: false });
+      expect(
+        JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects.find((project: { pluginInfo?: { name?: string } }) => project.pluginInfo?.name === "spark-studio"),
+      ).toMatchObject({ pluginInfo: { name: "spark-studio", linkScope: "none" } });
       expect(run({ home: pluginHome, cwd: pluginStudio.root }, ["plugin", "dev", "plugin", "--yes"]).code).toBe(0);
+      expect(
+        JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects.find((project: { pluginInfo?: { name?: string } }) => project.pluginInfo?.name === "spark-studio"),
+      ).toMatchObject({ pluginInfo: { name: "spark-studio", linkScope: "global" } });
       expect(there("spark-studio", "ping")).toMatchObject({ code: 0, stdout: "pong" });
     } finally {
       there("stop", "--no-start");

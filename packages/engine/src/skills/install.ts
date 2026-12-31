@@ -335,7 +335,14 @@ export function setGlobalMode(home: string, name: string, mode: "always" | "on-d
 }
 
 /** Links a local Skill folder directly into `<home>/skills/<name>` (`omg skill dev`) without copying it. */
-export function devLinkSkill(home: string, sourceFolder: string, name: string, replace: boolean, mode?: "always" | "on-demand"): string {
+export function devLinkSkill(
+  home: string,
+  sourceFolder: string,
+  name: string,
+  replace: boolean,
+  mode?: "always" | "on-demand",
+  options?: { preserveDisabled?: boolean },
+): string {
   if (!SKILL_NAME.test(name) || name.length > SKILL_NAME_MAX || name === "ohmygame") {
     throw new EngineError("invalid_input", `"${name}" can't be a Skill's name.`);
   }
@@ -363,7 +370,7 @@ export function devLinkSkill(home: string, sourceFolder: string, name: string, r
     ...(effectiveMode === "on-demand" ? { mode: "on-demand" } : {}),
     at: new Date().toISOString(),
   };
-  pruneDisabled(records, name);
+  if (!options?.preserveDisabled) pruneDisabled(records, name);
   writeStored(recordsFile(home), records);
   return target;
 }
@@ -615,6 +622,13 @@ export function remove(home: string, place: Place, name: string): string {
 export async function move(home: string, from: Place, to: Place, name: string, replace: boolean): Promise<string> {
   const source = path.join(placeFolder(home, from), name);
   if (!SKILL_NAME.test(name) || !existsSync(path.join(source, "SKILL.md"))) throw new EngineError("not_found", `No Skill ${name} ${from.scope === "global" ? "for every project" : "in this project"}`, { next: "omg skill list" });
+  if (from.scope === "global") {
+    const info = lstatSync(source, { throwIfNoEntry: false });
+    const rec = loadRecords(home).value.places.global?.[name];
+    if (info?.isSymbolicLink() || rec?.dev) {
+      throw new EngineError("invalid_input", `${name} is dev-linked from a local folder and can't be moved into a project; install a copy into the project instead.`);
+    }
+  }
   const folder = placeFolder(home, to);
   const target = path.join(folder, name);
   if (existsSync(target) && !replace) throw new EngineError("conflict", `${name} is already there`, { next: "add --replace to replace it" });

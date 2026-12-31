@@ -3059,7 +3059,10 @@ input.canvas-node-rename.canvas-group-name {
 }
 
 .plugins-row-action {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 4px;
 }
 
 /* Row action pills: monochrome by default to match OhMyGame's achromatic chrome; color only for updates & warnings. */
@@ -7590,7 +7593,10 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .skills-row-action {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 4px;
 }
 
 .skills-open-install.is-compact {
@@ -8240,6 +8246,31 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   font-size: 16px;
   font-weight: var(--weight-semibold);
   letter-spacing: var(--tracking-snug);
+}
+
+.skills-mine .skills-row-meta,
+.plugins-mine .plugins-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mine-meta-sep {
+  flex: none;
+  opacity: 0.45;
+}
+
+.mine-meta-text {
+  flex: none;
+  white-space: nowrap;
+}
+
+.mine-meta-path {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-agent-command {
@@ -9675,6 +9706,10 @@ button.game-subpage-path:hover {
 
 .project-card-activity.is-waiting {
   color: var(--color-warning);
+}
+
+.project-card-activity.is-unread {
+  color: var(--color-link);
 }
 
 .project-status-dot {
@@ -13776,10 +13811,25 @@ textarea.skill-builder-textarea {
   background: var(--color-warning);
 }
 
+.sidebar-item-dot.is-working {
+  background: var(--color-text-tertiary);
+  animation: project-chat-pulse 1.6s ease-in-out infinite;
+}
+
+.sidebar-item-dot.is-unread {
+  background: var(--color-accent);
+}
+
 .sidebar-item-dot.is-collapsed {
   position: absolute;
   top: -1px;
   right: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-item-dot.is-working {
+    animation: none;
+  }
 }
 
 .community-fault-notice {
