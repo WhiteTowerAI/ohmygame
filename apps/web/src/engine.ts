@@ -11,6 +11,9 @@ let currentBoot = "";
 let baselineBoot = "";
 let baselineId = Number.POSITIVE_INFINITY;
 
+/** Identifier for the currently connected engine process boot (event IDs restart at 1 on each boot). */
+export const engineBoot = (): string => currentBoot || baselineBoot;
+
 /** Records the earliest pre-read event watermark for the current engine boot before the SSE stream opens. */
 function noteEventBaseline(boot: string, latest: number, startedBeforeStream: boolean): void {
   if (!startedBeforeStream || !boot || !Number.isFinite(latest)) return;

@@ -6,7 +6,7 @@ import type { ChatItemEvent, ChatStatusEvent, ProjectRenamedEvent } from "@omg/p
 import { useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
-import { engine, isHistoricalEvent, onEvents, onResync, pageSettled } from "./engine.ts";
+import { engine, engineBoot, isHistoricalEvent, onEvents, onResync, pageSettled } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
@@ -438,7 +438,7 @@ export function watchRuns(): () => void {
       viewingChat: viewed.chat,
       viewingProject: viewed.project,
     });
-    if (outcome.completed) noteCleanChatTurn(event.id);
+    if (outcome.completed) noteCleanChatTurn(event.id, engineBoot());
     if (outcome.readBroadcast) broadcastRead(outcome.readBroadcast);
     sync();
     const { kind, where } = outcome;

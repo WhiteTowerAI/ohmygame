@@ -640,11 +640,13 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
         }}
         onRemove={(id) => void state.unqueue(id)}
       />
-      <StarCap
-        canShow={!busy && !waiting && !blocked && !text.trim() && !pictures.length && !attached.length && !carried && !picks?.list.length && !savingSkill && !asks?.document && !dropping && !notice && !showTodos && !state.later.length && !state.queued.length}
-        occupied={showTodos || state.later.length > 0 || state.queued.length > 0}
-        onRestoreFocus={() => field.current?.focus()}
-      />
+      {!state.panel ? (
+        <StarCap
+          canShow={!busy && !waiting && !blocked && !text.trim() && !pictures.length && !attached.length && !picks?.list.length && !savingSkill && !asks?.document && !dropping && !notice && !state.later.length && !state.queued.length}
+          occupied={state.later.length > 0 || state.queued.length > 0}
+          onRestoreFocus={() => field.current?.focus()}
+        />
+      ) : null}
       <form ref={formRef} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
         {carried || picks?.list.length || savingSkill || asks?.document ? (

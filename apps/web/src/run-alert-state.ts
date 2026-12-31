@@ -345,6 +345,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     rekeyMap(last, (value) => value);
     rekeySet(planned);
     rekeySet(failed);
+    rekeySet(stopped);
     const movedWorking = rekeyMap(working, () => to);
     const movedWaiting = rekeyMap(waiting, () => to);
     rekeyMap(waitingEventId, (value) => value);
@@ -367,6 +368,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     last.clear();
     planned.clear();
     failed.clear();
+    stopped.clear();
     waitingEventId.clear();
     readWatermark.clear();
     chatReadWatermark.clear();
@@ -443,6 +445,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     last.clear();
     planned.clear();
     failed.clear();
+    stopped.clear();
     working.clear();
     waiting.clear();
     waitingEventId.clear();

@@ -6921,6 +6921,22 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   focused.onItem({ chat: "c-stop", project, item: { id: "s1", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:00Z" } });
   expect(focused.onStatus({ chat: "c-stop", project, status: "idle" }, { eventId: 44, lookingAt: route }).completed).toBeUndefined();
 
+  // `stopped` follows project renames, clears on resync, and resets on clearAll so stale stop flags never misclassify later turns.
+  focused.onStatus({ chat: "c-stop-rename", project, status: "working" });
+  focused.onItem({ chat: "c-stop-rename", project, item: { id: "s2", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:01Z" } });
+  focused.onProjectRenamed(project, "/work/My Game Renamed");
+  expect(focused.onStatus({ chat: "c-stop-rename", project: "/work/My Game Renamed", status: "idle" }, { eventId: 45, lookingAt: routeOf("/work/My Game Renamed") }).completed).toBeUndefined();
+  focused.onStatus({ chat: "c-stop-resync", project, status: "working" });
+  focused.onItem({ chat: "c-stop-resync", project, item: { id: "s3", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:02Z" } });
+  focused.onResync();
+  focused.onStatus({ chat: "c-stop-resync", project, status: "working" });
+  expect(focused.onStatus({ chat: "c-stop-resync", project, status: "idle" }, { eventId: 1, lookingAt: route }).completed).toBe(true);
+  focused.onStatus({ chat: "c-stop-clear", project, status: "working" });
+  focused.onItem({ chat: "c-stop-clear", project, item: { id: "s4", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:03Z" } });
+  focused.clearAll();
+  focused.onStatus({ chat: "c-stop-clear", project, status: "working" });
+  expect(focused.onStatus({ chat: "c-stop-clear", project, status: "idle" }, { eventId: 2, lookingAt: route }).completed).toBe(true);
+
   // Storage broadcast arrives BEFORE SSE in background window:
   background.clearPath(focusedDone.readBroadcast!.where, focusedDone.readBroadcast!.id);
   const bgDone = background.onStatus({ chat: "c1", project, status: "idle" }, { eventId: 42, lookingAt: "/" });
@@ -7205,10 +7221,15 @@ test("projectClient caches per root, canManageHost follows x-omg-access, sameUse
       isLocal: () => boolean;
       projectClient: (root: string) => unknown;
     }>("../apps/web/src/engine.ts");
-    const { followChoices, keepChoice, keepChoicesHere } = await loadWeb<{
-      followChoices: (onEvents: (listener: (event: unknown) => void) => () => void, onSettled?: (state: string) => void) => () => void;
+    const { followChoices, keepChoice, keepChoicesHere, readChoice } = await loadWeb<{
+      followChoices: (
+        onEvents: (listener: (event: unknown) => void) => () => void,
+        onSettled?: (state: string) => void,
+        onResync?: (listener: () => void) => () => void,
+      ) => () => void;
       keepChoice: (key: string, value: string | null) => void;
       keepChoicesHere: () => void;
+      readChoice: (key: string) => string | null;
     }>("../apps/web/src/choices.ts");
     const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
     const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
@@ -7238,20 +7259,69 @@ test("projectClient caches per root, canManageHost follows x-omg-access, sameUse
       removeItem: (k: string) => { uiStore.delete(k); },
     });
     vi.stubGlobal("dispatchEvent", () => true);
+    let uiEventId = 50;
+    let failUiGet = false;
+    let holdUiGet: (() => void) | undefined;
+    let uiEventListener: ((event: unknown) => void) | undefined;
+    let resyncListener: (() => void) | undefined;
     vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
       if (String(url) === "/v1/ui" && init?.method === "PUT") {
         uiPuts.push((JSON.parse(String(init.body)) as { values: Record<string, string | null> }).values);
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
       }
-      return new Response(JSON.stringify({ values: { "omg.choicesMoved": "1" }, event: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+      if (holdUiGet) {
+        const release = holdUiGet;
+        holdUiGet = undefined;
+        await new Promise<void>((resolve) => {
+          holdUiGet = () => {
+            release();
+            resolve();
+          };
+        });
+      }
+      if (failUiGet) return new Response("unavailable", { status: 503 });
+      return new Response(JSON.stringify({ values: { "omg.choicesMoved": "1" }, event: uiEventId }), { status: 200, headers: { "content-type": "application/json" } });
     });
     keepChoicesHere();
     let settled = "";
-    const stopFollow = followChoices(() => () => {}, (state) => { settled = state; });
+    const stopFollow = followChoices(
+      (listener) => {
+        uiEventListener = listener;
+        return () => { uiEventListener = undefined; };
+      },
+      (state) => { settled = state; },
+      (listener) => {
+        resyncListener = listener;
+        return () => { resyncListener = undefined; };
+      },
+    );
     await new Promise((r) => setTimeout(r, 20));
     expect(settled).toBe("synced");
     keepChoice("omg.onboarding", "done");
     await new Promise((r) => setTimeout(r, 250));
+    // After an engine restart (resync), event IDs restart from 1; followChoices must reset its watermark and apply new ui.changed events.
+    uiEventId = 1;
+    resyncListener?.();
+    await new Promise((r) => setTimeout(r, 20));
+    uiEventListener?.({ id: 2, type: "ui.changed", data: { values: { "omg.starPromptDismissed": "1" } } });
+    expect(readChoice("omg.starPromptDismissed")).toBe("1");
+    // Overlapping resyncs where the latest resync fails after an engine restart must never stall or drop restarted low event IDs.
+    uiEventId = 500;
+    resyncListener?.();
+    await new Promise((r) => setTimeout(r, 20));
+    holdUiGet = () => {};
+    resyncListener?.();
+    const releaseFirstResync = holdUiGet;
+    holdUiGet = undefined;
+    failUiGet = true;
+    resyncListener?.();
+    uiEventListener?.({ id: 1, type: "ui.changed", data: { values: { "omg.starPromptDismissed": null } } });
+    await new Promise((r) => setTimeout(r, 20));
+    releaseFirstResync?.();
+    failUiGet = false;
+    expect(readChoice("omg.starPromptDismissed")).toBeNull();
+    uiEventListener?.({ id: 2, type: "ui.changed", data: { values: { "omg.starPromptDismissed": "1" } } });
+    expect(readChoice("omg.starPromptDismissed")).toBe("1");
     stopFollow();
     expect(uiPuts).toContainEqual({ "omg.onboarding": "done" });
 
@@ -8955,7 +9025,7 @@ void initLanguage().then(() => {
   }
 }, 60_000);
 
-test("StarCap deduplicates turns, pets Shiba without remounting, survives unmount on star, syncs /v1/ui dismiss, and falls back to explicit link", async () => {
+test("StarCap syncs eligibility across origins, gates on /v1/ui, deduplicates out-of-order and rebooted events, snoozes unverified fallback visits, transfers focus, and isolates publish inline prompts", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "omg-star-cap-"));
   let server: ReturnType<typeof createHttpServer> | undefined;
   let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
@@ -8975,7 +9045,7 @@ import ${JSON.stringify(path.join(webRoot, "src/ui/overlay.css"))};
 import ${JSON.stringify(path.join(webRoot, "src/app.css"))};
 import { followChoices } from ${JSON.stringify(path.join(webRoot, "src/choices.ts"))};
 import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};
-import { StarCap } from ${JSON.stringify(path.join(webRoot, "src/pages/star-cap.tsx"))};
+import { StarCap, StarPromptInline } from ${JSON.stringify(path.join(webRoot, "src/pages/star-cap.tsx"))};
 import { noteCleanChatTurn } from ${JSON.stringify(path.join(webRoot, "src/star-prompt.ts"))};
 import { ToastProvider } from ${JSON.stringify(path.join(webRoot, "src/ui/index.ts"))};
 
@@ -8984,10 +9054,12 @@ function App() {
   const [mounted, setMounted] = useState(true);
   const [canShow, setCanShow] = useState(true);
   const [occupied, setOccupied] = useState(false);
+  const [showPublishInline, setShowPublishInline] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   (window as any).__setMounted = setMounted;
   (window as any).__setCanShow = setCanShow;
   (window as any).__setOccupied = setOccupied;
+  (window as any).__setShowPublishInline = setShowPublishInline;
   useEffect(() => followChoices(() => () => {}), []);
   return h(
     ToastProvider,
@@ -8998,6 +9070,7 @@ function App() {
       mounted ? h(StarCap, { canShow, occupied, onRestoreFocus: () => editor.current?.focus() }) : null,
       h("textarea", { ref: editor, className: "prompt-editor" }),
     ),
+    showPublishInline ? h("div", { className: "publish-host" }, h(StarPromptInline, { surface: "skill_publish" })) : null,
   );
 }
 void initLanguage().then(() => {
@@ -9041,13 +9114,23 @@ void initLanguage().then(() => {
         });
       });
 
-    let starOutcome: { starred: boolean; url: string } = { starred: true, url: "https://github.com/WhiteTowerAI/ohmygame" };
+    let starOutcome: { starred: boolean; via?: string; url: string } = { starred: true, via: "oauth", url: "https://github.com/WhiteTowerAI/ohmygame" };
     let holdStar: (() => void) | undefined;
+    let holdUiGet: (() => void) | undefined;
     let starCalls = 0;
     const uiValues: Record<string, string> = { "omg.choicesMoved": "1" };
     server = createHttpServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/v1/ui") {
+        if (req.method === "GET" && holdUiGet) {
+          await new Promise<void>((resolve) => {
+            const release = holdUiGet!;
+            holdUiGet = () => {
+              release();
+              resolve();
+            };
+          });
+        }
         if (req.method === "PUT") {
           const body = (await readJsonBody(req)) as { values?: Record<string, string | null> };
           for (const [k, v] of Object.entries(body.values ?? {})) {
@@ -9064,7 +9147,15 @@ void initLanguage().then(() => {
         await readJsonBody(req);
         if (entryName === "github_star") {
           starCalls++;
-          if (holdStar) await new Promise<void>((resolve) => { const release = holdStar!; holdStar = () => { release(); resolve(); }; });
+          if (holdStar) {
+            await new Promise<void>((resolve) => {
+              const release = holdStar!;
+              holdStar = () => {
+                release();
+                resolve();
+              };
+            });
+          }
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ ok: true, result: { text: "", data: starOutcome } }));
           return;
@@ -9095,70 +9186,143 @@ void initLanguage().then(() => {
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.goto(`http://127.0.0.1:${port}/`);
-    // Duplicate SSE eventId across multiple windows counts only once (101 x3 + 102 = only 2 turns -> still hidden).
-    await page.evaluate("window.__noteTurn(101); window.__noteTurn(101); window.__noteTurn(101); window.__noteTurn(102);");
+    // 1. Out-of-order duplicate events on the same boot (`101`, `102`, `101`) count as only 2 turns -> still hidden.
+    await page.evaluate(`window.__noteTurn(101, "boot-a"); window.__noteTurn(102, "boot-a"); window.__noteTurn(101, "boot-a");`);
     await page.waitForTimeout(1400);
-    expect(await page.locator(".star-cap").count()).toBe(0);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
 
-    // 3rd distinct event makes it eligible after the 1.2s quiet window.
-    await page.evaluate("window.__noteTurn(103);");
-    await page.waitForSelector(".star-cap");
+    // 2. Engine reboot reusing numeric event ID `101` on `boot-b` counts as the 3rd turn and syncs eligibility to /v1/ui.
+    await page.evaluate(`window.__noteTurn(101, "boot-b");`);
+    await page.waitForSelector(".composer .star-cap");
+    expect(await page.locator(".composer .star-cap-title").textContent()).toContain("open-source");
+    await expect.poll(() => uiValues["omg.starPromptEligible"]).toBe("1");
 
-    // Once shown, typing (`canShow=false`) does not unmount or jump the cap.
+    // 3. Reloading on a cold origin (empty localStorage) re-hydrates eligibility from /v1/ui so closing the page never loses the prompt.
+    await page.evaluate("localStorage.clear();");
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+
+    // 4. Once shown, typing (`canShow=false`) does not unmount or jump the cap.
     await page.evaluate("window.__setCanShow(false);");
-    expect(await page.locator(".star-cap").count()).toBe(1);
+    expect(await page.locator(".composer .star-cap").count()).toBe(1);
     await page.evaluate("window.__setCanShow(true);");
 
-    // Clicking the inline Shiba pup shows bark without remounting the cap or SVG.
-    await page.evaluate(`window.__capEl = document.querySelector(".star-cap"); window.__pupSvg = document.querySelector(".inline-pup svg");`);
+    // 5. Clicking the inline Shiba pup shows bark without remounting the cap or SVG, and hovering `?` opens the tooltip.
+    await page.evaluate(`window.__capEl = document.querySelector(".composer .star-cap"); window.__pupSvg = document.querySelector(".inline-pup svg");`);
     await page.locator(".inline-pup").click();
     await page.waitForSelector(".inline-pup-bubble");
-    expect(await page.evaluate(`document.querySelector(".star-cap") === window.__capEl && document.querySelector(".inline-pup svg") === window.__pupSvg`)).toBe(true);
-
-    // Hovering `?` mounts the real Tooltip with visible open-source text.
+    expect(await page.evaluate(`document.querySelector(".composer .star-cap") === window.__capEl && document.querySelector(".inline-pup svg") === window.__pupSvg`)).toBe(true);
     await page.locator(".star-cap-help-btn").hover();
     await page.waitForSelector(".ui-tooltip");
     expect(await page.locator(".ui-tooltip").textContent()).toContain("open source");
 
-    // Clicking Star calls github_star, shows the done banner, syncs /v1/ui dismissal, and restores composer focus.
-    await page.locator(".star-cap-action").click();
+    // 6. Delayed /v1/ui response carrying remote dismissal prevents a stale local cache from flashing the prompt.
+    uiValues["omg.starPromptDismissed"] = "1";
+    holdUiGet = () => {};
+    await page.evaluate(`localStorage.removeItem("omg.starPromptDismissed"); localStorage.setItem("omg.starPromptTurns", "3");`);
+    await page.reload();
+    await page.waitForTimeout(1400);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+    holdUiGet?.();
+    holdUiGet = undefined;
+    await page.waitForTimeout(200);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+
+    // 7. Clicking Star calls github_star, shows the done banner, syncs /v1/ui dismissal, and restores composer focus.
+    delete uiValues["omg.starPromptDismissed"];
+    uiValues["omg.starPromptEligible"] = "1";
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+    await page.locator(".composer .star-cap-action").click();
     await expect.poll(() => starCalls).toBe(1);
-    await expect.poll(() => page.locator(".star-cap.is-done").textContent()).toContain("Starred — thank you!");
+    await expect.poll(() => page.locator(".composer .star-cap.is-done").textContent()).toContain("Starred — thank you!");
     await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
     expect(await page.evaluate(`document.activeElement?.classList.contains("prompt-editor")`)).toBe(true);
 
-    // Browser fallback: when github_star returns starred:false, switches to an explicit external link without calling async window.open.
+    // 8. Browser fallback explains the second step, transfers keyboard focus onto the <a> link, and snoozes (not permanently dismisses) on 1st click,
+    // then permanently dismisses on a 2nd unverified external click after the snooze expires.
     delete uiValues["omg.starPromptDismissed"];
+    delete uiValues["omg.starPromptSnoozeUntil"];
     starOutcome = { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" };
-    await page.evaluate(`localStorage.removeItem("omg.starPromptDismissed"); localStorage.setItem("omg.starPromptTurns", "3");`);
+    await page.evaluate(`localStorage.clear();`);
     await page.reload();
     await page.evaluate(`window.__opened = 0; window.open = () => { window.__opened++; return null; };`);
-    await page.waitForSelector(".star-cap");
-    await page.locator(".star-cap-action").click();
-    const link = page.locator("a.star-cap-action");
+    await page.waitForSelector(".composer .star-cap");
+    await page.locator(".composer .star-cap-action").focus();
+    await page.keyboard.press("Enter");
+    const link = page.locator(".composer a.star-cap-action");
     await link.waitFor();
     expect(await link.textContent()).toBe("Open GitHub");
+    expect(await page.locator(".composer .star-cap-title").textContent()).toContain("Finish starring on GitHub");
     expect(await link.getAttribute("href")).toBe("https://github.com/WhiteTowerAI/ohmygame");
     expect(await link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(await page.evaluate("window.__opened")).toBe(0);
+    expect(await page.evaluate(`document.activeElement === document.querySelector(".composer a.star-cap-action")`)).toBe(true);
+    // Prevent real navigation while clicking the fallback link.
+    await page.evaluate(`document.querySelector(".composer a.star-cap-action").addEventListener("click", (e) => e.preventDefault());`);
+    await link.click();
+    await expect.poll(() => page.locator(".composer .star-cap").count()).toBe(0);
+    await expect.poll(() => Number(uiValues["omg.starPromptSnoozeUntil"])).toBeGreaterThan(Date.now());
+    expect(uiValues["omg.starPromptDismissed"]).toBeUndefined();
+    // Simulate snooze expiration -> prompt returns once, and a 2nd unverified visit promotes to permanent dismissal.
+    uiValues["omg.starPromptSnoozeUntil"] = String(Date.now() - 1000);
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+    await page.locator(".composer .star-cap-action").click();
+    await link.waitFor();
+    await page.evaluate(`document.querySelector(".composer a.star-cap-action").addEventListener("click", (e) => e.preventDefault());`);
+    await link.click();
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
 
-    // Dismissing with X persists permanent dismissal to /v1/ui and restores focus to the composer.
-    await page.locator(".star-cap-dismiss").click();
-    await expect.poll(() => page.locator(".star-cap").count()).toBe(0);
+    // 9. Dismissing with X while busy stays enabled, persists dismissal, and drops late fallback results cleanly.
+    delete uiValues["omg.starPromptDismissed"];
+    delete uiValues["omg.starPromptSnoozeUntil"];
+    starOutcome = { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+    holdStar = () => {};
+    await page.locator(".composer .star-cap-action").click();
+    await expect.poll(() => starCalls).toBe(4);
+    expect(await page.locator(".composer .star-cap-dismiss").isDisabled()).toBe(false);
+    await page.locator(".composer .star-cap-dismiss").click();
+    await expect.poll(() => page.locator(".composer .star-cap").count()).toBe(0);
     await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
     expect(await page.evaluate(`document.activeElement?.classList.contains("prompt-editor")`)).toBe(true);
+    holdStar?.();
+    holdStar = undefined;
+    await page.waitForTimeout(150);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
 
-    // Module-owned star survives component unmount mid-request and still persists dismissal to /v1/ui.
+    // 10. Publish inline prompt (`StarPromptInline`) scopes busy/done state to itself without popping up a hidden composer StarCap.
     delete uiValues["omg.starPromptDismissed"];
-    starOutcome = { starred: true, url: "https://github.com/WhiteTowerAI/ohmygame" };
-    await page.evaluate(`localStorage.removeItem("omg.starPromptDismissed"); localStorage.setItem("omg.starPromptTurns", "3");`);
+    delete uiValues["omg.starPromptEligible"];
+    starOutcome = { starred: true, via: "oauth", url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.clear();`);
     await page.reload();
-    await page.waitForSelector(".star-cap");
+    await page.evaluate(`window.__setCanShow(false); window.__setShowPublishInline(true);`);
+    await page.waitForSelector(".publish-host .star-cap.is-inline");
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+    await page.locator(".publish-host .star-cap-action").click();
+    await expect.poll(() => page.locator(".publish-host .star-cap.is-done").textContent()).toContain("Starred — thank you!");
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+
+    // 11. Module-owned star survives component unmount mid-request and still persists dismissal to /v1/ui.
+    delete uiValues["omg.starPromptDismissed"];
+    uiValues["omg.starPromptEligible"] = "1";
+    starOutcome = { starred: true, via: "oauth", url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
     holdStar = () => {};
-    await page.locator(".star-cap-action").click();
-    await expect.poll(() => starCalls).toBe(3);
+    await page.locator(".composer .star-cap-action").click();
+    await expect.poll(() => starCalls).toBe(6);
     await page.evaluate("window.__setMounted(false);");
     holdStar?.();
+    holdStar = undefined;
     await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
 
     expect(pageErrors).toEqual([]);

@@ -14324,7 +14324,7 @@ textarea.skill-builder-textarea {
   backdrop-filter: blur(6px);
 }
 
-/* Quiet 34px GitHub Star cap tucked directly onto the top edge of the chat composer. */
+/* Quiet 34px GitHub Star cap tucked onto the chat composer, or inline inside publish success screens. */
 .star-cap {
   position: relative;
   z-index: 8;
@@ -14341,6 +14341,16 @@ textarea.skill-builder-textarea {
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
   line-height: 1.4;
+}
+
+.star-cap.is-inline {
+  z-index: 1;
+  width: 100%;
+  margin: 12px 0 0;
+  padding: 6px 8px 6px 11px;
+  border-bottom: 0.5px solid var(--color-border);
+  border-radius: var(--radius-md);
+  text-align: left;
 }
 
 .star-cap-lead {
@@ -14389,19 +14399,19 @@ textarea.skill-builder-textarea {
 }
 
 .star-cap-help-btn {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border-radius: var(--radius-pill);
 }
 
 .star-cap-dismiss {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-sm);
 }
 
 .star-cap-help-btn:hover,
-.star-cap-help-btn:focus-visible,
+:where(:root[data-focus-modality="keyboard"]) .star-cap-help-btn:focus-visible,
 .star-cap-dismiss:hover:not(:disabled) {
   background: var(--color-hover);
   color: var(--color-text);
@@ -14427,12 +14437,12 @@ textarea.skill-builder-textarea {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border: 0.5px solid color-mix(in srgb, var(--color-warning) 44%, transparent);
+  min-height: 24px;
+  padding: 0 9px;
+  border: 0.5px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--color-warning) 15%, transparent);
-  color: color-mix(in srgb, var(--color-warning) 72%, var(--color-text));
+  background: var(--color-surface-raised);
+  color: var(--color-text);
   font: inherit;
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
@@ -14442,16 +14452,39 @@ textarea.skill-builder-textarea {
   cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
+    border-color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-pk);
 }
 
 .star-cap-action:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-warning) 24%, transparent);
+  background: var(--color-hover);
+}
+
+.star-cap-action:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
 }
 
 .star-cap-action:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+[data-appearance="light"] .star-cap-action {
+  background: var(--color-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+[data-appearance="light"] .star-cap-action:hover:not(:disabled) {
+  background: var(--color-fill);
+}
+
+.star-cap-star-icon {
+  color: #f5c451;
+}
+
+[data-appearance="light"] .star-cap-star-icon {
+  color: #e09b00;
 }
 
 .inline-pup {

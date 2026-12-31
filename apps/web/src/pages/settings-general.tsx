@@ -27,6 +27,7 @@ import {
 } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
+import { noteExternalStarVisit, STAR_REPO_URL } from "../star-prompt.ts";
 import { HighlightList } from "../whats-new.tsx";
 import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
@@ -686,7 +687,6 @@ export function Network() {
 }
 
 /** Where OhMyGame lives, as OhMyGame's About links to it. */
-const REPO_URL = "https://github.com/WhiteTowerAI/ohmygame";
 const LINKS = [
   { href: "https://ohmygame.ai", title: () => t("settings.about.website"), icon: <Globe2 size="md" /> },
   { href: "https://github.com/WhiteTowerAI/ohmygame/issues", title: () => t("settings.about.reportIssue"), icon: <MessageCircle size="md" /> },
@@ -809,13 +809,14 @@ export function About() {
               <Tooltip content={t("settings.about.github")} placement="bottom">
                 <a
                   className="ui-button ui-button-secondary ui-button-sm settings-star-link"
-                  href={REPO_URL}
+                  href={STAR_REPO_URL}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   onMouseEnter={() => setStarHover(true)}
                   onMouseLeave={() => setStarHover(false)}
                   onFocus={() => setStarHover(true)}
                   onBlur={() => setStarHover(false)}
+                  onClick={() => noteExternalStarVisit("about", "link")}
                 >
                   <GitHubIcon />
                   <span>{t("settings.about.star")}</span>

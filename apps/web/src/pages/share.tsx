@@ -19,6 +19,7 @@ import { markMyGameHealthy } from "../community-faults.tsx";
 import { invalidateCommunityCache } from "./community.tsx";
 import { LaunchPosterSection, type PosterLook, type PosterRatio } from "./launch-poster.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
+import { StarPromptInline } from "./star-cap.tsx";
 
 interface PackFile {
   path: string;
@@ -597,6 +598,7 @@ function Publication({
           onLook={setPosterLook}
         />
       ) : null}
+      {published ? <StarPromptInline surface="game_publish" /> : null}
       <div className="publication-secondary-actions">
         {preview.gameId ? (
           <Button

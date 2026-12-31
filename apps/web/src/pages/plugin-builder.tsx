@@ -12,6 +12,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Textarea, useConfirm, type MenuEntry } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, usedCommands, usesAi } from "./plugin-shared.tsx";
+import { StarPromptInline } from "./star-cap.tsx";
 import { type ProjectPluginState, type ValidProjectPlugin } from "./studio-hooks.ts";
 
 type Client = ReturnType<typeof projectClient>;
@@ -600,6 +601,7 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
             <CircleCheck size="lg" className="skill-publish-done-icon" />
             <strong>{t("pluginBuilder.published", { name: pluginTitle(plugin), version: plugin.version })}</strong>
             <p>{t("pluginBuilder.publishedHint", { id: published.id })}</p>
+            <StarPromptInline surface="plugin_publish" />
           </div>
         ) : !account ? (
           failed ? null : (

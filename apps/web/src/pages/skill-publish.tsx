@@ -9,6 +9,7 @@ import { t } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Spinner } from "../icons.ts";
 import { Alert, Avatar, Button, Checkbox, Dialog, Field, Input, Textarea, useConfirm } from "../ui/index.ts";
 import { localizedText } from "./skill-discover.tsx";
+import { StarPromptInline } from "./star-cap.tsx";
 
 interface Account {
   login?: string;
@@ -267,6 +268,7 @@ export function SkillPublish({
             </strong>
             <p>{published.unchanged ? t("skillPublish.unchangedHint", { id: published.id }) : t("skillPublish.publishedHint", { id: published.id })}</p>
             {published.warning ? <Alert tone="info" title={published.warning} /> : null}
+            {!published.unchanged ? <StarPromptInline surface="skill_publish" /> : null}
           </div>
         ) : !account ? (
           failed ? null : (
