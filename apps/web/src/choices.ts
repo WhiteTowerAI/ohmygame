@@ -60,12 +60,94 @@ const notify = () => {
   for (const watcher of watchers) watcher();
 };
 
+/**
+ * Per-window chrome choices (sidebar collapse/width, rail visibility, sessions drawer, code explorer).
+ * Initialized from persisted defaults (and hydrated once on cold `/v1/ui` sync when untouched), then owned locally
+ * by this window so sibling windows never clobber each other's layout chrome while still updating the default for
+ * newly opened windows.
+ */
+const windowChoices = new Map<string, string | null>();
+const touchedWindowChoices = new Set<string>();
+const windowWatchers = new Set<() => void>();
+const notifyWindow = () => {
+  for (const watcher of windowWatchers) watcher();
+};
+
+function subscribeWindowChoice(changed: () => void): () => void {
+  windowWatchers.add(changed);
+  return () => {
+    windowWatchers.delete(changed);
+  };
+}
+
+/** Reads a window-scoped chrome choice, seeding once from the persisted default on first read. */
+export function readWindowChoice(key: string): string | null {
+  if (windowChoices.has(key)) return windowChoices.get(key) ?? null;
+  const initial = readChoice(key);
+  windowChoices.set(key, initial);
+  return initial;
+}
+
+/** Subscribes to a window-scoped chrome choice (shared across components in this window only). */
+export function useWindowChoice(key: string): string | null {
+  return useSyncExternalStore(subscribeWindowChoice, () => readWindowChoice(key));
+}
+
+/** Updates a window-scoped chrome choice in this window and persists it as the default for newly opened windows. */
+export function keepWindowChoice(key: string, value: string | null): void {
+  touchedWindowChoices.add(key);
+  const changed = !windowChoices.has(key) || windowChoices.get(key) !== value;
+  windowChoices.set(key, value);
+  if (changed) notifyWindow();
+  keepChoice(key, value);
+}
+
+/** Re-seeds untouched window chrome choices once after initial `/v1/ui` hydration on a cold browser. */
+function hydrateUntouchedWindowChoices(): void {
+  let changed = false;
+  for (const key of windowChoices.keys()) {
+    if (touchedWindowChoices.has(key)) continue;
+    const next = readChoice(key);
+    if (windowChoices.get(key) !== next) {
+      windowChoices.set(key, next);
+      changed = true;
+    }
+  }
+  if (changed) notifyWindow();
+}
+
+/** Resets per-window chrome choice cache (tests only). */
+export function resetWindowChoicesForTest(): void {
+  windowChoices.clear();
+  touchedWindowChoices.clear();
+}
+
+interface DomGlobals {
+  location?: { pathname?: string };
+  localStorage?: StorageLike;
+  addEventListener?: (type: string, listener: (event: { key?: string | null }) => void) => void;
+  removeEventListener?: (type: string, listener: (event: { key?: string | null }) => void) => void;
+  dispatchEvent?: (event: unknown) => void;
+  StorageEvent?: new (type: string, init?: { key?: string | null; oldValue?: string | null; newValue?: string | null; storageArea?: unknown }) => unknown;
+}
+
+interface StorageLike {
+  readonly length: number;
+  key(index: number): string | null;
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const dom = () => globalThis as unknown as DomGlobals;
+
 /** Reads a kept choice, falling back to this page's memory when localStorage is unavailable. */
 export function readChoice(key: string): string | null {
   // Headless `omg plugin shot` pages stay isolated from persisted user choices so Playwright's colorScheme and locale win.
-  if (typeof location !== "undefined" && location.pathname.startsWith("/shot/plugin/")) return null;
+  const pathname = dom().location?.pathname;
+  if (typeof pathname === "string" && pathname.startsWith("/shot/plugin/")) return null;
   try {
-    return localStorage.getItem(key);
+    return dom().localStorage?.getItem(key) ?? unstored.get(key) ?? null;
   } catch {
     return unstored.get(key) ?? null;
   }
@@ -74,10 +156,10 @@ export function readChoice(key: string): string | null {
 /** Subscribes to choice updates from this page (`keepChoice`), another tab (`storage`), or the engine (`take`). */
 export function subscribeChoice(changed: () => void): () => void {
   watchers.add(changed);
-  addEventListener("storage", changed);
+  dom().addEventListener?.("storage", changed);
   return () => {
     watchers.delete(changed);
-    removeEventListener("storage", changed);
+    dom().removeEventListener?.("storage", changed);
   };
 }
 
@@ -93,8 +175,10 @@ export function useChoiceValue<T>(read: () => T): T {
 
 function writeLocalChoice(key: string, value: string | null): void {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    const store = dom().localStorage;
+    if (!store) throw new Error("unavailable");
+    if (value === null) store.removeItem(key);
+    else store.setItem(key, value);
     unstored.delete(key);
   } catch {
     // A private window may refuse storage; keep in memory while open, and the engine still keeps it.
@@ -152,16 +236,31 @@ const UNSENT = "omg.choicesUnsent";
 const pending = new Map<string, string | null>(
   (() => {
     try {
-      return Object.entries(JSON.parse(localStorage.getItem(UNSENT) ?? "{}") as Record<string, string | null>);
+      return Object.entries(JSON.parse(dom().localStorage?.getItem(UNSENT) ?? "{}") as Record<string, string | null>);
     } catch {
       return [];
     }
   })(),
 );
-const unsent = () => {
+const unsent = (flushed?: ReadonlyMap<string, string | null>) => {
   try {
-    if (pending.size) localStorage.setItem(UNSENT, JSON.stringify(Object.fromEntries(pending)));
-    else localStorage.removeItem(UNSENT);
+    const store = dom().localStorage;
+    if (!store) return;
+    let stored: Record<string, string | null> = {};
+    try {
+      const parsed = JSON.parse(store.getItem(UNSENT) ?? "{}") as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stored = { ...(parsed as Record<string, string | null>) };
+    } catch {
+      stored = {};
+    }
+    if (flushed) {
+      for (const [key, value] of flushed) {
+        if (Object.hasOwn(stored, key) && stored[key] === value && !pending.has(key)) delete stored[key];
+      }
+    }
+    for (const [key, value] of pending) stored[key] = value;
+    if (Object.keys(stored).length) store.setItem(UNSENT, JSON.stringify(stored));
+    else store.removeItem(UNSENT);
   } catch {
     // Sent while the page is open.
   }
@@ -173,8 +272,9 @@ let here = false;
 /** For a page that isn't on this computer (a phone's): nothing goes to the engine. */
 export function keepChoicesHere(): void {
   here = true;
+  const cleared = new Map(pending);
   pending.clear();
-  unsent();
+  unsent(cleared);
 }
 let send: ((values: Record<string, string | null>) => Promise<unknown>) | undefined;
 let sendConditional: ((values: Record<string, string | null>, ifValues: Record<string, string | null>) => Promise<unknown>) | undefined;
@@ -184,9 +284,15 @@ function flush(): void {
   const values = Object.fromEntries(pending);
   send(values).then(
     () => {
-      // Taken: what changed again meanwhile stays to send.
-      for (const [key, value] of Object.entries(values)) if (pending.get(key) === value) pending.delete(key);
-      unsent();
+      // Taken: what changed again meanwhile stays to send; only remove keys this window actually flushed.
+      const flushed = new Map<string, string | null>();
+      for (const [key, value] of Object.entries(values)) {
+        if (pending.get(key) === value) {
+          pending.delete(key);
+          flushed.set(key, value);
+        }
+      }
+      unsent(flushed);
       if (pending.size) flush();
     },
     // Sent again with the next change, or when the page next follows the engine.
@@ -198,11 +304,14 @@ function flush(): void {
 function take(key: string, value: string | null): void {
   if (pending.has(key)) return;
   let old: string | null = null;
+  const host = dom();
   try {
-    old = localStorage.getItem(key);
+    const store = host.localStorage;
+    if (!store) throw new Error("unavailable");
+    old = store.getItem(key);
     if (old === value) return;
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    if (value === null) store.removeItem(key);
+    else store.setItem(key, value);
     unstored.delete(key);
   } catch {
     const prev = unstored.get(key) ?? null;
@@ -212,15 +321,21 @@ function take(key: string, value: string | null): void {
     notify();
     return;
   }
-  dispatchEvent(new StorageEvent("storage", { key, oldValue: old, newValue: value, storageArea: localStorage }));
+  if (host.dispatchEvent && host.StorageEvent) {
+    host.dispatchEvent(new host.StorageEvent("storage", { key, oldValue: old, newValue: value, storageArea: host.localStorage }));
+  } else {
+    notify();
+  }
 }
 
 function localChoices(): Record<string, string> {
   const found: Record<string, string> = {};
   try {
-    for (let index = 0; index < localStorage.length; index++) {
-      const key = localStorage.key(index);
-      if (key && isChoice(key)) found[key] = localStorage.getItem(key)!;
+    const store = dom().localStorage;
+    if (!store) return found;
+    for (let index = 0; index < store.length; index++) {
+      const key = store.key(index);
+      if (key && isChoice(key)) found[key] = store.getItem(key)!;
     }
   } catch {
     // Nothing to read.
@@ -280,6 +395,7 @@ export function followChoices(
         }
         unsent();
       }
+      hydrateUntouchedWindowChoices();
       since = event;
       for (const heard of waiting.splice(0)) hear(heard);
       send = (changed) => answer(fetch("/v1/ui", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body: JSON.stringify({ values: changed }) }));

@@ -4,12 +4,14 @@
 import { ConfirmRequired } from "@omg/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { openInNewWindow } from "../appearance.ts";
 import { keepChoice, PLUGIN_NOTICE_DISMISSED_PREFIX, readChoice, useChoice } from "../choices.ts";
-import { engine, onNewEvents, onResync, pluginTitle, type Project, projectClient, useCanManageHost } from "../engine.ts";
+import { engine, onNewEvents, onResync, pluginTitle, type Project, projectClient, projectKind, useCanManageHost } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ChevronRight, Search, Spinner, Star, StarBold, X } from "../icons.ts";
+import { ChevronRight, Search, Sparkles, Spinner, Star, StarBold, X } from "../icons.ts";
 import { within } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
+import { projectPath, useProjects } from "../shell.tsx";
 import { Alert, Button, Dialog, Empty, Loading, Popover, useToast } from "../ui/index.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
@@ -803,6 +805,11 @@ export function ProjectPluginsPill({
 
 export function useProjectPluginsPanel(project: Project, onClose: () => void, active = true) {
   const local = useCanManageHost();
+  const allProjects = useProjects();
+  const pluginStudios = useMemo(
+    () => (allProjects ?? []).filter((each) => !each.missing && projectKind(each) === "plugin"),
+    [allProjects],
+  );
   const state = useProjectPlugins(project.root, active);
   const actions = usePluginInstallActions(state.reload);
   const [query, setQuery] = useState("");
@@ -858,6 +865,10 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
   const pluginRow = (plugin: ListedPlugin, isStarred: boolean) => {
     const label = titleOf(plugin);
     const meta = plugin.description ? wordsIn(plugin.description) : plugin.name;
+    const devStudio =
+      local && plugin.dev && plugin.source
+        ? pluginStudios.find((studio) => within(studio.root, plugin.source!) !== undefined)
+        : undefined;
     return (
       <div key={plugin.name} className="project-skill-row">
         <button type="button" className="project-skill-open" onClick={() => openPlugin(plugin.name)}>
@@ -867,7 +878,23 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
             <small>{meta}</small>
           </span>
         </button>
-        {starButton(plugin.name, label, isStarred)}
+        <div className="project-skill-row-controls">
+          {devStudio ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Sparkles size="xs" />}
+              onClick={(event) => {
+                onClose();
+                if (event.metaKey || event.ctrlKey) void openInNewWindow(projectPath(devStudio));
+                else navigate(projectPath(devStudio));
+              }}
+            >
+              {t("plugins.editInStudio")}
+            </Button>
+          ) : null}
+          {starButton(plugin.name, label, isStarred)}
+        </div>
       </div>
     );
   };

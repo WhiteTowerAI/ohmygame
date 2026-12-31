@@ -4,7 +4,7 @@
 // single-column README-first reader pane with Activation tucked into the underline tabs bar and quiet footer metadata).
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
-import { keepChoice, useChoice } from "../choices.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, skillCoverUrl, useCanManageHost } from "../engine.ts";
@@ -14,7 +14,7 @@ import { within } from "../paths.ts";
 import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
-import { PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { follow, PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Skeleton, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
@@ -211,7 +211,7 @@ export function Skills() {
   const [updatingAll, setUpdatingAll] = useState(false);
   const [toggling, setToggling] = useState<string>();
   const [creating, setCreating] = useState(false);
-  const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
+  const keptDirWidth = Number(useWindowChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [resizingDir, setResizingDir] = useState(false);
   const dragStart = useRef<{ x: number; width: number } | null>(null);
@@ -658,7 +658,7 @@ export function Skills() {
   const saveDirWidth = (next: number) => {
     const clamped = clampDirWidth(next);
     setDirWidth(clamped);
-    keepChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
+    keepWindowChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
   };
   const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -891,6 +891,7 @@ export function Skills() {
         count,
         status: linked.length ? t("skills.studioInUse") : t("skills.studioDraft"),
         linked: linked.length > 0,
+        href: projectPath(studio),
         open: () => navigate(projectPath(studio)),
       };
     });
@@ -905,6 +906,7 @@ export function Skills() {
         count: 1,
         status: t("skills.studioInUse"),
         linked: true,
+        href: undefined as string | undefined,
         open: () => {
           setTab("installed");
           setChosen({ kind: "skill", name: skill.name, scope: "global" });
@@ -936,9 +938,9 @@ export function Skills() {
             {local ? createSecondary : null}
           </div>
           <div className="skills-store-list" role="list">
-            {rows.map((row) => (
-              <div key={row.key} className="skills-store-row" role="listitem">
-                <button className="skills-row-main" type="button" onClick={row.open}>
+            {rows.map((row) => {
+              const rowBody = (
+                <>
                   <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" />
                   <span className="skills-row-body">
                     <span className="skills-row-title-line">
@@ -948,14 +950,27 @@ export function Skills() {
                     <span className="skills-row-desc">{row.about}</span>
                     {row.count > 1 ? <span className="skills-row-meta">{t("skillDiscover.count", { count: row.count })}</span> : null}
                   </span>
-                </button>
-                <div className="skills-row-action">
-                  <button type="button" className="skills-action-pill is-open" onClick={row.open}>
-                    {t("skills.open")}
-                  </button>
+                </>
+              );
+              return (
+                <div key={row.key} className="skills-store-row" role="listitem">
+                  {row.href ? (
+                    <a className="skills-row-main" href={row.href} onClick={(event) => follow(event, row.href!)}>
+                      {rowBody}
+                    </a>
+                  ) : (
+                    <button className="skills-row-main" type="button" onClick={row.open}>
+                      {rowBody}
+                    </button>
+                  )}
+                  <div className="skills-row-action">
+                    <button type="button" className="skills-action-pill is-open" onClick={row.open}>
+                      {t("skills.open")}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       </div>

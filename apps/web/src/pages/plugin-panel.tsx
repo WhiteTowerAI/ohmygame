@@ -17,7 +17,7 @@
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
-import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
+import { CWD_HEADER, type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { canManageHost, fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { freshId } from "../fresh-id.ts";
@@ -367,18 +367,44 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     };
   }, [client, root, page, plugin, confirm, instance, trackPresence]);
 
-  // Register open presence for `omg panels` and active project Skills (and re-register after engine restarts), clearing on unmount.
+  // Register open presence for `omg panels` and active project Skills (and re-register after engine restarts),
+  // clearing on unmount and abrupt window close (`pagehide`).
   const shown = page?.page;
   useEffect(() => {
     if (!shown || !trackPresence) return;
-    const register = () => void client.run("panel_state", { plugin, page: shown, instance, opened: true }).catch(() => {});
+    let closedSent = false;
+    const register = () => {
+      closedSent = false;
+      void client.run("panel_state", { plugin, page: shown, instance, opened: true }).catch(() => {});
+    };
+    const sendClosed = (keepalive: boolean) => {
+      if (closedSent) return;
+      closedSent = true;
+      if (keepalive) {
+        void fetch("/v1/call/panel_state?wait=0", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            [WEB_HEADER]: "1",
+            ...(root ? { [CWD_HEADER]: root } : {}),
+          },
+          body: JSON.stringify({ plugin, page: shown, instance, closed: true }),
+          keepalive: true,
+        }).catch(() => {});
+      } else {
+        void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
+      }
+    };
+    const onPageHide = () => sendClosed(true);
     register();
     const stopResync = onResync(register);
+    addEventListener("pagehide", onPageHide);
     return () => {
+      removeEventListener("pagehide", onPageHide);
       stopResync();
-      void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
+      sendClosed(false);
     };
-  }, [client, plugin, shown, instance, trackPresence]);
+  }, [client, plugin, root, shown, instance, trackPresence]);
 
   // The events it asked for, in its project (any, for a page outside one; global plugin events reach both).
   useEffect(

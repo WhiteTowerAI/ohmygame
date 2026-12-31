@@ -3,15 +3,17 @@
 // global actions; ⌘, opens Settings; ⌘N opens the new project dialog; ⌘[ / ⌘] navigate history Back / Forward.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "./app.tsx";
-import { setAppearance } from "./appearance.ts";
+import { inShell, openInNewWindow, setAppearance } from "./appearance.ts";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { engine, listProjects, type Project, pluginTitle, projectDisplayName, projectKind, skillCoverUrl } from "./engine.ts";
 import { t, wordsIn, type Words } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
-import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded } from "./icons.ts";
+import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded, WindowFrame } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings-shared.tsx";
 import { PluginPageIcon, pluginPagePath, pluginSection, usePluginPages } from "./plugin-pages.tsx";
+import { recentWorkspaceRoots } from "./preferences.ts";
+import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, projectPath } from "./shell.tsx";
 import { SkillTile } from "./skill-tile.tsx";
 import { type Command, CommandMenu } from "./ui/index.ts";
@@ -123,7 +125,18 @@ export function CommandMenuHost() {
   const [skills, setSkills] = useState<ListedSkill[]>([]);
   const [sourceTick, setSourceTick] = useState(0);
   const rawRecents = useChoice(RECENTS_KEY);
-  const recentIds = useMemo(() => parseRecents(rawRecents), [rawRecents]);
+  const alerts = useProjectAlerts();
+  const recentIds = useMemo(() => {
+    const commandRecents = parseRecents(rawRecents);
+    if (!open) return commandRecents;
+    const currentPath = location.pathname.replace(/\/$/, "");
+    const activeProject = projects.find((project) => projectPath(project) === currentPath);
+    const workspaceRecents = recentWorkspaceRoots()
+      .filter((root) => root !== activeProject?.root)
+      .slice(0, 4)
+      .map((root) => `project-${root}`);
+    return [...new Set([...workspaceRecents, ...commandRecents])];
+  }, [rawRecents, open, projects]);
   const sidebarPluginPages = usePluginPages("sidebar") ?? [];
   const settingsPluginPages = usePluginPages("settings") ?? [];
 
@@ -217,9 +230,22 @@ export function CommandMenuHost() {
     const extraCommands = [...extraSources].flatMap((source) => source.current);
     const kindSubtitle = (project: Project): string | undefined => {
       const kind = projectKind(project);
-      if (kind === "plugin") return t("projectType.plugin");
-      if (kind === "skill") return t("projectType.skill");
-      return project.name !== projectDisplayName(project) ? project.name : undefined;
+      const base =
+        kind === "plugin"
+          ? t("projectType.plugin")
+          : kind === "skill"
+            ? t("projectType.skill")
+            : project.name !== projectDisplayName(project)
+              ? project.name
+              : undefined;
+      const status = alerts.waiting.has(project.root)
+        ? t("projectCard.waiting")
+        : alerts.unread.has(project.root)
+          ? t("projectCard.unread")
+          : alerts.working.has(project.root)
+            ? t("projectCard.working")
+            : undefined;
+      return [base, status].filter(Boolean).join(" · ") || undefined;
     };
 
     return [
@@ -231,16 +257,21 @@ export function CommandMenuHost() {
         keywords: `${path} ${keywords}`,
         icon: <Icon size={16} />,
         run: () => go(path),
+        openInNewWindow: () => void openInNewWindow(path === "/" ? "/?home=1" : path, { forceNew: true }),
       })),
-      ...sidebarPluginPages.map((page) => ({
-        id: `plugin-sidebar-${page.plugin}-${page.id}`,
-        group: t("commandMenu.goTo"),
-        label: page.title,
-        subtitle: page.plugin,
-        keywords: `${page.plugin} ${page.id} ${t("commandMenu.keywords.plugin")}`,
-        icon: <PluginPageIcon page={page} />,
-        run: () => go(pluginPagePath(page)),
-      })),
+      ...sidebarPluginPages.map((page) => {
+        const path = pluginPagePath(page);
+        return {
+          id: `plugin-sidebar-${page.plugin}-${page.id}`,
+          group: t("commandMenu.goTo"),
+          label: page.title,
+          subtitle: page.plugin,
+          keywords: `${page.plugin} ${page.id} ${t("commandMenu.keywords.plugin")}`,
+          icon: <PluginPageIcon page={page} />,
+          run: () => go(path),
+          openInNewWindow: () => void openInNewWindow(path, { forceNew: true }),
+        };
+      }),
       {
         id: "new-project",
         group: t("commandMenu.goTo"),
@@ -250,15 +281,28 @@ export function CommandMenuHost() {
         shortcut: shortcut("n"),
         run: () => openNewGame(),
       },
-      ...projects.map((project) => ({
-        id: `project-${project.root}`,
-        group: t("commandMenu.projects"),
-        label: projectDisplayName(project),
-        subtitle: kindSubtitle(project),
-        keywords: [project.name, project.pluginInfo?.name, project.skillInfo?.name, ...(project.skillInfo?.skills ?? [])].filter(Boolean).join(" "),
-        icon: <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />,
-        run: () => go(projectPath(project)),
-      })),
+      {
+        id: "new-window",
+        group: t("commandMenu.actions"),
+        label: t("commandMenu.newWindow"),
+        keywords: t("commandMenu.keywords.newWindow"),
+        icon: <WindowFrame size={16} />,
+        ...(inShell() ? { shortcut: shortcut("n", true) } : {}),
+        run: () => void openInNewWindow("/?home=1", { forceNew: true }),
+      },
+      ...projects.map((project) => {
+        const path = projectPath(project);
+        return {
+          id: `project-${project.root}`,
+          group: t("commandMenu.projects"),
+          label: projectDisplayName(project),
+          subtitle: kindSubtitle(project),
+          keywords: [project.name, project.pluginInfo?.name, project.skillInfo?.name, ...(project.skillInfo?.skills ?? [])].filter(Boolean).join(" "),
+          icon: <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />,
+          run: () => go(path),
+          openInNewWindow: () => void openInNewWindow(path),
+        };
+      }),
       ...plugins.map((plugin) => ({
         id: `plugin-detail-${plugin.name}`,
         group: t("commandMenu.plugins"),
@@ -328,7 +372,7 @@ export function CommandMenuHost() {
         run: () => setAppearance(document.documentElement.dataset.appearance === "light" ? "dark" : "light"),
       },
     ];
-  }, [open, projects, plugins, skills, sidebarPluginPages, settingsPluginPages, sourceTick]);
+  }, [open, projects, plugins, skills, sidebarPluginPages, settingsPluginPages, sourceTick, alerts]);
 
   return <CommandMenu open={open} onClose={() => setOpen(false)} commands={commands} recentIds={recentIds} onSelect={recordRecent} />;
 }

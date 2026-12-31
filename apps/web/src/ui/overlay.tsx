@@ -339,7 +339,7 @@ export interface MenuItem {
   checked?: boolean;
   /** With `checked`, one choice of several, like a segmented control's. */
   radio?: boolean;
-  onSelect?: () => void;
+  onSelect?: (event?: React.MouseEvent<HTMLButtonElement>) => void;
 }
 export type MenuEntry = MenuItem | "separator" | { heading: string };
 
@@ -389,8 +389,8 @@ function MenuList({
             aria-checked={item.checked}
             disabled={item.disabled}
             className={`ui-menu-item${item.danger ? " is-danger" : ""}${item.description ? " has-description" : ""}`}
-            onClick={() => {
-              item.onSelect?.();
+            onClick={(event) => {
+              item.onSelect?.(event);
               onClose();
             }}
           >
@@ -882,6 +882,8 @@ export interface Command extends SearchableCommand {
   icon?: ReactNode;
   shortcut?: string;
   run: () => void;
+  /** Optional handler invoked on Cmd/Ctrl+Enter or Cmd/Ctrl+Click. */
+  openInNewWindow?: () => void;
 }
 
 function HighlightedText({ text, ranges }: { text: string; ranges: readonly TextRange[] }) {
@@ -944,11 +946,12 @@ export function CommandMenu({
     list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
   if (!open) return null;
-  const run = (command?: Command) => {
+  const run = (command?: Command, inNewWindow = false) => {
     if (!command) return;
     onSelect?.(command);
     onClose();
-    command.run();
+    if (inNewWindow && command.openInNewWindow) command.openInNewWindow();
+    else command.run();
   };
   const option = (index: number) => `${id}-option-${index}`;
   return createPortal(
@@ -984,7 +987,7 @@ export function CommandMenu({
                 setActiveId(filtered[(active - 1 + filtered.length) % filtered.length]?.command.id);
               } else if (event.key === "Enter") {
                 event.preventDefault();
-                run(filtered[active]?.command);
+                run(filtered[active]?.command, event.metaKey || event.ctrlKey);
               } else if (event.key === "Escape") {
                 // Closes the menu before Escape reaches a dialog beneath that
                 // listens for it on the document or window.
@@ -1009,7 +1012,7 @@ export function CommandMenu({
                   aria-selected={index === active}
                   className={`ui-command-item${index === active ? " is-active" : ""}`}
                   onPointerMove={() => setActiveId(command.id)}
-                  onClick={() => run(command)}
+                  onClick={(event) => run(command, event.metaKey || event.ctrlKey)}
                 >
                   <span className="ui-command-icon" aria-hidden="true">{command.icon}</span>
                   <span className="ui-command-text">

@@ -16,9 +16,15 @@ import "./app.css";
 
 followAppearance();
 watchFocusModality();
-// Opened at Home: the last project instead, when Settings › General asks for it (only as the page loads).
-const start = location.pathname === "/" ? startPath() : undefined;
-if (start) history.replaceState(null, "", start);
+// Opened at Home: the last project instead, when Settings › General asks for it (only as the page loads,
+// unless an explicit `/?home=1` query asked for a fresh Home window).
+const homeRequested = location.pathname === "/" && new URLSearchParams(location.search).has("home");
+if (homeRequested) {
+  history.replaceState(null, "", "/");
+} else {
+  const start = location.pathname === "/" ? startPath() : undefined;
+  if (start) history.replaceState(null, "", start);
+}
 
 let resynced = 0;
 const onResynced = (changed: () => void) =>

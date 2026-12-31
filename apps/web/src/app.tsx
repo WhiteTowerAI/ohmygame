@@ -2,11 +2,13 @@
 // /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (/settings/providers/<id> a provider's page, /settings/agents/<name> an agent's; a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { lazy, type ReactNode, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { syncWindowMeta } from "./appearance.ts";
 import { advanceVersionChoice, type ChoiceSyncState, followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { CommunityFaultsNotice } from "./community-faults.tsx";
 import { engine, onNewEvents, onResync, onUnauthorized, projectClient, useCanManageHost, useHostAccessScope } from "./engine.ts";
 import { ErrorBoundary } from "./error-boundary.tsx";
+import { t } from "./i18n.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Home } from "./pages/home.tsx";
 import { Login } from "./pages/login.tsx";
@@ -159,6 +161,18 @@ export function App() {
   useEffect(() => {
     if (signedIn && !authPage && !shotPage) capturePageview(path);
   }, [signedIn, authPage, shotPage, path]);
+  // Sync tab/desktop window title and live route for non-project pages (Project syncs its own display title).
+  useEffect(() => {
+    if (authPage || shotPage || /^\/p\/[^/]+\/?$/.test(path)) return;
+    let label: string | undefined;
+    if (path === "/projects") label = t("sidebar.projects");
+    else if (path === "/skills" || path === "/skills/") label = t("sidebar.skills");
+    else if (path.startsWith("/plugins")) label = t("sidebar.plugins");
+    else if (path.startsWith("/community")) label = t("sidebar.community");
+    else if (path.startsWith("/settings")) label = t("settings.title");
+    const title = label ? `${label} — OhMyGame` : "OhMyGame";
+    syncWindowMeta(title, `${path}${location.search}`);
+  }, [path, authPage, shotPage]);
   // This computer's choices, kept by the engine for all its pages; a phone keeps its own.
   // Headless `omg plugin shot` pages skip synced user choices so Playwright's colorScheme and locale stay authoritative.
   useEffect(() => {
