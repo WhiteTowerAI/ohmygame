@@ -1,7 +1,7 @@
 // `omg play`: open a project's preview in a headless browser (Chromium by default, or opt-in WebKit), act like a
 // player, and report what happened: screenshots, errors, failed loads, the game's state.
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page, Request } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
@@ -26,6 +26,7 @@ const SHOT_JPEG_QUALITY = 82;
 const REPORT = "report.json";
 const STATE_FILE = "state.json";
 const VIDEO = "recording.webm";
+const VIDEO_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
 
 /** True when a playtest console line is an error (single-player `"error: ..."` or multiplayer `"player N: error: ..."`). */
 export const isConsoleError = (line: string): boolean => /^(?:player \d+:\s*)?error(?::|\b)/i.test(line);
@@ -680,38 +681,79 @@ export interface Playtest extends Partial<PlayReport> {
   incomplete?: boolean;
 }
 
-/** The kept playtests of a project, newest first. */
-export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Playtest[]> {
+/** True when `folder` is a real run folder and its fixed recording.webm is a regular file with a WebM header. */
+async function hasRecording(folder: string): Promise<boolean> {
+  const folderInfo = await lstat(folder).catch(() => undefined);
+  if (!folderInfo || folderInfo.isSymbolicLink() || !folderInfo.isDirectory()) return false;
+  const video = path.join(folder, VIDEO);
+  const videoInfo = await lstat(video).catch(() => undefined);
+  if (!videoInfo || videoInfo.isSymbolicLink() || !videoInfo.isFile() || videoInfo.size < VIDEO_MAGIC.length) return false;
+  const handle = await open(video, "r").catch(() => undefined);
+  if (!handle) return false;
+  try {
+    const header = Buffer.alloc(VIDEO_MAGIC.length);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return bytesRead === header.length && header.equals(VIDEO_MAGIC);
+  } catch {
+    return false;
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+async function readPlaytestReport(folder: string): Promise<(PlayReport & { version?: number }) | undefined> {
+  return readFile(path.join(folder, REPORT), "utf8")
+    .then((text) => JSON.parse(text) as PlayReport & { version?: number })
+    .catch(() => undefined);
+}
+
+function playtestFromReport(folder: string, at: string, report: PlayReport): Playtest {
+  const rawState = report.state as { truncated?: boolean; file?: string; bytes?: number } | undefined;
+  const resolvedState =
+    rawState && typeof rawState === "object" && rawState.truncated === true && rawState.file === STATE_FILE
+      ? { ...rawState, file: path.join(folder, STATE_FILE) }
+      : report.state;
+  return {
+    ...report,
+    ...(resolvedState !== undefined ? { state: resolvedState } : {}),
+    at,
+    folder,
+    screenshots: report.screenshots.map((file) => path.join(folder, file)),
+    ...(typeof report.video === "string" && report.video ? { video: path.join(folder, report.video) } : {}),
+  };
+}
+
+async function loadPlaytest(runs: string, name: string): Promise<Playtest> {
+  const folder = path.join(runs, name);
+  const at = name.replace(FOLDER, "$1:$2:$3.$4Z");
+  const saved = await readPlaytestReport(folder);
+  if (saved?.version === 1) {
+    const { version: _version, ...report } = saved;
+    return playtestFromReport(folder, at, report);
+  }
+  const shots = sortPlaytestShots(await readdir(folder).catch(() => [] as string[]));
+  return { at, folder, screenshots: shots.map((file) => path.join(folder, file)), incomplete: true };
+}
+
+/** The kept playtests of a project, newest first. `recorded` keeps only runs with a real recording.webm, scanning the retained ten before `limit`. */
+export async function listPlaytests(root: string, limit = KEEP_RUNS, recorded = false): Promise<Playtest[]> {
   const runs = await safePlaytestDir(root, false).catch(() => undefined);
   if (!runs) return [];
-  const names = (await readdir(runs).catch(() => [] as string[])).filter((name) => FOLDER.test(name)).sort().reverse().slice(0, limit);
-  return Promise.all(
-    names.map(async (name): Promise<Playtest> => {
-      const folder = path.join(runs, name);
-      const at = name.replace(FOLDER, "$1:$2:$3.$4Z");
-      const saved = await readFile(path.join(folder, REPORT), "utf8")
-        .then((text) => JSON.parse(text) as PlayReport & { version?: number })
-        .catch(() => undefined);
-      if (saved?.version === 1) {
-        const { version: _version, ...report } = saved;
-        const rawState = report.state as { truncated?: boolean; file?: string; bytes?: number } | undefined;
-        const resolvedState =
-          rawState && typeof rawState === "object" && rawState.truncated === true && rawState.file === STATE_FILE
-            ? { ...rawState, file: path.join(folder, STATE_FILE) }
-            : report.state;
-        return {
-          ...report,
-          ...(resolvedState !== undefined ? { state: resolvedState } : {}),
-          at,
-          folder,
-          screenshots: report.screenshots.map((file) => path.join(folder, file)),
-          ...(report.video ? { video: path.join(folder, report.video) } : {}),
-        };
-      }
-      const shots = sortPlaytestShots(await readdir(folder).catch(() => [] as string[]));
-      return { at, folder, screenshots: shots.map((file) => path.join(folder, file)), incomplete: true };
-    }),
-  );
+  const names = (await readdir(runs).catch(() => [] as string[])).filter((name) => FOLDER.test(name)).sort().reverse();
+  if (!recorded) {
+    return Promise.all(names.slice(0, limit).map((name) => loadPlaytest(runs, name)));
+  }
+  const playtests: Playtest[] = [];
+  for (const name of names.slice(0, KEEP_RUNS)) {
+    if (playtests.length >= limit) break;
+    const folder = path.join(runs, name);
+    if (!(await hasRecording(folder))) continue;
+    const saved = await readPlaytestReport(folder);
+    if (saved?.version !== 1 || saved.video !== VIDEO) continue;
+    const { version: _version, ...report } = saved;
+    playtests.push(playtestFromReport(folder, name.replace(FOLDER, "$1:$2:$3.$4Z"), report));
+  }
+  return playtests;
 }
 
 /** How Chromium reports an in-flight request dropped when its page navigates away. */

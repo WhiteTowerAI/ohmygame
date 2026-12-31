@@ -660,6 +660,7 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["image", "crop", "ship.png", "--left", "4", "--top", "4", "--width", "8", "--height", "8"]).stdout).toContain("Cropped to 8×8: ship-crop.png.");
     expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-crop\.png {2}image/);
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
+    expect(run({ home, cwd: game }, ["playtests", "--recorded"]).stdout).toBe("No recorded playtests in the last ten runs. `omg play --record` records one.");
     expect(run({ home, cwd: game }, ["play", "--engine", "webkit", "--record"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--record uses Chromium") });
     const recordedSilent = JSON.parse(run({ home, cwd: game }, ["play", "--record", "--no-audio", "--settle", "100", "--step", "wait 200", "--json"]).stdout);
     expect(recordedSilent.result.data.video).toMatch(/recording\.webm$/);
@@ -668,6 +669,15 @@ describe("with the engine", () => {
     expect(recordedDefault.result.data.video).toMatch(/recording\.webm$/);
     expect(recordedDefault.result.data.audio).toEqual({ captured: false, activeMs: 0, sources: { webAudio: 0, htmlMedia: 0 } });
     expect(recordedDefault.result.text).toContain("(no audible audio captured)");
+    // A newer unrecorded run is skipped by --recorded, and the filter runs before --limit.
+    const unrecorded = JSON.parse(run({ home, cwd: game }, ["play", "--settle", "100", "--step", "wait 100", "--json"]).stdout);
+    expect(unrecorded.result.data.video).toBeUndefined();
+    const takes = JSON.parse(run({ home, cwd: game }, ["playtests", "--recorded", "--json"]).stdout);
+    expect(takes.result.data.playtests.map((playtest: { video?: string }) => playtest.video)).toEqual([recordedDefault.result.data.video, recordedSilent.result.data.video]);
+    const latestTake = JSON.parse(run({ home, cwd: game }, ["playtests", "--recorded", "--limit", "1", "--json"]).stdout);
+    expect(latestTake.result.data.playtests).toHaveLength(1);
+    expect(latestTake.result.data.playtests[0].video).toBe(recordedDefault.result.data.video);
+    expect(latestTake.result.text).toContain(`Recording: ${recordedDefault.result.data.video}`);
     if (findWebKit()) {
       const webkitPlay = JSON.parse(run({ home, cwd: game }, ["play", "--engine", "webkit", "--settle", "200", "--json"]).stdout);
       expect(webkitPlay.result.data).toMatchObject({ engine: "webkit", title: "my-game", errors: [], diagnostics: { fps: expect.any(Number), maxStallMs: expect.any(Number) } });

@@ -2093,7 +2093,7 @@ describe("preview, playtest, and recording hardening", () => {
     await expect(closeBrowser(broken as unknown as Parameters<typeof closeBrowser>[0], 25)).resolves.toBeUndefined();
   });
 
-  test("latestShot and listPlaytests discover .jpg, legacy .png, and multiplayer screenshots in order", async () => {
+  test("latestShot and listPlaytests discover .jpg, legacy .png, and multiplayer screenshots in order, and --recorded finds real videos", async () => {
     const runs = path.join(game, ".ohmygame", "playtest");
     const legacyRun = path.join(runs, "2026-12-01T10-00-00-000Z");
     const multiRun = path.join(runs, "2026-12-02T10-00-00-000Z");
@@ -2118,6 +2118,58 @@ describe("preview, playtest, and recording hardening", () => {
     expect(await latestShot(game)).toBe(path.join(multiRun, "10-p1.jpg"));
     rmSync(multiRun, { recursive: true });
     expect(await latestShot(game)).toBe(path.join(legacyRun, "10.png"));
+
+    // `--recorded` keeps only runs whose report names recording.webm and whose file is a real WebM: newer non-video,
+    // missing, invalid, symlinked, non-string and arbitrary-path runs are skipped before --limit, while older recordings remain.
+    const reportFor = (video?: unknown) => JSON.stringify({ version: 1, title: "Take", errors: [], console: [], failedRequests: [], screenshots: [], ...(video ? { video } : {}) });
+    const webm = Buffer.concat([Buffer.from("1a45dfa3", "hex"), Buffer.alloc(16)]);
+    writeFileSync(path.join(home, "outside.webm"), webm);
+    const recordedRun = path.join(runs, "2026-12-04T10-00-00-000Z");
+    const nonVideoRun = path.join(runs, "2026-12-05T10-00-00-000Z");
+    const missingVideoRun = path.join(runs, "2026-12-06T10-00-00-000Z");
+    const invalidVideoRun = path.join(runs, "2026-12-07T10-00-00-000Z");
+    const newerRecordedRun = path.join(runs, "2026-12-08T10-00-00-000Z");
+    const arbitraryPathRun = path.join(runs, "2026-12-09T10-00-00-000Z");
+    const symlinkRun = path.join(runs, "2026-12-09T11-00-00-000Z");
+    const nonStringVideoRun = path.join(runs, "2026-12-09T12-00-00-000Z");
+    for (const dir of [recordedRun, nonVideoRun, missingVideoRun, invalidVideoRun, newerRecordedRun, arbitraryPathRun, symlinkRun, nonStringVideoRun]) mkdirSync(dir, { recursive: true });
+    const writeTake = (dir: string, report: string, video?: Buffer | string) => {
+      writeFileSync(path.join(dir, "report.json"), report);
+      if (video !== undefined) writeFileSync(path.join(dir, "recording.webm"), video);
+    };
+    writeTake(recordedRun, reportFor("recording.webm"), webm);
+    writeTake(nonVideoRun, reportFor());
+    writeTake(missingVideoRun, reportFor("recording.webm"));
+    writeTake(invalidVideoRun, reportFor("recording.webm"), "not a video");
+    writeTake(newerRecordedRun, reportFor("recording.webm"), webm);
+    writeTake(arbitraryPathRun, reportFor(path.join(home, "outside.webm")), webm);
+    writeTake(symlinkRun, reportFor("recording.webm"));
+    writeTake(nonStringVideoRun, reportFor(42), webm);
+    linkIfAllowed(path.join(newerRecordedRun, "recording.webm"), path.join(symlinkRun, "recording.webm"));
+
+    expect((await listPlaytests(game, 10, true)).map((run) => run.video)).toEqual([path.join(newerRecordedRun, "recording.webm"), path.join(recordedRun, "recording.webm")]);
+    expect((await listPlaytests(game, 1, true)).map((run) => run.video)).toEqual([path.join(newerRecordedRun, "recording.webm")]);
+    expect((await listPlaytests(game, 10)).map((run) => path.basename(run.folder))).toEqual([
+      "2026-12-09T12-00-00-000Z",
+      "2026-12-09T11-00-00-000Z",
+      "2026-12-09T10-00-00-000Z",
+      "2026-12-08T10-00-00-000Z",
+      "2026-12-07T10-00-00-000Z",
+      "2026-12-06T10-00-00-000Z",
+      "2026-12-05T10-00-00-000Z",
+      "2026-12-04T10-00-00-000Z",
+      "2026-12-01T10-00-00-000Z",
+    ]);
+    const viaCatalog = await client().run("playtest_list", { recorded: true, limit: 1 });
+    const catalogData = viaCatalog.data as { playtests: { video?: string }[] };
+    expect(catalogData.playtests.map((run) => run.video)).toEqual([path.join(newerRecordedRun, "recording.webm")]);
+    expect(viaCatalog.text).toContain(`Recording: ${path.join(newerRecordedRun, "recording.webm")}`);
+    // Only the last ten retained runs are searched. Newer runs push recordings out, and the empty message says so.
+    for (let index = 0; index < 10; index++) mkdirSync(path.join(runs, `2026-12-10T00-00-00-${String(index).padStart(3, "0")}Z`));
+    const empty = await client().run("playtest_list", { recorded: true });
+    const emptyData = empty.data as { playtests: unknown[] };
+    expect(emptyData.playtests).toEqual([]);
+    expect(empty.text).toBe("No recorded playtests in the last ten runs. `omg play --record` records one.");
   });
 
   test("trackPageNavigations filters navigation-cancelled net::ERR_FAILED while keeping real failures", () => {
