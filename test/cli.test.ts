@@ -826,19 +826,25 @@ describe("with the engine", () => {
     expect(await (await fetch(builtDoc.url)).text()).toBe("<h1>offline-build</h1>");
     expect(JSON.parse(run({ home, cwd: builtDist }, ["preview", "--file", "release/offline.html", "--stop", "--json"]).stdout).result.data).toMatchObject({ kind: "document", stopped: true, file: "release/offline.html" });
     expect((await fetch(builtMain.url)).status).toBe(200);
-    // kind=web is the default web game start, so it can be given with a template (MCP / omg new).
+    // kind=web is the default template-backed start, so it may pair with --template (CLI / MCP), while remaining mutually exclusive with --from and --example.
     const webThree = omg("new", "web-three", "--kind", "web", "--template", "three", "--json");
     expect(webThree.code).toBe(0);
     expect(JSON.parse(webThree.stdout).result).toMatchObject({
       text: expect.stringContaining("from the Three.js template"),
       data: { template: "three" },
     });
+    expect(existsSync(path.join(home, "web-three/vendor/three.module.js"))).toBe(true);
     expect(omg("new", "web-missing", "--kind", "web", "--template", "unity")).toMatchObject({
       code: 2,
       stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three."),
     });
     expect(existsSync(path.join(home, "web-missing"))).toBe(false);
+    expect(omg("new", "web-from", "--kind", "web", "--from", "not.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "web-example", "--kind", "web", "--example", "demo")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "web-template-from", "--kind", "web", "--template", "three", "--from", "not.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "web-template-example", "--kind", "web", "--template", "three", "--example", "demo")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
     expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "assets-template", "--kind", "assets", "--template", "canvas")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 
   test("omg export packs a project; omg new --from starts one from that zip, a zipped folder, a folder or a page's upload", async () => {
