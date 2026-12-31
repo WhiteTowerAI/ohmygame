@@ -518,6 +518,11 @@ async function wakeDesktopEngine(stopFirst = false): Promise<EnsureEngineOutcome
   }
 }
 
+/** Skip a pending event-stream backoff without disturbing a healthy connection. */
+export function wakeEventStream(): void {
+  wakePending?.();
+}
+
 /** Actively tries to reconnect (and asks the desktop shell to restart a stopped engine when running in the shell). */
 export async function reconnectEngine(options: { stopFirst?: boolean } = {}): Promise<void> {
   setConnection({ status: "reconnecting" });

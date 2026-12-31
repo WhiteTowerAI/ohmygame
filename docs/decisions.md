@@ -123,6 +123,10 @@ Decided by the maintainers (#1526): the Plugins page lists all plugins, while Se
 
 Shared Hyper3D capacity was too scarce to promise as a plan benefit. Ignore its cloud entries on both network and disk reads. Keep the independently configured Hyper3D plugin and Voxa3D jobs, including their existing receipt keys. Remove the old catalog filter once supported Cloud deployments and cached snapshots no longer contain the shared provider.
 
+### Recover a delayed send from the chat snapshot (2026-12-31)
+
+An opening SSE comment lets buffering proxies forward the response immediately without moving the replay cursor. If admission events still miss the web composer's short wait, wake any pending reconnect and silently refresh the active chat. The snapshot and replay share engine item IDs, so a late event updates the same message even when consecutive sends have identical text.
+
 ### One confirmation mechanism: `confirm` on the event stream, answered via `chat_answer`, first answer wins (2026-12-04, updated 12-18)
 
 Carries both native agent permission prompts and approvals for paid, public, and previewed catalog calls made inside a chat (`OMG_CHAT` forwarded as a request header by `omg`). Preview intent is decoupled from chat approval: calling any previewable entry without `--yes` (or with `yes: false` in MCP) always returns a read-only preview (`428`, or a direct result when nothing would change) without starting a job, showing a confirmation card, or mutating—even in `auto` or `bypass` mode. Inside a chat, `--yes` / `yes: true` requests execution and still passes through the chat's approval rules (`ask`, `accept-edits`, `auto`, `bypass`, and read-only `plan` turns) rather than letting an agent bypass human consent. This is a UX safeguard rather than a sandbox boundary.

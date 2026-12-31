@@ -4,7 +4,7 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatDelegateRef, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, projectClient, useCanManageHost, useNow } from "../engine.ts";
 import { type ClassifiedRelayError, classifyRelayError, money, openPlansDialog } from "../relay-store.ts";
@@ -144,6 +144,9 @@ interface TurnActions {
   openDelegate: (delegate: ChatDelegateRef) => void;
   stopDelegate: (jobId: string) => void;
 }
+
+// Let controls follow busy changes without rerendering the history's Markdown and steps.
+const ThreadBusy = createContext(false);
 
 export function Thread({
   state,
@@ -391,7 +394,7 @@ export function Thread({
   }, [turns, from]);
 
   return (
-    <>
+    <ThreadBusy.Provider value={busy}>
       {hiddenWaitingDelegates.length > 0 && <WaitingDelegateBanner delegates={hiddenWaitingDelegates} onOpen={actions.openDelegate} />}
       {from > 0 && (
         <div ref={earlierRef} className="chat-show-earlier">
@@ -425,7 +428,10 @@ export function Thread({
             root={state.root}
             fileVersions={fileVersions}
             active={active}
-            busy={busy}
+            busy={busy && Boolean(
+              activePlanId || hasUserId(activeEditing?.id) || hasUserId(activeRetrying) || hasUserId(activeConflict?.id) ||
+              turn.entries.some((entry) => !Array.isArray(entry) && entry.kind === "note" && entry.about)
+            )}
             waiting={active && waiting}
             quiet={active && quiet}
             isLatestAnswered={turnIndex === answered}
@@ -449,7 +455,7 @@ export function Thread({
           />
         );
       })}
-    </>
+    </ThreadBusy.Provider>
   );
 }
 
@@ -793,7 +799,7 @@ const Turn = memo(function Turn({
             >
               {itemCopied ? <Check size="sm" /> : <Copy size="sm" />}
             </button>
-            {!busy && (
+            <ThreadBusy.Consumer>{(running) => !running && (
               <button
                 type="button"
                 data-edit-message={item.id}
@@ -804,7 +810,7 @@ const Turn = memo(function Turn({
               >
                 <Pencil size="sm" />
               </button>
-            )}
+            )}</ThreadBusy.Consumer>
           </div>
         )}
         {itemRetrying && (
@@ -894,7 +900,7 @@ const Turn = memo(function Turn({
     ) : item.kind === "user" ? (
       userMessage(item)
     ) : item.kind === "changes" ? (
-      <TurnChanges key={item.id} item={item} root={root} busy={busy} onUndo={actions.undo} onDiff={actions.diff} onOpenFile={onOpenFile} />
+      <TurnChanges key={item.id} item={item} root={root} onUndo={actions.undo} onDiff={actions.diff} onOpenFile={onOpenFile} />
     ) : item.kind === "skill" ? (
       <SkillSaved key={item.id} item={item} root={root} />
     ) : null;
@@ -1005,7 +1011,7 @@ const Turn = memo(function Turn({
           root={root}
           onFile={onOpenFile}
           fileLinks={fileLinks}
-          onBranch={busy ? undefined : () => actions.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}
+          onBranch={() => actions.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}
         >
           {footer.map((each) => entry(each))}
         </FinalResponse>
@@ -1074,7 +1080,7 @@ function turnUsage(entries: Entry[]): string | undefined {
 
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
 /** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
-function FinalResponse({ items, latest, usage, other, root, onFile, fileLinks, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; fileLinks?: ProjectFileLinkController; onBranch?: () => void; children: ReactNode }) {
+function FinalResponse({ items, latest, usage, other, root, onFile, fileLinks, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; fileLinks?: ProjectFileLinkController; onBranch: () => void; children: ReactNode }) {
   const { copied, copy } = useCopied();
   const text = items.map((item) => (item.kind === "agent" ? stripChatDirectives(item.text) : item.text)).filter(Boolean).join("\n\n");
   const at = items.at(-1)!.at;
@@ -1100,9 +1106,11 @@ function FinalResponse({ items, latest, usage, other, root, onFile, fileLinks, o
         >
           {copied ? <Check size="sm" /> : <Copy size="sm" />}
         </button>
-        <button type="button" aria-label={t("chat.branch")} title={t("chat.branch")} disabled={!onBranch} onClick={onBranch}>
-          <GitBranch size="sm" />
-        </button>
+        <ThreadBusy.Consumer>{(running) => (
+          <button type="button" aria-label={t("chat.branch")} title={t("chat.branch")} disabled={running} onClick={onBranch}>
+            <GitBranch size="sm" />
+          </button>
+        )}</ThreadBusy.Consumer>
         <time dateTime={at} title={usage}>{formatMessageTime(at)}</time>
       </div>
     </div>
@@ -1248,7 +1256,7 @@ function revealAboveComposer(element: Element | null | undefined) {
 }
 
 /** What a turn changed in the project's files, under its answer, with Undo and Reapply (OhMyGame's turn changes). */
-function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: Changes; root: string; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
+function TurnChanges({ item, root, onUndo, onDiff, onOpenFile }: { item: Changes; root: string; onUndo: ChatState["undo"]; onDiff: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<string>();
@@ -1275,7 +1283,7 @@ function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: C
     }
     setWorking(false);
   };
-  const disabled = busy || working;
+  const disabled = useContext(ThreadBusy) || working;
 
   return (
     <div className="turn-changes">

@@ -322,6 +322,29 @@ describe("events", () => {
     // Reconnecting after a restart with a higher `since` still flushes headers immediately instead of waiting for the 15 s heartbeat.
     for await (const _ of again.events({ since: 999, stallMs: 100, onOpen: (info) => opened.push(info) }));
     expect(opened[1]!.boot).not.toBe(opened[0]!.boot);
+
+    // An empty replay sends a comment as the first bytes right away (not after the 15 s keep-alive), without an `id:`
+    // line, so the client's cursor stays at the latest event and the next published event follows it.
+    const response = await fetch(`${engine.url}/v1/events?since=${opened[1]!.latest}`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+      signal: AbortSignal.timeout(2_000),
+    });
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    const firstBytes = new TextDecoder().decode(first.value);
+    expect(firstBytes.startsWith(":")).toBe(true);
+    expect(firstBytes).not.toMatch(/(^|\n)(?:id|data|event):/);
+    await call("config_set", { key: "telemetry.enabled", value: "off" });
+    let rest = "";
+    while (!rest.includes("event: config.changed")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rest += new TextDecoder().decode(value);
+    }
+    await reader.cancel();
+    expect(rest).toContain(`id: ${opened[1]!.latest + 1}\nevent: job.started`);
+    expect(rest).toContain(`id: ${opened[1]!.latest + 2}\nevent: config.changed`);
   });
 
   test("aborts the underlying fetch on stall, early break, and pre-aborted signals so connections close cleanly", async () => {

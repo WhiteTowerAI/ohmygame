@@ -706,6 +706,8 @@ export function createEngineServer(options: ServerOptions): Server {
         }
         return true;
       };
+      // Proxies can buffer headers until the first body bytes. A comment flushes an empty replay without moving the cursor.
+      if (!history.length && !safeWrite(": connected\n\n") && !closed) await waitDrain();
       if (!(await sendBatch(history))) return;
       while (queued.length) {
         const batch = queued.splice(0, queued.length);
