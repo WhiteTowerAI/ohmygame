@@ -5224,27 +5224,26 @@ button.project-name > svg {
 .helper-group-chevron,
 .helper-row-chevron {
   flex: none;
-  color: var(--color-text-tertiary);
-  opacity: 0;
+  color: transparent;
   transition:
-    opacity 140ms var(--ease-out),
+    color 140ms var(--ease-out),
     transform 140ms var(--ease-out);
-}
-
-.helper-group-head:hover .helper-group-chevron,
-.helper-group-head:focus-visible .helper-group-chevron,
-.helper-row-trigger:hover .helper-row-chevron,
-.helper-row-trigger:focus-visible .helper-row-chevron,
-.helper-group-chevron.is-open,
-.helper-row-chevron.is-open {
-  opacity: 1;
 }
 
 @media (hover: none), (pointer: coarse) {
   .helper-group-chevron,
   .helper-row-chevron {
-    opacity: 0.85;
+    color: color-mix(in srgb, var(--color-text-tertiary) 85%, transparent);
   }
+}
+
+.helper-group-head:hover .helper-group-chevron,
+:where(:root[data-focus-modality="keyboard"]) .helper-group-head:focus-visible .helper-group-chevron,
+.helper-row-trigger:hover .helper-row-chevron,
+:where(:root[data-focus-modality="keyboard"]) .helper-row-trigger:focus-visible .helper-row-chevron,
+.helper-group-chevron.is-open,
+.helper-row-chevron.is-open {
+  color: var(--color-text-tertiary);
 }
 
 .helper-group-chevron.is-open,

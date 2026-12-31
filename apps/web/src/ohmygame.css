@@ -152,14 +152,16 @@
   outline: var(--focus-ring);
   outline-offset: -2px;
 }
+/* Hide hover-revealed SVG carets via color instead of opacity to avoid WebKit LegacyRenderSVGRoot
+   compositing-layer churn leaving stale glyphs painted inside scrolled containers. */
 .sidebar-label-caret {
-  opacity: 0;
+  color: transparent;
   transform: rotate(90deg);
-  transition: opacity var(--duration-reveal), transform var(--duration-fast);
+  transition: color var(--duration-reveal), transform var(--duration-fast);
 }
 .sidebar-label-row:hover .sidebar-label-caret,
 :where(:root[data-focus-modality="keyboard"]) .sidebar-label-fold:focus-visible .sidebar-label-caret {
-  opacity: 1;
+  color: inherit;
 }
 .is-folded .sidebar-label-caret {
   transform: none;
@@ -7020,36 +7022,37 @@ summary.work-summary:hover {
   transition: color 120ms ease;
 }
 .tool-row:hover .change-count-added,
-.tool-activity-details > summary:focus-visible .change-count-added {
+:where(:root[data-focus-modality="keyboard"]) .tool-activity-details > summary:focus-visible .change-count-added {
   color: var(--diff-added);
 }
 .tool-row:hover .change-count-removed,
-.tool-activity-details > summary:focus-visible .change-count-removed {
+:where(:root[data-focus-modality="keyboard"]) .tool-activity-details > summary:focus-visible .change-count-removed {
   color: var(--diff-removed);
 }
 .tool-detail-chevron {
   color: var(--color-text-tertiary);
   transition:
     color 140ms var(--ease-out),
-    opacity 140ms var(--ease-out),
     transform 140ms var(--ease-out);
 }
+/* Hide expandable step chevrons via color instead of opacity to avoid WebKit LegacyRenderSVGRoot
+   compositing-layer churn leaving stale chevrons painted inside scrolled .tool-group-items. */
 .tool-activity-details .tool-detail-chevron {
-  opacity: 0;
-}
-.tool-activity-details > summary:hover .tool-detail-chevron,
-.tool-activity-details > summary:focus-visible .tool-detail-chevron,
-.tool-activity-details[open] .tool-detail-chevron {
-  opacity: 1;
+  color: transparent;
 }
 @media (hover: none), (pointer: coarse) {
   .tool-activity-details .tool-detail-chevron {
-    opacity: 0.85;
+    color: color-mix(in srgb, var(--color-text-tertiary) 85%, transparent);
   }
+}
+.tool-activity-details > summary:hover .tool-detail-chevron,
+:where(:root[data-focus-modality="keyboard"]) .tool-activity-details > summary:focus-visible .tool-detail-chevron,
+.tool-activity-details[open] .tool-detail-chevron {
+  color: var(--color-text-tertiary);
 }
 
 .tool-activity-details > summary:hover .tool-label,
-.tool-activity-details > summary:focus-visible .tool-label {
+:where(:root[data-focus-modality="keyboard"]) .tool-activity-details > summary:focus-visible .tool-label {
   color: var(--color-text);
 }
 .tool-activity-details[open] .tool-detail-chevron {
@@ -7553,29 +7556,27 @@ summary.work-summary:hover {
   display: none;
 }
 .tool-group-chevron {
-  color: var(--color-text-tertiary);
-  opacity: 0;
+  color: transparent;
   transition:
     color 140ms var(--ease-out),
-    opacity 140ms var(--ease-out),
     transform 140ms var(--ease-out);
-}
-.tool-group-summary:hover .tool-label,
-.tool-group-summary:focus-visible .tool-label {
-  color: var(--color-text);
-}
-.tool-group-summary:hover .tool-group-chevron,
-.tool-group-summary:focus-visible .tool-group-chevron,
-.tool-activity-group[open] > .tool-group-summary .tool-group-chevron {
-  opacity: 1;
-}
-.tool-activity-group[open] > .tool-group-summary .tool-group-chevron {
-  transform: rotate(90deg);
 }
 @media (hover: none), (pointer: coarse) {
   .tool-group-chevron {
-    opacity: 0.85;
+    color: color-mix(in srgb, var(--color-text-tertiary) 85%, transparent);
   }
+}
+.tool-group-summary:hover .tool-label,
+:where(:root[data-focus-modality="keyboard"]) .tool-group-summary:focus-visible .tool-label {
+  color: var(--color-text);
+}
+.tool-group-summary:hover .tool-group-chevron,
+:where(:root[data-focus-modality="keyboard"]) .tool-group-summary:focus-visible .tool-group-chevron,
+.tool-activity-group[open] > .tool-group-summary .tool-group-chevron {
+  color: var(--color-text-tertiary);
+}
+.tool-activity-group[open] > .tool-group-summary .tool-group-chevron {
+  transform: rotate(90deg);
 }
 .tool-group-items {
   display: flex;
