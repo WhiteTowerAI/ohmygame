@@ -161,9 +161,9 @@ export function App() {
   useEffect(() => {
     if (signedIn && !authPage && !shotPage) capturePageview(path);
   }, [signedIn, authPage, shotPage, path]);
-  // Sync tab/desktop window title and live route for non-project pages (Project syncs its own display title).
+  // Sync tab/desktop window title and live route for non-project pages (Project and PluginPage sync their own display titles).
   useEffect(() => {
-    if (authPage || shotPage || /^\/p\/[^/]+\/?$/.test(path)) return;
+    if (authPage || shotPage || /^\/p\/[^/]+\/?$/.test(path) || /^\/plugin\/[^/]+\/[^/]+\/?$/.test(path)) return;
     let label: string | undefined;
     if (path === "/projects") label = t("sidebar.projects");
     else if (path === "/skills" || path === "/skills/") label = t("sidebar.skills");

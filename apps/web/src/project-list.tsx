@@ -1,7 +1,7 @@
 // Shared project pinning, drag-to-reorder, context menu, and hover conversation popover for the left project rail and
 // Quick access sidebar. Pinning and manual order are pure UI display choices stored via `/v1/ui` (`choices.ts`).
 import type { ChatSummary } from "@omg/protocol";
-import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
 import { inShell, openInNewWindow } from "./appearance.ts";
@@ -161,6 +161,7 @@ export function ProjectNavList({
   activeRoot,
   limit = 0,
   chatContext,
+  scrollContainerRef,
 }: {
   items: readonly Project[];
   variant: "rail" | "sidebar";
@@ -168,6 +169,8 @@ export function ProjectNavList({
   /** Max total items in expanded/collapsed Quick access (0 = all). Pinned and active-attention projects are never truncated. */
   limit?: number;
   chatContext?: ProjectNavChatContext;
+  /** Optional outer scroll container (used when Quick access shares one sidebar scroll area with plugin apps). */
+  scrollContainerRef?: RefObject<HTMLElement | null>;
 }) {
   const pinnedRoots = usePinnedProjects();
   const orderRoots = useProjectOrder();
@@ -202,7 +205,7 @@ export function ProjectNavList({
       return;
     }
     if (scrolledActive.current === activeRoot) return;
-    const container = listRef.current;
+    const container = scrollContainerRef?.current ?? listRef.current;
     const node = itemNodes.current.get(activeRoot);
     if (!container || !node) return;
     scrolledActive.current = activeRoot;
@@ -220,7 +223,7 @@ export function ProjectNavList({
       Number.parseFloat(style.paddingBottom) || 0,
     );
     if (next !== container.scrollTop) container.scrollTop = next;
-  }, [activeRoot, visible]);
+  }, [activeRoot, visible, scrollContainerRef]);
 
   const [dragging, setDragging] = useState<string>();
   const [drop, setDrop] = useState<DropIndicator>();

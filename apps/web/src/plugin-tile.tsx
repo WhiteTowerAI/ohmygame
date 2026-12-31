@@ -5,11 +5,12 @@ import { type CSSProperties, useEffect, useState } from "react";
 
 const HUES = ["doc", "image", "video", "audio", "model", "code", "data"] as const;
 
-export type PluginTileSize = "xs" | "sm" | "rail" | "md" | "lg";
+export type PluginTileSize = "xs" | "sidebar" | "sm" | "rail" | "md" | "lg";
 export type PluginIconFit = "full" | "inset" | "mark";
 
 export const TILE_IMAGE_PIXELS: Record<PluginTileSize, number> = {
   xs: 16,
+  sidebar: 18,
   sm: 20,
   rail: 22,
   md: 24,
@@ -18,6 +19,7 @@ export const TILE_IMAGE_PIXELS: Record<PluginTileSize, number> = {
 
 export const TILE_FONT_PIXELS: Record<PluginTileSize, number> = {
   xs: 10,
+  sidebar: 11,
   sm: 12,
   rail: 14,
   md: 15,
