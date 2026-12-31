@@ -1,6 +1,6 @@
 // Public gateway & subscription catalog entries and barrel exports.
 // Wires CloudClient + AccountState + RelayCatalog + Gateway cleanly into the engine's command catalog.
-import { billingMoney as money, usdQuotas, type AccountBilling, type AccountQuotas } from "@omg/protocol";
+import { billingMoney as money, usdQuotas, type AccountBilling, type AccountQuotas, type BillingMode, type CheckoutIntent, type CheckoutPreviewRequest, type PaymentMethod } from "@omg/protocol";
 import { Type } from "typebox";
 import { type CloudClient } from "../account/cloud-client.ts";
 import { type AccountState } from "../account/state.ts";
@@ -20,6 +20,13 @@ function formatIsoDate(iso: string | null | undefined): string | undefined {
   if (!iso) return undefined;
   const date = new Date(iso);
   return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : undefined;
+}
+
+function paymentMethodName(method: string | undefined): string | undefined {
+  if (method === "alipay") return "Alipay";
+  if (method === "wechat_pay") return "WeChat Pay";
+  if (method === "card") return "Card";
+  return undefined;
 }
 
 function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefined, dashboardUrl: string): string {
@@ -43,7 +50,14 @@ function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefi
     parts.push(...extras);
     const renewDate = formatIsoDate(current.period.renews_at);
     const endDate = formatIsoDate(current.period.ends_at);
-    if (current.managed_by === "admin" || current.cancel_at_period_end || !renewDate) {
+    if (current.managed_by === "prepaid") {
+      if (endDate) parts.push(`expires ${endDate}`);
+      if ((current.queued_cycles ?? 0) > 0) {
+        parts.push(`+${current.queued_cycles} queued`);
+      }
+      const methodLabel = paymentMethodName(current.payment_method);
+      if (methodLabel) parts.push(`one-time via ${methodLabel}`);
+    } else if (current.managed_by === "admin" || current.cancel_at_period_end || !renewDate) {
       if (endDate) parts.push(`ends ${endDate}`);
     } else {
       parts.push(`renews ${renewDate}`);
@@ -60,6 +74,39 @@ function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefi
   if (paused) return `${paused.plan_name} is paused. Manage at ${dashboardUrl}/billing.`;
   const balance = extras.length ? ` Activate a plan to use your ${extras.join(" and ")}.` : "";
   return `Not subscribed.${balance} View plans at ${dashboardUrl}/plans.`;
+}
+
+const CHECKOUT_COMMON_INPUT = {
+  plan: Type.String({ minLength: 1, description: "Plan key from `omg account plans`" }),
+  intent: Type.Optional(
+    Type.Union([Type.Literal("subscribe"), Type.Literal("renew"), Type.Literal("upgrade")], {
+      description: "Checkout intent: subscribe, renew, or upgrade",
+    }),
+  ),
+  mode: Type.Optional(
+    Type.Union([Type.Literal("recurring"), Type.Literal("prepaid")], {
+      description: "Billing mode: recurring (auto-renewing card) or prepaid (one-time pass)",
+    }),
+  ),
+  method: Type.Optional(
+    Type.Union([Type.Literal("card"), Type.Literal("alipay"), Type.Literal("wechat_pay")], {
+      description: "Payment method: card, alipay, or wechat_pay",
+    }),
+  ),
+};
+
+function toCheckoutPreviewRequest(input: {
+  plan: string;
+  intent?: CheckoutIntent;
+  mode?: BillingMode;
+  method?: PaymentMethod;
+}): CheckoutPreviewRequest {
+  return {
+    plan_key: input.plan.trim(),
+    ...(input.intent ? { intent: input.intent } : {}),
+    ...(input.mode ? { billing_mode: input.mode } : {}),
+    ...(input.method ? { payment_method: input.method } : {}),
+  };
 }
 
 interface GatewayEntriesOptions {
@@ -131,10 +178,12 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       risk: "write",
       scope: "global",
       input: Type.Object({
+        checkoutId: Type.Optional(Type.String({ minLength: 1, description: "Optional checkout attempt ID to reconcile" })),
         sessionId: Type.Optional(Type.String({ minLength: 1, description: "Optional Stripe Checkout session ID to reconcile" })),
+        orderId: Type.Optional(Type.String({ minLength: 1, description: "Optional prepaid billing order ID to reconcile" })),
       }),
       async run(input, context) {
-        const billing = await accountState.reconcile(input.sessionId, { signal: context.signal, notifyCatalogStale: false });
+        const billing = await accountState.reconcile(input, { signal: context.signal, notifyCatalogStale: false });
         const quotas = await readQuotas(context.signal, true);
         const snap = relayCatalog.snapshot();
         const catalogRevisionChanged = Boolean(billing.catalog_revision && billing.catalog_revision !== snap.revision);
@@ -200,24 +249,70 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
     }),
 
     defineEntry({
+      name: "account_checkout_preview",
+      command: ["account", "checkout-preview"],
+      agents: false,
+      summary: "Preview checkout pricing, payment methods, and coverage for an OhMyGame plan",
+      description:
+        "Previews a subscription, prepaid renewal, or prepaid upgrade checkout and returns available payment methods plus a short-lived quote token.",
+      risk: "read",
+      scope: "global",
+      positional: ["plan"],
+      input: Type.Object(CHECKOUT_COMMON_INPUT),
+      async run(input, context) {
+        const preview = await cloud.checkoutPreview(toCheckoutPreviewRequest(input), context.signal);
+        const modeText = preview.billing_mode === "prepaid" ? "one-time pass" : "auto-renewing";
+        const methodText = paymentMethodName(preview.payment_method) ?? preview.payment_method;
+        const start = formatIsoDate(preview.effective_starts_at) ?? preview.effective_starts_at;
+        const end = formatIsoDate(preview.effective_ends_at) ?? preview.effective_ends_at;
+        const methods = preview.available_payment_methods.join(", ");
+        const apply = `omg account checkout ${preview.plan_key} --intent ${preview.intent} --mode ${preview.billing_mode} --method ${preview.payment_method} --quote-token ${preview.quote_token}`;
+        return {
+          text: [
+            `${preview.plan_name} (${preview.intent}, ${modeText} via ${methodText}): ${money(preview.amount, preview.currency)} · ${money(preview.quota_usd)} usage · ${start} to ${end}.`,
+            `Available methods: ${methods}.`,
+            `Start checkout with: ${apply}`,
+          ].join("\n"),
+          data: preview,
+        };
+      },
+    }),
+
+    defineEntry({
       name: "account_checkout",
       command: ["account", "checkout"],
       agents: false,
       summary: "Start Stripe Checkout for an OhMyGame subscription plan",
-      description: "Creates a Stripe Checkout link for the chosen plan (see `omg account plans`) and opens it in your browser.",
+      description:
+        "Creates a Stripe Checkout link for a recurring subscription or one-time Alipay/WeChat Pay pass (see `omg account plans` and `omg account checkout-preview`) and opens it in your browser.",
       risk: "write",
       scope: "global",
       positional: ["plan"],
       input: Type.Object({
-        plan: Type.String({ minLength: 1, description: "Plan key from `omg account plans`" }),
+        ...CHECKOUT_COMMON_INPUT,
+        quoteToken: Type.Optional(
+          Type.String({ minLength: 1, description: "Quote token returned by `omg account checkout-preview`" }),
+        ),
         browser: Type.Boolean({ default: true, description: "Open the browser; --no-browser only prints the address" }),
       }),
       async run(input, context) {
-        const url = await accountState.checkout(input.plan.trim(), context.signal);
-        const opened = mayOpenBrowser(context, input.browser) && openBrowser(url);
+        const result = await accountState.checkout(
+          {
+            ...toCheckoutPreviewRequest(input),
+            ...(input.quoteToken ? { quote_token: input.quoteToken } : {}),
+          },
+          context.signal,
+        );
+        const opened = mayOpenBrowser(context, input.browser) && openBrowser(result.url);
         return {
-          text: opened ? "Opened Stripe Checkout in your browser." : url,
-          data: opened ? { opened: true } : { url, opened: false },
+          text: opened ? "Opened Stripe Checkout in your browser." : result.url,
+          data: {
+            checkout_id: result.checkout_id,
+            ...(result.order_id ? { order_id: result.order_id } : {}),
+            session_id: result.session_id,
+            opened,
+            ...(opened ? {} : { url: result.url, action: result.action }),
+          },
         };
       },
     }),

@@ -701,10 +701,15 @@ test("checkout refreshes quotas and the catalog on first activation, and pending
   const stale = vi.fn();
   const state = new AccountState({ cloud, onCatalogStale: stale });
   try {
-    vi.spyOn(cloud, "checkout").mockResolvedValue("https://checkout.stripe.com/");
+    vi.spyOn(cloud, "checkout").mockResolvedValue({
+      checkout_id: "",
+      session_id: "",
+      url: "https://checkout.stripe.com/",
+      action: { type: "redirect", url: "https://checkout.stripe.com/" },
+    });
     const billing = vi.spyOn(cloud, "billing").mockResolvedValue(fake.billing);
     const quotas = vi.spyOn(cloud, "quotas").mockResolvedValue(fake.quotas);
-    await state.checkout("plus");
+    await state.checkout({ plan_key: "plus" });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(stale).toHaveBeenCalledTimes(1);
     expect(quotas).toHaveBeenCalledExactlyOnceWith({ refresh: true });
@@ -713,12 +718,12 @@ test("checkout refreshes quotas and the catalog on first activation, and pending
     expect(billing).toHaveBeenCalledTimes(1);
 
     billing.mockClear().mockResolvedValue({ ...fake.billing, state: "activating", fulfillment: { ...fake.billing.fulfillment!, state: "pending" } });
-    await state.checkout("plus");
+    await state.checkout({ plan_key: "plus" });
     await vi.advanceTimersByTimeAsync(180_000);
     // 2, 6, 14, 29, 44, 59, 74, 89 seconds.
     expect(billing).toHaveBeenCalledTimes(8);
     billing.mockClear().mockResolvedValue({ ...fake.billing, state: "activating", fulfillment: { ...fake.billing.fulfillment!, state: "failed" } });
-    await state.checkout("plus");
+    await state.checkout({ plan_key: "plus" });
     await vi.advanceTimersByTimeAsync(90_000);
     expect(billing).toHaveBeenCalledTimes(1);
     expect(quotas).toHaveBeenCalledTimes(1);

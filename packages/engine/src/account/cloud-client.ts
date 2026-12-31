@@ -8,8 +8,13 @@ import type {
   AccountPlan,
   AccountQuotas,
   CatalogWarning,
+  CheckoutPreview,
+  CheckoutPreviewRequest,
+  CheckoutRequest,
+  CheckoutResult,
   FreeTierInfo,
   PlanChangePreview,
+  ReconcileTarget,
 } from "@omg/protocol";
 import { serviceUrlProblem, type Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
@@ -161,6 +166,19 @@ function validateStripeUrl(value: unknown): string {
     throw new EngineError("failed", "OhMyGame's cloud returned an untrusted billing link.");
   }
   return url.href;
+}
+
+/** Strips an untrusted `pending_checkout.url` from billing snapshots so links can only point to Stripe Checkout. */
+function sanitizeBilling(data: AccountBilling): AccountBilling {
+  const pending = data.pending_checkout;
+  if (!pending?.url) return data;
+  try {
+    const safeUrl = validateStripeUrl(pending.url);
+    return safeUrl === pending.url ? data : { ...data, pending_checkout: { ...pending, url: safeUrl } };
+  } catch {
+    const { url: _ignored, ...rest } = pending;
+    return { ...data, pending_checkout: rest };
+  }
 }
 
 function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
@@ -387,7 +405,7 @@ export class CloudClient {
   /** `GET /api/v1/me/billing`. */
   async billing(signal?: AbortSignal): Promise<AccountBilling> {
     const response = await this.requestAuthed("/api/v1/me/billing", {}, signal);
-    const data = await this.#parseData<AccountBilling>(response, "OhMyGame's cloud couldn't read billing status");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "OhMyGame's cloud couldn't read billing status"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
@@ -427,19 +445,49 @@ export class CloudClient {
     };
   }
 
+  /** `POST /api/v1/billing/checkout-preview`. */
+  async checkoutPreview(input: CheckoutPreviewRequest, signal?: AbortSignal): Promise<CheckoutPreview> {
+    const response = await this.requestAuthed(
+      "/api/v1/billing/checkout-preview",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      signal,
+    );
+    return this.#parseData<CheckoutPreview>(response, "Couldn't preview checkout for that plan");
+  }
+
   /** `POST /api/v1/billing/checkout`. */
-  async checkout(planKey: string, signal?: AbortSignal): Promise<string> {
+  async checkout(input: CheckoutRequest, signal?: AbortSignal): Promise<CheckoutResult> {
     const response = await this.requestAuthed(
       "/api/v1/billing/checkout",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ plan_key: planKey }),
+        body: JSON.stringify(input),
       },
       signal,
     );
-    const data = await this.#parseData<{ url?: unknown }>(response, "Couldn't start checkout for that plan");
-    return validateStripeUrl(data.url);
+    const data = await this.#parseData<{
+      checkout_id?: unknown;
+      order_id?: unknown;
+      session_id?: unknown;
+      url?: unknown;
+      action?: { type?: unknown; url?: unknown };
+    }>(response, "Couldn't start checkout for that plan");
+    const url = validateStripeUrl(data.action?.url ?? data.url);
+    if (data.url !== undefined && data.action?.url !== undefined) {
+      validateStripeUrl(data.url);
+    }
+    return {
+      checkout_id: typeof data.checkout_id === "string" ? data.checkout_id : "",
+      ...(typeof data.order_id === "string" && data.order_id ? { order_id: data.order_id } : {}),
+      session_id: typeof data.session_id === "string" ? data.session_id : "",
+      url,
+      action: { type: "redirect", url },
+    };
   }
 
   /** `POST /api/v1/billing/portal`. */
@@ -482,7 +530,7 @@ export class CloudClient {
       },
       options.signal,
     );
-    const data = await this.#parseData<AccountBilling>(response, "Couldn't apply plan change");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "Couldn't apply plan change"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
@@ -490,23 +538,28 @@ export class CloudClient {
   /** `DELETE /api/v1/billing/change`. */
   async cancelChange(signal?: AbortSignal): Promise<AccountBilling> {
     const response = await this.requestAuthed("/api/v1/billing/change", { method: "DELETE" }, signal);
-    const data = await this.#parseData<AccountBilling>(response, "Couldn't cancel scheduled plan change");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "Couldn't cancel scheduled plan change"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
 
   /** `POST /api/v1/billing/reconcile`. */
-  async reconcile(sessionId?: string, signal?: AbortSignal): Promise<AccountBilling> {
+  async reconcile(input?: ReconcileTarget, signal?: AbortSignal): Promise<AccountBilling> {
+    const body = {
+      ...(input?.checkoutId ? { checkout_id: input.checkoutId } : {}),
+      ...(input?.sessionId ? { session_id: input.sessionId } : {}),
+      ...(input?.orderId ? { order_id: input.orderId } : {}),
+    };
     const response = await this.requestAuthed(
       "/api/v1/billing/reconcile",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+        body: JSON.stringify(body),
       },
       signal,
     );
-    const data = await this.#parseData<AccountBilling>(response, "Couldn't reconcile billing status");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "Couldn't reconcile billing status"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
