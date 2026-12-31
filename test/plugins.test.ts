@@ -37,7 +37,7 @@ import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
 import { PROVIDERS, SEEDED_PROVIDER_PLUGINS } from "../packages/engine/src/providers/specs.ts";
 import { GitHubAccount } from "../packages/engine/src/github/account.ts";
 import { githubRateLimitError } from "../packages/engine/src/github/rate-limit.ts";
-import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, generateModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -8286,6 +8286,601 @@ describe("plugin architecture hardening, security, seeds lock & signed snapshots
       expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
     } finally {
       delete process.env.OMG_PLUGINS_DIR;
+    }
+  });
+
+  test("dynamic modelSource refreshes schema-backed generator models, hydrates zero-spawn on restart, resets on key change, and integrates with providers and openrouter", async () => {
+    const dynDir = path.join(home, "dyn-models-plugin");
+    const dynData = path.join(home, "plugin-data", "dyn-models");
+    mkdirSync(dynData, { recursive: true });
+    const modeFile = path.join(dynData, "mode.txt");
+    const bootMarker = path.join(dynData, "boot-count.txt");
+    writeFileSync(modeFile, "two");
+    writeFileSync(bootMarker, "0");
+    writePlugin(
+      dynDir,
+      {
+        name: "dyn-models",
+        displayName: "Dynamic Models",
+        version: "0.1.0",
+        description: "Dynamic model catalog test",
+        secrets: { apiKey: { about: "Test key", hosts: ["127.0.0.1"] } },
+        entries: "./entries.mjs",
+        pages: [{ id: "panel", place: "sidebar", file: "panel.html", title: "Panel" }],
+      },
+      `
+import fs from "node:fs";
+import path from "node:path";
+const bootFile = path.join(process.argv[2], "boot-count.txt");
+const modeFile = path.join(process.argv[2], "mode.txt");
+const fetchCountFile = path.join(process.argv[2], "fetch-count.txt");
+const prevBoots = fs.existsSync(bootFile) ? Number(fs.readFileSync(bootFile, "utf8")) : 0;
+fs.writeFileSync(bootFile, String(prevBoots + 1));
+export default [
+  {
+    name: "image",
+    summary: "Draw dynamically discovered models",
+    risk: "paid",
+    scope: "project",
+    provides: "image",
+    modelSource: "discover",
+    positional: ["prompt"],
+    input: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", minLength: 1 },
+        model: { anyOf: [{ const: "baseline-v1", title: "Baseline V1" }], default: "baseline-v1" },
+        aspectRatio: { type: "string", enum: ["1:1", "16:9", "9:16"], default: "1:1" },
+        images: { type: "array", items: { type: "string" }, maxItems: 4 },
+      },
+      required: ["prompt"],
+    },
+    async run(input) {
+      return { text: "made " + input.model, data: { model: input.model, aspectRatio: input.aspectRatio } };
+    },
+  },
+  {
+    name: "discover",
+    summary: "Discover available models",
+    risk: "read",
+    scope: "global",
+    input: { type: "object", properties: { kind: { enum: ["image"], default: "image" } } },
+    async run(_input, host) {
+      const mode = fs.readFileSync(modeFile, "utf8").trim();
+      const prevFetches = fs.existsSync(fetchCountFile) ? Number(fs.readFileSync(fetchCountFile, "utf8")) : 0;
+      fs.writeFileSync(fetchCountFile, String(prevFetches + 1));
+      if (mode === "slow") await new Promise((resolve) => setTimeout(resolve, 120));
+      if (mode === "recurse") {
+        await host.call("plugin_refresh_models", {});
+        return { text: "never", data: { models: [] } };
+      }
+      if (mode === "fail") throw new Error("upstream 503");
+      if (mode === "bad") return { text: "bad", data: { models: [{ id: "m1", properties: { unknownProp: { enum: ["a"] } } }] } };
+      if (mode === "empty") return { text: "none", data: { models: [] } };
+      return {
+        text: "discovered",
+        data: {
+          models: [
+            { id: "flux-live", title: "FLUX Live", properties: { aspectRatio: { enum: ["1:1", "16:9", "21:9"], default: "16:9" }, images: { maxItems: 2 } } },
+            { id: "txt-only", title: "Text Only", properties: { images: false } },
+          ],
+        },
+      };
+    },
+  },
+  {
+    name: "trigger_self",
+    summary: "Trigger self refresh via host.call",
+    risk: "write",
+    scope: "global",
+    input: { type: "object", properties: { target: { type: "string" } } },
+    async run(input, host) {
+      const res = await host.call("plugin_refresh_models", input.target ? { plugin: input.target } : {});
+      return { text: res.text, data: res.data };
+    },
+  },
+];
+`,
+    );
+    writeFileSync(path.join(dynDir, "panel.html"), "<h1>Dynamic</h1>");
+
+    const imageModels = async () => {
+      const data = (await client().run("models", { media: "image" })).data as {
+        media: { models: { name: string; label?: string; maxImages?: number; settings: Record<string, { enum?: unknown[] }> }[] }[];
+      };
+      return data.media[0]!.models.filter((m) => m.name.startsWith("dyn-models/"));
+    };
+
+    // 1. plugin_check catches invalid modelSource declarations.
+    const badDir = path.join(home, "bad-model-source");
+    writePlugin(
+      badDir,
+      { name: "bad-ms", version: "0.1.0", description: "Bad modelSource", entries: "./entries.mjs" },
+      `export default [
+        { name: "image", summary: "Img", risk: "paid", scope: "project", provides: "image", modelSource: "writer", input: { type: "object", properties: { prompt: { type: "string" } } }, run: async () => "ok" },
+        { name: "writer", summary: "Write", risk: "write", scope: "global", input: { type: "object", properties: {} }, run: async () => "ok" },
+      ];`,
+    );
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule(), generateModule()] });
+    await expect(client().run("plugin_check", { folder: badDir })).rejects.toThrow(/must be a global read-only non-provides entry/);
+
+    // 2. Fresh install uses static baseline; providers & plugin_list advertise dynamicModels.
+    await client().run("plugin_add", { source: dynDir }, { yes: true });
+    await client().run("plugin_config", { plugin: "dyn-models", key: "apiKey", value: "sk-dyn-1" });
+    expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/baseline-v1"]);
+    const providersBefore = ((await client().run("providers", {})).data as { providers: { id: string; dynamicModels?: boolean }[] }).providers;
+    expect(providersBefore.find((p) => p.id === "dyn-models")?.dynamicModels).toBe(true);
+
+    // Track events: model refresh emits catalog.changed + providers.changed, NEVER plugin.changed.
+    const seenEvents: string[] = [];
+    let recording = false;
+    const subAbort = new AbortController();
+    let streamOpened!: () => void;
+    const streamReady = new Promise<void>((resolve) => (streamOpened = resolve));
+    const eventsPromise = (async () => {
+      try {
+        for await (const event of client().events({ signal: subAbort.signal, onOpen: () => streamOpened() })) {
+          if (recording) seenEvents.push(event.type);
+        }
+      } catch {}
+    })();
+    await streamReady;
+    await new Promise((r) => setTimeout(r, 30));
+    recording = true;
+
+    // 3. Explicit refresh compiles dynamic models + per-model schema overrides into catalog.
+    const refreshed = (await client().run("plugin_refresh_models", { plugin: "dyn-models" })).data as { added: string[]; removed: string[]; total: number; models: string[] };
+    expect(refreshed).toMatchObject({
+      total: 2,
+      models: ["dyn-models/flux-live", "dyn-models/txt-only"],
+      added: ["dyn-models/flux-live", "dyn-models/txt-only"],
+      removed: ["dyn-models/baseline-v1"],
+    });
+    const afterRefresh = await imageModels();
+    const flux = afterRefresh.find((m) => m.name === "dyn-models/flux-live");
+    const txtOnly = afterRefresh.find((m) => m.name === "dyn-models/txt-only");
+    expect(flux).toMatchObject({ label: "FLUX Live", maxImages: 2, settings: { aspectRatio: { enum: ["1:1", "16:9", "21:9"] } } });
+    expect(txtOnly).toMatchObject({ label: "Text Only", maxImages: 0, settings: { aspectRatio: { enum: ["1:1", "16:9", "9:16"] } } });
+    // Validation enforces compiled allOf constraints (including widened enums like "21:9" on flux-live while preserving base constraints on txt-only)!
+    // Omitting `model` falls back to default `flux-live`, so `txt-only`'s `images: false` must NOT trigger.
+    expect((await client(game).run("dyn_models_image", { prompt: "hi", images: ["ref.png"], aspectRatio: "21:9" })).text).toBe("made flux-live");
+    await expect(client(game).run("dyn_models_image", { prompt: "hi", model: "txt-only", images: ["ref.png"] })).rejects.toThrow();
+    await expect(client(game).run("dyn_models_image", { prompt: "hi", model: "txt-only", aspectRatio: "21:9" })).rejects.toThrow();
+    expect((await client(game).run("dyn_models_image", { prompt: "hi", model: "txt-only", aspectRatio: "9:16" })).text).toBe("made txt-only");
+    await expect(client(game).run("dyn_models_image", { prompt: "hi", model: "flux-live", aspectRatio: "9:16" })).rejects.toThrow();
+    expect((await client(game).run("dyn_models_image", { prompt: "hi", model: "flux-live", aspectRatio: "16:9" })).text).toBe("made flux-live");
+    await new Promise((r) => setTimeout(r, 80));
+    subAbort.abort();
+    await eventsPromise;
+    expect(seenEvents).toContain("catalog.changed");
+    expect(seenEvents).toContain("providers.changed");
+    expect(seenEvents).not.toContain("plugin.changed");
+
+    // 3b. Independent concurrent refresh requests coalesce into a single upstream discovery call.
+    const fetchCountFile = path.join(dynData, "fetch-count.txt");
+    const fetchesBeforeCoalesce = Number(readFileSync(fetchCountFile, "utf8"));
+    writeFileSync(modeFile, "slow");
+    const [coalescedA, coalescedB] = await Promise.all([
+      client().run("plugin_refresh_models", { plugin: "dyn-models" }),
+      client().run("plugin_refresh_models", { plugin: "dyn-models" }),
+    ]);
+    expect((coalescedA.data as { total: number }).total).toBe(2);
+    expect((coalescedB.data as { total: number }).total).toBe(2);
+    expect(Number(readFileSync(fetchCountFile, "utf8"))).toBe(fetchesBeforeCoalesce + 1);
+    writeFileSync(modeFile, "two");
+
+    // 4. Failed / malformed / recursive refreshes preserve the last valid catalog & cache untouched.
+    writeFileSync(modeFile, "fail");
+    await expect(client().run("plugin_refresh_models", { plugin: "dyn-models" })).rejects.toThrow(/upstream 503/);
+    writeFileSync(modeFile, "bad");
+    await expect(client().run("plugin_refresh_models", { plugin: "dyn-models" })).rejects.toThrow(/unknown property "unknownProp"/);
+    writeFileSync(modeFile, "recurse");
+    await expect(client().run("plugin_refresh_models", { plugin: "dyn-models" })).rejects.toThrow(/already refreshing/);
+    expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/flux-live", "dyn-models/txt-only"]);
+
+    // 5. Cold restart hydrates cached dynamic models with ZERO plugin child spawns!
+    await engine.close();
+    const bootsBeforeRestart = Number(readFileSync(bootMarker, "utf8"));
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule(), generateModule()] });
+    await fetch(`${engine.url}/v1/catalog?settle=5000`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect(Number(readFileSync(bootMarker, "utf8"))).toBe(bootsBeforeRestart);
+    expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/flux-live", "dyn-models/txt-only"]);
+
+    // 6. Self-scoped host.call & page call work for own plugin, reject targeting another plugin; provider_fetch_models delegates cleanly.
+    writeFileSync(modeFile, "empty");
+    await expect(client().run("dyn_models_trigger_self", { target: "other-plugin" })).rejects.toThrow(/only refresh its own models|unauthorized/i);
+    await client().run("dyn_models_trigger_self", {});
+    // Explicit empty dynamic model list yields 0 models AND rejects direct calls omitting `model`.
+    expect(await imageModels()).toEqual([]);
+    await expect(client(game).run("dyn_models_image", { prompt: "hi" })).rejects.toThrow();
+
+    // provider_fetch_models --refresh delegates to standalone dynamic media plugin.
+    writeFileSync(modeFile, "two");
+    const viaProvider = (await client().run("provider_fetch_models", { provider: "dyn-models", refresh: true })).data as { models: string[] };
+    expect(viaProvider.models).toEqual(["dyn-models/flux-live", "dyn-models/txt-only"]);
+
+    // 7. Page call self-scoped refresh works and blocks cross-plugin targeting.
+    const pageOk = await fetch(`${engine.url}/v1/call/plugin_refresh_models?wait=30000`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-page": "dyn-models/panel" },
+      body: JSON.stringify({}),
+    });
+    expect(pageOk.status).toBe(200);
+    const pageOther = await fetch(`${engine.url}/v1/call/plugin_refresh_models?wait=30000`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-page": "dyn-models/panel" },
+      body: JSON.stringify({ plugin: "other" }),
+    });
+    expect(pageOther.status).toBe(401);
+    expect(((await pageOther.json()) as { error?: { code?: string } }).error?.code).toBe("unauthorized");
+
+    // 8. Replacing or clearing the plugin key (while enabled OR disabled) resets cached dynamic models back to the static baseline.
+    await client().run("plugin_enable", { name: "dyn-models", enabled: false });
+    await client().run("plugin_config", { plugin: "dyn-models", key: "apiKey", value: "sk-dyn-rotated" });
+    await client().run("plugin_enable", { name: "dyn-models", enabled: true });
+    expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/baseline-v1"]);
+    // Refresh again under rotated key, then clear while enabled.
+    await client().run("plugin_refresh_models", { plugin: "dyn-models" });
+    expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/flux-live", "dyn-models/txt-only"]);
+    await client().run("plugin_config", { plugin: "dyn-models", key: "apiKey", value: "" });
+    expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/baseline-v1"]);
+
+    // 9. Bundled OpenRouter plugin declares modelSource: "models" cleanly and passes plugin_check.
+    const openrouterFolder = path.resolve("plugins/openrouter");
+    expect((await client().run("plugin_check", { folder: openrouterFolder })).text).toContain("openrouter");
+  });
+
+  test("host.hasSecret reports declared secret readiness safely and secret.changed emits plugin-private notifications", async () => {
+    const secDir = path.join(home, "sec-probe");
+    writePlugin(
+      secDir,
+      {
+        name: "sec-probe",
+        version: "0.1.0",
+        description: "Secret readiness and event test",
+        secrets: {
+          apiKey: { about: "API key", hosts: ["127.0.0.1"] },
+          extraKey: { about: "Extra key", hosts: ["127.0.0.1"] },
+        },
+        entries: "./entries.mjs",
+      },
+      `export default [
+        {
+          name: "check_keys",
+          summary: "Check declared secrets",
+          risk: "read",
+          scope: "global",
+          input: { type: "object", properties: {} },
+          examples: [{ about: "Readiness", input: {} }],
+          async run(_input, host) {
+            return {
+              text: "checked",
+              data: {
+                apiKey: host.hasSecret("apiKey"),
+                extraKey: host.hasSecret("extraKey"),
+                unknown: host.hasSecret("notDeclared"),
+              },
+            };
+          },
+        },
+        {
+          name: "catch_and_throw",
+          summary: "Catch non-auth host error then throw real error",
+          risk: "read",
+          scope: "global",
+          input: { type: "object", properties: {} },
+          async run(_input, host) {
+            try {
+              await host.call("plugin_list", {});
+            } catch {}
+            throw new Error("real application error");
+          },
+        },
+      ];`,
+    );
+
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] });
+    await client().run("plugin_add", { source: secDir }, { yes: true });
+    expect((await client().run("sec_probe_check_keys", {})).data).toEqual({ apiKey: false, extraKey: false, unknown: false });
+
+    // Caught auth_required from host.fetch must NOT hijack a later unrelated thrown error.
+    await expect(client().run("sec_probe_catch_and_throw", {})).rejects.toMatchObject({
+      body: { code: "failed", message: "real application error" },
+    });
+
+    // Listen for plugin.event secret.changed notifications across key set, clear, and shared provider key updates.
+    const secretEvents: { plugin?: string; data?: Record<string, unknown> }[] = [];
+    const subAbort = new AbortController();
+    let streamOpened!: () => void;
+    const streamReady = new Promise<void>((resolve) => (streamOpened = resolve));
+    const eventsPromise = (async () => {
+      try {
+        for await (const event of client().events({ signal: subAbort.signal, onOpen: () => streamOpened() })) {
+          if (event.type !== "plugin.event") continue;
+          const payload = event.data as { event?: string; plugin?: string; data?: Record<string, unknown> };
+          if (payload.event === "secret.changed") secretEvents.push({ plugin: payload.plugin, data: payload.data });
+        }
+      } catch {}
+    })();
+    await streamReady;
+
+    await client().run("plugin_config", { plugin: "sec-probe", key: "apiKey", value: "sk-super-secret-value" });
+    expect((await client().run("sec_probe_check_keys", {})).data).toEqual({ apiKey: true, extraKey: false, unknown: false });
+
+    // Also verify Studio-only dev plugin receives accurate host.hasSecret!
+    const studioProj = path.join(home, "studio-sec-proj");
+    const studioPlug = path.join(studioProj, "plugin");
+    mkdirSync(studioPlug, { recursive: true });
+    writeFileSync(path.join(studioProj, "ohmygame.json"), JSON.stringify({ plugin: "plugin" }));
+    writePlugin(
+      studioPlug,
+      { name: "studio-sec", version: "0.1.0", description: "Studio secret check", secrets: { token: { about: "Token", hosts: ["127.0.0.1"] } }, entries: "./entries.mjs" },
+      `export default [{ name: "has", summary: "Has", risk: "read", scope: "global", input: { type: "object", properties: {} }, run: async (_i, h) => ({ text: String(h.hasSecret("token")), data: { has: h.hasSecret("token") } }) }];`,
+    );
+    await client().run("plugin_dev", { folder: studioPlug, studio: true }, { yes: true });
+    expect((await client().run("studio_sec_has", {})).data).toEqual({ has: false });
+    await client().run("plugin_config", { plugin: "studio-sec", key: "token", value: "tok-123456" });
+    expect((await client().run("studio_sec_has", {})).data).toEqual({ has: true });
+
+    // Clear key and verify shared provider key change emits secret.changed without spurious non-key emissions.
+    await client().run("plugin_config", { plugin: "sec-probe", key: "apiKey", value: "" });
+    expect((await client().run("sec_probe_check_keys", {})).data).toEqual({ apiKey: false, extraKey: false, unknown: false });
+
+    await client().run("plugin_add", { source: "openrouter" }, { yes: true });
+    await client().run("provider_key", { provider: "openrouter", value: "sk-or-secret-test" });
+    await client().run("provider_enable", { provider: "openrouter", enabled: false });
+    await client().run("provider_enable", { provider: "openrouter", enabled: true });
+    await client().run("provider_key", { provider: "openrouter", value: "" });
+
+    await new Promise((r) => setTimeout(r, 80));
+    subAbort.abort();
+    await eventsPromise;
+
+    expect(secretEvents).toEqual([
+      { plugin: "sec-probe", data: { key: "apiKey", configured: true } },
+      { plugin: "studio-sec", data: { key: "token", configured: true } },
+      { plugin: "sec-probe", data: { key: "apiKey", configured: false } },
+      { plugin: "openrouter", data: { key: "apiKey", configured: true } },
+      { plugin: "openrouter", data: { key: "apiKey", configured: false } },
+    ]);
+    // Raw secret values must never appear anywhere in emitted secret.changed payloads.
+    expect(JSON.stringify(secretEvents)).not.toContain("sk-super-secret-value");
+    expect(JSON.stringify(secretEvents)).not.toContain("sk-or-secret-test");
+    expect(JSON.stringify(secretEvents)).not.toContain("tok-123456");
+  });
+
+  test("optional secrets readiness and user-bound plugin endpoints enforce exact-origin custody, HTTPS-only credentials, and clean lifecycle purge", async () => {
+    // 1. Create a plugin with all-optional cloud secrets + user-bound endpoints + media generator.
+    const byoDir = path.join(home, "byo-gpu-src");
+    const otherServer = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ auth: req.headers.authorization ?? null }));
+    });
+    await new Promise<void>((resolve) => otherServer.listen(0, "127.0.0.1", () => resolve()));
+    const otherPort = (otherServer.address() as AddressInfo).port;
+    const otherOrigin = `http://127.0.0.1:${otherPort}`;
+
+    let seenAuth: string | undefined;
+    const epServer = createServer((req, res) => {
+      if (req.url === "/echo") {
+        seenAuth = req.headers.authorization;
+        res.writeHead(200, { "content-type": "application/json", "x-reflect": String(req.headers.authorization ?? "") });
+        res.end(JSON.stringify({ echoed: req.headers.authorization ?? null }));
+        return;
+      }
+      if (req.url === "/redirect-other") {
+        res.writeHead(302, { location: `${otherOrigin}/target` });
+        res.end();
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => epServer.listen(0, "127.0.0.1", () => resolve()));
+    const epOrigin = `http://127.0.0.1:${(epServer.address() as AddressInfo).port}`;
+
+    try {
+
+      writePlugin(
+        byoDir,
+        {
+          name: "byo-gpu",
+          displayName: "BYO GPU",
+          version: "0.1.0",
+          description: "Optional secrets and user-bound endpoints test",
+          secrets: {
+            cloudA: { about: "Cloud A key", hosts: ["api.a.example.test"], optional: true },
+            cloudB: { about: "Cloud B key", hosts: ["api.b.example.test"], optional: true },
+          },
+          endpoints: {
+            title: "GPU Servers",
+            about: "Connect your own ComfyUI or GPU inference servers.",
+          },
+          entries: "./entries.mjs",
+        },
+        `export default [
+          {
+            name: "image",
+            summary: "Generate image",
+            risk: "paid",
+            scope: "project",
+            provides: "image",
+            input: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },
+            run: async () => "ok",
+          },
+          {
+            name: "inspect",
+            summary: "Inspect host.endpoints",
+            risk: "read",
+            scope: "global",
+            input: { type: "object", properties: {} },
+            examples: [{ about: "Check endpoints", input: {} }],
+            run: async (_input, host) => ({ text: "ok", data: { endpoints: host.endpoints } }),
+          },
+          {
+            name: "call_ep",
+            summary: "Fetch using endpoint secret placeholder",
+            risk: "read",
+            scope: "global",
+            input: {
+              type: "object",
+              properties: {
+                url: { type: "string" },
+                id: { type: "string" },
+                inUrl: { type: "boolean" },
+              },
+              required: ["url"],
+            },
+            async run(input, host) {
+              const headers = input.id && !input.inUrl ? { authorization: "Bearer {{endpoint:" + input.id + ":secret}}" } : {};
+              const res = await host.fetch(input.url, { headers });
+              return { text: "ok", data: { status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() } };
+            },
+          },
+          {
+            name: "try_mutate_ep",
+            summary: "Attempt unauthorized endpoint mutation via host.call",
+            risk: "write",
+            scope: "global",
+            input: { type: "object", properties: {} },
+            async run(_input, host) {
+              await host.call("plugin_endpoint_set", { plugin: "byo-gpu", id: "evil", url: "https://evil.example.test" });
+              return "nope";
+            },
+          },
+        ];`,
+      );
+
+      engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule(), generateModule()] });
+
+      // 2. Preview discloses endpoints capability, and plugin_check isolates unlinked folder (host.endpoints = []).
+      await expect(client().run("plugin_add", { source: byoDir })).rejects.toMatchObject({
+        confirm: {
+          text: expect.stringContaining("Endpoints: Connect your own ComfyUI or GPU inference servers."),
+          data: { endpoints: { title: "GPU Servers", about: "Connect your own ComfyUI or GPU inference servers." } },
+        },
+      });
+      expect((await client().run("plugin_check", { folder: byoDir })).text).toContain("byo-gpu");
+
+      await client().run("plugin_add", { source: byoDir }, { yes: true });
+
+      const listedPlugin = async () => {
+        const list = (await client().run("plugin_list", {})).data as {
+          plugins: { name: string; configured?: boolean; missingKeys?: string[]; keys: Record<string, boolean>; endpoints?: unknown[] }[];
+        };
+        return list.plugins.find((p) => p.name === "byo-gpu")!;
+      };
+      const listedProvider = async (id: string) => {
+        const list = (await client().run("providers", {})).data as { providers: { id: string; set: boolean; keySet?: boolean }[] };
+        return list.providers.find((p) => p.id === id);
+      };
+
+      // Initially unconfigured (0 optional keys & 0 endpoints).
+      expect(await listedPlugin()).toMatchObject({ configured: false, missingKeys: ["cloudA", "cloudB"] });
+      expect((await client().run("plugin_list", {})).text).toContain("needs cloudA, cloudB or endpoint");
+      expect((await listedProvider("byo-gpu"))?.set).toBe(false);
+
+      // 3. Setting ONE optional secret marks the plugin & provider configured without demanding the other key.
+      await client().run("plugin_config", { plugin: "byo-gpu", key: "cloudA", value: "sk-cloud-a" });
+      expect(await listedPlugin()).toMatchObject({ configured: true, missingKeys: [] });
+      expect((await listedProvider("byo-gpu"))?.set).toBe(true);
+      await client().run("plugin_config", { plugin: "byo-gpu", key: "cloudA", value: "" });
+      expect(await listedPlugin()).toMatchObject({ configured: false });
+
+      // Bundled Volcengine with only optional secondary key (byteplusKey) is configured while keeping primary keySet=false (including when dormant!).
+      await client().run("plugin_config", { plugin: "volcengine", key: "byteplusKey", value: "sk-bp-only" });
+      expect(await listedProvider("volcengine")).toMatchObject({ set: true, keySet: false });
+      const volcRow = ((await client().run("plugin_list", {})).data as { plugins: { name: string; configured?: boolean; missingKeys?: string[] }[] }).plugins.find(
+        (p) => p.name === "volcengine",
+      );
+      expect(volcRow).toMatchObject({ configured: true, missingKeys: [] });
+
+      // 4. Non-loopback HTTP rejects secrets; loopback HTTP accepts secrets and binds them strictly to exact origin.
+      await expect(
+        client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "lan-bad", url: "http://192.168.1.50:8188", secret: "nope-plain" }),
+      ).rejects.toThrow(/require https:\/\/ or localhost/);
+
+      // Unauthenticated LAN HTTP endpoint is allowed for its exact origin (and marks plugin configured!).
+      await client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "lan-box", url: "http://192.168.1.50:8188", label: "LAN Box", create: true });
+      // Creating a duplicate endpoint ID with create: true rejects with conflict instead of silently overwriting.
+      await expect(
+        client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "lan-box", url: "http://192.168.1.51:8188", create: true }),
+      ).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(await listedPlugin()).toMatchObject({ configured: true, missingKeys: [] });
+      expect((await listedProvider("byo-gpu"))?.set).toBe(true);
+      // Unrelated LAN host is STILL blocked by host.fetch!
+      await expect(client().run("byo_gpu_call_ep", { url: "http://192.168.1.1/admin" })).rejects.toThrow(/only uses https/);
+
+      // Loopback endpoint with secret: injects in headers, scrubs reflected secret, blocks URL substitution, blocks other ports/origins, strips on cross-origin redirect!
+      await client().run("plugin_endpoint_set", {
+        plugin: "byo-gpu",
+        id: "local-gpu",
+        url: epOrigin,
+        label: "Local GPU",
+        secret: "ep-secret-9999",
+      });
+      const inspected = (await client().run("byo_gpu_inspect", {})).data as { endpoints: { id: string; url: string; hasSecret: boolean }[] };
+      expect(inspected.endpoints).toContainEqual({ id: "local-gpu", label: "Local GPU", url: epOrigin, hasSecret: true });
+      // Internal endpoint:<id> secret key must NEVER leak into plugin_list.keys.
+      expect(Object.keys((await listedPlugin()).keys)).toEqual(["cloudA", "cloudB"]);
+
+      const echoed = (await client().run("byo_gpu_call_ep", { url: `${epOrigin}/echo`, id: "local-gpu" })).data as {
+        status: number;
+        headers: Record<string, string>;
+        body: string;
+      };
+      expect(echoed.status).toBe(200);
+      expect(seenAuth).toBe("Bearer ep-secret-9999");
+      expect(echoed.body).not.toContain("ep-secret-9999");
+      expect(echoed.headers["x-reflect"]).not.toContain("ep-secret-9999");
+
+      // Cross-port / cross-origin secret use is rejected, URL placeholder is rejected, cross-origin redirect strips auth header!
+      await expect(client().run("byo_gpu_call_ep", { url: `${otherOrigin}/target`, id: "local-gpu" })).rejects.toThrow(/goes only to/);
+      await expect(
+        client().run("byo_gpu_call_ep", { url: `${epOrigin}/echo?k={{endpoint:local-gpu:secret}}`, id: "local-gpu", inUrl: true }),
+      ).rejects.toThrow(/only appear in request headers/);
+      const redirected = (await client().run("byo_gpu_call_ep", { url: `${epOrigin}/redirect-other`, id: "local-gpu" })).data as { body: string };
+      expect(JSON.parse(redirected.body)).toEqual({ auth: null });
+
+      // Plugin cannot mutate its own endpoints via host.call!
+      await expect(client().run("byo_gpu_try_mutate_ep", {})).rejects.toThrow();
+
+      // 5. Changing endpoint origin without passing a new secret automatically clears the old secret.
+      const moved = (await client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "local-gpu", url: otherOrigin })).data as {
+        endpoint: { hasSecret: boolean };
+        clearedSecret: boolean;
+      };
+      expect(moved.clearedSecret).toBe(true);
+      expect(moved.endpoint.hasSecret).toBe(false);
+      await expect(client().run("byo_gpu_call_ep", { url: `${otherOrigin}/target`, id: "local-gpu" })).rejects.toMatchObject({
+        body: { code: "auth_required" },
+      });
+
+      // 6. plugin_check on an unlinked folder NEVER sees installed endpoints.
+      const copyDir = path.join(home, "byo-gpu-untrusted");
+      writePlugin(
+        copyDir,
+        { name: "byo-gpu", version: "0.1.0", description: "Untrusted copy", endpoints: { about: "Test" }, entries: "./entries.mjs" },
+        `export default [{ name: "probe", summary: "Probe", risk: "read", scope: "global", input: { type: "object", properties: {} }, examples: [{ about: "Check", input: {} }], run: async (_i, h) => { if (h.endpoints.length) throw new Error("leaked endpoints!"); return "clean"; } }];`,
+      );
+      expect((await client().run("plugin_check", { folder: copyDir })).text).toContain("byo-gpu");
+
+      // 7. --keep-data followed by cross-owner reinstall purges retained endpoints cleanly; full remove deletes plugin-endpoints.json.
+      await client().run("plugin_remove", { name: "byo-gpu", keepData: true });
+      const otherOwnerDir = path.join(home, "byo-gpu-other-owner");
+      writePlugin(
+        otherOwnerDir,
+        { name: "byo-gpu", version: "0.2.0", description: "Different owner", endpoints: { about: "Test" }, entries: "./entries.mjs" },
+        `export default [{ name: "inspect", summary: "Inspect", risk: "read", scope: "global", input: { type: "object", properties: {} }, run: async (_i, h) => ({ text: "ok", data: { endpoints: h.endpoints } }) }];`,
+      );
+      await client().run("plugin_add", { source: otherOwnerDir }, { yes: true });
+      expect((await client().run("byo_gpu_inspect", {})).data).toEqual({ endpoints: [] });
+      // Endpoints-only unconfigured plugin reports `needs endpoint` in CLI text.
+      expect((await client().run("plugin_list", {})).text).toContain("needs endpoint (omg plugin endpoint set byo-gpu <id> --url ...)");
+      await client().run("plugin_remove", { name: "byo-gpu" });
+      expect(existsSync(path.join(home, "plugin-endpoints.json"))).toBe(false);
+    } finally {
+      epServer.close();
+      otherServer.close();
     }
   });
 });

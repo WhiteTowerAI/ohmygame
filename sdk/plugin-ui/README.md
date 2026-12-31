@@ -17,7 +17,7 @@ OhMyGame injects these into any page that references them by OhMyGame's addresse
 ```
 
 - **Layouts**: `<omg-panel>` builds a full-height dock tool panel (sticky `header` toolbar, scrolling body, optional docked `footer` detail bar); `<omg-page>` builds a centered settings or multi-step setup flow.
-- **Bridge (`window.omg`)**: Loading `/_ohmygame/ui/1/index.js` sets `window.omg` (`omg.call(entry, input, onProgress)`, `omg.store.get/set/remove`, `omg.state(summary, state)`, `omg.subscribe(events, fn)`, `omg.file(path)` / `omg.fileUrl(path)`, `omg.attach(item)`, `omg.copy(payload)`, `omg.openUrl(url)`, `omg.drag(el, getItem)`, and `omg.menu(event, items)`).
+- **Bridge (`window.omg`)**: Loading `/_ohmygame/ui/1/index.js` sets `window.omg` (`omg.call(entry, input, onProgress)`, `omg.store.get/set/remove`, `omg.state(summary, state)`, `omg.subscribe(events, fn)`, `omg.file(path)` / `omg.fileUrl(path)`, `omg.attach(item)`, `omg.copy(payload)`, `omg.openUrl(url)`, `omg.openPage(pageId)`, `omg.openSettings()`, `omg.drag(el, getItem)`, and `omg.menu(event, items)`).
 - **Types & editor support**:
   - `@ohmygame/plugin-ui` types the messages and `OmgBridge` (`PageRequest`, `PageReply`, `PageEvent`, `CallResult`, `PageDropItem`, `OmgBridge`).
   - `@ohmygame/plugin-ui/ui/1` types the custom elements, their attributes, and `window.omg`.

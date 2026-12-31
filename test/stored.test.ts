@@ -20,7 +20,8 @@ import { install as installSkill, installedIds, recordsAt } from "../packages/en
 import { fileProblem } from "../packages/engine/src/core/errors.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
-import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
+import { PluginStore } from "../packages/engine/src/plugins/store.ts";
+import { refuseUnreadable, writeStoredAsync } from "../packages/engine/src/core/stored.ts";
 
 let home: string;
 beforeEach(() => {
@@ -42,6 +43,11 @@ const stores: [string, string, () => unknown][] = [
   ["MCP servers", "mcp-servers.json", () => new McpServers(home).save([], {})],
   ["MCP servers' values", "mcp-secrets.json", () => new McpServers(home).save([], {})],
   ["installed skills", "skills.json", () => installSkill(home, { scope: "global" }, { source: "local", skills: [], done() {} }, [], false)],
+  ["plugin endpoints", "plugin-endpoints.json", () => {
+    const ps = new PluginStore(home, "0.0.0-test");
+    refuseUnreadable(ps.readEndpoints(), ps.endpointsFile);
+    return ps.writeEndpoints({ demo: { local: { url: "http://127.0.0.1:8188" } } });
+  }],
   ["scheduled messages", "chat-later.json", () => {
     const later = new Later(home, hooks);
     later.start();
@@ -57,6 +63,7 @@ const quiet: [string, string, () => unknown][] = [
   ["MCP clients", "mcp-clients.json", () => new McpClients(home, new Config(home)).called("someone")],
   ["web sessions", "web.json", () => new WebAccess(home).listening(4321)],
   ["telemetry id", "telemetry.json", () => new Telemetry({ home, config: new Config(home), version: "0.0.0-test" }).deviceId()],
+  ["plugin dynamic models cache", "plugins-models-cache.json", () => new PluginStore(home, "0.0.0-test").setModelsCache("demo", { version: "0.1.0", sha256: "abc", entries: {} })],
 ];
 
 describe.each([
@@ -70,9 +77,9 @@ describe.each([
     expect(readFileSync(path.join(home, file), "utf8")).toBe(text);
   });
 
-  test.each(quiet)("%s are left as they are", (_name, file, change) => {
+  test.each(quiet)("%s are left as they are", async (_name, file, change) => {
     writeFileSync(path.join(home, file), text);
-    change();
+    await change();
     expect(readFileSync(path.join(home, file), "utf8")).toBe(text);
   });
 

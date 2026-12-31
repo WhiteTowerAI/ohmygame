@@ -102,7 +102,15 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
   return all?.filter((page) => page.place === place);
 }
 
+/** Finds one declared page of `plugin` by `id` (loading the cached page list on demand when needed). */
+export async function findPluginPage(plugin: string, id: string): Promise<PluginPageInfo | undefined> {
+  if (!pages) await refreshPluginPages();
+  return pages?.find((page) => page.plugin === plugin && page.id === id);
+}
+
 export const pluginPagePath = (page: Pick<PluginPageInfo, "plugin" | "id">) => `/plugin/${encodeURIComponent(page.plugin)}/${encodeURIComponent(page.id)}`;
+/** Path to a plugin's Settings tab inside Plugins. */
+export const pluginSettingsPath = (plugin: string) => `/plugins/${encodeURIComponent(plugin)}?tab=settings`;
 /** A Settings section's id for a plugin's settings page. */
 export const pluginSection = (page: Pick<PluginPageInfo, "plugin" | "id">) => `plugin:${page.plugin}:${page.id}`;
 

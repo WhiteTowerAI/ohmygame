@@ -49,13 +49,15 @@ export interface ContextMenuItem {
 /**
  * What happened, for a page that subscribed. `job.finished`: an entry that changes something finished; its `files`
  * are relative to the project. `chat.finished`: an agent's turn in a chat ended. `process.changed`: one of this
- * plugin's managed background processes (`host.process`) started or exited. A page outside a project hears every
+ * plugin's managed background processes (`host.process`) started or exited. `secret.changed`: one of this plugin's
+ * declared secrets was configured or cleared (booleans only, never raw values). A page outside a project hears every
  * project's, with `project`.
  */
 export type PageEvent =
   | { type: "job.finished"; data: { entry: string; status: "succeeded" | "failed" | "cancelled"; subject?: string; files: string[]; project?: string } }
   | { type: "chat.finished"; data: { chat: string; project?: string } }
-  | { type: "process.changed"; data: { id: string; program: string; status: "running" | "exited"; pid?: number; exitCode?: number | null; signal?: string | null; stopped?: boolean; project?: string } };
+  | { type: "process.changed"; data: { id: string; program: string; status: "running" | "exited"; pid?: number; exitCode?: number | null; signal?: string | null; stopped?: boolean; project?: string } }
+  | { type: "secret.changed"; data: { key: string; configured: boolean } };
 
 export type PageRequest =
   /**
@@ -73,6 +75,8 @@ export type PageRequest =
   | { omg: "copy"; id: string | number; text?: string; imageUrl?: string }
   /** Asks the host to open an external `https://` (or local loopback `http://`) URL in the browser after user confirmation. */
   | { omg: "open-url"; id: string | number; url: string }
+  /** Navigates to another declared page of this plugin (`page`), or opens this plugin's native Settings view when `page` is omitted. */
+  | { omg: "open-page"; id: string | number; page?: string }
   /** Says what the page shows now, for agents (`omg panels`); no answer. `summary` is a sentence, `state` up to 64 KB of JSON. */
   | { omg: "state"; summary?: string; state?: unknown }
   /** Hears these events from now on, as `event` messages; no answer. An empty list hears none. */
@@ -83,7 +87,7 @@ export type PageRequest =
   | { omg: "drag-end"; x?: number; y?: number; cancelled?: boolean };
 
 export type PageReply =
-  /** A call's CallResult, a file's ProjectFile, the store's StoreResult, or `{ ok: true }` for `attach`/`copy`/`open-url`. */
+  /** A call's CallResult, a file's ProjectFile, the store's StoreResult, or `{ ok: true }` for `attach`/`copy`/`open-url`/`open-page`. */
   | { omg: "result"; id: string | number; result: CallResult | ProjectFile | StoreResult | { ok: true } }
   | { omg: "progress"; id: string | number; progress: Progress }
   /** Also the answer to a request this OhMyGame doesn't know: a newer one may. */
@@ -107,6 +111,8 @@ export interface OmgBridge {
   attach(item: PageDropItem): Promise<{ ok: true }>;
   copy(payload: string | { text?: string; imageUrl?: string }): Promise<{ ok: true }>;
   openUrl(url: string): Promise<{ ok: true }>;
+  openPage(pageId: string): Promise<{ ok: true }>;
+  openSettings(): Promise<{ ok: true }>;
   drag(element: HTMLElement, source: (() => PageDropItem | null | undefined) | PageDropItem): () => void;
   menu(event: MouseEvent, items: ContextMenuItem[]): void;
   menu(x: number, y: number, items: ContextMenuItem[]): void;

@@ -87,10 +87,14 @@ process.on("message", async (message) => {
   const run = message.run;
   const controller = new AbortController();
   runs.set(run, controller);
+  const configuredSecrets = new Set(Array.isArray(message.configuredSecrets) ? message.configuredSecrets : []);
+  const endpoints = Object.freeze((Array.isArray(message.endpoints) ? message.endpoints : []).map((ep) => Object.freeze({ ...ep })));
   const host = {
     signal: controller.signal,
     project: message.project,
     data: process.argv[2],
+    hasSecret: (name) => configuredSecrets.has(String(name)),
+    endpoints,
     progress: (text, detail) => {
       const fraction = typeof detail === "number" ? detail : detail && typeof detail === "object" ? detail.fraction : undefined;
       const prompt = Boolean(detail && typeof detail === "object" && detail.prompt === true);
@@ -204,10 +208,21 @@ export interface SaveCredit {
   url?: string;
 }
 
+export interface RuntimeEndpoint {
+  readonly id: string;
+  readonly label?: string;
+  readonly url: string;
+  readonly hasSecret: boolean;
+}
+
 /** What a run may ask the engine for. */
 export interface RunHooks {
   signal: AbortSignal;
   project?: string;
+  /** Secret names declared in `manifest.secrets` that currently have a configured value (booleans only, never raw values). */
+  configuredSecrets?: string[];
+  /** Read-only snapshot of user-configured endpoints for this plugin (never contains raw endpoint secrets). */
+  endpoints?: RuntimeEndpoint[];
   progress(message: string, detail?: ProgressDetail): void;
   fetch(request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer>;
   save(file: string, body: Uint8Array, credit?: SaveCredit): Promise<string>;
@@ -447,7 +462,15 @@ export class PluginProcess {
     try {
       const sent = this.#send(
         child,
-        { type: "run", run, entry, input, ...(hooks.project ? { project: hooks.project } : {}) },
+        {
+          type: "run",
+          run,
+          entry,
+          input,
+          ...(hooks.project ? { project: hooks.project } : {}),
+          ...(hooks.configuredSecrets?.length ? { configuredSecrets: hooks.configuredSecrets } : {}),
+          ...(hooks.endpoints?.length ? { endpoints: hooks.endpoints } : {}),
+        },
         () => {
           const pending = this.#runs.get(run);
           if (pending) pending.reject(this.#failure("stopped"));
@@ -532,7 +555,12 @@ export class PluginProcess {
     if (message.type === "result") return running.resolve(message.result);
     if (message.type === "failed") {
       this.#onLog?.("error", message.message);
-      return running.reject(running.cause ?? new EngineError("failed", message.message));
+      const cause =
+        running.cause &&
+        (running.cause.code === "auth_required" || (running.cause.message.length > 0 && message.message.includes(running.cause.message)))
+          ? running.cause
+          : undefined;
+      return running.reject(cause ?? new EngineError("failed", message.message));
     }
     if (message.type === "progress") {
       const fraction = typeof message.fraction === "number" && Number.isFinite(message.fraction) ? message.fraction : undefined;

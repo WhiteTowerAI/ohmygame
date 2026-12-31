@@ -121,7 +121,10 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
       const properties = inputsOf(entry);
       const owner = entry.command[0]!;
       const named = choices(properties.model);
-      const ids = named ?? [entry.command.slice(1).join("-")];
+      const emptyModelList =
+        (Array.isArray(properties.model?.enum) && properties.model.enum.length === 0) ||
+        (Array.isArray(properties.model?.anyOf) && properties.model.anyOf.length === 0);
+      const ids = named ?? (emptyModelList ? [] : [entry.command.slice(1).join("-")]);
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
       if (properties.model?.const !== undefined && typeof (properties.model as { title?: unknown }).title === "string") {
         titles.set(properties.model.const, (properties.model as { title: string }).title);

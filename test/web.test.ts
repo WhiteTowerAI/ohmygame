@@ -1722,6 +1722,127 @@ describe("web UI", () => {
     }
   }, 60_000);
 
+  test("plugin Settings views offer host-native sidebar navigation, omg.openPage/openSettings work cleanly, and secret.changed updates subscribed iframes without reload", async () => {
+    buildWeb();
+    await engine.close();
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] });
+    const pluginDir = path.join(home, "nav-demo-src");
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      path.join(pluginDir, "omg-plugin.json"),
+      JSON.stringify({
+        name: "nav-demo",
+        displayName: "Nav Demo",
+        version: "0.1.0",
+        description: "Navigation and secret.changed E2E test",
+        secrets: { apiKey: { about: "Demo key", hosts: ["api.example.test"] } },
+        endpoints: { title: "Demo Servers", about: "Connect your own inference servers." },
+        pages: [
+          { id: "studio", place: "sidebar", file: "studio.html", title: "Demo Studio" },
+          { id: "cfg", place: "settings", file: "cfg.html", title: "Demo Config" },
+        ],
+      }),
+    );
+    writeFileSync(
+      path.join(pluginDir, "studio.html"),
+      `<!doctype html><html><head><link rel="stylesheet" href="/_ohmygame/plugin-ui.css"><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body>
+        <button id="go-settings">Go Settings</button>
+        <button id="go-missing">Go Missing</button>
+        <div id="err"></div>
+        <script type="module">
+          document.getElementById("go-settings").addEventListener("click", () => omg.openSettings());
+          document.getElementById("go-missing").addEventListener("click", async () => {
+            try { await omg.openPage("missing"); } catch (e) { document.getElementById("err").textContent = e.message; }
+          });
+        </script>
+      </body></html>`,
+    );
+    writeFileSync(
+      path.join(pluginDir, "cfg.html"),
+      `<!doctype html><html><head><link rel="stylesheet" href="/_ohmygame/plugin-ui.css"><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body>
+        <button id="go-studio">Go Studio</button>
+        <div id="secret-state">initial</div>
+        <div id="boot-id"></div>
+        <script type="module">
+          document.getElementById("boot-id").textContent = String(Math.random());
+          omg.subscribe(["secret.changed"], ({ data }) => {
+            document.getElementById("secret-state").textContent = data.key + ":" + String(data.configured);
+          });
+          document.getElementById("go-studio").addEventListener("click", () => omg.openPage("studio"));
+        </script>
+      </body></html>`,
+    );
+    await tokenClient().run("plugin_add", { source: pluginDir }, { yes: true });
+    const cookie = await signIn();
+    await fetch(`${engine.url}/v1/ui`, {
+      method: "PUT",
+      headers: { cookie, "x-omg-web": "1", "content-type": "application/json" },
+      body: JSON.stringify({ values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } }),
+    });
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const openUrl = (data as { url: string }).url;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `if (window === window.top) { localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6"); }`,
+      });
+
+      await page.goto(openUrl);
+      await page.waitForSelector(".home-page");
+
+      // 1. Settings › Plugins page natively renders an Open Demo Studio button in the header.
+      await page.evaluate(`history.pushState(null, "", "/settings/plugin:nav-demo:cfg"); dispatchEvent(new PopStateEvent("popstate"));`);
+      const openStudioBtn = page.getByRole("button", { name: "Open Demo Studio" });
+      await openStudioBtn.waitFor();
+      await openStudioBtn.click();
+      await page.waitForURL("**/plugin/nav-demo/studio");
+
+      // 2. Inside sidebar iframe, unknown page rejects cleanly and omg.openSettings() opens /plugins/nav-demo on Settings tab.
+      const studioFrame = page.frameLocator("iframe.plugin-panel");
+      await studioFrame.locator("#go-missing").click();
+      await expect.poll(() => studioFrame.locator("#err").textContent()).toContain("nav-demo has no page missing");
+      await studioFrame.locator("#go-settings").click();
+      await page.waitForURL("**/plugins/nav-demo");
+      await page.getByRole("tabpanel", { name: enLocale.plugins.settings }).waitFor();
+      await page.getByRole("button", { name: "Open Demo Studio" }).waitFor();
+
+      // 2b. Native Endpoints section lets the user add an endpoint through the shared dialog cleanly and rejects duplicate IDs.
+      await page.getByRole("button", { name: enLocale.plugins.endpointsAdd }).click();
+      const epDialog = page.getByRole("dialog");
+      await epDialog.getByLabel(enLocale.plugins.endpointsLabelField).fill("Home GPU");
+      await epDialog.getByLabel(enLocale.plugins.endpointsUrlField).fill("https://gpu.example.test");
+      await epDialog.getByLabel(enLocale.plugins.endpointsSecretField).fill("ep-ui-secret");
+      await epDialog.getByRole("button", { name: enLocale.common.save }).click();
+      await page.getByText("Home GPU").waitFor();
+      await page.getByText(enLocale.plugins.endpointsSecretSaved).waitFor();
+      await page.getByRole("button", { name: enLocale.plugins.endpointsAdd }).click();
+      await epDialog.getByLabel(enLocale.plugins.endpointsLabelField).fill("Home GPU");
+      await epDialog.getByText(enLocale.plugins.endpointsDuplicateId.replace("{{id}}", "home-gpu")).waitFor();
+      await epDialog.getByRole("button", { name: enLocale.common.cancel }).click();
+
+      // 3. Embedded settings iframe receives live secret.changed without reloading when apiKey is configured.
+      const cfgFrame = page.frameLocator("iframe.plugin-panel");
+      await cfgFrame.locator("#secret-state").waitFor();
+      const bootBefore = await cfgFrame.locator("#boot-id").textContent();
+      await tokenClient().run("plugin_config", { plugin: "nav-demo", key: "apiKey", value: "sk-live-nav-secret" });
+      await expect.poll(() => cfgFrame.locator("#secret-state").textContent()).toBe("apiKey:true");
+      expect(await cfgFrame.locator("#boot-id").textContent()).toBe(bootBefore);
+
+      // 4. omg.openPage("studio") navigates cleanly back to the sidebar page.
+      await cfgFrame.locator("#go-studio").click();
+      await page.waitForURL("**/plugin/nav-demo/studio");
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
   test("sidebar separates fixed core nav from scrollable plugin apps and Quick access, and Home groups home cards cleanly", async () => {
     buildWeb();
     await engine.close();

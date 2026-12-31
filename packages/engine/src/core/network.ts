@@ -26,6 +26,13 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const NO_PROXY = "localhost,127.0.0.1,::1";
 const VARIABLES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"] as const;
 
+/** Parses a strict dotted-quad IPv4 address (`0..255`, no leading zeros); returns `undefined` for domains or malformed strings. */
+export function parseIpv4Octets(address: string): [number, number, number, number] | undefined {
+  const parts = address.split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^(?:0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) return undefined;
+  return [Number(parts[0]), Number(parts[1]), Number(parts[2]), Number(parts[3])];
+}
+
 let proxy: string | undefined;
 let bypass: string[] = [];
 let agent: Agent | undefined;

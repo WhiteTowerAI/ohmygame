@@ -162,6 +162,7 @@ export interface CustomProviderSummary {
   extraModels?: { models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
   plugin?: string;
   pluginKey?: string;
+  dynamicModels?: true;
   custom?: {
     url: string;
     api: string;

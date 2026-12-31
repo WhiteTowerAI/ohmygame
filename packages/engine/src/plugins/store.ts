@@ -6,7 +6,8 @@ import { statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { keyedLock, parseStored, readText, refuseUnreadable, type Stored, writeStoredAsync } from "../core/stored.ts";
-import { checkEntry, type EntrySpec, type MediaKind } from "./manifest.ts";
+import { type DynamicModelOverlay, validateCachedOverlay } from "./dynamic-models.ts";
+import { checkEntry, ENDPOINT_ID, type EntrySpec, type MediaKind } from "./manifest.ts";
 
 export interface Installed {
   source: string;
@@ -39,6 +40,17 @@ export interface CachedPluginSpecs {
   specs: EntrySpec[];
 }
 
+export interface CachedPluginModels {
+  version: string;
+  sha256: string;
+  entries: Record<string, DynamicModelOverlay>;
+}
+
+export interface StoredPluginEndpoint {
+  url: string;
+  label?: string;
+}
+
 export interface GitHubCachedRelease {
   at: number;
   etag?: string;
@@ -54,8 +66,37 @@ interface PendingReview {
 }
 
 const SPEC_CACHE_VERSION = 1;
+const MODELS_CACHE_VERSION = 1;
+const ENDPOINTS_VERSION = 1;
 const REVIEW_TTL_MS = 15 * 60_000;
 const MAX_REVIEWS = 64;
+
+/** Parses `<home>/plugin-endpoints.json` into validated `plugin -> id -> { url, label? }` maps. */
+export function parsePluginEndpoints(raw: string | undefined): Stored<Record<string, Record<string, StoredPluginEndpoint>>> {
+  return parseStored(raw, {} as Record<string, Record<string, StoredPluginEndpoint>>, (value) => {
+    if (value.version !== ENDPOINTS_VERSION || !value.plugins || typeof value.plugins !== "object" || Array.isArray(value.plugins)) return undefined;
+    const out: Record<string, Record<string, StoredPluginEndpoint>> = {};
+    for (const [plugin, map] of Object.entries(value.plugins as Record<string, unknown>)) {
+      if (!map || typeof map !== "object" || Array.isArray(map)) return undefined;
+      const clean: Record<string, StoredPluginEndpoint> = {};
+      for (const [id, entry] of Object.entries(map as Record<string, unknown>)) {
+        if (!ENDPOINT_ID.test(id) || !entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+        const record = entry as { url?: unknown; label?: unknown };
+        if (typeof record.url !== "string" || !record.url.trim()) return undefined;
+        if (record.label !== undefined && typeof record.label !== "string") return undefined;
+        const label = typeof record.label === "string" ? record.label.trim() : undefined;
+        clean[id] = { url: record.url.trim(), ...(label ? { label } : {}) };
+      }
+      if (Object.keys(clean).length) out[plugin] = clean;
+    }
+    return out;
+  });
+}
+
+/** Reads `<home>/plugin-endpoints.json` non-strictly for cross-module readiness checks (e.g. Providers). */
+export function readPluginEndpoints(home: string): Record<string, Record<string, StoredPluginEndpoint>> {
+  return parsePluginEndpoints(readText(path.join(home, "plugin-endpoints.json"))).value;
+}
 
 /** Bounded in-memory store binding previewed install/update approvals to exact staged candidates. */
 export class ReviewStore {
@@ -112,18 +153,23 @@ export class PluginStore {
   readonly home: string;
   readonly pluginsDir: string;
   readonly stateFile: string;
+  readonly endpointsFile: string;
   readonly specCacheFile: string;
+  readonly modelsCacheFile: string;
   readonly githubCacheFile: string;
   readonly #cacheRelease: string;
   readonly #log: (message: string) => void;
   readonly #withSpecCache = keyedLock();
+  readonly #withModelsCache = keyedLock();
   #githubCache?: { stamp: string; repos: Record<string, GitHubCachedRelease> };
 
   constructor(home: string, cacheRelease: string, log: (message: string) => void = () => {}) {
     this.home = home;
     this.pluginsDir = path.join(home, "plugins");
     this.stateFile = path.join(home, "plugins.json");
+    this.endpointsFile = path.join(home, "plugin-endpoints.json");
     this.specCacheFile = path.join(home, "plugins-spec-cache.json");
+    this.modelsCacheFile = path.join(home, "plugins-models-cache.json");
     this.githubCacheFile = path.join(home, "plugins-github.json");
     this.#cacheRelease = cacheRelease;
     this.#log = log;
@@ -140,6 +186,19 @@ export class PluginStore {
   async writeState(state: PluginState): Promise<void> {
     refuseUnreadable(this.loadState(), this.stateFile);
     await writeStoredAsync(this.stateFile, state);
+  }
+
+  readEndpoints(): Stored<Record<string, Record<string, StoredPluginEndpoint>>> {
+    return parsePluginEndpoints(readText(this.endpointsFile));
+  }
+
+  async writeEndpoints(plugins: Record<string, Record<string, StoredPluginEndpoint>>): Promise<void> {
+    const clean: Record<string, Record<string, StoredPluginEndpoint>> = {};
+    for (const [name, map] of Object.entries(plugins)) {
+      if (Object.keys(map).length) clean[name] = map;
+    }
+    if (Object.keys(clean).length) await writeStoredAsync(this.endpointsFile, { version: ENDPOINTS_VERSION, plugins: clean });
+    else await rm(this.endpointsFile, { force: true });
   }
 
   readSpecCache(): Stored<Record<string, CachedPluginSpecs>> {
@@ -227,6 +286,81 @@ export class PluginStore {
 
   drainSpecCache(): Promise<void> {
     return this.#withSpecCache("spec-cache", async () => {});
+  }
+
+  readModelsCache(): Stored<Record<string, CachedPluginModels>> {
+    let text: string | undefined;
+    try {
+      text = readText(this.modelsCacheFile);
+    } catch {
+      return { value: {}, unreadable: true };
+    }
+    return parseStored(text, {} as Record<string, CachedPluginModels>, (value) =>
+      value.version === MODELS_CACHE_VERSION && value.plugins && typeof value.plugins === "object" && !Array.isArray(value.plugins)
+        ? (value.plugins as Record<string, CachedPluginModels>)
+        : undefined,
+    );
+  }
+
+  readValidCachedModels(
+    name: string,
+    version: string,
+    sha256: string,
+    baseSpecs: readonly EntrySpec[],
+    snapshot?: Record<string, CachedPluginModels>,
+  ): Record<string, DynamicModelOverlay> | undefined {
+    const entry = (snapshot ?? this.readModelsCache().value)[name];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+    if (entry.version !== version || entry.sha256 !== sha256 || !entry.entries || typeof entry.entries !== "object" || Array.isArray(entry.entries)) {
+      return undefined;
+    }
+    const byName = new Map(baseSpecs.filter((spec) => spec.provides && spec.modelSource).map((spec) => [spec.name, spec]));
+    if (!byName.size) return undefined;
+    const valid: Record<string, DynamicModelOverlay> = {};
+    for (const [entryName, rawOverlay] of Object.entries(entry.entries)) {
+      const base = byName.get(entryName);
+      if (!base) continue;
+      const overlay = validateCachedOverlay(rawOverlay, base.input);
+      if (overlay) valid[entryName] = overlay;
+    }
+    return Object.keys(valid).length ? valid : undefined;
+  }
+
+  mutateModelsCache(mutate: (plugins: Record<string, CachedPluginModels>) => boolean, isClosing?: () => boolean): Promise<void> {
+    return this.#withModelsCache("models-cache", async () => {
+      if (isClosing?.()) return;
+      const stored = this.readModelsCache();
+      if (stored.unreadable) return;
+      const plugins = { ...stored.value };
+      if (!mutate(plugins)) return;
+      try {
+        if (Object.keys(plugins).length) await writeStoredAsync(this.modelsCacheFile, { version: MODELS_CACHE_VERSION, plugins });
+        else await rm(this.modelsCacheFile, { force: true });
+      } catch (cause) {
+        this.#log(`plugin models cache: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+    });
+  }
+
+  setModelsCache(name: string, entry: CachedPluginModels, isClosing?: () => boolean): Promise<void> {
+    return this.mutateModelsCache((plugins) => {
+      const existing = plugins[name];
+      if (existing && JSON.stringify(existing) === JSON.stringify(entry)) return false;
+      plugins[name] = entry;
+      return true;
+    }, isClosing);
+  }
+
+  deleteModelsCache(name: string, isClosing?: () => boolean): Promise<void> {
+    return this.mutateModelsCache((plugins) => {
+      if (!(name in plugins)) return false;
+      delete plugins[name];
+      return true;
+    }, isClosing);
+  }
+
+  drainModelsCache(): Promise<void> {
+    return this.#withModelsCache("models-cache", async () => {});
   }
 
   readGitHubCache(): Record<string, GitHubCachedRelease> {

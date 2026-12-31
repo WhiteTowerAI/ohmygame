@@ -15,6 +15,7 @@ import { allWords, t, type Words, wordsIn } from "../i18n.ts";
 import { shortFolderPath, within } from "../paths.ts";
 import {
   ArrowLeftRight,
+  ArrowRight,
   Ban,
   Box,
   ChevronDown,
@@ -46,6 +47,7 @@ import {
 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
+import { pluginPagePath } from "../plugin-pages.tsx";
 import { aggregateRunStatus, projectRunStatus, studioAttentionTone, useProjectAlerts } from "../run-alerts.ts";
 import { follow, PageHeader, projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import type { Project } from "../engine.ts";
@@ -53,6 +55,7 @@ import { startFromTemplate, startProject } from "./new-game.tsx";
 import { classifyPluginStudioLifecycle } from "./project-refresh.ts";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { type PluginEndpointRow, PluginEndpointsSection, type PluginEndpointsSpec } from "./plugin-endpoints.tsx";
 import { AsksList, followFromMine, KeyField, keyNote, ModalPanel, PluginOptions, PluginProcessesSection, StudioRunActivity, TryProject, type Used, usedCommands, usesAi } from "./plugin-shared.tsx";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ProviderCard } from "./providers.tsx";
@@ -98,10 +101,15 @@ interface Installed {
   entries: string[];
   templates?: { name: string; title: Words }[];
   keys: Record<string, boolean>;
+  missingKeys?: string[];
+  configured?: boolean;
+  optionalKeys?: string[];
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
   /** Where each key is sent, and nowhere else. */
   keyHosts: Record<string, string[]>;
+  endpointsSpec?: PluginEndpointsSpec;
+  endpoints?: PluginEndpointRow[];
   uses?: Used[];
   problems: string[];
   /** A newer version that comes with this version of OhMyGame. */
@@ -221,7 +229,8 @@ type Listed = Facts & { name: string; title: string; icon?: string; description:
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const titleOf = pluginTitle;
-const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
+const needsKey = (plugin: Installed) =>
+  plugin.configured !== undefined ? !plugin.configured : Object.values(plugin.keys).some((set) => !set);
 /** Whether a plugin belongs to the Built-in models & agents section (stays stable when configured/materialized). */
 const isBuiltInGroup = (plugin: Pick<Installed, "seeded" | "builtIn">) => Boolean(plugin.seeded ?? plugin.builtIn);
 /** Built-in providers stay quiet until the user configures them; non-built-in plugins surface missing keys proactively. */
@@ -811,24 +820,56 @@ export function Plugins({ selected }: { selected?: string }) {
         if (event.type === "plugin.changed") {
           scheduleInstalled();
           void refreshProjects();
-        } else if (event.type === "plugin.event" && (event.data as { event?: string })?.event === "process.changed") scheduleProcessState();
+        } else if (event.type === "providers.changed") {
+          scheduleInstalled();
+        } else if (event.type === "plugin.event") {
+          const kind = (event.data as { event?: string })?.event;
+          if (kind === "process.changed") scheduleProcessState();
+          else if (kind === "secret.changed") scheduleInstalled();
+        }
       }),
     [scheduleInstalled, scheduleProcessState],
   );
 
-  // Deep link `/plugins/<name>` selects the plugin directly inside Installed's 2-pane split.
+  const lastSelected = useRef(selected);
+  const [detailTab, setDetailTab] = useState<{ tab: "about" | "settings"; seq: number }>(() => ({
+    tab: selected && new URLSearchParams(location.search).get("tab") === "settings" ? "settings" : "about",
+    seq: 0,
+  }));
+
+  // Deep link `/plugins/<name>` (and `/plugins/<name>?tab=settings`) selects the plugin directly inside Installed's 2-pane split.
   useEffect(() => {
-    if (selected) {
-      setTab("installed");
-      setViewing(undefined);
-      setHistoryStack([]);
-      return;
-    }
-    const requested = tabFromQuery();
-    if (requested) {
-      setTab(requested);
-      history.replaceState(null, "", location.pathname);
-    }
+    const syncDetail = (fromPopstate: boolean) => {
+      if (selected) {
+        const pathPlugin = location.pathname.startsWith("/plugins/") ? decodeURIComponent(location.pathname.slice("/plugins/".length)) : undefined;
+        // Ignore a `popstate` fired while navigating to a different plugin so the destination owns `?tab=settings`.
+        if (pathPlugin !== selected) return;
+        setTab("installed");
+        setViewing(undefined);
+        setHistoryStack([]);
+        const wantSettings = new URLSearchParams(location.search).get("tab") === "settings";
+        if (wantSettings) {
+          setDetailTab((prev) => ({ tab: "settings", seq: prev.seq + 1 }));
+          history.replaceState(null, "", location.pathname);
+        } else if (fromPopstate || lastSelected.current !== selected) {
+          setDetailTab((prev) => (prev.tab === "about" ? prev : { tab: "about", seq: prev.seq + 1 }));
+        }
+        lastSelected.current = selected;
+        return;
+      }
+      if (location.pathname !== "/plugins") return;
+      lastSelected.current = undefined;
+      setDetailTab((prev) => (prev.tab === "about" ? prev : { tab: "about", seq: prev.seq + 1 }));
+      const requested = tabFromQuery();
+      if (requested) {
+        setTab(requested);
+        history.replaceState(null, "", location.pathname);
+      }
+    };
+    syncDetail(false);
+    const onPop = () => syncDetail(true);
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
   }, [selected]);
 
   const closeModal = useCallback(() => {
@@ -1397,6 +1438,8 @@ export function Plugins({ selected }: { selected?: string }) {
                 stars={market.stars[open.source.replace(/^market:/, "")] ?? market.stars[open.name]}
                 repository={repositoryOf(open)}
                 local={local}
+                initialTab={selected === open.name ? detailTab.tab : "about"}
+                initialTabSeq={selected === open.name ? detailTab.seq : 0}
                 toggleIn={narrow ? "header" : openHasRowSwitch ? undefined : "rail"}
                 toggling={togglingPlugin === open.name}
                 onToggle={(enabled) => togglePlugin(open.name, enabled)}
@@ -2157,6 +2200,7 @@ function PluginPage({
   repository,
   local,
   initialTab = "about",
+  initialTabSeq = 0,
   toggleIn,
   toggling,
   onToggle,
@@ -2172,6 +2216,7 @@ function PluginPage({
   repository?: string;
   local: boolean;
   initialTab?: "about" | "settings";
+  initialTabSeq?: number;
   toggleIn?: "header" | "rail";
   toggling: boolean;
   onToggle: (enabled: boolean) => Promise<void>;
@@ -2192,8 +2237,13 @@ function PluginPage({
   const service = Boolean(plugin.provides?.length);
   const options = usesAi(plugin.uses) || Boolean(plugin.ai) || Boolean(plugin.programs?.length);
   const settingsPages = (plugin.pages ?? []).filter((page) => page.place === "settings");
-  const settings = keys.length > 0 || service || options || settingsPages.length > 0;
+  const sidebarPages = (plugin.pages ?? []).filter((page) => page.place === "sidebar");
+  const settings = keys.length > 0 || Boolean(plugin.endpointsSpec) || service || options || settingsPages.length > 0;
   const [tab, setTab] = useState<"about" | "settings">(settings && initialTab === "settings" ? "settings" : "about");
+  useEffect(() => {
+    if (initialTabSeq === 0) return;
+    setTab(settings && initialTab === "settings" ? "settings" : "about");
+  }, [initialTab, initialTabSeq, settings]);
   const [trying, setTrying] = useState<string>();
   const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
   const devProject = plugin.dev ? projects.find((project) => projectKind(project) === "plugin" && !project.missing && within(project.root, plugin.source) !== undefined) : undefined;
@@ -2246,7 +2296,9 @@ function PluginPage({
   const [updating, setUpdating] = useState(false);
   const [activating, setActivating] = useState(false);
   const [notice, setNotice] = useState<string>();
-  const dormantWithKey = Boolean(plugin.builtIn && !plugin.agents?.length && Object.values(plugin.keys).some(Boolean));
+  const dormantWithKey = Boolean(
+    plugin.builtIn && !plugin.agents?.length && (Object.values(plugin.keys).some(Boolean) || Boolean(plugin.endpoints?.length)),
+  );
   const activateDormant = async () => {
     setActivating(true);
     setFailed(undefined);
@@ -2520,7 +2572,31 @@ function PluginPage({
         </>
       ) : (
         <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")}>
+          {sidebarPages.length > 0 && !plugin.disabled && !plugin.problems.length ? (
+            <div className="plugin-settings-links">
+              {sidebarPages.map((page) => (
+                <Button
+                  key={page.id}
+                  size="sm"
+                  variant="secondary"
+                  icon={<ArrowRight size="sm" />}
+                  onClick={() => navigate(pluginPagePath({ plugin: plugin.name, id: page.id }))}
+                >
+                  {t("plugins.openPage", { title: page.title ? wordsIn(page.title) : titleOf(plugin) })}
+                </Button>
+              ))}
+            </div>
+          ) : null}
           {service ? <ProviderCard plugin={plugin.name} fallback={keysSection} onChanged={onChanged} /> : keysSection}
+          {plugin.endpointsSpec ? (
+            <PluginEndpointsSection
+              plugin={plugin.name}
+              spec={plugin.endpointsSpec}
+              endpoints={plugin.endpoints ?? []}
+              local={local}
+              onChanged={onChanged}
+            />
+          ) : null}
           {settingsPages.length > 0 ? (
             !plugin.disabled && !plugin.problems.length ? (
               settingsPages.map((page) => (

@@ -169,6 +169,7 @@ export default [
     risk: "paid",
     scope: "project",
     provides: "image",
+    modelSource: "models",
     positional: ["prompt"],
     input: {
       type: "object",
@@ -219,6 +220,7 @@ export default [
     risk: "paid",
     scope: "project",
     provides: "video",
+    modelSource: "models",
     positional: ["prompt"],
     input: {
       type: "object",
@@ -347,7 +349,30 @@ export default [
       const records = (await json(host, kind === "video" ? "/videos/models" : "/images/models", POLL_FETCH)).data ?? [];
       const models = records
         .filter((record) => typeof record?.id === "string" && (kind === "video" || strings(record.architecture?.output_modalities).includes("image")))
-        .map((record) => (kind === "video" ? videoModel(record) : { id: record.id, name: record.name ?? record.id, references: strings(record.architecture?.input_modalities).includes("image") }))
+        .map((record) => {
+          if (kind === "video") {
+            const info = videoModel(record);
+            const properties = {
+              ...(info.durations.length ? { seconds: { enum: info.durations, default: info.durations[0] } } : {}),
+              ...(info.resolutions.length ? { resolution: { enum: info.resolutions, default: info.resolutions[0] } } : {}),
+              ...(info.aspectRatios.length ? { aspectRatio: { enum: info.aspectRatios, default: info.aspectRatios[0] } } : {}),
+              ...(info.references > 0 ? { images: { maxItems: info.references } } : { images: false }),
+              ...(info.supportsVideo ? {} : { videos: false }),
+              ...(info.supportsAudio ? {} : { audios: false }),
+              ...(info.references > 0 ? {} : { imagesAs: false }),
+            };
+            return { ...info, title: info.name, ...(Object.keys(properties).length ? { properties } : {}) };
+          }
+          const references = strings(record.architecture?.input_modalities).includes("image");
+          const name = record.name ?? record.id;
+          return {
+            id: record.id,
+            name,
+            title: name,
+            references,
+            ...(references ? {} : { properties: { images: false } }),
+          };
+        })
         .sort((left, right) => left.id.localeCompare(right.id));
       const line = (model) =>
         kind === "video" ? `${model.id}  ${model.name}  ${model.durations.join("/")} s, ${model.resolutions.join("/")}${model.references ? `, pictures as ${model.mode}s` : ""}` : `${model.id}  ${model.name}${model.references ? "  takes pictures" : ""}`;
