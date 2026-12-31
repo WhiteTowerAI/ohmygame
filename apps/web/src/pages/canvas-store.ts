@@ -1,6 +1,6 @@
 // Per-Board canvas UI state kept outside React context, so rename, model-catalog, tool,
 // main-document and file-list changes notify only the nodes that read them (#2090).
-import type { Tool } from "@omg/protocol";
+import type { CallResponse, CanvasBoardData, JobStatus, Tool } from "@omg/protocol";
 import { mediaModelName } from "../providers/vendor.ts";
 import type { Setting } from "./canvas-view.ts";
 
@@ -232,5 +232,266 @@ export class CanvasUiStore {
     if (Object.entries(patch).every(([key, value]) => Object.is(this.state[key as keyof CanvasUiSnapshot], value))) return;
     this.state = { ...this.state, ...patch };
     for (const listener of Array.from(this.listeners)) listener();
+  }
+}
+
+export type CanvasRuns = CanvasBoardData["runs"];
+export type TerminalJobStatus = Exclude<JobStatus, "running">;
+
+/** Minimal job-status lookup client used by `CanvasRunTracker.reconcileJob` (kept structural for Node tests). */
+export interface JobStatusClient {
+  job(id: string, wait?: number): Promise<CallResponse>;
+}
+
+export type ReconcileJobOutcome =
+  | { kind: "still-running" }
+  | { kind: "retry" }
+  | { kind: "ignored" }
+  | { kind: "settled"; boardId: string; hadNodes: boolean; status: TerminalJobStatus; errorMessage?: string };
+
+interface PendingSubmission {
+  boardId: string;
+  startedAt: string;
+  startedEpoch: number;
+  /** Set once the engine acknowledges the job (`undefined` while still submitting). */
+  jobId?: string;
+  ackLoadSeq: number;
+  /** Reserved node IDs mapped to whether this submission's own `jobId` was observed running on the server. */
+  nodes: Map<string, boolean>;
+}
+
+const MAX_RECENT_FINISHED = 64;
+
+/**
+ * Tracks optimistic board-scoped generation submissions separately from `CanvasBoardData.runs` so rapid clicks,
+ * queued upstream dependencies, stale board reloads, foreign runs, SSE resyncs, and fast-finishing jobs never
+ * double-submit or get stuck.
+ */
+export class CanvasRunTracker {
+  private nextToken = 0;
+  private resyncEpoch = 0;
+  private resetEpoch = 0;
+  private readonly submissions = new Map<number, PendingSubmission>();
+  private readonly byJobId = new Map<string, number>();
+  private readonly recentFinished = new Map<string, TerminalJobStatus>();
+  private readonly probingJobs = new Set<string>();
+
+  /** Synchronously reserves `nodeIds` on `boardId` before awaiting queued edits or submitting `canvas_gen`. */
+  begin(boardId: string, nodeIds: readonly string[], startedAt = new Date().toISOString()): number {
+    const token = ++this.nextToken;
+    const nodes = new Map<string, boolean>();
+    for (const nodeId of nodeIds) {
+      if (!nodes.has(nodeId)) nodes.set(nodeId, false);
+    }
+    this.submissions.set(token, {
+      boardId,
+      startedAt,
+      startedEpoch: this.resyncEpoch,
+      ackLoadSeq: 0,
+      nodes,
+    });
+    return token;
+  }
+
+  /** Whether `token` is still tracked (false after `release`, `finishJob`, or `reset`). */
+  has(token: number): boolean {
+    return this.submissions.has(token);
+  }
+
+  /** Whether an active submission is currently tracked for `jobId`. */
+  hasJob(jobId: string): boolean {
+    return this.byJobId.has(jobId);
+  }
+
+  /**
+   * Transitions a submitting reservation to active once the engine accepts the job, or clears it immediately
+   * if `job.finished` already arrived before the HTTP 202 acknowledgement. Reports `crossedResync` when an SSE resync
+   * happened while the submission was awaiting acknowledgement so the caller can query authoritative job status.
+   */
+  accept(
+    token: number,
+    jobId: string,
+    ackLoadSeq: number,
+    serverRuns?: CanvasRuns,
+  ): { boardId: string; alreadyFinished?: TerminalJobStatus; crossedResync: boolean } | undefined {
+    const sub = this.submissions.get(token);
+    if (!sub || sub.jobId !== undefined) return undefined;
+    const crossedResync = sub.startedEpoch !== this.resyncEpoch;
+    const alreadyFinished = this.recentFinished.get(jobId);
+    if (alreadyFinished !== undefined) {
+      this.recentFinished.delete(jobId);
+      this.release(token);
+      return { boardId: sub.boardId, alreadyFinished, crossedResync };
+    }
+    sub.jobId = jobId;
+    sub.ackLoadSeq = ackLoadSeq;
+    if (serverRuns) {
+      for (const nodeId of sub.nodes.keys()) {
+        if (serverRuns[nodeId]?.status === "running" && serverRuns[nodeId]?.jobId === jobId) {
+          sub.nodes.set(nodeId, true);
+        }
+      }
+    }
+    this.byJobId.set(jobId, token);
+    return { boardId: sub.boardId, crossedResync };
+  }
+
+  /** Synchronously removes a submission (e.g. on error, confirm, sync completion, or thrown network failure). */
+  release(token: number): boolean {
+    const sub = this.submissions.get(token);
+    if (!sub) return false;
+    this.submissions.delete(token);
+    if (sub.jobId && this.byJobId.get(sub.jobId) === token) this.byJobId.delete(sub.jobId);
+    return true;
+  }
+
+  /** Handles a terminal `job.finished` event, clearing a tracked submission or remembering fast-finishes before ack. */
+  finishJob(
+    jobId: string,
+    status: TerminalJobStatus,
+  ): { tracked: true; boardId: string; hadNodes: boolean } | { tracked: false } {
+    const token = this.byJobId.get(jobId);
+    if (token !== undefined) {
+      this.byJobId.delete(jobId);
+      const sub = this.submissions.get(token);
+      if (sub) {
+        this.submissions.delete(token);
+        return { tracked: true, boardId: sub.boardId, hadNodes: sub.nodes.size > 0 };
+      }
+    }
+    this.recentFinished.delete(jobId);
+    this.recentFinished.set(jobId, status);
+    while (this.recentFinished.size > MAX_RECENT_FINISHED) {
+      const oldest = this.recentFinished.keys().next().value;
+      if (oldest === undefined) break;
+      this.recentFinished.delete(oldest);
+    }
+    return { tracked: false };
+  }
+
+  /**
+   * Reconciles active submissions for `boardId` against a post-ack board snapshot (`readSeq > ackLoadSeq`),
+   * progressively releasing only nodes whose own `jobId` was observed running before transitioning to a terminal state
+   * so foreign completions can never unlock queued nodes early, while preserving `byJobId` until `finishJob` arrives.
+   */
+  reconcileBoard(boardId: string, serverRuns: CanvasRuns, readSeq: number): void {
+    for (const sub of this.submissions.values()) {
+      if (sub.boardId !== boardId || sub.jobId === undefined || readSeq <= sub.ackLoadSeq) continue;
+      for (const [nodeId, observedRunning] of sub.nodes) {
+        const serverRun = serverRuns[nodeId];
+        if (serverRun?.status === "running") {
+          if (serverRun.jobId === sub.jobId) sub.nodes.set(nodeId, true);
+          continue;
+        }
+        if (serverRun && observedRunning) sub.nodes.delete(nodeId);
+      }
+    }
+  }
+
+  /**
+   * Queries authoritative status for a tracked `jobId` (after SSE resync or a resync-crossing ack). Deduplicates
+   * overlapping probes, re-probes if another resync lands mid-flight, preserves reservations on still-running jobs
+   * and inconclusive lookup/transport failures (`kind: "retry"`), and settles confirmed terminal/missing jobs once.
+   */
+  async reconcileJob(client: JobStatusClient, jobId: string): Promise<ReconcileJobOutcome> {
+    if (!this.byJobId.has(jobId) || this.probingJobs.has(jobId)) return { kind: "ignored" };
+    const epoch = this.resetEpoch;
+    this.probingJobs.add(jobId);
+    try {
+      for (;;) {
+        const probeResync = this.resyncEpoch;
+        let status: TerminalJobStatus;
+        let errorMessage: string | undefined;
+        try {
+          const state = await client.job(jobId, 0);
+          if (this.resetEpoch !== epoch || !this.byJobId.has(jobId)) return { kind: "ignored" };
+          if ("job" in state) {
+            if (state.job.status === "running") {
+              if (this.resyncEpoch !== probeResync) continue;
+              return { kind: "still-running" };
+            }
+            status = state.job.status;
+            if (status === "failed" && state.job.error) errorMessage = state.job.error.message;
+          } else if ("result" in state) {
+            status = "succeeded";
+          } else if ("error" in state) {
+            // Auth or availability failures happen before job lookup and cannot prove the job stopped.
+            if (state.error.code === "unauthorized" || state.error.code === "unavailable") {
+              return { kind: "retry" };
+            }
+            if (state.error.code === "cancelled" || state.error.code === "not_found") {
+              status = "cancelled";
+            } else {
+              status = "failed";
+              errorMessage = state.error.message;
+            }
+          } else {
+            return { kind: "retry" };
+          }
+        } catch {
+          // Transient transport/network failure: keep the reservation intact so a still-running batch isn't discarded.
+          return this.resetEpoch === epoch && this.byJobId.has(jobId) ? { kind: "retry" } : { kind: "ignored" };
+        }
+        const outcome = this.finishJob(jobId, status);
+        if (!outcome.tracked) return { kind: "ignored" };
+        return {
+          kind: "settled",
+          boardId: outcome.boardId,
+          hadNodes: outcome.hadNodes,
+          status,
+          ...(errorMessage ? { errorMessage } : {}),
+        };
+      }
+    } finally {
+      if (this.resetEpoch === epoch) this.probingJobs.delete(jobId);
+    }
+  }
+
+  /**
+   * Projects pending reservations over authoritative `serverRuns` without mutating `serverRuns`; returns `serverRuns`
+   * unchanged (zero allocations) whenever no node on `boardId` needs an optimistic running overlay.
+   */
+  overlayRuns(boardId: string, serverRuns: CanvasRuns): CanvasRuns {
+    let overlaid: CanvasRuns | undefined;
+    for (const sub of this.submissions.values()) {
+      if (sub.boardId !== boardId || sub.nodes.size === 0) continue;
+      for (const nodeId of sub.nodes.keys()) {
+        if (serverRuns[nodeId]?.status === "running") continue;
+        overlaid ??= { ...serverRuns };
+        overlaid[nodeId] = {
+          status: "running",
+          at: sub.startedAt,
+          ...(sub.jobId ? { jobId: sub.jobId } : {}),
+        };
+      }
+    }
+    return overlaid ?? serverRuns;
+  }
+
+  /** True when `nodeId` on `boardId` is either running on the server or reserved by a local submission. */
+  isBusy(boardId: string, nodeId: string, serverRuns?: CanvasRuns): boolean {
+    if (serverRuns?.[nodeId]?.status === "running") return true;
+    for (const sub of this.submissions.values()) {
+      if (sub.boardId === boardId && sub.nodes.has(nodeId)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Advances the resync epoch on SSE reconnect/replay gap and returns all currently active job IDs so the caller can
+   * reconcile them against authoritative job status without discarding still-running batches.
+   */
+  markResync(): string[] {
+    this.resyncEpoch += 1;
+    return Array.from(this.byJobId.keys());
+  }
+
+  /** Clears all tracked state when switching projects (monotonic tokens keep stale responses ignored). */
+  reset(): void {
+    this.resetEpoch += 1;
+    this.submissions.clear();
+    this.byJobId.clear();
+    this.recentFinished.clear();
+    this.probingJobs.clear();
   }
 }

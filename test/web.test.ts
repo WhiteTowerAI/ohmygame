@@ -51,7 +51,7 @@ import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_E
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, missingRequiredSettings, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { MAX_PLUGIN_OPEN_URL_CHARS, validatePluginOpenUrl } from "../apps/web/src/pages/plugin-url.ts";
-import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, nextCanvasZoomTier, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
+import { CanvasRunTracker, CanvasUiStore, type CanvasRuns, type CanvasTool, type CanvasUiSnapshot, type JobStatusClient, type ModelsClient, nextCanvasZoomTier, NO_TOOLS, type TerminalJobStatus } from "../apps/web/src/pages/canvas-store.ts";
 import { latestWorkspace, revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { arrange, splitSidebarEntries, visibleSidebarApps } from "../apps/web/src/sidebar-order.ts";
 import { keepWindowChoice, readWindowChoice, resetWindowChoicesForTest } from "../apps/web/src/choices.ts";
@@ -4064,6 +4064,197 @@ test("canvas UI store preserves model catalog loading, invalidation, stale answe
   expect(second.models("audio")).toEqual({ models: [] });
   await second.loadModels(racing.client, "audio");
   expect(racing.calls).toHaveLength(2);
+});
+
+test("CanvasRunTracker guards rapid duplicate clicks, batches, stale reads, foreign completions, fast-finishes, resync probes, and board isolation", async () => {
+  const tracker = new CanvasRunTracker();
+
+  // 1. Stale pre-ack read & unowned terminal changes never clear an active reservation; overlayRuns never mutates serverRuns.
+  const initialRuns: CanvasRuns = { n1: { status: "failed", at: "2026-01-01T00:00:00.000Z", error: "old" } };
+  expect(tracker.overlayRuns("b1", initialRuns)).toBe(initialRuns);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(false);
+
+  const t1 = tracker.begin("b1", ["n1"], "2026-01-01T00:01:00.000Z");
+  expect(tracker.has(t1)).toBe(true);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(true);
+  const submittingOverlay = tracker.overlayRuns("b1", initialRuns);
+  expect(submittingOverlay).not.toBe(initialRuns);
+  expect(initialRuns.n1?.status).toBe("failed");
+  expect(submittingOverlay.n1).toEqual({ status: "running", at: "2026-01-01T00:01:00.000Z" });
+
+  // Stale reads before ack (including while still "submitting" and readSeq <= ackLoadSeq) are ignored.
+  tracker.reconcileBoard("b1", { n1: { status: "succeeded", at: "2026-01-01T00:00:30.000Z" } }, 5);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(true);
+  expect(tracker.accept(t1, "job-1", 5)).toEqual({ boardId: "b1", crossedResync: false });
+  expect(tracker.overlayRuns("b1", initialRuns).n1).toEqual({ status: "running", at: "2026-01-01T00:01:00.000Z", jobId: "job-1" });
+  tracker.reconcileBoard("b1", { n1: { status: "running", at: "2026-01-01T00:01:01.000Z", jobId: "job-1" } }, 4);
+  tracker.reconcileBoard("b1", { n1: { status: "succeeded", at: "2026-01-01T00:01:02.000Z" } }, 5);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(true);
+
+  // Post-ack read showing own job running, then terminal failure: releases node early while keeping jobId for late job.finished(failed).
+  tracker.reconcileBoard("b1", { n1: { status: "running", at: "2026-01-01T00:01:03.000Z", jobId: "job-1" } }, 6);
+  const failedNew: CanvasRuns = { n1: { status: "failed", at: "2026-01-01T00:01:03.000Z", error: "boom" } };
+  tracker.reconcileBoard("b1", failedNew, 7);
+  expect(tracker.isBusy("b1", "n1", failedNew)).toBe(false);
+  expect(tracker.overlayRuns("b1", failedNew)).toBe(failedNew);
+  expect(tracker.hasJob("job-1")).toBe(true);
+  expect(tracker.finishJob("job-1", "failed")).toEqual({ tracked: true, boardId: "b1", hadNodes: false });
+  expect(tracker.hasJob("job-1")).toBe(false);
+  expect(tracker.finishJob("job-1", "failed")).toEqual({ tracked: false });
+
+  // 2. Batch A -> B reservation, server-running handoff (including pre-ack running read), foreign fast-finish isolation,
+  //    progressive reveal, and skipped cleanup.
+  const batchBase: CanvasRuns = { A: { status: "failed", at: "2026-01-01T00:02:00.000Z", error: "prev" } };
+  const tBatch = tracker.begin("b1", ["A", "B"], "2026-01-01T00:02:01.000Z");
+  const aAlreadyRunningBeforeAck: CanvasRuns = {
+    A: { status: "running", at: "2026-01-01T00:02:02.000Z", jobId: "job-batch" },
+  };
+  expect(tracker.accept(tBatch, "job-batch", 10, aAlreadyRunningBeforeAck)).toEqual({ boardId: "b1", crossedResync: false });
+  expect(["A", "B"].some((id) => tracker.isBusy("b1", id, batchBase))).toBe(true);
+  expect(tracker.isBusy("b1", "B", batchBase)).toBe(true);
+
+  // Unrelated foreign job completes B without its running state ever being observed: B stays reserved for job-batch!
+  const foreignFastDone: CanvasRuns = {
+    A: { status: "running", at: "2026-01-01T00:02:02.000Z", jobId: "job-batch" },
+    B: { status: "failed", at: "2026-01-01T00:02:03.000Z", error: "other client" },
+  };
+  tracker.reconcileBoard("b1", foreignFastDone, 11);
+  expect(tracker.isBusy("b1", "B", foreignFastDone)).toBe(true);
+  const overlaidWhileA = tracker.overlayRuns("b1", foreignFastDone);
+  expect(overlaidWhileA.A).toBe(foreignFastDone.A);
+  expect(overlaidWhileA.B).toEqual({ status: "running", at: "2026-01-01T00:02:01.000Z", jobId: "job-batch" });
+
+  // A was observed running (even via accept's serverRuns snapshot), so A reveals progressively while B stays reserved.
+  tracker.reconcileBoard("b1", batchBase, 12);
+  expect(tracker.isBusy("b1", "A", batchBase)).toBe(false);
+  expect(tracker.isBusy("b1", "B", batchBase)).toBe(true);
+  const overlaidAfterA = tracker.overlayRuns("b1", batchBase);
+  expect(overlaidAfterA.A).toBe(batchBase.A);
+  expect(overlaidAfterA.B).toEqual({ status: "running", at: "2026-01-01T00:02:01.000Z", jobId: "job-batch" });
+
+  // When B is skipped because A failed, job.finished clears B immediately (hadNodes: true).
+  expect(tracker.finishJob("job-batch", "failed")).toEqual({ tracked: true, boardId: "b1", hadNodes: true });
+  expect(tracker.isBusy("b1", "B", batchBase)).toBe(false);
+  expect(tracker.overlayRuns("b1", batchBase)).toBe(batchBase);
+
+  // 3. Board isolation: reservations on board-1 do not affect board-2 (and board-2 gets zero-alloc fast path).
+  const tIso = tracker.begin("board-1", ["shared-id"], "2026-01-01T00:03:00.000Z");
+  expect(tracker.accept(tIso, "job-iso", 20)).toEqual({ boardId: "board-1", crossedResync: false });
+  const emptyRuns: CanvasRuns = {};
+  expect(tracker.isBusy("board-1", "shared-id", emptyRuns)).toBe(true);
+  expect(tracker.isBusy("board-2", "shared-id", emptyRuns)).toBe(false);
+  expect(tracker.overlayRuns("board-2", emptyRuns)).toBe(emptyRuns);
+  tracker.reconcileBoard("board-2", { "shared-id": { status: "running", at: "2026-01-01T00:03:04.000Z", jobId: "job-iso" } }, 21);
+  tracker.reconcileBoard("board-2", { "shared-id": { status: "succeeded", at: "2026-01-01T00:03:05.000Z" } }, 22);
+  expect(tracker.isBusy("board-1", "shared-id", emptyRuns)).toBe(true);
+  expect(tracker.release(tIso)).toBe(true);
+  expect(tracker.isBusy("board-1", "shared-id", emptyRuns)).toBe(false);
+  expect(tracker.finishJob("job-iso", "succeeded")).toEqual({ tracked: false });
+
+  // 4. Fast-finish before HTTP 202 ack for all 3 terminal statuses ("succeeded", "failed", "cancelled").
+  for (const status of ["succeeded", "failed", "cancelled"] satisfies TerminalJobStatus[]) {
+    const jobId = `fast-${status}`;
+    const tok = tracker.begin("b1", ["n-fast"], "2026-01-01T00:04:00.000Z");
+    expect(tracker.finishJob(jobId, status)).toEqual({ tracked: false });
+    expect(tracker.accept(tok, jobId, 30)).toEqual({ boardId: "b1", alreadyFinished: status, crossedResync: false });
+    expect(tracker.has(tok)).toBe(false);
+    expect(tracker.isBusy("b1", "n-fast", emptyRuns)).toBe(false);
+    expect(tracker.overlayRuns("b1", emptyRuns)).toBe(emptyRuns);
+  }
+
+  // Bounded LRU cap (64) evicts oldest untracked finished jobs without dropping recent ones.
+  for (let i = 0; i < 65; i++) tracker.finishJob(`lru-${i}`, "succeeded");
+  const tokEvicted = tracker.begin("b1", ["n-evict"], "2026-01-01T00:05:00.000Z");
+  expect(tracker.accept(tokEvicted, "lru-0", 40)).toEqual({ boardId: "b1", crossedResync: false });
+  tracker.release(tokEvicted);
+  const tokKept = tracker.begin("b1", ["n-kept"], "2026-01-01T00:05:01.000Z");
+  expect(tracker.accept(tokKept, "lru-64", 40)).toEqual({ boardId: "b1", alreadyFinished: "succeeded", crossedResync: false });
+
+  // 5. release() clears error/confirm/throw submissions immediately without needing reconcileBoard.
+  const tErr = tracker.begin("b1", ["e1", "e2"], "2026-01-01T00:06:00.000Z");
+  expect(tracker.isBusy("b1", "e1", initialRuns)).toBe(true);
+  expect(tracker.release(tErr)).toBe(true);
+  expect(tracker.release(tErr)).toBe(false);
+  expect(tracker.isBusy("b1", "e1", initialRuns)).toBe(false);
+  expect(tracker.overlayRuns("b1", initialRuns)).toBe(initialRuns);
+
+  // 6. Async resync reconciliation: preserves running batches across transport failures and overlapping resyncs,
+  //    re-probes when a second resync arrives mid-flight, and settles missed finishes (including crossedResync acks).
+  const tActive = tracker.begin("b1", ["A", "B"], "2026-01-01T00:07:00.000Z");
+  expect(tracker.accept(tActive, "job-active", 50)).toEqual({ boardId: "b1", crossedResync: false });
+  const tSubmitting = tracker.begin("b1", ["sub-a", "sub-b"], "2026-01-01T00:07:01.000Z");
+  expect(tracker.markResync()).toEqual(["job-active"]);
+
+  // 6a. Transport failures AND structured pre-lookup failures (`unauthorized` / `unavailable`) return "retry"
+  //     WITHOUT discarding the active batch reservation (recovering cleanly on a subsequent successful probe).
+  const failingClient: JobStatusClient = { job: async () => { throw new Error("network down"); } };
+  expect(await tracker.reconcileJob(failingClient, "job-active")).toEqual({ kind: "retry" });
+  const unauthorizedClient: JobStatusClient = { job: async () => ({ ok: false, error: { code: "unauthorized", message: "Missing token", retryable: true } }) };
+  expect(await tracker.reconcileJob(unauthorizedClient, "job-active")).toEqual({ kind: "retry" });
+  const unavailableClient: JobStatusClient = { job: async () => ({ ok: false, error: { code: "unavailable", message: "Restarting", retryable: true } }) };
+  expect(await tracker.reconcileJob(unavailableClient, "job-active")).toEqual({ kind: "retry" });
+  expect(tracker.has(tActive)).toBe(true);
+  expect(tracker.hasJob("job-active")).toBe(true);
+  expect(tracker.isBusy("b1", "B", emptyRuns)).toBe(true);
+
+  // 6b. Overlapping probes deduplicate, and a second resync arriving mid-flight triggers an immediate re-probe.
+  const probes: { resolve: (res: Awaited<ReturnType<JobStatusClient["job"]>>) => void }[] = [];
+  const deferredClient: JobStatusClient = {
+    job: () => new Promise((resolve) => probes.push({ resolve })),
+  };
+  const firstProbe = tracker.reconcileJob(deferredClient, "job-active");
+  expect(await tracker.reconcileJob(deferredClient, "job-active")).toEqual({ kind: "ignored" });
+  expect(probes).toHaveLength(1);
+  // A second resync lands while the first probe is in flight; when probe 1 reports still-running, it re-probes once.
+  expect(tracker.markResync()).toEqual(["job-active"]);
+  probes[0]!.resolve({ ok: true, job: { id: "job-active", entry: "canvas_gen", status: "running", startedAt: "2026-01-01T00:07:00.000Z" } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(probes).toHaveLength(2);
+  probes[1]!.resolve({ ok: false, error: { code: "failed", message: "upstream boom", retryable: false } });
+  expect(await firstProbe).toEqual({
+    kind: "settled",
+    boardId: "b1",
+    hadNodes: true,
+    status: "failed",
+    errorMessage: "upstream boom",
+  });
+  expect(tracker.isBusy("b1", "B", emptyRuns)).toBe(false);
+
+  // 6c. In-flight "submitting" call crossed resync -> accept flags crossedResync=true -> reconcileJob settles missed result.
+  expect(tracker.accept(tSubmitting, "job-sub", 51)).toEqual({ boardId: "b1", crossedResync: true });
+  const doneClient: JobStatusClient = { job: async () => ({ ok: true, result: { text: "done" } }) };
+  expect(await tracker.reconcileJob(doneClient, "job-sub")).toEqual({
+    kind: "settled",
+    boardId: "b1",
+    hadNodes: true,
+    status: "succeeded",
+  });
+  expect(tracker.isBusy("b1", "sub-a", emptyRuns)).toBe(false);
+  expect(tracker.isBusy("b1", "sub-b", emptyRuns)).toBe(false);
+
+  // 6d. Engine restart (`not_found`) settles silently without an error message.
+  const tRestart = tracker.begin("b1", ["r1"], "2026-01-01T00:07:10.000Z");
+  tracker.accept(tRestart, "job-restart", 52);
+  const notFoundClient: JobStatusClient = { job: async () => ({ ok: false, error: { code: "not_found", message: "No such job", retryable: false } }) };
+  expect(await tracker.reconcileJob(notFoundClient, "job-restart")).toEqual({
+    kind: "settled",
+    boardId: "b1",
+    hadNodes: true,
+    status: "cancelled",
+  });
+
+  // 7. reset() on root switch clears everything and keeps tokens monotonic so stale responses cannot collide.
+  const beforeReset = tracker.begin("b1", ["x"], "2026-01-01T00:08:00.000Z");
+  tracker.reset();
+  expect(tracker.has(beforeReset)).toBe(false);
+  expect(tracker.has(tSubmitting)).toBe(false);
+  const afterReset = tracker.begin("b1", ["x"], "2026-01-01T00:08:01.000Z");
+  expect(afterReset).toBeGreaterThan(beforeReset);
+  expect(tracker.accept(beforeReset, "stale-job", 60)).toBeUndefined();
+  expect(tracker.release(beforeReset)).toBe(false);
+  expect(tracker.has(afterReset)).toBe(true);
+  // Server-reported running status also marks isBusy=true even when tracker has no local reservation.
+  expect(tracker.isBusy("b1", "remote", { remote: { status: "running", at: "2026-01-01T00:08:02.000Z" } })).toBe(true);
 });
 
 test("newDocumentPath names a canvas document as typed, and keeps the default names when nothing was typed", () => {
