@@ -10,7 +10,9 @@ const API = "https://api.hyper3d.com/api/v2/";
 const KEY = { authorization: "Bearer {{secret:apiKey}}" };
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const RECEIPTS_DIR = "pending-tasks";
 const HEX_KEY = /^[0-9a-f]{64}$/;
@@ -202,7 +204,7 @@ async function runJob(host, { endpoint, buildForm, sendMessage, workLabel, filen
       const glb = Array.isArray(listed.list) ? listed.list.find((item) => typeof item?.name === "string" && item.name.toLowerCase().endsWith(".glb")) : undefined;
       if (typeof glb?.url !== "string" || !glb.url.startsWith("https://")) throw Object.assign(new Error("Hyper3D finished without a GLB"), { terminal: true });
       host.progress("Downloading");
-      const file = await host.fetch(glb.url, { ...POLL_FETCH, signal: host.signal });
+      const file = await host.fetch(glb.url, { ...DOWNLOAD_FETCH, signal: host.signal });
       if (!file.ok) throw Object.assign(new Error(`Could not download Hyper3D's model (HTTP ${file.status})`), { status: file.status });
       await host.save(`${filenamePrefix}-${Date.now()}.glb`, await file.arrayBuffer());
       if (receiptKey) await clearReceipt(host, receiptKey);

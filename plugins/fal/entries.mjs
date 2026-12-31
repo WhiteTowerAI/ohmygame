@@ -10,7 +10,9 @@ const QUEUE = "https://queue.fal.run/";
 const KEY = { authorization: "Key {{secret:apiKey}}" };
 const POLL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const RECEIPTS_DIR = "pending-tasks";
 const HEX_KEY = /^[0-9a-f]{64}$/;
@@ -172,7 +174,7 @@ async function run(host, model, body, pick, name) {
       const url = pick(await answer.json());
       if (typeof url !== "string" || !url.startsWith("https://")) throw Object.assign(new Error("fal.ai returned no file"), { terminal: true });
       host.progress("Downloading");
-      const file = await host.fetch(url, { ...POLL_FETCH, signal: host.signal });
+      const file = await host.fetch(url, { ...DOWNLOAD_FETCH, signal: host.signal });
       if (!file.ok) throw Object.assign(new Error(`Could not download fal.ai's file (HTTP ${file.status})`), { status: file.status });
       const extension = (/\.([a-z0-9]{2,4})(?:\?|$)/i.exec(url)?.[1] ?? "bin").toLowerCase();
       await host.save(`${name}-${Date.now()}.${extension}`, await file.arrayBuffer());

@@ -11,7 +11,9 @@ import VOICES from "./voices.mjs";
 
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const RECEIPTS_DIR = "pending-tasks";
 const HEX_KEY = /^[0-9a-f]{64}$/;
@@ -292,7 +294,7 @@ export default [
       let bytes;
       if (typeof result?.b64_json === "string" && result.b64_json) bytes = Buffer.from(result.b64_json.replace(/^data:[^,]*,/, ""), "base64");
       else if (typeof result?.url === "string" && result.url.startsWith("https://")) {
-        const file = await host.fetch(result.url, { ...POLL_FETCH, signal: host.signal });
+        const file = await host.fetch(result.url, { ...DOWNLOAD_FETCH, signal: host.signal });
         if (!file.ok) throw new Error(`Could not download ${service.name}'s picture (HTTP ${file.status})`);
         bytes = await file.arrayBuffer();
       } else throw new Error(`${service.name} made no picture`);
@@ -426,7 +428,7 @@ export default [
           }
           if (typeof url !== "string" || !url.startsWith("https://")) throw Object.assign(new Error(`${service.name} finished without a video`), { terminal: true });
           host.progress("Downloading");
-          const file = await host.fetch(url, { ...POLL_FETCH, signal: host.signal });
+          const file = await host.fetch(url, { ...DOWNLOAD_FETCH, signal: host.signal });
           if (!file.ok) throw Object.assign(new Error(`Could not download ${service.name}'s video (HTTP ${file.status})`), { status: file.status });
           await host.save(`seedance-${Date.now()}.mp4`, await file.arrayBuffer());
           await clearReceipt(host, key);
@@ -559,7 +561,7 @@ export default [
       let bytes;
       if (typeof result?.url === "string" && result.url.startsWith("https://")) {
         host.progress("Downloading");
-        const file = await host.fetch(result.url, { ...POLL_FETCH, signal: host.signal });
+        const file = await host.fetch(result.url, { ...DOWNLOAD_FETCH, signal: host.signal });
         if (!file.ok) throw new Error(`Could not download ${service.name}'s audio (HTTP ${file.status})`);
         bytes = await file.arrayBuffer();
       } else if (typeof result?.b64_json === "string" && result.b64_json) {

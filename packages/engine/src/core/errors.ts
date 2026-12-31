@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ErrorBody, ErrorCode, InputIssue } from "@omg/protocol";
-import { proxyInUse, shownProxy } from "./network.ts";
+import { fetchErrorReason, isTimeoutError, proxyInUse, ResponseTooLargeError, shownProxy } from "./network.ts";
 import { relativePath } from "./relative.ts";
 
 /** An error an entry or the engine reports to the caller as it is. */
@@ -34,6 +34,42 @@ export class EngineError extends Error {
       ...(this.issues ? { issues: this.issues } : {}),
     };
   }
+}
+
+export interface DownloadErrorOptions {
+  /** Subject phrase after "Downloading" / "Couldn't download", e.g. `"the 3D model"` or `"from OpenRouter"`. */
+  target: string;
+  callerSignal?: AbortSignal;
+  timeoutSignal?: AbortSignal;
+  /** Optional guidance appended to timeout and transport errors (e.g. resume hint). */
+  resumeHint?: string;
+  /** Overrides `ResponseTooLargeError.message` when the caller formats size-limit errors differently. */
+  tooLargeMessage?: string;
+}
+
+/** Classifies download/stream errors into a consistent `EngineError`, giving caller cancellation priority over timeouts. */
+export function classifyDownloadError(cause: unknown, options: DownloadErrorOptions): EngineError {
+  if (cause instanceof ResponseTooLargeError) {
+    return new EngineError("failed", options.tooLargeMessage ?? cause.message, { retryable: false });
+  }
+  const suffix = options.resumeHint ? ` ${options.resumeHint}` : "";
+  const timedOut = () =>
+    new EngineError("unavailable", `Downloading ${options.target} timed out.${suffix}`, { retryable: true });
+  const isRemappable =
+    !(cause instanceof EngineError) ||
+    cause.code === "cancelled" ||
+    (cause.code === "unavailable" && cause.retryable && !cause.next && !cause.provider && !cause.reason);
+  if (options.callerSignal?.aborted && isRemappable) {
+    return isTimeoutError(options.callerSignal.reason) ? timedOut() : new EngineError("cancelled", "Cancelled.");
+  }
+  if (options.timeoutSignal?.aborted && isRemappable) {
+    return timedOut();
+  }
+  if (cause instanceof EngineError) return cause;
+  if (isTimeoutError(cause)) return timedOut();
+  return new EngineError("unavailable", `Couldn't download ${options.target} (${fetchErrorReason(cause)}).${suffix}`, {
+    retryable: true,
+  });
 }
 
 /** Anything thrown, as the body a caller sees. Unexpected errors keep their message, never a stack. */
