@@ -7,9 +7,10 @@ import path from "node:path";
 import type { ProjectsChangedEvent } from "@omg/protocol";
 import { ASSETS_FILE, CANVAS_FOLDER, IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
 import { mapConcurrent } from "../core/files.ts";
-import { isInsidePath, relativePath } from "../core/relative.ts";
+import { isInsidePath, relativePath, samePath } from "../core/relative.ts";
 import { parseJson, parseStored, replaceFile } from "../core/stored.ts";
 import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
+import { parsePluginState } from "../plugins/store.ts";
 import { findLocalCover, readSkill } from "../skills/library.ts";
 import { discoverSkillDirs } from "../skills/scaffold.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, isSandboxProject, PROJECT_FILE, readProjectSettings } from "./paths.ts";
@@ -31,6 +32,10 @@ export interface ProjectPluginInfo {
   displayName?: Words;
   description?: Words;
   icon?: string;
+  /** Current dev-link scope for this Plugin Studio (`global`, `studio`, or `none`). */
+  linkScope?: "global" | "studio" | "none";
+  /** True when this Plugin Studio is globally linked and currently disabled. */
+  disabled?: boolean;
 }
 
 export interface ProjectSkillInfo {
@@ -217,6 +222,7 @@ export class ProjectRegistry {
     registries.delete(path.resolve(home));
   }
 
+  readonly #home: string;
   readonly #file: string;
   #records: Map<string, ProjectRecord> | undefined;
   #loading: Promise<Map<string, ProjectRecord>> | undefined;
@@ -226,6 +232,7 @@ export class ProjectRegistry {
   readonly #listeners = new Set<(event: ProjectsChangedEvent) => void>();
 
   constructor(home: string) {
+    this.#home = home;
     this.#file = path.join(home, FILE);
   }
 
@@ -307,6 +314,11 @@ export class ProjectRegistry {
   async list(options?: { visuals?: boolean }): Promise<ProjectListing[]> {
     const visuals = options?.visuals ?? true;
     const records = await this.records();
+    let pluginLinksPromise: Promise<ReturnType<typeof parsePluginState>["value"]["plugins"]> | undefined;
+    const readPluginLinks = () =>
+      (pluginLinksPromise ??= readFile(path.join(this.#home, "plugins.json"), "utf8")
+        .catch(() => undefined)
+        .then((raw) => parsePluginState(raw).value.plugins));
     return mapConcurrent(records, 8, async (record): Promise<ProjectListing> => {
       const missing = !(await stat(path.join(record.root, PROJECT_FILE)).then(
         (info) => info.isFile(),
@@ -330,7 +342,18 @@ export class ProjectRegistry {
           ? await pictureVersion(cover).then((version) => [version, version] as const)
           : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
       const symbol = !visuals || missing || kind !== "game" ? undefined : await chosenSymbol(record.root, settings);
-      const pluginInfo = visuals && pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
+      let pluginInfo = visuals && pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
+      if (pluginInfo && pluginFolder) {
+        const [pluginLinks, realPluginFolder] = await Promise.all([readPluginLinks(), realpath(pluginFolder).catch(() => pluginFolder)]);
+        const byName = pluginLinks[pluginInfo.name];
+        const linked =
+          byName?.dev && samePath(byName.source, realPluginFolder)
+            ? byName
+            : Object.values(pluginLinks).find((entry) => entry.dev && samePath(entry.source, realPluginFolder));
+        const linkScope = linked ? (linked.studio ? ("studio" as const) : ("global" as const)) : ("none" as const);
+        const disabled = Boolean(linked && !linked.studio && linked.disabled);
+        pluginInfo = { ...pluginInfo, linkScope, ...(disabled ? { disabled: true } : {}) };
+      }
       const skillInfo = visuals && skillFolder ? readSkillInfo(record.root, skillFolder, settings) : undefined;
       return {
         ...record,

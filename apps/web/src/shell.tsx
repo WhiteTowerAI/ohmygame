@@ -50,6 +50,7 @@ import {
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
 import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
+import { aggregateRunStatus, useProjectAlerts } from "./run-alerts.ts";
 import { UpdatePill } from "./update.tsx";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import { DropdownMenu, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
@@ -484,6 +485,13 @@ function SidebarEntries({ active }: { active: string }) {
   const local = useCanManageHost();
   const { entries, save } = useSidebarEntries();
   const faultyGamesCount = useFaultyGamesCount();
+  const alerts = useProjectAlerts();
+  const projects = useProjects();
+  const studioActivityFor = (kind: "skill" | "plugin") =>
+    aggregateRunStatus(
+      alerts,
+      (projects ?? []).filter((project) => !project.missing && projectKind(project) === kind).map((project) => project.root),
+    );
   const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
   const toast = useToast();
   const items: MenuEntry[] = [
@@ -519,18 +527,33 @@ function SidebarEntries({ active }: { active: string }) {
     >
       {entries
         .filter((entry) => !entry.hidden)
-        .map((entry) => (
-          <SidebarItem
-            key={entry.id}
-            entry={entry.id}
-            icon={entry.icon(active === entry.id)}
-            label={entry.label}
-            active={active === entry.id}
-            href={entry.href}
-            alertDot={entry.id === "community" && faultyGamesCount > 0}
-            alertLabel={entry.id === "community" && faultyGamesCount > 0 ? t("community.faultDotLabel") : undefined}
-          />
-        ))}
+        .map((entry) => {
+          const studioActivity = entry.id === "skills" ? studioActivityFor("skill") : entry.id === "plugins" ? studioActivityFor("plugin") : undefined;
+          const communityFault = entry.id === "community" && faultyGamesCount > 0;
+          const alertTone = communityFault
+            ? "warning"
+            : studioActivity === "waiting"
+              ? "warning"
+              : studioActivity;
+          const alertLabel = communityFault
+            ? t("community.faultDotLabel")
+            : studioActivity
+              ? t(`projectCard.${studioActivity}`)
+              : undefined;
+          return (
+            <SidebarItem
+              key={entry.id}
+              entry={entry.id}
+              icon={entry.icon(active === entry.id)}
+              label={entry.label}
+              active={active === entry.id}
+              href={entry.href}
+              alertDot={communityFault || Boolean(studioActivity)}
+              alertTone={alertTone}
+              alertLabel={alertLabel}
+            />
+          );
+        })}
       <MenuAtPoint point={menu} items={items} onClose={() => setMenu(undefined)} />
     </div>
   );
@@ -544,6 +567,7 @@ function SidebarItem({
   onClick,
   entry,
   alertDot = false,
+  alertTone = "warning",
   alertLabel,
 }: {
   icon: ReactNode;
@@ -553,20 +577,22 @@ function SidebarItem({
   onClick?: () => void;
   entry?: string;
   alertDot?: boolean;
+  alertTone?: "warning" | "working" | "unread";
   alertLabel?: string;
 }) {
   // Collapsed, the label is hidden, so it shows on hover; expanded, a tip would repeat it.
   const { collapsed } = useSidebarLayout();
   const title = collapsed ? label : undefined;
+  const dotToneClass = alertTone === "warning" ? "" : ` is-${alertTone}`;
   const content = (
     <>
       <span className="sidebar-item-icon" aria-hidden="true">
         {icon}
-        {alertDot && collapsed ? <span className="sidebar-item-dot is-collapsed" /> : null}
+        {alertDot && collapsed ? <span className={`sidebar-item-dot is-collapsed${dotToneClass}`} /> : null}
       </span>
       <span className="sidebar-item-label">
         <span className="sidebar-item-label-text">{label}</span>
-        {alertDot && !collapsed ? <span className="sidebar-item-dot" aria-hidden="true" /> : null}
+        {alertDot && !collapsed ? <span className={`sidebar-item-dot${dotToneClass}`} aria-hidden="true" /> : null}
       </span>
       {alertDot && alertLabel ? <span className="visually-hidden"> ({alertLabel})</span> : null}
     </>

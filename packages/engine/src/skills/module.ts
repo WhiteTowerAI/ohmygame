@@ -1318,10 +1318,15 @@ export function skillsModule(): EngineModule {
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const registry = ProjectRegistry.for(home);
-          const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : undefined;
+          const record =
+            skill.scope === "global"
+              ? recordOf(home, { scope: "global" }, skill.name)
+              : skill.scope === "project" && project
+                ? recordOf(home, { scope: "project", root: project }, skill.name)
+                : undefined;
           const isClaudeOnly = skill.scope === "project" && skill.agents.length === 1 && skill.agents[0] === "claude";
           const isMarketOrGitHub = Boolean(record?.source?.startsWith("market:") || record?.source?.startsWith("github:"));
-          const canMove = (skill.scope === "project" && !isClaudeOnly) || (skill.scope === "global" && !isMarketOrGitHub);
+          const canMove = (skill.scope === "project" && !isClaudeOnly && !isMarketOrGitHub) || (skill.scope === "global" && !isMarketOrGitHub);
           const action = input.action ?? (canMove && !input.newName ? "move" : "copy");
           if (action === "move" && !canMove) {
             throw new EngineError("invalid_input", `${skill.name} can only be copied/forked into a Skill Studio (use --action copy).`);
@@ -1342,21 +1347,30 @@ export function skillsModule(): EngineModule {
             throw new EngineError("invalid_input", `"${finalName}" can't be a Skill's name.`);
           }
           const studioRoot = await claimSkillStudioFolder(home, finalName);
+          let studioRegistered = false;
           try {
             await initSkillStudioBase(studioRoot);
             const targetSkillDir = path.join(studioRoot, "skills", finalName);
             await copySkillClean(skill.folder, targetSkillDir, finalName);
             await registry.record(studioRoot, { force: true });
+            studioRegistered = true;
             let linked = false;
             if (action === "move") {
               const previousMode = record?.mode;
+              const wasDisabled = skill.scope === "global" && Boolean(loadRecords(home).value.disabled?.includes(skill.name));
+              if (skill.scope === "global") unwatchDev(skill.name);
+              try {
+                devLinkSkill(home, targetSkillDir, finalName, true, previousMode, { preserveDisabled: wasDisabled && finalName === skill.name });
+                if (wasDisabled && finalName !== skill.name) setGlobalEnabled(home, finalName, false);
+              } catch (linkCause) {
+                if (skill.scope === "global" && record?.dev && existsSync(record.source)) watchDev(skill.name, record.source);
+                throw linkCause;
+              }
               if (skill.scope === "project" && project) {
                 remove(home, { scope: "project", root: project }, skill.name);
-              } else if (skill.scope === "global") {
-                unwatchDev(skill.name);
+              } else if (skill.scope === "global" && finalName !== skill.name) {
                 remove(home, { scope: "global" }, skill.name);
               }
-              devLinkSkill(home, targetSkillDir, finalName, true, previousMode);
               watchDev(finalName, targetSkillDir);
               linked = true;
               notifyChanged(skill.scope === "project" ? project : undefined);
@@ -1370,6 +1384,7 @@ export function skillsModule(): EngineModule {
               data: { root: studioRoot, projectName, name: finalName, action, linked },
             };
           } catch (cause) {
+            if (studioRegistered) await registry.forget(studioRoot).catch(() => {});
             await rm(studioRoot, { recursive: true, force: true }).catch(() => {});
             throw cause;
           }

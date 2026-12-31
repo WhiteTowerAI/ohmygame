@@ -88,6 +88,8 @@ export function isProjectBusy(alerts: Pick<ProjectAlerts, "ready" | "working" | 
   return !alerts.ready || alerts.working.has(root) || alerts.waiting.has(root);
 }
 
+export { aggregateRunStatus, projectRunStatus, studioAttentionTone, type RunActivityStatus } from "./run-alert-state.ts";
+
 /** Reactive per-project working, waiting, and unread states fed by the single `watchRuns` event subscription. */
 export function useProjectAlerts(): ProjectAlerts {
   return useSyncExternalStore(subscribeProjectAlerts, projectAlerts);

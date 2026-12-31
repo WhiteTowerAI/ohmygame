@@ -99,6 +99,18 @@ export function formatTargetPath(target: string): { name: string; dir?: string }
   return { name, dir };
 }
 
+/** Shortens an absolute local folder path for compact metadata (`~/Git/lase`, or `…/parent/name` outside home). */
+export function shortFolderPath(folder: string): string {
+  const normalized = folder.replace(/\\/g, "/").replace(/\/+$/, "");
+  const homeMatch = /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)(\/.*)?$/i.exec(normalized);
+  if (homeMatch) {
+    const rest = (homeMatch[1] ?? "").replace(/^\/+/, "");
+    return rest ? `~/${rest}` : "~";
+  }
+  const { name, dir } = formatTargetPath(normalized);
+  return dir ? `${dir}/${name}` : name;
+}
+
 /** Normalizes a project-relative path (resolving `.` and `..`), returning undefined if it escapes the project root. */
 function normalizeRelative(raw: string): string | undefined {
   const parts: string[] = [];

@@ -1,18 +1,59 @@
 // Shared plugin/modal widgets extracted from plugins.tsx so Skills, Skill Discover, Plugin Studio, and Skill Studio
 // never pull the full Plugins store & Providers chunks into their route bundles.
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { engine, isGameProject, onNewEvents, projectDisplayName } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { Check, ChevronLeft, ChevronRight, Code, FolderPlus, Globe2, Sparkles, Spinner, Terminal, TriangleAlert, X } from "../icons.ts";
-import { ProjectCover, projectPath, useProjects } from "../shell.tsx";
+import { type RunActivityStatus } from "../run-alerts.ts";
+import { follow, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { Alert, Button, Dialog, Field, IconButton, Input, Loading, SearchInput, Switch, useModal } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
 import { EditableRow, Group, Row } from "./settings-shared.tsx";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
+/** Navigates from a Mine tab row to its Installed detail page while preserving `?tab=mine` for browser Back. */
+export function followFromMine(href: string, event?: ReactMouseEvent): void {
+  if (event && (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)) {
+    follow(event, href);
+    return;
+  }
+  event?.preventDefault();
+  if (new URLSearchParams(location.search).get("tab") !== "mine") {
+    history.replaceState(null, "", `${location.pathname}?tab=mine`);
+  }
+  navigate(href);
+}
+
+/** Inline run activity status shared by Skill Studio and Plugin Studio rows in Mine (matches Projects' `.project-card-activity`). */
+export function StudioRunActivity({ status }: { status?: RunActivityStatus }) {
+  if (!status) return null;
+  if (status === "waiting") {
+    return (
+      <span className="project-card-activity is-waiting">
+        <span className="project-status-dot is-waiting" aria-hidden="true" />
+        {t("projectCard.waiting")}
+      </span>
+    );
+  }
+  if (status === "working") {
+    return (
+      <span className="project-card-activity">
+        <Spinner size="xs" />
+        {t("projectCard.working")}
+      </span>
+    );
+  }
+  return (
+    <span className="project-card-activity is-unread">
+      <span className="project-status-dot is-unread" aria-hidden="true" />
+      {t("projectCard.unread")}
+    </span>
+  );
+}
 
 /** An entry a plugin calls: its command, when this engine has it. */
 export interface Used {

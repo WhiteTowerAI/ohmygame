@@ -121,6 +121,8 @@ export interface ProjectPluginInfo {
   displayName?: Words;
   description?: Words;
   icon?: string;
+  linkScope?: "global" | "studio" | "none";
+  disabled?: boolean;
 }
 
 export interface ProjectSkillInfo {

@@ -9254,3 +9254,48 @@ test("usage-data tracks pricing coverage, preserves cost-only rows, summarizes m
   expect(consumeGlobalUsageTarget()).toEqual({ project: "/games/alpha", range: "all" });
   expect(consumeGlobalUsageTarget()).toBeUndefined();
 });
+
+test("Mine lifecycle summaries, folder path shortening, and studio run-activity aggregation stay accurate", async () => {
+  const { shortFolderPath } = await import("../apps/web/src/paths.ts");
+  const { aggregateRunStatus, projectRunStatus, studioAttentionTone } = await import("../apps/web/src/run-alert-state.ts");
+  const { classifyPluginStudioLifecycle, classifySkillStudioLifecycle } = await import("../apps/web/src/pages/project-refresh.ts");
+
+  expect(shortFolderPath("/Users/alice/Git/lase")).toBe("~/Git/lase");
+  expect(shortFolderPath("/home/bob/skills/combat/")).toBe("~/skills/combat");
+  expect(shortFolderPath("C:\\Users\\Alice\\dev\\my-plugin")).toBe("~/dev/my-plugin");
+  expect(shortFolderPath("/opt/shared/skills/lase")).toBe("…/skills/lase");
+
+  const alerts = {
+    working: new Set(["/studios/b"]),
+    waiting: new Set(["/studios/a"]),
+    unread: new Set(["/studios/c"]),
+  };
+  expect(projectRunStatus(alerts, "/studios/a")).toBe("waiting");
+  expect(projectRunStatus(alerts, "/studios/b")).toBe("working");
+  expect(projectRunStatus(alerts, "/studios/c")).toBe("unread");
+  expect(projectRunStatus(alerts, "/studios/idle")).toBeUndefined();
+  expect(aggregateRunStatus(alerts, ["/studios/c", "/studios/b", "/studios/a"])).toBe("waiting");
+  expect(aggregateRunStatus(alerts, ["/studios/c", "/studios/b"])).toBe("working");
+  expect(aggregateRunStatus(alerts, ["/studios/c", "/studios/idle"])).toBe("unread");
+  expect(aggregateRunStatus(alerts, ["/studios/idle"])).toBeUndefined();
+  expect(studioAttentionTone("waiting")).toBe("warning");
+  expect(studioAttentionTone("working")).toBe("working");
+  expect(studioAttentionTone("unread")).toBe("accent");
+  expect(studioAttentionTone(undefined)).toBeUndefined();
+
+  expect(classifySkillStudioLifecycle(1, [])).toEqual({ kind: "draft", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(2, [])).toEqual({ kind: "draft", totalCount: 2 });
+  expect(classifySkillStudioLifecycle(1, [{ scope: "global", mode: "on-demand" }])).toEqual({ kind: "on-demand", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(1, [{ scope: "global", mode: "always" }])).toEqual({ kind: "always", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(1, [{ scope: "global", off: "disabled" }])).toEqual({ kind: "disabled", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", mode: "always" }])).toEqual({ kind: "partial", linkedCount: 1, totalCount: 2 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", mode: "always" }, { scope: "global", mode: "on-demand" }])).toEqual({ kind: "mixed", totalCount: 2 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", mode: "always" }, { scope: "global", off: "disabled" }])).toEqual({ kind: "partial-disabled", disabledCount: 1, totalCount: 2 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", off: "disabled" }, { scope: "global", off: "disabled" }])).toEqual({ kind: "disabled", totalCount: 2 });
+
+  expect(classifyPluginStudioLifecycle({ disabled: false }, { linkScope: "global" })).toBe("global");
+  expect(classifyPluginStudioLifecycle({ disabled: true }, { linkScope: "global", disabled: true })).toBe("disabled");
+  expect(classifyPluginStudioLifecycle(undefined, { linkScope: "studio" })).toBe("studio");
+  expect(classifyPluginStudioLifecycle(undefined, { linkScope: "none" })).toBe("unlinked");
+  expect(classifyPluginStudioLifecycle(undefined, undefined)).toBe("studio");
+});

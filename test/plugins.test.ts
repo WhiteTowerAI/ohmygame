@@ -1626,8 +1626,10 @@ describe("working on a plugin", () => {
     await client(root).run("plugin_dev", { folder: "plugin", studio: true }, { yes: true });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, scope: "studio" } });
     expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "lamp-maker")).toBe(false);
+    const studioLinkedList = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; pluginInfo?: { name: string; linkScope?: string } }[] }).projects;
+    expect(studioLinkedList.find((project) => project.root === realpathSync(root))).toMatchObject({ pluginInfo: { name: "lamp-maker", linkScope: "studio" } });
 
-    // Unlinking preserves the folder and reports not linked; `project_list --plugins` still exposes `pluginInfo` (including icon) from omg-plugin.json.
+    // Unlinking preserves the folder and reports not linked; `project_list --plugins` still exposes `pluginInfo` (including icon and `linkScope: "none"`) from omg-plugin.json.
     mkdirSync(path.join(root, "plugin", "assets"), { recursive: true });
     writeFileSync(path.join(root, "plugin", "assets", "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="#d97706"/></svg>');
     const withIcon = { ...JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8")), icon: "assets/icon.svg" };
@@ -1641,10 +1643,10 @@ describe("working on a plugin", () => {
     // `--plugins` lists plugin projects (with `pluginInfo`), and `--all` lists both; a plugin project without `folder` goes under `<home>/plugin-projects/`.
     const gamesOnly = ((await client(home).run("project_list", {})).data as { projects: { root: string; plugin?: true }[] }).projects;
     expect(gamesOnly.some((project) => project.plugin)).toBe(false);
-    const pluginsOnly = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; plugin?: true; pluginInfo?: { name: string; icon?: string } }[] }).projects;
+    const pluginsOnly = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; plugin?: true; pluginInfo?: { name: string; icon?: string; linkScope?: string } }[] }).projects;
     expect(pluginsOnly.find((project) => project.root === realpathSync(root))).toMatchObject({
       plugin: true,
-      pluginInfo: { name: "lamp-maker", displayName: "Lamp Maker", icon: expect.stringMatching(/^data:image\/svg\+xml;base64,/) },
+      pluginInfo: { name: "lamp-maker", displayName: "Lamp Maker", icon: expect.stringMatching(/^data:image\/svg\+xml;base64,/), linkScope: "none" },
     });
     expect(pluginsOnly.every((project) => project.plugin)).toBe(true);
     const allListed = ((await client(home).run("project_list", { all: true })).data as { projects: { root: string; plugin?: true }[] }).projects;
@@ -1652,6 +1654,8 @@ describe("working on a plugin", () => {
 
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
+    const globalLinkedList = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; pluginInfo?: { name: string; linkScope?: string; disabled?: boolean } }[] }).projects;
+    expect(globalLinkedList.find((project) => project.root === realpathSync(root))).toMatchObject({ pluginInfo: { name: "lamp-maker", linkScope: "global" } });
 
     // `project_plugin` refreshes an older ohmygame-plugin Skill snapshot (and missing references) in place and reports saved secret states (`keys`) for Plugin Builder configuration.
     const skillPath = path.join(skillDir, "SKILL.md");

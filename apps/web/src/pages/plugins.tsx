@@ -12,8 +12,9 @@ import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
 import { allWords, t, type Words, wordsIn } from "../i18n.ts";
-import { within } from "../paths.ts";
+import { shortFolderPath, within } from "../paths.ts";
 import {
+  ArrowLeftRight,
   Ban,
   Box,
   ChevronDown,
@@ -21,12 +22,14 @@ import {
   ChevronRight,
   CircleCheck,
   CirclePlus,
+  Copy,
   Cpu,
   FolderOpen,
   Globe2,
   type IconComponent,
   Layers3,
   LayoutGrid,
+  MoreHorizontal,
   PaintBrush,
   Play,
   RefreshCw,
@@ -43,15 +46,17 @@ import {
 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
+import { aggregateRunStatus, projectRunStatus, studioAttentionTone, useProjectAlerts } from "../run-alerts.ts";
 import { follow, PageHeader, projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
+import { classifyPluginStudioLifecycle } from "./project-refresh.ts";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { AsksList, KeyField, keyNote, ModalPanel, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugin-shared.tsx";
+import { AsksList, followFromMine, KeyField, keyNote, ModalPanel, PluginOptions, PluginProcessesSection, StudioRunActivity, TryProject, type Used, usedCommands, usesAi } from "./plugin-shared.tsx";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ProviderCard } from "./providers.tsx";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Skeleton, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Skeleton, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 interface Entry {
@@ -490,6 +495,43 @@ export function withOfficialAlternatives(installed: Installed[], market: Indexed
   });
 }
 
+function confirmExternalPluginStudio(
+  confirm: ReturnType<typeof useConfirm>[0],
+  name: string,
+  action: "fork" | "adopt",
+): Promise<boolean> {
+  return confirm({
+    title: t(action === "fork" ? "plugins.copyToStudioTitle" : "plugins.moveToStudioTitle", { name }),
+    description: t(action === "fork" ? "plugins.copyToStudioHint" : "plugins.moveToStudioHint"),
+    confirmLabel: t(action === "fork" ? "plugins.copyToStudioAction" : "plugins.moveToStudioAction"),
+  });
+}
+
+async function openPluginInStudio(name: string, action: "fork" | "adopt", toast: ReturnType<typeof useToast>): Promise<void> {
+  const result = await engine.run("plugin_studio", { source: name, action });
+  const data = result.data as { projectName: string; linked?: boolean };
+  await refreshProjects();
+  if (action === "adopt" && data.linked === false) {
+    toast({ title: t("plugins.studioPartialLink"), tone: "info" });
+  }
+  navigate(projectPath({ name: data.projectName }));
+}
+
+/** Accurate lifecycle summary for a Plugin Studio row in Plugins › Mine (`global`, `disabled`, `studio`, or `unlinked`). */
+function pluginStudioLifecycleText(
+  linked: Pick<Installed, "disabled"> | undefined,
+  info: Pick<NonNullable<Project["pluginInfo"]>, "linkScope" | "disabled"> | undefined,
+): string {
+  const state = classifyPluginStudioLifecycle(linked, info);
+  return state === "global"
+    ? t("plugins.scopeGlobalActive")
+    : state === "disabled"
+      ? t("plugins.disabled")
+      : state === "unlinked"
+        ? t("plugins.unlinked")
+        : t("plugins.scopeStudioOnly");
+}
+
 function PluginRowSkeleton() {
   return (
     <div className="plugins-row plugins-row-skeleton">
@@ -602,6 +644,8 @@ export function Plugins({ selected }: { selected?: string }) {
   const keptDirWidth = Number(useWindowChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
+  const alerts = useProjectAlerts();
   const local = useCanManageHost();
 
   const saveDirWidth = useCallback((width: number) => {
@@ -764,8 +808,10 @@ export function Plugins({ selected }: { selected?: string }) {
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "plugin.changed") scheduleInstalled();
-        else if (event.type === "plugin.event" && (event.data as { event?: string })?.event === "process.changed") scheduleProcessState();
+        if (event.type === "plugin.changed") {
+          scheduleInstalled();
+          void refreshProjects();
+        } else if (event.type === "plugin.event" && (event.data as { event?: string })?.event === "process.changed") scheduleProcessState();
       }),
     [scheduleInstalled, scheduleProcessState],
   );
@@ -1366,9 +1412,11 @@ export function Plugins({ selected }: { selected?: string }) {
     );
   };
 
-  // Mine: Plugin Studio banner + unified 2-column store list for plugin projects and dev-linked plugins.
+  // Mine: two clear sections — managed Plugin Studios and externally dev-linked folders, aligned with Skills › Mine.
   const [creating, setCreating] = useState(false);
-  const [adopting, setAdopting] = useState<string>();
+  const [externalBusy, setExternalBusy] = useState<string>();
+  const pluginStudios = (projects ?? []).filter((project) => projectKind(project) === "plugin" && !project.missing);
+  const mineActivity = aggregateRunStatus(alerts, pluginStudios.map((project) => project.root));
   const create = async () => {
     setCreating(true);
     try {
@@ -1378,50 +1426,86 @@ export function Plugins({ selected }: { selected?: string }) {
       setCreating(false);
     }
   };
-  const openInStudio = async (name: string, action: "fork" | "adopt") => {
-    setAdopting(name);
+  const openExternalFolder = async (plugin: Installed) => {
     setFailed(undefined);
     try {
-      const result = await engine.run("plugin_studio", { source: name, action });
-      const data = result.data as { projectName: string };
-      await refreshProjects();
-      navigate(projectPath({ name: data.projectName }));
+      await engine.run("plugin_open", { name: plugin.name });
     } catch (cause) {
       setFailed(failure(cause));
-      setAdopting(undefined);
+    }
+  };
+  const transferExternalPlugin = async (plugin: Installed, action: "fork" | "adopt") => {
+    if (!(await confirmExternalPluginStudio(confirm, titleOf(plugin), action))) return;
+    setExternalBusy(plugin.name);
+    setFailed(undefined);
+    try {
+      await openPluginInStudio(plugin.name, action, toast);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setExternalBusy(undefined);
+    }
+  };
+  const unlinkExternalPlugin = async (plugin: Installed) => {
+    const confirmed = await confirm({
+      title: t("plugins.unlinkTitle", { name: titleOf(plugin) }),
+      description: t("plugins.unlinkHint"),
+      confirmLabel: t("plugins.unlink"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setExternalBusy(plugin.name);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_remove", { name: plugin.name, keepData: true }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setExternalBusy(undefined);
     }
   };
 
   const mine = () => {
-    const made = (projects ?? []).filter((project) => projectKind(project) === "plugin" && !project.missing);
     const linkedTo = (project: Project) => plugins?.find((plugin) => plugin.dev && within(project.root, plugin.source) !== undefined);
-    const rows = [
-      ...made.map((project) => {
+    const studioRows = pluginStudios
+      .map((project) => {
         const plugin = linkedTo(project);
         const info = project.pluginInfo;
         const title = plugin ? pluginTitle(plugin) : projectDisplayName(project);
         const slug = plugin?.name ?? info?.name ?? project.name;
         const icon = plugin?.icon ?? info?.icon;
         const about = plugin?.description ? wordsIn(plugin.description) : info?.description ? wordsIn(info.description) : t("plugins.pluginProject");
-        const status = plugin ? t("pluginBuilder.scopeGlobal") : t("pluginBuilder.scopeStudio");
-        return { key: project.root, slug, title, icon, about, status, externalDev: false, href: projectPath(project), open: () => navigate(projectPath(project)) };
-      }),
-      ...(plugins ?? [])
-        .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
-        .map((plugin) => ({
-          key: plugin.name,
-          slug: plugin.name,
-          title: titleOf(plugin),
-          icon: plugin.icon,
-          about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"),
-          status: undefined as string | undefined,
-          externalDev: true,
-          href: undefined as string | undefined,
-          open: () => (local ? void openInStudio(plugin.name, "adopt") : navigate(`/plugins/${encodeURIComponent(plugin.name)}`)),
-        })),
-    ].filter((row) => matches({ name: `${row.slug} ${row.title}`, description: row.about }));
+        const lifecycle = pluginStudioLifecycleText(plugin, info);
+        return {
+          key: project.root,
+          slug,
+          title,
+          icon,
+          about,
+          lifecycle,
+          runStatus: projectRunStatus(alerts, project.root),
+          href: projectPath(project),
+          searchable: { name: `${slug} ${title} ${project.name}`, displayName: plugin?.displayName ?? info?.displayName, description: plugin?.description ?? info?.description ?? about },
+        };
+      })
+      .filter((row) => matches(row.searchable));
 
-    if (!rows.length) {
+    const externalDevRows = (plugins ?? [])
+      .filter((plugin) => plugin.dev && !pluginStudios.some((project) => linkedTo(project) === plugin))
+      .map((plugin) => ({
+        key: plugin.name,
+        plugin,
+        slug: plugin.name,
+        title: titleOf(plugin),
+        icon: plugin.icon,
+        about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"),
+        lifecycle: plugin.disabled ? t("plugins.disabled") : t("plugins.scopeGlobalActive"),
+        sourcePath: plugin.source ? shortFolderPath(plugin.source) : undefined,
+        detailHref: `/plugins/${encodeURIComponent(plugin.name)}`,
+      }))
+      .filter((row) => matches(row.plugin));
+
+    if (!studioRows.length && !externalDevRows.length) {
       return words ? (
         <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />
       ) : (
@@ -1442,48 +1526,103 @@ export function Plugins({ selected }: { selected?: string }) {
     }
     return (
       <div className="plugins-mine">
-        <section className="plugins-section" aria-label={t("plugins.mineTab")}>
-          <div className="plugins-group-bar">
-            <h2 className="plugins-section-title">{t("plugins.mineTab")}</h2>
-            {local ? (
-              <Button size="sm" variant="secondary" icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating} onClick={() => void create()}>
-                {t("plugins.createWithAi")}
-              </Button>
-            ) : null}
-          </div>
-          <div className="plugins-store-list">
-            {rows.map((row) => {
-              const rowBody = (
-                <>
-                  <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
-                  <span className="plugins-row-body">
-                    <span className="plugins-row-name">{row.title}</span>
-                    <span className="plugins-row-desc">{row.about}</span>
-                    {row.status ? <span className="plugins-row-meta">{row.status}</span> : null}
-                  </span>
-                </>
-              );
-              return (
-                <article key={row.key} className="plugins-row">
-                  {row.href ? (
-                    <a className="plugins-row-main" href={row.href} onClick={(event) => follow(event, row.href!)}>
-                      {rowBody}
+        {studioRows.length || !words ? (
+          <section className="plugins-section" aria-label={t("plugins.mineStudios")}>
+            <div className="plugins-group-bar">
+              <h2 className="plugins-section-title">{t("plugins.mineStudios")}</h2>
+              {local ? (
+                <Button size="sm" variant="secondary" icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating} onClick={() => void create()}>
+                  {t("plugins.createWithAi")}
+                </Button>
+              ) : null}
+            </div>
+            {studioRows.length ? (
+              <div className="plugins-store-list">
+                {studioRows.map((row) => (
+                  <article key={row.key} className="plugins-row">
+                    <a className="plugins-row-main" href={row.href} onClick={(event) => follow(event, row.href)}>
+                      <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
+                      <span className="plugins-row-body">
+                        <span className="plugins-row-name">{row.title}</span>
+                        <span className="plugins-row-desc">{row.about}</span>
+                        <span className="plugins-row-meta">
+                          {row.runStatus ? (
+                            <>
+                              <StudioRunActivity status={row.runStatus} />
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                            </>
+                          ) : null}
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                        </span>
+                      </span>
                     </a>
-                  ) : (
-                    <button className="plugins-row-main" type="button" onClick={row.open}>
-                      {rowBody}
-                    </button>
-                  )}
-                  <div className="plugins-row-action">
-                    <button type="button" className="plugins-action-pill is-open" disabled={adopting === row.slug} onClick={row.open}>
-                      {adopting === row.slug ? <Spinner size="sm" /> : t("plugins.open")}
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </section>
+                    <div className="plugins-row-action">
+                      <button type="button" className="plugins-action-pill is-open" onClick={() => navigate(row.href)}>
+                        {t("plugins.open")}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+        {externalDevRows.length ? (
+          <section className="plugins-section" aria-label={t("plugins.mineLinked")}>
+            <div className="plugins-group-bar">
+              <h2 className="plugins-section-title">{t("plugins.mineLinked")}</h2>
+            </div>
+            <div className="plugins-store-list">
+              {externalDevRows.map((row) => {
+                const busy = externalBusy === row.plugin.name;
+                return (
+                  <article key={row.key} className="plugins-row">
+                    <a className="plugins-row-main" href={row.detailHref} onClick={(event) => followFromMine(row.detailHref, event)}>
+                      <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
+                      <span className="plugins-row-body">
+                        <span className="plugins-row-name">{row.title}</span>
+                        <span className="plugins-row-desc">{row.about}</span>
+                        <span className="plugins-row-meta">
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                          {row.sourcePath ? (
+                            <>
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                              <span className="mine-meta-path" title={row.plugin.source}>
+                                {row.sourcePath}
+                              </span>
+                            </>
+                          ) : null}
+                        </span>
+                      </span>
+                    </a>
+                    <div className="plugins-row-action">
+                      <button type="button" className="plugins-action-pill is-open" disabled={busy} onClick={() => followFromMine(row.detailHref)}>
+                        {t("plugins.view")}
+                      </button>
+                      {local ? (
+                        <DropdownMenu
+                          placement="bottom-end"
+                          items={[
+                            { label: t("plugins.openFolder"), icon: <FolderOpen size="sm" />, disabled: busy, onSelect: () => void openExternalFolder(row.plugin) },
+                            { label: t("plugins.copyToStudio"), icon: <Copy size="sm" />, disabled: busy, onSelect: () => void transferExternalPlugin(row.plugin, "fork") },
+                            { label: t("plugins.moveToStudio"), icon: <ArrowLeftRight size="sm" />, disabled: busy, onSelect: () => void transferExternalPlugin(row.plugin, "adopt") },
+                            "separator",
+                            { label: t("plugins.unlink"), icon: <Trash2 size="sm" />, danger: true, disabled: busy, onSelect: () => void unlinkExternalPlugin(row.plugin) },
+                          ]}
+                          trigger={(props) => (
+                            <IconButton {...props} size="sm" label={t("plugins.more", { name: row.title })} disabled={busy}>
+                              {busy ? <Spinner size="xs" /> : <MoreHorizontal size="md" />}
+                            </IconButton>
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
       </div>
     );
   };
@@ -1604,7 +1743,12 @@ export function Plugins({ selected }: { selected?: string }) {
               tabs={[
                 { value: "discover", label: t("plugins.discoverTab") },
                 { value: "installed", label: t("plugins.installedTab"), attention: updates.length ? t("plugins.updatesAvailable") : undefined },
-                { value: "mine", label: t("plugins.mineTab") },
+                {
+                  value: "mine",
+                  label: t("plugins.mineTab"),
+                  attention: mineActivity ? t(`projectCard.${mineActivity}`) : undefined,
+                  attentionTone: studioAttentionTone(mineActivity),
+                },
               ]}
             />
           }
@@ -2037,6 +2181,7 @@ function PluginPage({
   onRemoved?: () => void;
 }) {
   const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
   const [failed, setFailed] = useState<string>();
   const [templateBusy, setTemplateBusy] = useState<string>();
   const [removing, setRemoving] = useState(false);
@@ -2058,14 +2203,14 @@ function PluginPage({
     setForking(true);
     setFailed(undefined);
     try {
-      const result = await engine.run("plugin_studio", { source: plugin.name, action });
-      const data = result.data as { projectName: string };
-      await refreshProjects();
-      navigate(projectPath({ name: data.projectName }));
+      await openPluginInStudio(plugin.name, action, toast);
     } catch (cause) {
       setFailed(failure(cause));
       setForking(false);
     }
+  };
+  const confirmExternalStudio = async (action: "fork" | "adopt") => {
+    if (await confirmExternalPluginStudio(confirm, titleOf(plugin), action)) await openStudio(action);
   };
 
   const openFolder = async () => {
@@ -2184,9 +2329,14 @@ function PluginPage({
           {t("plugins.editWithAi")}
         </Button>
       ) : plugin.dev ? (
-        <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <Sparkles size="sm" />} onClick={() => void openStudio("adopt")}>
-          {t("plugins.openInStudio")}
-        </Button>
+        <>
+          <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <Copy size="sm" />} onClick={() => void confirmExternalStudio("fork")}>
+            {t("plugins.copyToStudio")}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <ArrowLeftRight size="sm" />} onClick={() => void confirmExternalStudio("adopt")}>
+            {t("plugins.moveToStudio")}
+          </Button>
+        </>
       ) : (
         <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <Sparkles size="sm" />} onClick={() => void openStudio("fork")}>
           {t("plugins.forkToStudio")}

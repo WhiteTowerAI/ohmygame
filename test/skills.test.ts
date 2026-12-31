@@ -1476,6 +1476,23 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     const reopened = (await client(temp).run("skill_studio", { name: "shader-tips", scope: "global", action: "move" })).data as { root: string; existing?: boolean };
     expect(reopened).toMatchObject({ root: movedStudio.root, existing: true });
 
+    // Moving a dev-linked global Skill into a game project is refused so symlinks never leak into `.agents/skills/`.
+    await expect(client(game).run("skill_move", { name: "shader-tips", to: "project" }, { yes: true })).rejects.toThrow(/dev-linked/);
+
+    // Moving a globally disabled external dev-linked Skill into a Studio preserves its disabled + on-demand settings and keeps the external folder intact.
+    const externalDir = path.join(temp, "external-lase");
+    skill(temp, "external-lase", "name: external-lase\ndescription: External dev skill");
+    await client(temp).run("skill_dev", { folder: externalDir, mode: "on-demand" }, { yes: true });
+    await client(temp).run("skill_enable", { name: "external-lase", enabled: false, global: true }, { yes: true });
+    const migratedExternal = (await client(temp).run("skill_studio", { name: "external-lase", scope: "global", action: "move" })).data as { root: string; linked: boolean };
+    expect(migratedExternal.linked).toBe(true);
+    expect(existsSync(path.join(externalDir, "SKILL.md"))).toBe(true);
+    const afterExternalMove = ((await client(temp).run("skill_list", {})).data as { skills: { name: string; off?: string; mode?: string; dev?: boolean; source?: string }[] }).skills.find(
+      (s) => s.name === "external-lase",
+    );
+    expect(afterExternalMove).toMatchObject({ name: "external-lase", dev: true, off: "disabled", mode: "on-demand" });
+    expect(realpathSync(afterExternalMove!.source!)).toBe(realpathSync(path.join(migratedExternal.root, "skills", "external-lase")));
+
     // Adopt `.claude/skills` into `.agents/skills` via `skill_move --to agents` (non-destructive copy).
     await client(game).run("skill_move", { name: "claude-helper", to: "agents" }, { yes: true });
     expect(existsSync(path.join(game, ".claude/skills/claude-helper/SKILL.md"))).toBe(true);
