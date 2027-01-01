@@ -6084,6 +6084,27 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(firstParts.final).toHaveLength(1);
     expect(firstParts.footer).toHaveLength(1);
 
+    // Historical whitespace-only agent records never become a fake final response (or orphan Copy/Branch controls),
+    // while real replies keep their trailing whitespace intact.
+    const blankEndedTurns = chatTurns(
+      [
+        { id: "1", at: switchAt, kind: "user", text: "analyze" },
+        { id: "2", at: switchAt, kind: "tool", title: "Read catalog.mjs", status: "done" },
+        { id: "3", at: switchAt, kind: "agent", text: "\n\n\n" },
+        { id: "4", at: switchAt, kind: "usage", usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20 } },
+        { id: "5", at: switchAt, kind: "user", text: "next" },
+        { id: "6", at: switchAt, kind: "agent", text: "Done.\n\n" },
+        { id: "7", at: switchAt, kind: "agent", text: "   \n" },
+      ],
+      new Set(),
+    );
+    const blankParts = splitTurn(blankEndedTurns[0]!.entries);
+    expect(blankParts.work).toHaveLength(1);
+    expect(blankParts.final).toEqual([]);
+    expect(blankParts.footer).toHaveLength(1);
+    const realParts = splitTurn(blankEndedTurns[1]!.entries);
+    expect(realParts.final).toMatchObject([{ id: "6", text: "Done.\n\n" }]);
+
     // Consecutive switch dividers separated only by an empty failed retry (no assistant reply) collapse to the latest switch.
     const collapsedTurns = chatTurns(
       [
@@ -8698,6 +8719,7 @@ test("sent-message editor keeps IME/caret intact, clears composer fade, isolates
     const entry = path.join(home, "chat-edit-entry.ts");
     const reactPath = path.join(webRoot, "node_modules/react/index.js");
     const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const chatPath = path.join(webRoot, "src/pages/chat.tsx");
     const threadPath = path.join(webRoot, "src/pages/chat-thread.tsx");
     const uiPath = path.join(webRoot, "src/ui/index.ts");
     const i18nPath = path.join(webRoot, "src/i18n.ts");
@@ -8714,6 +8736,7 @@ import { EngineCallError } from ${JSON.stringify(clientPath)};
 import ${JSON.stringify(tokensCssPath)};
 import ${JSON.stringify(ohmygameCssPath)};
 import ${JSON.stringify(appCssPath)};
+import { ChatItemsStoreImpl, ChatPane } from ${JSON.stringify(chatPath)};
 import { Thread } from ${JSON.stringify(threadPath)};
 import { CommandMenu, Input, ToastProvider } from ${JSON.stringify(uiPath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
@@ -8732,6 +8755,10 @@ function Harness() {
   const [formSubmits, setFormSubmits] = useState(0);
   const [inputVal, setInputVal] = useState("");
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [liveStatus, setLiveStatus] = useState("working");
+  const [liveChatId, setLiveChatId] = useState("live-1");
+  const [liveStops, setLiveStops] = useState(0);
+  const [liveStore] = useState(() => new ChatItemsStoreImpl([{ id: "1", kind: "user", text: "build", at: "2026-12-29T00:00:00Z" }]));
   const pendingResolvers = useRef([]);
   const editMode = useRef("resolve");
 
@@ -8744,6 +8771,9 @@ function Harness() {
       if (fn) fn();
     },
     setCmdOpen,
+    setLiveStatus,
+    setLiveChatId,
+    setLiveItems: (next) => liveStore.reset(next),
   };
 
   const state = {
@@ -8777,6 +8807,25 @@ function Harness() {
     stopDelegate: () => {},
   };
 
+  const liveState = {
+    ...state,
+    current: liveChatId,
+    chats: [{ id: liveChatId, title: "Live", agent: "pi", updatedAt: "2026-12-29T00:00:00Z" }],
+    agentsLoaded: true,
+    ready: [{ name: "pi", title: "OhMyGame", installed: true }],
+    status: liveStatus,
+    starting: false,
+    stopping: false,
+    loadingChat: false,
+    fresh: false,
+    failed: undefined,
+    sentCount: 1,
+    itemsStore: liveStore,
+    quoteText: () => {},
+    checkAgain: () => {},
+    stop: () => setLiveStops((n) => n + 1),
+  };
+
   return h(
     ToastProvider,
     null,
@@ -8795,6 +8844,19 @@ function Harness() {
         h("div", { className: "timeline" }, h(Thread, { state, items: itemsByChat[chatId] })),
       ),
       h("div", { className: "chat-input", style: { height: "96px" } }),
+    ),
+    h(
+      "div",
+      { id: "live-pane-wrap", "data-live-stops": String(liveStops), style: { position: "relative", height: "220px", width: "480px", display: "flex" } },
+      h(ChatPane, {
+        state: liveState,
+        input: h(
+          "div",
+          null,
+          h("div", { className: "questionnaire-card" }, h("input", { id: "card-input", type: "text" })),
+          h("textarea", { id: "live-composer" }),
+        ),
+      }),
     ),
     h(
       "form",
@@ -8974,6 +9036,73 @@ void initLanguage("en").then(() => {
     expect(await page.locator(".ui-command [role='option']").nth(0).getAttribute("aria-selected")).toBe("true");
     await page.locator(".ui-command input").press("ArrowDown");
     expect(await page.locator(".ui-command [role='option']").nth(1).getAttribute("aria-selected")).toBe("true");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction("!document.querySelector('.ui-command')");
+
+    // 9. ChatPane requires double-Esc within 1.5 s to stop an active turn, ignores repeats, yields to questionnaire/confirm cards,
+    // and disarms on typing, chat switch, or timeout.
+    const liveWrap = page.locator("#live-pane-wrap");
+    const stopHint = liveWrap.locator(".chat-stop-hint");
+    const liveComposer = page.locator("#live-composer");
+    await liveComposer.focus();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => stopHint.getAttribute("class")).toContain("is-shown");
+    expect(await stopHint.textContent()).toBe("Press Esc again to stop");
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("0");
+
+    // Held Escape (repeat: true) never completes the double-tap.
+    await page.evaluate(`(() => {
+      document.getElementById("live-composer").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", repeat: true, bubbles: true, cancelable: true }));
+    })()`);
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("0");
+
+    // Any typing disarms so a later single Escape only re-arms.
+    await page.keyboard.press("a");
+    await expect.poll(() => stopHint.getAttribute("class")).not.toContain("is-shown");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => stopHint.getAttribute("class")).toContain("is-shown");
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("0");
+
+    // Second Escape within the window stops once and hides the hint.
+    await page.keyboard.press("Escape");
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("1");
+    await expect.poll(() => stopHint.getAttribute("class")).not.toContain("is-shown");
+
+    // Switching chats while armed disarms immediately.
+    await page.keyboard.press("Escape");
+    await expect.poll(() => stopHint.getAttribute("class")).toContain("is-shown");
+    await page.evaluate("window.__ctrl.setLiveChatId('live-2')");
+    await expect.poll(() => stopHint.getAttribute("class")).not.toContain("is-shown");
+    await page.keyboard.press("Escape");
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("1");
+
+    // Waiting past the 1.5 s window disarms so a later Escape does not stop.
+    await page.waitForTimeout(1_600);
+    await expect.poll(() => stopHint.getAttribute("class")).not.toContain("is-shown");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => stopHint.getAttribute("class")).toContain("is-shown");
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("1");
+
+    // Focusing inside a questionnaire card disarms on Escape, and Escape there yields without arming stop.
+    await page.locator("#card-input").focus();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => stopHint.getAttribute("class")).not.toContain("is-shown");
+    await page.keyboard.press("Escape");
+    expect(await stopHint.getAttribute("class")).not.toContain("is-shown");
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("1");
+
+    // Unfocused waiting confirm yields to the approval card's own Escape handler without arming stop.
+    await page.evaluate(`(() => {
+      window.__ctrl.setLiveItems([
+        { id: "1", kind: "user", text: "build", at: "2026-12-29T00:00:00Z" },
+        { id: "2", kind: "confirm", title: "Run command", at: "2026-12-29T00:00:01Z" },
+      ]);
+      window.__ctrl.setLiveStatus("waiting");
+    })()`);
+    await liveWrap.locator(".agent-pane").focus();
+    await page.keyboard.press("Escape");
+    expect(await stopHint.getAttribute("class")).not.toContain("is-shown");
+    expect(await liveWrap.getAttribute("data-live-stops")).toBe("1");
   } finally {
     if (browser) await browser.close();
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));

@@ -1901,6 +1901,27 @@ describe("chats", () => {
               sink.ended({});
               return;
             }
+            if (text === "only-newlines") {
+              sink.text("m-nl", "\n\n\n");
+              sink.ended({ usage: { input: 10, cacheRead: 0, cacheWrite: 0, output: 20 } });
+              return;
+            }
+            if (text === "only-nbsp") {
+              sink.text("m-nbsp", "\u00A0");
+              sink.ended({});
+              return;
+            }
+            if (text === "nbsp-then-text") {
+              sink.text("m-mixed", "\u00A0");
+              sink.text("m-mixed", "Kept\n\n");
+              sink.ended({});
+              return;
+            }
+            if (text === "ws-then-error") {
+              sink.text("m-err", "\n\n");
+              sink.ended({ error: "boom" });
+              return;
+            }
             for (const chunk of ["<thi", "nking>hid", "den</thi", "nking>\n\nVisible\n```xml\n<thin", "king>kept</thinking>\n```"]) {
               sink.text("m1", chunk);
             }
@@ -1915,10 +1936,15 @@ describe("chats", () => {
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
 
     const deltas: string[] = [];
+    const agentItems: Extract<ChatItem, { kind: "agent" }>[] = [];
     const controller = new AbortController();
     const reading = (async () => {
       for await (const event of client.events({ signal: controller.signal })) {
         if (event.type === "chat.delta") deltas.push((event.data as { text: string }).text);
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "agent") agentItems.push(item);
+        }
       }
     })();
 
@@ -1932,6 +1958,31 @@ describe("chats", () => {
 
     const emptyTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "only-think" })).data as Turn;
     expect(emptyTurn.items.filter((item) => item.kind === "agent")).toEqual([]);
+
+    const newlineTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "only-newlines" })).data as Turn;
+    expect(newlineTurn.items.filter((item) => item.kind === "agent")).toEqual([]);
+    expect(newlineTurn.items.some((item) => item.kind === "note" && item.about === "stopped")).toBe(false);
+    expect(newlineTurn.items.find((item) => item.kind === "usage")).toMatchObject({ usage: { input: 10, output: 20 } });
+
+    const nbspTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "only-nbsp" })).data as Turn;
+    expect(nbspTurn.items.filter((item) => item.kind === "agent")).toEqual([]);
+
+    const mixedTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "nbsp-then-text" })).data as Turn;
+    expect(mixedTurn.items.find((item) => item.kind === "agent")).toMatchObject({ text: "\u00A0Kept\n\n" });
+
+    // Wait for the ordered SSE event of `mixedTurn` to prove earlier blank turns emitted no agent items over SSE either.
+    await vi.waitFor(() => {
+      expect(agentItems.some((item) => item.text === "\u00A0Kept\n\n")).toBe(true);
+    });
+    expect(new Set(agentItems.map((item) => item.id)).size).toBe(2);
+    const storedItems = readFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { item?: ChatItem })
+      .flatMap((row) => (row.item?.kind === "agent" ? [row.item] : []));
+    expect(storedItems.map((item) => item.text)).toEqual([expectedText, "\u00A0Kept\n\n"]);
+
+    await expect(client.run("chat_send", { chat: turn.chat.id, text: "ws-then-error" })).rejects.toThrow("boom");
 
     const planTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "plan", plan: true })).data as Turn;
     expect(planTurn.items.find((item) => item.kind === "plan")).toMatchObject({ text: "# Real Plan\n1. Ship" });

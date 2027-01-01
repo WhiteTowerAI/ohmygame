@@ -2161,6 +2161,7 @@ export function ChatActions({
 
 const JUMP_SETTLE_MS = 160;
 const JUMP_START_SETTLE_MS = 400;
+const STOP_CONFIRM_MS = 1_500;
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
 export function ChatPane({
@@ -2183,6 +2184,9 @@ export function ChatPane({
   const inputRef = useRef<HTMLDivElement>(null);
   const scrollState = useRef(initialChatScrollState());
   const jumpTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const stopArmTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const stopArmedUntilRef = useRef(0);
+  const [stopArmed, setStopArmed] = useState(false);
   // Scrolled well above the end: Back to latest shows above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
   const paneView = resolveChatPaneView({
@@ -2261,7 +2265,36 @@ export function ChatPane({
     element.scrollTo({ top: element.scrollHeight, behavior });
   };
 
+  const disarmStop = useCallback(() => {
+    if (stopArmTimer.current !== undefined) {
+      clearTimeout(stopArmTimer.current);
+      stopArmTimer.current = undefined;
+    }
+    if (stopArmedUntilRef.current !== 0) {
+      stopArmedUntilRef.current = 0;
+      setStopArmed(false);
+    }
+  }, []);
+  const armStop = useCallback(() => {
+    if (stopArmTimer.current !== undefined) clearTimeout(stopArmTimer.current);
+    stopArmedUntilRef.current = performance.now() + STOP_CONFIRM_MS;
+    setStopArmed(true);
+    stopArmTimer.current = setTimeout(disarmStop, STOP_CONFIRM_MS);
+  }, [disarmStop]);
+
   useEffect(() => clearJumpTimer, [clearJumpTimer]);
+  useEffect(() => disarmStop, [disarmStop]);
+
+  const active = state.status === "working" || state.status === "waiting" || state.starting;
+  const lastTurnId = active ? (items.findLast((item) => item.kind === "user" && !item.steered)?.id ?? "") : "";
+  useEffect(() => {
+    disarmStop();
+  }, [active, state.stopping, state.current, state.sentCount, state.status, lastTurnId, disarmStop]);
+  useEffect(() => {
+    if (!stopArmed) return;
+    window.addEventListener("blur", disarmStop);
+    return () => window.removeEventListener("blur", disarmStop);
+  }, [stopArmed, disarmStop]);
 
   // Switching chats or sending a message from this composer follows the bottom again.
   useLayoutEffect(() => {
@@ -2335,7 +2368,7 @@ export function ChatPane({
     );
   if (paneView === "no-agent") return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   const loadingTimeline = state.loadingChat || (chats === undefined && state.current === undefined && !state.fresh && !failed);
-  const showLatest = behind && items.length > 0;
+  const showLatest = behind && items.length > 0 && !stopArmed;
   const streaming = state.status === "working";
   return (
     <section
@@ -2343,33 +2376,49 @@ export function ChatPane({
       className="agent-pane"
       tabIndex={-1}
       aria-label={t("panels.chat")}
+      onPointerDown={() => {
+        if (stopArmedUntilRef.current !== 0) disarmStop();
+      }}
+      onBlur={(event) => {
+        if (stopArmedUntilRef.current !== 0 && !paneRef.current?.contains(event.relatedTarget as Node | null)) disarmStop();
+      }}
       onKeyDown={(event) => {
+        if (event.key !== "Escape") {
+          if (stopArmedUntilRef.current !== 0) disarmStop();
+          return;
+        }
+        if (event.repeat || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
         if (
-          event.key !== "Escape" ||
-          event.defaultPrevented ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.altKey ||
-          event.shiftKey ||
           isComposing(event) ||
           document.querySelector('[aria-modal="true"]') ||
-          document.querySelector(FLOATING_OVERLAY_SELECTOR)
+          document.querySelector(FLOATING_OVERLAY_SELECTOR) ||
+          (event.target instanceof Element && event.target.closest(".questionnaire-card"))
         ) {
+          disarmStop();
           return;
         }
         if (pick.open) {
+          disarmStop();
           event.preventDefault();
           event.stopPropagation();
           pick.clear();
           return;
         }
         const waitingConfirm = state.status === "waiting" && items.some((item) => item.kind === "confirm" && !item.answer);
-        if (waitingConfirm && !isEditableTarget(event.target)) return;
-        const active = state.status === "working" || state.status === "waiting" || state.starting;
-        if (!active || state.stopping) return;
+        if (!active || state.stopping || (waitingConfirm && !isEditableTarget(event.target))) {
+          disarmStop();
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
-        state.stop();
+        if (stopArmedUntilRef.current > performance.now()) {
+          disarmStop();
+          state.stop();
+        } else {
+          // Move focus off Back to latest before hiding it so focus never lands inside an aria-hidden button.
+          if (event.target instanceof Element && event.target.closest(".chat-latest")) paneRef.current?.focus();
+          armStop();
+        }
       }}
     >
       <div
@@ -2399,6 +2448,9 @@ export function ChatPane({
       </div>
       <div ref={inputRef} className="chat-input">
         {input}
+      </div>
+      <div className={`chat-stop-hint${stopArmed ? " is-shown" : ""}`} role="status" aria-live="polite" aria-atomic="true">
+        {stopArmed ? t("chat.stopAgain") : null}
       </div>
       <button
         type="button"

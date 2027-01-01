@@ -833,7 +833,6 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
                 }}
                 title={stopTitle}
                 aria-label={t("chat.stop")}
-                aria-keyshortcuts="Escape"
               >
                 {state.stopping ? <Spinner size="sm" /> : <Stop size="sm" />}
               </button>

@@ -1134,12 +1134,14 @@ function turnsOf(entries: Entry[]): ChatTurn[] {
 
 /** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes, saved skills, and usage. */
 export function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
-  let end = entries.length;
-  while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage", "skill"].includes((entries[end - 1] as ChatItem).kind)) end--;
+  // Ignore historical whitespace-only agent records so empty turns keep work visible without orphaned response actions.
+  const visible = entries.filter((entry) => Array.isArray(entry) || entry.kind !== "agent" || Boolean(entry.text.trim()));
+  let end = visible.length;
+  while (end > 0 && !Array.isArray(visible[end - 1]) && ["changes", "usage", "skill"].includes((visible[end - 1] as ChatItem).kind)) end--;
   let start = end;
   // A plan proposed in plan mode shows with the answer, not folded into the work.
-  while (start > 0 && !Array.isArray(entries[start - 1]) && ["agent", "plan"].includes((entries[start - 1] as ChatItem).kind)) start--;
-  return { work: entries.slice(0, start), final: entries.slice(start, end), footer: entries.slice(end) };
+  while (start > 0 && !Array.isArray(visible[start - 1]) && ["agent", "plan"].includes((visible[start - 1] as ChatItem).kind)) start--;
+  return { work: visible.slice(0, start), final: visible.slice(start, end), footer: visible.slice(end) };
 }
 
 const firstAt = (item: Entry | undefined) => (Array.isArray(item) ? item[0]?.at : item?.at);
