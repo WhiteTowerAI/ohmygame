@@ -10,7 +10,7 @@
   "dependencies": {
     "@omg/client": "workspace:*",
     "@omg/protocol": "workspace:*",
-    "@sentry/browser": "10.75.0",
+    "@sentry/browser": "11.29.0",
     "@solar-icons/react": "2.8.0",
     "@xyflow/react": "^13.0.3",
     "mediabunny": "1.66.6",
