@@ -10,16 +10,18 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, engine, onEvents, onNewEvents, pluginSecretTitle, pluginTitle, useCanManageHost } from "../engine.ts";
 import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Ban, Box, ChevronLeft, ChevronRight, CirclePlus, Code2, Copy, ExternalLink, Eye, Film, Image, Music2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles } from "../icons.ts";
+import { ArrowRight, Ban, Box, ChevronLeft, ChevronRight, CirclePlus, Code2, Copy, ExternalLink, Eye, Film, Image, Music2, Pencil, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles } from "../icons.ts";
 import { Alert, Badge, Button, Checkbox, Dialog, Disclosure, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Spinner, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, providerLabel } from "../providers/icons.ts";
+import { pluginPagePath } from "../plugin-pages.tsx";
+import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, modelVendorLabel, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { type PluginEndpointRow, PluginEndpointsSection, type PluginEndpointsSpec } from "./plugin-endpoints.tsx";
 import {
   includedQuotaMeter,
   money,
@@ -148,7 +150,7 @@ function ProviderList() {
   }, []);
   // Signing in or out changes OhMyGame's models; the engine says when it has them.
   useEffect(() => void load(), [load, user?.id]);
-  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") && void load()), [load]);
   const error = failed ?? config.failed;
   // Defaults matter once some model can be picked: from a provider, the OhMyGame app, or one set before.
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
@@ -523,7 +525,7 @@ function kindIcon(kind: Kind): ReactNode {
   }
 }
 
-function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSnapshot | undefined): string {
+function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSnapshot | undefined, vendor?: string): string {
   const parts: string[] = [];
   if (kind === "language") {
     const agents: string[] = [];
@@ -531,11 +533,11 @@ function ohmygameModelMeta(model: RelayModel, kind: Kind, gateway: RelayStateSna
     if (gateway?.agents.claude.includes(model.id)) agents.push("Claude");
     if (gateway?.agents.codex.includes(model.id)) agents.push("Codex");
     if (agents.length) parts.push(...agents);
-    else if (model.vendor) parts.push(model.vendor);
+    else if (vendor) parts.push(vendor);
     if (model.capabilities.context_length) parts.push(formatTokenCount(model.capabilities.context_length));
     return parts.join(" · ");
   }
-  if (model.vendor) parts.push(model.vendor);
+  if (vendor) parts.push(vendor);
   const ratios = model.capabilities.aspect_ratios;
   if (ratios?.length) parts.push(ratios.slice(0, 3).join(" / "));
   if (kind === "audio" && model.capabilities.formats?.length) {
@@ -597,7 +599,7 @@ function OhMyGameModelGroup({
   const hiddenCount = models.filter((model) => hiddenModels.has(`ohmygame/${model.id}`)).length;
   const visibleCount = models.length - hiddenCount;
   const shown = words
-    ? models.filter((model) => `${model.name} ${model.id} ${model.vendor}`.toLowerCase().includes(words))
+    ? models.filter((model) => `${model.name} ${model.id} ${modelVendorLabel("ohmygame", model.id, model.vendor) ?? ""}`.toLowerCase().includes(words))
     : models;
 
   return (
@@ -628,7 +630,8 @@ function OhMyGameModelGroup({
             const fullId = `ohmygame/${model.id}`;
             const visible = !hiddenModels.has(fullId);
             const label = displayModelName(model.name || model.id, { provider: "ohmygame", modelId: model.id });
-            const meta = ohmygameModelMeta(model, kind, gateway);
+            const vendor = modelVendorLabel("ohmygame", model.id, model.vendor);
+            const meta = ohmygameModelMeta(model, kind, gateway, vendor);
             // Provider switch list omits routine multipliers; keep only free-daily badge and exception-only health.
             const freeDaily = model.billing_type === "free_daily_credits";
             const healthTone = model.health === "unavailable" || !model.routable ? "danger" : model.health === "degraded" ? "warning" : undefined;
@@ -642,7 +645,7 @@ function OhMyGameModelGroup({
               <div key={model.id} className={`settings-row settings-ohmygame-model-row${visible ? "" : " is-disabled"}`}>
                 <span className="settings-row-icon">
                   <span className="settings-ohmygame-vmark" aria-hidden="true">
-                    <ProviderMark provider="ohmygame" model={model.id} name={model.vendor || label} size={16} />
+                    <ProviderMark provider="ohmygame" model={model.id} name={vendor || label} size={16} />
                   </span>
                 </span>
                 <div className="settings-row-text">
@@ -770,7 +773,9 @@ function OhMyGameProviderDetail() {
 
   const { included, remainingUsd: remaining, extraUsd } = usdQuotas(quotas);
   const current = billing?.current ?? null;
-  const granted = current?.managed_by === "admin";
+  const isAdminGrant = current?.managed_by === "admin";
+  const isPrepaid = current?.managed_by === "prepaid";
+  const canRenewPrepaid = Boolean(isPrepaid && billing?.allowed_actions.includes("renew"));
   const syncFailed = billing?.fulfillment?.state === "failed";
   const activating = billing?.state === "activating";
   const suspended = billing?.account_status === "suspended";
@@ -882,8 +887,8 @@ function OhMyGameProviderDetail() {
             <div className="settings-ohmygame-sub-main">
               <div className="settings-ohmygame-sub-head">
                 <strong>{current.plan_name}</strong>
-                {granted ? <Badge tone="neutral">{t("settings.account.grantedByOhMyGame")}</Badge> : null}
-                {paymentIssue ? <Badge tone="warning">{paymentIssueStatusLabel(paymentIssue.status)}</Badge> : null}
+                {isAdminGrant ? <Badge tone="neutral">{t("settings.account.grantedByOhMyGame")}</Badge> : null}
+                {paymentIssue ? <Badge tone="danger">{paymentIssueStatusLabel(paymentIssue.status)}</Badge> : null}
               </div>
               {included ? (
                 <>
@@ -913,9 +918,17 @@ function OhMyGameProviderDetail() {
               ) : null}
             </div>
             <div className="settings-row-control">
-              {canChange ? (
+              {canRenewPrepaid ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => openPlansDialog({ initialCheckout: { planKey: current.plan_key, intent: "renew" } })}
+                >
+                  {t("settings.account.renewPlan")}
+                </Button>
+              ) : canChange ? (
                 <Button size="sm" variant="ghost" onClick={() => openPlansDialog()}>
-                  {granted ? t("settings.account.viewPlans") : t("settings.account.changePlan")}
+                  {isAdminGrant ? t("settings.account.viewPlans") : t("settings.account.changePlan")}
                 </Button>
               ) : null}
               <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
@@ -1126,10 +1139,14 @@ interface PluginRow {
   icon?: string;
   builtIn?: true;
   disabled?: true;
+  problems?: string[];
   pages?: { id: string; place: "sidebar" | "settings" | "project" | "home"; title?: Words }[];
   keys: Record<string, boolean>;
+  configured?: boolean;
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
+  endpointsSpec?: PluginEndpointsSpec;
+  endpoints?: PluginEndpointRow[];
 }
 
 const isOfficialPluginRow = (plugin: PluginRow) =>
@@ -1160,7 +1177,7 @@ export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; 
     }
   }, [plugin]);
   useEffect(() => void load(), [load]);
-  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") && void load()), [load]);
   const toggle = async (id: string, enabled: boolean) => {
     try {
       await engine.run("provider_enable", { provider: id, enabled });
@@ -1222,7 +1239,13 @@ function ProviderFields({
                 : undefined
           }
           secret
-          set={Boolean(provider.keySet ?? (provider.set && !isOAuth))}
+          set={
+            provider.keySet !== undefined
+              ? provider.keySet
+              : provider.pluginKey && from
+                ? Boolean(from.keys[provider.pluginKey])
+                : Boolean(provider.set && !isOAuth)
+          }
           defaultOpen={(!provider.set && !provider.custom && !oauthMethod) || switchingToKey}
           editable={local}
           placeholder={t("plugins.keyPlaceholder")}
@@ -1276,7 +1299,7 @@ function ProviderFields({
           />
         );
       })}
-      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom && !hasSettingsPages ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom && !hasSettingsPages && !from?.endpointsSpec ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
     </>
   );
 }
@@ -1340,8 +1363,6 @@ function ProviderDetail({ id }: { id: string }) {
     newModels: string[];
     delistedModels: string[];
     fetchedConfigs: Record<string, CustomModelConfig>;
-    fetchedAll: string[];
-    truncated?: boolean;
   }>();
   const [refreshing, setRefreshing] = useState(false);
   const [updatingPlugin, setUpdatingPlugin] = useState(false);
@@ -1385,13 +1406,13 @@ function ProviderDetail({ id }: { id: string }) {
       loadSeq.current += 1;
     };
   }, [load]);
-  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "catalog.changed") && void load()), [load]);
   if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
   if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
   const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
-  const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
+  const hasPluginKey = from?.configured !== undefined ? from.configured : pluginKeys.some((key) => from?.keys[key]);
   const signOut = async () => {
     setSigningOut(true);
     setFailed(undefined);
@@ -1415,7 +1436,7 @@ function ProviderDetail({ id }: { id: string }) {
     }
   };
   const refreshModels = async () => {
-    if (!provider.custom && !provider.pi) return;
+    if (!provider.custom && !provider.pi && !provider.dynamicModels) return;
     setRefreshing(true);
     try {
       if (provider.custom) {
@@ -1429,16 +1450,19 @@ function ProviderDetail({ id }: { id: string }) {
         const fetchedSet = new Set(fetched.models);
         const discoveredSet = new Set(provider.custom.discoveredModels ?? []);
         const newModels = fetched.models.filter((modelId) => !existingSet.has(modelId));
+        const selectableNew = newModels.filter((modelId) => {
+          const usages = effectiveModelUsages(provider.custom!.api, fetched.modelConfigs?.[modelId]);
+          return Boolean(usages.language || usages.image || usages.video);
+        });
         const delistedModels = fetched.truncated ? [] : provider.custom.models.filter((modelId) => discoveredSet.has(modelId) && !fetchedSet.has(modelId));
-        if (!newModels.length && !delistedModels.length) {
+        const canPruneWithoutEmpty = delistedModels.length > 0 && delistedModels.length < provider.custom.models.length;
+        if (!selectableNew.length && !canPruneWithoutEmpty) {
           toast({ title: t("settings.providerNoNewModels") });
         } else {
           setRefreshCandidate({
             newModels,
             delistedModels,
             fetchedConfigs: fetched.modelConfigs ?? {},
-            fetchedAll: fetched.models,
-            truncated: fetched.truncated,
           });
         }
         return;
@@ -1483,6 +1507,7 @@ function ProviderDetail({ id }: { id: string }) {
     : provider.kinds.filter((kind) => kind === "language" || media[kind]?.length || !provider.set);
   const hasConnectionFields = Boolean(provider.custom || oauthMethod || isMultiStep || ownKey || pluginKeys.length || provider.canBaseUrl);
   const pluginSettingsPages = from && !from.disabled ? (from.pages ?? []).filter((page) => page.place === "settings") : [];
+  const pluginSidebarPages = from && !from.disabled && !from.problems?.length ? (from.pages ?? []).filter((page) => page.place === "sidebar") : [];
   const hasDeclaredSettingsPages = Boolean(from && (from.pages ?? []).some((page) => page.place === "settings"));
   return (
     <div className="settings-provider-detail">
@@ -1513,8 +1538,6 @@ function ProviderDetail({ id }: { id: string }) {
           newModels={refreshCandidate.newModels}
           delistedModels={refreshCandidate.delistedModels}
           fetchedConfigs={refreshCandidate.fetchedConfigs}
-          fetchedAll={refreshCandidate.fetchedAll}
-          truncated={refreshCandidate.truncated}
           onClose={() => setRefreshCandidate(undefined)}
           onApplied={async ({ added, removed }) => {
             setRefreshCandidate(undefined);
@@ -1559,18 +1582,31 @@ function ProviderDetail({ id }: { id: string }) {
             <Kinds provider={provider} />
           </p>
         </div>
-        {(configured || hasPluginKey) && local ? (
+        {pluginSidebarPages.length || ((configured || hasPluginKey) && local) ? (
           <div className="settings-detail-actions">
-            <Switch
-              checked={provider.enabled}
-              label={t("settings.providerEnableName", { name })}
-              onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
-            />
+            {pluginSidebarPages.map((page) => (
+              <Button
+                key={page.id}
+                size="sm"
+                variant="secondary"
+                icon={<ArrowRight size="sm" />}
+                onClick={() => navigate(pluginPagePath({ plugin: from!.name, id: page.id }))}
+              >
+                {t("plugins.openPage", { title: page.title ? wordsIn(page.title) : name })}
+              </Button>
+            ))}
+            {(configured || hasPluginKey) && local ? (
+              <Switch
+                checked={provider.enabled}
+                label={t("settings.providerEnableName", { name })}
+                onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
+              />
+            ) : null}
           </div>
         ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
-      {hasConnectionFields || !hasDeclaredSettingsPages ? (
+      {hasConnectionFields || (!hasDeclaredSettingsPages && !from?.endpointsSpec) ? (
         <Group
           title={t("settings.providerConnection")}
           actions={
@@ -1660,6 +1696,15 @@ function ProviderDetail({ id }: { id: string }) {
           <ProviderFields provider={provider} from={from} switchingToKey={switchingToKey} onKeySaved={() => setSwitchingToKey(false)} load={load} />
         </Group>
       ) : null}
+      {from?.endpointsSpec ? (
+        <PluginEndpointsSection
+          plugin={from.name}
+          spec={from.endpointsSpec}
+          endpoints={from.endpoints ?? []}
+          local={local}
+          onChanged={load}
+        />
+      ) : null}
       {pluginSettingsPages.map((page) => (
         <Group
           key={page.id}
@@ -1675,15 +1720,20 @@ function ProviderDetail({ id }: { id: string }) {
         title={t("settings.providerModelsTitle")}
         bare={provider.enabled && (configured || hasPluginKey) && (kinds.length > 0 || Boolean(customModelsByKind?.unassigned.length))}
         actions={
-          local && (provider.custom || (builtInLanguage && configured && provider.enabled)) ? (
+          local &&
+          (provider.custom ||
+            (builtInLanguage && configured && provider.enabled) ||
+            (provider.dynamicModels && provider.enabled && (configured || hasPluginKey))) ? (
             <>
-              <IconButton
-                size="sm"
-                label={t("settings.providerAddModel")}
-                onClick={() => (provider.custom ? setAddingCustomModel(true) : setAddingBuiltInModels(true))}
-              >
-                <Plus size="sm" />
-              </IconButton>
+              {provider.custom || (builtInLanguage && configured && provider.enabled) ? (
+                <IconButton
+                  size="sm"
+                  label={t("settings.providerAddModel")}
+                  onClick={() => (provider.custom ? setAddingCustomModel(true) : setAddingBuiltInModels(true))}
+                >
+                  <Plus size="sm" />
+                </IconButton>
+              ) : null}
               <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={refreshing} onClick={() => void refreshModels()}>
                 <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
               </IconButton>
@@ -1748,7 +1798,7 @@ function ProviderDetail({ id }: { id: string }) {
       {from ? (
         <Group title={t("settings.providerPlugin")}>
           {(() => {
-            const pluginHasKey = Object.values(from.keys).some(Boolean);
+            const pluginHasKey = Object.values(from.keys).some(Boolean) || Boolean(from.endpoints?.length);
             const pluginInactive = Boolean(from.disabled || (from.builtIn && pluginHasKey));
             return (
               <Row
@@ -2353,8 +2403,9 @@ function BuiltInModelsDialog({
         models: string[];
         modelConfigs?: Record<string, CustomModelConfig>;
       };
-      const novel = result.models.filter((id) => !existingBuiltIn.has(id));
-      const pool = novel.length ? novel : result.models;
+      const languageOnly = result.models.filter((id) => Boolean(effectiveModelUsages(provider.piApi ?? "openai-completions", result.modelConfigs?.[id]).language));
+      const novel = languageOnly.filter((id) => !existingBuiltIn.has(id));
+      const pool = novel.length ? novel : languageOnly;
       setKnown((prev) => [...new Set([...prev, ...pool])]);
       if (result.modelConfigs) setFetchedConfigs((prev) => ({ ...prev, ...result.modelConfigs }));
     } catch (cause) {

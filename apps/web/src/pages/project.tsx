@@ -2,14 +2,16 @@
 // project's name and Share, and the panels in four areas that tabs drag between (panels.tsx): the chat on the left,
 // the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
 // the game first.
-import { forgetProject, rememberProject } from "../preferences.ts";
+import { forgetProject, forgetWorkspaceRecent, IS_MAC, recentWorkspaceRoots, rememberProject, rememberWorkspace } from "../preferences.ts";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
-import { gameLink, useGameWindow } from "../native-game.tsx";
+import { gameLink, openStandaloneWindow, useGameWindow } from "../native-game.tsx";
 import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useCanManageHost, useGenerating } from "../engine.ts";
-import { pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
+import { appendDocumentSuffix, classifyProjectHtml, isAppBundle, isDownloadableArtifact, isPreviewableHtmlFile, pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl } from "../paths.ts";
+import { download } from "../download.ts";
+import type { ProjectFileLinkController } from "../markdown.tsx";
 import { t, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import {
@@ -17,9 +19,15 @@ import {
   Check,
   ChevronDown,
   Circle,
+  Code2,
   Copy,
   Download,
+  Eye,
+  FileText,
+  FolderOpen,
+  Gamepad2,
   Globe2,
+  House,
   MessageCircle,
   MessageSquarePlus,
   MoreHorizontal,
@@ -40,16 +48,18 @@ import {
   Terminal,
   TriangleAlert,
   Upload,
+  WindowFrame,
   X,
 } from "../icons.ts";
-import { framelessWindow, inShell, macWindow, windowsWindow } from "../appearance.ts";
-import { follow, PageFrame, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
+import { framelessWindow, inShell, macWindow, openInNewWindow, syncWindowMeta, windowsWindow } from "../appearance.ts";
+import { follow, PageFrame, projectPath, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
 import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
+import { latestWorkspace } from "../project-order.ts";
 import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
-import { useProjectPlugins } from "./project-plugins-dialog.tsx";
+import { ProjectPluginsPill, useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
-import { useCopied } from "../clipboard.ts";
+import { Button, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, MenuAtPoint, type MenuEntry, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { copyText, useCopied } from "../clipboard.ts";
 import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
@@ -57,24 +67,24 @@ import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
 import { ChatExportDialog, type ChatExportTarget, ChatSessionsSidebar, clampSessionsWidth, currentExportTarget, SESSIONS_DEFAULT_WIDTH } from "./chat-history.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
-import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
+import { type DesignReference, documentTitle, isMarkdownFile, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import type { ChatDropItem } from "./chat-drop.ts";
 import { addPanel, type AreaId, areaOf, defaultLayout, isOwnPagePanel, isPluginPanel, type Layout, ownPageId, pageOfPanel, type PanelId, showPanel, visiblePanels } from "./panel-layout.ts";
 import { BUILT_INS, builtInPanel, Dock, hasOwnLayout, loadLayout, ownPagePanel, type PanelDef, pluginPanel, saveLayout } from "./panels.tsx";
-import { usePluginPages } from "../plugin-pages.tsx";
+import { findPluginPage, pluginPagePath, pluginSection, pluginSettingsPath, usePluginPages } from "../plugin-pages.tsx";
 import { isKind, openNewGame, startProject } from "./new-game.tsx";
 import { useProjectPlugin, useProjectSkill } from "./studio-hooks.ts";
-import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon, isPreviewableMedia } from "./project-code.tsx";
+import { type GitState, type HiddenEntry, CodePanel, EXPLORER_COLLAPSED_KEY, MEDIA, extensionOf, fileIcon, isPreviewableMedia } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 import { isProjectBusy, projectAlerts, setActiveChatView, subscribeProjectAlerts, useProjectAlerts } from "../run-alerts.ts";
 import { selectProjectChatNotice } from "../run-alert-state.ts";
 import type { ProjectChangedEvent } from "@omg/protocol";
-import { keepChoice, useChoice } from "../choices.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -163,7 +173,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const { projects, error, retry } = useProjectsState();
   const { narrow } = useSidebarLayout();
   // A phone has no room for the rail: hidden until the title bar's button shows it, closing again when switching projects.
-  const desktopRailHidden = useChoice(RAIL_HIDDEN_KEY) === "1";
+  const desktopRailHidden = useWindowChoice(RAIL_HIDDEN_KEY) === "1";
   const [narrowRailRoot, setNarrowRailRoot] = useState<string>();
   const [railChatContext, setRailChatContext] = useState<ProjectNavChatContext>();
   const project = projects?.find((candidate) => candidate.name === name && !candidate.missing);
@@ -171,7 +181,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const railHidden = narrow ? !projectRoot || narrowRailRoot !== projectRoot : desktopRailHidden;
   const toggleRail = useCallback(() => {
     if (narrow) setNarrowRailRoot((open) => (open === projectRoot ? undefined : projectRoot));
-    else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
+    else keepWindowChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
   }, [narrow, desktopRailHidden, projectRoot]);
 
   if (!projects) {
@@ -236,6 +246,7 @@ function FolderGone({ project }: { project: ProjectInfo }) {
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
       forgetProject(project.name);
+      forgetWorkspaceRecent(project.root);
       await refreshProjects();
       navigate(back);
     } catch (cause) {
@@ -261,6 +272,8 @@ function FolderGone({ project }: { project: ProjectInfo }) {
   );
 }
 
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
 function Workspace({
   project,
   paid,
@@ -280,11 +293,13 @@ function Workspace({
   // Plugin and Skill studio projects live under Plugins/Skills › Mine and don't take over "Open to: Last project".
   useEffect(() => {
     if (isGameProject(project)) rememberProject(project.name);
+    rememberWorkspace(project.root);
   }, [project]);
   const projectMenu = useProjectMenu(project);
   const [preview, setPreview] = useState<string>();
   const [previewLan, setPreviewLan] = useState<string>();
   const [previewServed, setPreviewServed] = useState<string>();
+  const [previewResolved, setPreviewResolved] = useState(false);
   const [previewPage, setPreviewPage] = useState<{ file: string; subPath: string }>();
   const previewServedRef = useRef<string | undefined>(undefined);
   previewServedRef.current = previewServed;
@@ -317,7 +332,14 @@ function Workspace({
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
+  const [codeMode, setCodeMode] = useState<"preview" | "code">("code");
+  const [codeSuffix, setCodeSuffix] = useState<string>();
   const [codeOpenTick, setCodeOpenTick] = useState(0);
+  const selectCodeFile = useCallback((path: string | undefined) => {
+    setCodeFile(path);
+    setCodeMode("code");
+    setCodeSuffix(undefined);
+  }, []);
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => {
     setFailed(cause instanceof Error ? cause.message : String(cause));
@@ -401,7 +423,7 @@ function Workspace({
           const result = await client.run("file_changes", {});
           if (active()) setGit(result.data as GitState);
         } catch (cause) {
-          if (active()) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
+          if (active()) setGit({ failed: failure(cause) });
         }
       },
       [client],
@@ -416,7 +438,9 @@ function Workspace({
   const [designReference, setDesignReference] = useState<DesignReference>();
   const designRename = useRef<(from: string, to: string) => void>(() => {});
   const openPreviewHtmlRef = useRef<(file: string) => (() => void) | undefined>(() => undefined);
+  const openDocumentHtmlRef = useRef<(file: string) => (() => void) | undefined>(() => undefined);
   const stablePreviewHtml = useCallback((file: string) => openPreviewHtmlRef.current(file), []);
+  const stablePreviewDocument = useCallback((file: string) => openDocumentHtmlRef.current(file), []);
   const syncRenamedFile = useCallback((from: string, to: string, syncCode = false) => {
     if (syncCode) {
       setCodeFile((current) => {
@@ -447,9 +471,10 @@ function Workspace({
   const onCanvasRenamed = useCallback((from: string, to: string) => syncRenamedFile(from, to, true), [syncRenamedFile]);
   const fileActions = useFileActions(project.root, {
     selected: codeFile,
-    onSelect: setCodeFile,
+    onSelect: selectCodeFile,
     onChanged: loadContents,
     previewHtml: stablePreviewHtml,
+    previewDocument: stablePreviewDocument,
     onRenamed: syncRenamedFile,
     onDeleted: (deleted) => {
       setPreviewPage((current) => (current && (current.file === deleted || current.file.startsWith(`${deleted}/`)) ? undefined : current));
@@ -497,6 +522,7 @@ function Workspace({
         setPreview(isLocal() ? url : (lanUrl ?? url));
         setPreviewLan(lanUrl);
         setPreviewServed(served);
+        setPreviewResolved(true);
         setPreviewPage((current) => {
           if (!current) return current;
           const nextSub = previewPagePath(current.file, served);
@@ -508,6 +534,7 @@ function Workspace({
       },
       (cause: unknown) => {
         if (seq !== previewSeq.current) return;
+        setPreviewResolved(true);
         setPreviewError(cause instanceof Error ? cause.message : String(cause));
       },
     );
@@ -528,6 +555,8 @@ function Workspace({
     if (!pluginProject) {
       void loadPreview();
       void loadPlaytest();
+    } else {
+      setPreviewResolved(true);
     }
     loadFiles();
   }, [pluginProject, loadPreview, loadPlaytest, loadFiles]);
@@ -736,12 +765,20 @@ function Workspace({
   const [publishOpen, setPublishOpen] = useState(false);
   const [exportChatTarget, setExportChatTarget] = useState<ChatExportTarget>();
   const assetImport = useAssetImport(project.root, loadAssets);
-  // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
-  const openCodeFile = useCallback((path: string) => {
-    setCodeFile(path);
-    setCodeOpenTick((count) => count + 1);
-    show("files");
-  }, [show]);
+  // A project file a chat reply or turn change links to: preview-only for images, code/text or HTML preview in the Code panel.
+  const [codeCompact, setCodeCompact] = useState(false);
+  const codeExplorerCollapsed = useWindowChoice(EXPLORER_COLLAPSED_KEY) === "1";
+  const toggleCodeExplorer = useCallback(() => keepWindowChoice(EXPLORER_COLLAPSED_KEY, codeExplorerCollapsed ? null : "1"), [codeExplorerCollapsed]);
+  const openCodeFile = useCallback(
+    (path: string, options?: { mode?: "preview" | "code"; suffix?: string }) => {
+      setCodeFile(path);
+      setCodeMode(options?.mode ?? "code");
+      setCodeSuffix(options?.suffix);
+      setCodeOpenTick((count) => count + 1);
+      show("files");
+    },
+    [show],
+  );
   const fileVersions = useMemo(() => {
     const map = new Map<string, string>();
     for (const asset of assets ?? []) {
@@ -802,14 +839,6 @@ function Workspace({
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
   const projectPlugins = useProjectPlugins(project.root, true);
-  const noticeKey = `${project.root}:${projectPlugins.missing.join(",")}:${projectPlugins.disabled.join(",")}`;
-  const [pluginNoticeDismissed, setPluginNoticeDismissed] = useState<string | undefined>(() => {
-    try {
-      return sessionStorage.getItem(`omg:plugin-notice-dismissed:${project.root}`) ?? undefined;
-    } catch {
-      return undefined;
-    }
-  });
   const makerPage = pluginPages?.find((page) => page.plugin === "taptap-maker");
   const makerPanel = makerPage && (`plugin:${makerPage.plugin}:${makerPage.id}` as const);
   // Maker supplies the game files only after the person creates or connects a project in its panel.
@@ -979,9 +1008,214 @@ function Workspace({
     };
   }, [pluginProject, noPage, previewServed, applyPreviewPage]);
   openPreviewHtmlRef.current = previewHtmlAction ?? (() => undefined);
+  openDocumentHtmlRef.current = (file: string) => (isPreviewableHtmlFile(file) ? () => openCodeFile(file, { mode: "preview" }) : undefined);
+  const toast = useToast();
+  const openHtmlInWindow = useCallback(
+    (file: string, suffix?: string) => {
+      if (!isLocal()) {
+        toast({ title: t("files.previewLocalOnly") });
+        return;
+      }
+      // On browsers, claim the new tab synchronously inside the click gesture so popup blockers don't drop it.
+      const pendingTab = !inShell() ? window.open("", "_blank") : null;
+      if (pendingTab) pendingTab.opener = null;
+      void client.run("preview", { file }).then(
+        (result) => {
+          const base = (result.data as { url?: string }).url;
+          if (!base) {
+            pendingTab?.close();
+            toast({ title: t("files.previewFailed"), tone: "danger" });
+            return;
+          }
+          const targetUrl = appendDocumentSuffix(base, suffix);
+          if (pendingTab) {
+            pendingTab.location.replace(targetUrl);
+          } else {
+            void openStandaloneWindow(targetUrl, file).catch((cause: unknown) => {
+              toast({ title: t("files.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+            });
+          }
+        },
+        (cause: unknown) => {
+          pendingTab?.close();
+          toast({ title: t("files.previewFailed"), description: failure(cause), tone: "danger" });
+        },
+      );
+    },
+    [client, toast],
+  );
+  const openInDesignRef = useRef<(path: string) => void>(() => {});
+  const previewPageRef = useRef(previewPage);
+  previewPageRef.current = previewPage;
+  const projectFileLinks = useMemo<ProjectFileLinkController>(() => {
+    const local = isLocal();
+    const revealFile = (file: string) => {
+      void client
+        .run("file_open", { path: file, with: "reveal" })
+        .catch((cause: unknown) => {
+          toast({ title: t("files.openFailed"), description: failure(cause), tone: "danger" });
+        });
+    };
+    const copyPathEntry = (file: string): MenuEntry => ({
+      label: t("files.copyPath"),
+      icon: <Copy size="sm" />,
+      onSelect: () => {
+        void copyText(file).then((ok) => {
+          toast(ok ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" });
+        });
+      },
+    });
+    const downloadEntry = (file: string): MenuEntry => ({
+      label: t("files.download"),
+      icon: <Download size="sm" />,
+      onSelect: () => download(fileUrl(project.root, file), pathName(file)),
+    });
+    const revealEntry = (file: string): MenuEntry[] =>
+      local ? [{ label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"), icon: <FolderOpen size="sm" />, onSelect: () => revealFile(file) }] : [];
+    const focusMainGame = () => {
+      if (previewPageRef.current) applyPreviewPage(undefined, true);
+      else {
+        show("game");
+        if (!previewUrlRef.current) void loadPreview();
+      }
+    };
+    const htmlRoleOf = (file: string) =>
+      classifyProjectHtml(file, {
+        served: previewServed,
+        previewResolved,
+        hasMainPage: Boolean(preview) && !noPage && !previewError,
+        pluginProject,
+        taptapMaker: noPage === "taptap-maker",
+      });
+    return {
+      open: (file, suffix) => {
+        if (isPreviewableMedia(file)) {
+          openFile(file);
+          return;
+        }
+        if (isAppBundle(file)) {
+          if (local) revealFile(file);
+          else openCodeFile(file, { mode: "code" });
+          return;
+        }
+        if (isDownloadableArtifact(file)) {
+          download(fileUrl(project.root, file), pathName(file));
+          return;
+        }
+        if (/\.html?$/i.test(file)) {
+          const role = htmlRoleOf(file);
+          if (role === "game-entry") {
+            focusMainGame();
+            return;
+          }
+          if (role === "game-subpage") {
+            const openGame = previewHtmlAction?.(file);
+            if (openGame) {
+              openGame();
+              return;
+            }
+          }
+          if (role === "document") {
+            openCodeFile(file, { mode: "preview", suffix });
+            return;
+          }
+          openCodeFile(file, { mode: "code" });
+          return;
+        }
+        openCodeFile(file, { mode: "code" });
+      },
+      menu: (file, suffix) => {
+        if (/\.html?$/i.test(file)) {
+          const role = htmlRoleOf(file);
+          const gameAction = previewHtmlAction?.(file);
+          const primary: MenuEntry[] = [];
+          if (role === "game-entry") {
+            primary.push({ label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: focusMainGame });
+            if (isPreviewableHtmlFile(file)) {
+              primary.push({ label: t("files.preview"), icon: <Eye size="sm" />, onSelect: () => openCodeFile(file, { mode: "preview", suffix }) });
+            }
+          } else if (role === "document") {
+            primary.push({ label: t("files.preview"), icon: <Eye size="sm" />, onSelect: () => openCodeFile(file, { mode: "preview", suffix }) });
+            if (local) {
+              primary.push({
+                label: inShell() ? t("files.openInWindow") : t("files.openInBrowser"),
+                icon: <ExternalLink size="sm" />,
+                onSelect: () => openHtmlInWindow(file, suffix),
+              });
+            }
+            if (gameAction) primary.push({ label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: gameAction });
+          } else if (role === "game-subpage" && gameAction) {
+            primary.push({ label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: gameAction });
+          }
+          primary.push({ label: t("files.openInCode"), icon: <Code2 size="sm" />, onSelect: () => openCodeFile(file, { mode: "code" }) });
+          return [...primary, "separator", downloadEntry(file), copyPathEntry(file), ...revealEntry(file)];
+        }
+        if (isAppBundle(file)) {
+          return [
+            ...revealEntry(file),
+            { label: t("files.showInFiles"), icon: <Code2 size="sm" />, onSelect: () => openCodeFile(file, { mode: "code" }) },
+            "separator",
+            copyPathEntry(file),
+          ];
+        }
+        if (isDownloadableArtifact(file)) {
+          return [
+            downloadEntry(file),
+            ...revealEntry(file),
+            { label: t("files.showInFiles"), icon: <Code2 size="sm" />, onSelect: () => openCodeFile(file, { mode: "code" }) },
+            "separator",
+            copyPathEntry(file),
+          ];
+        }
+        if (isPreviewableMedia(file)) {
+          return [
+            { label: t("files.preview"), icon: <Eye size="sm" />, onSelect: () => openFile(file) },
+            { label: t("files.showInFiles"), icon: <Code2 size="sm" />, onSelect: () => openCodeFile(file, { mode: "code" }) },
+            "separator",
+            downloadEntry(file),
+            copyPathEntry(file),
+            ...revealEntry(file),
+          ];
+        }
+        if (isMarkdownFile(file)) {
+          return [
+            { label: t("designDoc.read"), icon: <FileText size="sm" />, onSelect: () => openCodeFile(file, { mode: "code" }) },
+            { label: t("designDoc.openInDesign"), icon: <ExternalLink size="sm" />, onSelect: () => openInDesignRef.current(file) },
+            "separator",
+            downloadEntry(file),
+            copyPathEntry(file),
+            ...revealEntry(file),
+          ];
+        }
+        return [
+          { label: t("files.openInCode"), icon: <Code2 size="sm" />, onSelect: () => openCodeFile(file, { mode: "code" }) },
+          "separator",
+          downloadEntry(file),
+          copyPathEntry(file),
+          ...revealEntry(file),
+        ];
+      },
+    };
+  }, [
+    applyPreviewPage,
+    client,
+    loadPreview,
+    noPage,
+    openCodeFile,
+    openFile,
+    openHtmlInWindow,
+    pluginProject,
+    preview,
+    previewError,
+    previewHtmlAction,
+    previewResolved,
+    previewServed,
+    project.root,
+    show,
+    toast,
+  ]);
   // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
   // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
-  const toast = useToast();
   const [quote, setQuote] = useState<{ text: string; at: number }>();
   const [attached, setAttached] = useState<{ id: number; item: ChatDropItem }>();
   const attachSeq = useRef(0);
@@ -1027,6 +1261,7 @@ function Workspace({
       if (narrow) show("chat");
     },
     onOpenFile: openFile,
+    fileLinks: projectFileLinks,
     onChanged: loadContents,
     // A reload failing because the folder went is said once, by the page that replaces this one: no toast over it.
     onFailed: (message) =>
@@ -1042,12 +1277,13 @@ function Workspace({
     },
     [design, show],
   );
+  openInDesignRef.current = openInDesign;
 
   const chatArea = areaOf(layout, "chat");
-  const sessionsPreferred = useChoice(SESSIONS_OPEN_KEY) === "1";
-  const sessionsWidth = clampSessionsWidth(Number(useChoice(SESSIONS_WIDTH_KEY)) || SESSIONS_DEFAULT_WIDTH);
-  const setSessionsOpen = useCallback((open: boolean) => keepChoice(SESSIONS_OPEN_KEY, open ? "1" : null), []);
-  const setSessionsWidth = useCallback((width: number | null) => keepChoice(SESSIONS_WIDTH_KEY, width === null ? null : String(clampSessionsWidth(width))), []);
+  const sessionsPreferred = useWindowChoice(SESSIONS_OPEN_KEY) === "1";
+  const sessionsWidth = clampSessionsWidth(Number(useWindowChoice(SESSIONS_WIDTH_KEY)) || SESSIONS_DEFAULT_WIDTH);
+  const setSessionsOpen = useCallback((open: boolean) => keepWindowChoice(SESSIONS_OPEN_KEY, open ? "1" : null), []);
+  const setSessionsWidth = useCallback((width: number | null) => keepWindowChoice(SESSIONS_WIDTH_KEY, width === null ? null : String(clampSessionsWidth(width))), []);
   const toggleSessionsSidebar = useCallback(() => setSessionsOpen(!sessionsPreferred), [sessionsPreferred, setSessionsOpen]);
   const showSessionsSidebar = !narrow && sessionsPreferred && (!maximized || maximized === chatArea);
 
@@ -1129,6 +1365,7 @@ function Workspace({
           onOpenLab={() => show("lab")}
           onPrompt={prefillChat}
           onOpenFile={openFile}
+          fileLinks={projectFileLinks}
         />
       </Suspense>
     ),
@@ -1145,7 +1382,7 @@ function Workspace({
         />
       </Suspense>
     ),
-    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} previewHtml={previewHtmlAction} fileVersions={fileVersions} />,
+    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} fileLinks={projectFileLinks} fileVersions={fileVersions} />,
     game: () => (
       <GamePanel
         title={projectDisplayName(project)}
@@ -1220,8 +1457,14 @@ function Workspace({
         actions={fileActions}
         selected={codeFile}
         openTick={codeOpenTick}
-        onSelect={setCodeFile}
+        preferredMode={codeMode}
+        openSuffix={codeSuffix}
+        explorerCollapsed={codeExplorerCollapsed}
+        onToggleExplorer={toggleCodeExplorer}
+        onCompactChange={setCodeCompact}
+        onSelect={selectCodeFile}
         onOpenFile={openFile}
+        fileLinks={projectFileLinks}
         onRefresh={loadContents}
         narrow={narrow}
         visible={filesShown}
@@ -1252,40 +1495,57 @@ function Workspace({
         </IconButton>
       </div>
     ),
-    // As OhMyGame's code panel: the file opens in its default app, an editor or its folder on this computer; a page
-    // anywhere can open it in a tab of its own. Previewable HTML files also offer one-click preview in the Game panel.
-    ...(codeFile
-      ? {
-          files: (() => {
-            const previewSelectedHtml = previewHtmlAction?.(codeFile);
-            const external = fileActions.local ? (
-              <DropdownMenu
-                placement="bottom-end"
-                items={[...fileActions.openItems({ path: codeFile, folder: false }), "separator", { label: t("files.openInTab"), icon: <Globe2 size="sm" />, onSelect: () => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer") }]}
-                trigger={(props) => (
-                  <IconButton {...props} size="sm" label={t("files.open")}>
-                    <ExternalLink size="sm" />
-                  </IconButton>
-                )}
-              />
-            ) : (
-              <IconButton size="sm" label={t("files.openInTab")} onClick={() => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer")}>
-                <ExternalLink size="sm" />
-              </IconButton>
-            );
-            return previewSelectedHtml ? (
-              <div className="preview-controls">
-                <IconButton size="sm" label={t("files.previewInGame")} onClick={previewSelectedHtml}>
-                  <Play size="sm" />
-                </IconButton>
-                {external}
-              </div>
-            ) : (
-              external
-            );
-          })(),
-        }
-      : {}),
+    // As OhMyGame's code panel: toggle the file list on desktop, open the selected file in its default app, an editor,
+    // its folder, or an isolated preview window/tab for HTML files.
+    files: (() => {
+      const toggleTree =
+        !narrow && !codeCompact ? (
+          <IconButton size="sm" label={t(codeExplorerCollapsed ? "files.showExplorer" : "files.hideExplorer")} onClick={toggleCodeExplorer}>
+            <PanelToggle size="sm" />
+          </IconButton>
+        ) : null;
+      if (!codeFile) return toggleTree ? <div className="preview-controls">{toggleTree}</div> : null;
+      const previewSelectedHtml = previewHtmlAction?.(codeFile);
+      const isHtmlSelected = isPreviewableHtmlFile(codeFile);
+      const openTabOrWindow = () => {
+        if (isHtmlSelected && isLocal()) openHtmlInWindow(codeFile, codeSuffix);
+        else void open(fileUrl(project.root, codeFile), "_blank", "noreferrer");
+      };
+      const external = fileActions.local ? (
+        <DropdownMenu
+          placement="bottom-end"
+          items={[
+            ...fileActions.openItems({ path: codeFile, folder: false }),
+            "separator",
+            {
+              label: isHtmlSelected ? (inShell() ? t("files.openInWindow") : t("files.openInBrowser")) : t("files.openInTab"),
+              icon: <Globe2 size="sm" />,
+              onSelect: openTabOrWindow,
+            },
+          ]}
+          trigger={(props) => (
+            <IconButton {...props} size="sm" label={t("files.open")}>
+              <ExternalLink size="sm" />
+            </IconButton>
+          )}
+        />
+      ) : (
+        <IconButton size="sm" label={t("files.openInTab")} onClick={openTabOrWindow}>
+          <ExternalLink size="sm" />
+        </IconButton>
+      );
+      return (
+        <div className="preview-controls">
+          {toggleTree}
+          {previewSelectedHtml ? (
+            <IconButton size="sm" label={t("files.previewInGame")} onClick={previewSelectedHtml}>
+              <Play size="sm" />
+            </IconButton>
+          ) : null}
+          {external}
+        </div>
+      );
+    })(),
     game: (
       <div className="preview-controls">
         <GameRecordStatus recording={recording} />
@@ -1330,6 +1590,9 @@ function Workspace({
     ownSkillPrimary?.name ||
     projectDisplayName(project);
   const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
+  useEffect(() => {
+    syncWindowMeta(`${headerTitle} — OhMyGame`, projectPath(project));
+  }, [headerTitle, project]);
   const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
   const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
   const ownPageDefs: PanelDef[] = pluginProject
@@ -1397,6 +1660,16 @@ function Workspace({
                       page={each.id}
                       reloadKey={previewReloads[each.id] ?? 0}
                       deferProject={project.root}
+                      onOpenPage={(targetPage) => {
+                        if (targetPage === undefined) {
+                          show("plugin");
+                          return undefined;
+                        }
+                        const found = (validOwnPlugin.pages ?? []).find((item) => item.id === targetPage);
+                        if (!found) return `${validOwnPlugin.name} has no page ${targetPage}`;
+                        show(`page:${found.id}`);
+                        return undefined;
+                      }}
                     />
                   </div>
                 </div>
@@ -1439,6 +1712,22 @@ function Workspace({
           plugin={page.plugin}
           page={page.id}
           onAttach={attachToChat}
+          onOpenPage={async (targetPage) => {
+            if (targetPage === undefined) {
+              navigate(pluginSettingsPath(page.plugin));
+              return undefined;
+            }
+            const found = await findPluginPage(page.plugin, targetPage);
+            if (!found) return `${page.plugin} has no page ${targetPage}`;
+            if (found.place === "project") {
+              show(`plugin:${found.plugin}:${found.id}`);
+              return undefined;
+            }
+            if (found.place === "sidebar") navigate(pluginPagePath(found));
+            else if (found.place === "settings") navigate(`/settings/${pluginSection(found)}`);
+            else if (found.place === "home") navigate("/");
+            return undefined;
+          }}
         />
       )),
     ),
@@ -1633,6 +1922,7 @@ function Workspace({
                 {failed}
               </span>
             )}
+            <ProjectPluginsPill projectRoot={project.root} projectPlugins={projectPlugins} onManageAll={projectMenu.openPlugins} />
             {chatNotice && chatNoticeLabel ? (
               <Button
                 size="sm"
@@ -1699,42 +1989,6 @@ function Workspace({
         </Suspense>
       ) : null}
       <div className="project-body">
-        {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
-          ? (() => {
-              const allNeeded = [...projectPlugins.missing, ...projectPlugins.disabled].join(", ");
-              const noticeText =
-                projectPlugins.missing.length > 0 && projectPlugins.disabled.length > 0
-                  ? t("projectPlugins.noticeBoth", { names: allNeeded })
-                  : projectPlugins.missing.length > 0
-                    ? t("projectPlugins.noticeMissing", { names: projectPlugins.missing.join(", ") })
-                    : t("projectPlugins.noticeDisabled", { names: projectPlugins.disabled.join(", ") });
-              return (
-                <div className="project-plugin-notice" role="status">
-                  <Plug size="sm" aria-hidden="true" />
-                  <span className="project-plugin-notice-text" title={noticeText}>
-                    {noticeText}
-                  </span>
-                  <Button size="sm" variant="ghost" onClick={projectMenu.openPlugins}>
-                    {t("projectPlugins.review")}
-                  </Button>
-                  <IconButton
-                    size="sm"
-                    label={t("common.close")}
-                    onClick={() => {
-                      setPluginNoticeDismissed(noticeKey);
-                      try {
-                        sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
-                      } catch {
-                        // Ignore storage errors in restricted browsing modes.
-                      }
-                    }}
-                  >
-                    <X size="sm" />
-                  </IconButton>
-                </div>
-              );
-            })()
-          : null}
         <div className={`project-workspace${showSessionsSidebar ? " has-sessions" : ""}`}>
           {showSessionsSidebar ? (
             <ChatSessionsSidebar
@@ -1789,6 +2043,7 @@ function WorkspaceChatInput({
 /** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
 function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext?: ProjectNavChatContext }) {
   const [creating, setCreating] = useState(false);
+  const [brandMenu, setBrandMenu] = useState<{ x: number; y: number }>();
   const kind = projectKind(current);
   const isPlugin = kind === "plugin";
   const isSkill = kind === "skill";
@@ -1806,6 +2061,51 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
       setCreating(false);
     }
   };
+  const brandMenuItems: MenuEntry[] = (() => {
+    if (!brandMenu) return [];
+    const live = projects.filter((project) => !project.missing);
+    const recent = recentWorkspaceRoots();
+    const spaceDefs: { kind: "game" | "skill" | "plugin"; label: string; icon: ReactNode }[] = [
+      { kind: "game", label: t("sidebar.spaceGames"), icon: <Gamepad2 size="sm" /> },
+      { kind: "skill", label: t("sidebar.skills"), icon: <SkillMark size="sm" /> },
+      { kind: "plugin", label: t("sidebar.plugins"), icon: <Plug size="sm" /> },
+    ];
+    const spaceItems: MenuEntry[] = [];
+    for (const def of spaceDefs) {
+      if (def.kind === kind) continue;
+      const target = latestWorkspace(
+        live.filter((project) => projectKind(project) === def.kind),
+        recent,
+      );
+      if (!target) continue;
+      const dest = projectPath(target);
+      spaceItems.push({
+        label: def.label,
+        icon: def.icon,
+        onSelect: (event) => {
+          if (event?.metaKey || event?.ctrlKey) void openInNewWindow(dest);
+          else navigate(dest);
+        },
+      });
+    }
+    const footerItems: MenuEntry[] = [];
+    if (isStudio) {
+      footerItems.push({
+        label: t("sidebar.home"),
+        icon: <House size="sm" />,
+        onSelect: (event) => {
+          if (event?.metaKey || event?.ctrlKey) void openInNewWindow("/?home=1", { forceNew: true });
+          else navigate("/");
+        },
+      });
+    }
+    footerItems.push({
+      label: t("sidebar.newWindow"),
+      icon: <WindowFrame size="sm" />,
+      onSelect: () => void openInNewWindow("/?home=1", { forceNew: true }),
+    });
+    return [...spaceItems, ...(spaceItems.length && footerItems.length ? (["separator"] as const) : []), ...footerItems];
+  })();
   return (
     <nav className="sidebar project-rail" aria-label={t("sidebar.projectNavigation")}>
       {/* The rail's corner of the title bar, under the macOS window controls; elsewhere the logo below takes it. */}
@@ -1817,6 +2117,10 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           aria-label={backLabel}
           title={backLabel}
           onClick={(event) => follow(event, backHref)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setBrandMenu({ x: event.clientX, y: event.clientY });
+          }}
         >
           {isStudio ? (
             <span className="sidebar-studio-back-tile" aria-hidden="true">
@@ -1858,6 +2162,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           <AccountMenu avatarSize={28} iconOnly />
         </div>
       </div>
+      <MenuAtPoint point={brandMenu} items={brandMenuItems} onClose={() => setBrandMenu(undefined)} />
     </nav>
   );
 }

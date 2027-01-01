@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promi
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
-import { isInsidePath, isWithinPath, nameProblem } from "../core/relative.ts";
+import { cleanUserPath, expandTilde, isInsidePath, isWithinPath, nameProblem } from "../core/relative.ts";
 import { keyedLock, parseJson, writeStoredAsync } from "../core/stored.ts";
 import { PLUGIN_NAME } from "../plugins/manifest.ts";
 
@@ -32,20 +32,35 @@ export async function chosenTitle(root: string, settings?: Record<string, unknow
   return normalizeProjectTitle(settings ? settings.title : await projectSetting(root, "title"));
 }
 
-/** The nearest folder from `cwd` up with ohmygame.json, if any. */
-export async function findProject(cwd: string): Promise<string | undefined> {
-  const start = await realpath(cwd).catch(() => {
+/** Resolves `cwd` to its canonical existing directory path, or throws `invalid_input`. */
+export async function existingDirectory(cwd: string): Promise<string> {
+  const target = expandTilde(cleanUserPath(cwd));
+  const start = await realpath(target).catch(() => {
     throw new EngineError("invalid_input", `No such folder: ${cwd}`);
   });
+  if (!(await stat(start).catch(() => undefined))?.isDirectory()) {
+    throw new EngineError("invalid_input", `${cwd} is not a folder.`);
+  }
+  return start;
+}
+
+/** Walks up from an already-validated canonical directory to the nearest folder with ohmygame.json, if any. */
+export function findProjectFrom(start: string): string | undefined {
   for (let folder = start; ; folder = path.dirname(folder)) {
     if (existsSync(path.join(folder, PROJECT_FILE))) return folder;
     if (path.dirname(folder) === folder) return undefined;
   }
 }
 
+/** The nearest folder from `cwd` up with ohmygame.json, if any. */
+export async function findProject(cwd: string): Promise<string | undefined> {
+  return findProjectFrom(await existingDirectory(cwd));
+}
+
 /** The project folder for `cwd`: the nearest folder with ohmygame.json, else `cwd` itself. */
 export async function projectRoot(cwd: string): Promise<string> {
-  return (await findProject(cwd)) ?? (await realpath(cwd));
+  const start = await existingDirectory(cwd);
+  return findProjectFrom(start) ?? start;
 }
 
 /**

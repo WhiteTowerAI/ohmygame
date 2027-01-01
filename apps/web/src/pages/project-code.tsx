@@ -2,14 +2,21 @@
 import type { ProjectChangedEvent } from "@omg/protocol";
 import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HighlightedCode } from "../highlighted-code.tsx";
-import { keepChoice, useChoice } from "../choices.ts";
-import { fileUrl, fileVersion, onNewEvents, onResync, projectClient } from "../engine.ts";
+import { inShell } from "../appearance.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
+import { download } from "../download.ts";
+import { fileUrl, fileVersion, isLocal, onNewEvents, onResync, projectClient } from "../engine.ts";
+import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t } from "../i18n.ts";
 import { useVirtualRows } from "../list-window.tsx";
+import type { ProjectFileLinkController } from "../markdown.tsx";
+import { openStandaloneWindow } from "../native-game.tsx";
+import { appendDocumentSuffix, isPreviewableHtmlFile, pathName } from "../paths.ts";
 import {
   ChevronLeft,
   ChevronRight,
   CircleCheck,
+  ExternalLink,
   Eye,
   EyeOff,
   FileCode2,
@@ -28,7 +35,7 @@ import {
 } from "../icons.ts";
 import { fileProtection, type FileTarget, useFileActions } from "./code-actions.tsx";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
-import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
+import { Button, DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, SegmentedControl, useToast } from "../ui/index.ts";
 import { AudioPlayer } from "../audio-player.tsx";
 import { ImageFileView } from "../image-viewer.tsx";
 import { ModelFileView, viewable } from "./model-view.tsx";
@@ -56,6 +63,7 @@ interface FolderNode {
 }
 
 const SHOW_HIDDEN_KEY = "ohmygame:code-show-hidden";
+export const EXPLORER_COLLAPSED_KEY = "ohmygame:code-explorer-collapsed";
 const EMPTY_HIDDEN: HiddenEntry[] = [];
 const EMPTY_IGNORED: string[] = [];
 
@@ -118,8 +126,14 @@ export function CodePanel({
   actions,
   selected,
   openTick = 0,
+  preferredMode = "code",
+  openSuffix,
+  explorerCollapsed = false,
+  onToggleExplorer,
+  onCompactChange,
   onSelect,
   onOpenFile,
+  fileLinks,
   onRefresh,
   narrow,
   visible = true,
@@ -139,8 +153,14 @@ export function CodePanel({
   actions: ReturnType<typeof useFileActions>;
   selected: string | undefined;
   openTick?: number;
+  preferredMode?: "preview" | "code";
+  openSuffix?: string;
+  explorerCollapsed?: boolean;
+  onToggleExplorer?: () => void;
+  onCompactChange?: (compact: boolean) => void;
   onSelect: (path: string | undefined) => void;
   onOpenFile?: OpenFile;
+  fileLinks?: ProjectFileLinkController;
   onRefresh: () => void;
   narrow: boolean;
   visible?: boolean;
@@ -152,8 +172,8 @@ export function CodePanel({
   const client = useMemo(() => projectClient(root), [root]);
   const ownKnownFiles = useMemo(() => (knownFiles || !files ? undefined : new Set(files.map((item) => item.path))), [knownFiles, files]);
   const fileSet = knownFiles ?? ownKnownFiles;
-  const showHidden = useChoice(SHOW_HIDDEN_KEY) === "1";
-  const toggleShowHidden = useCallback(() => keepChoice(SHOW_HIDDEN_KEY, showHidden ? null : "1"), [showHidden]);
+  const showHidden = useWindowChoice(SHOW_HIDDEN_KEY) === "1";
+  const toggleShowHidden = useCallback(() => keepWindowChoice(SHOW_HIDDEN_KEY, showHidden ? null : "1"), [showHidden]);
   const [filter, setFilter] = useState("");
   // As OhMyGame's: in a Git repository, the files or what changed since the last commit.
   const [view, setView] = useState<"files" | "changes">("files");
@@ -400,9 +420,13 @@ export function CodePanel({
       if (!next.delete(path)) next.add(path);
       return next;
     });
-  if (!files) return null;
   const compact = narrow || compactPane;
+  useEffect(() => {
+    onCompactChange?.(compact);
+  }, [compact, onCompactChange]);
+  if (!files) return null;
   const showFile = compact && (changing ? !!changePath : !!file);
+  const hideExplorer = compact ? showFile : explorerCollapsed;
   const shownChanges = (changes ?? []).filter((item) => item.path.toLocaleLowerCase().includes(term));
   const visibleRows = rows.slice(treeVirtual.start, treeVirtual.end);
   const activeIndex = activePath ? rows.findIndex((row) => !row.status && row.path === activePath) : -1;
@@ -442,10 +466,16 @@ export function CodePanel({
   const isSelectedReadOnly = Boolean(file && fileProtection(file.path) === "own");
   const isSelectedInHidden = Boolean(file && hasPathPrefix(file.path, hiddenSet));
   const isSelectedHidden = Boolean(file && (directOpen || isSelectedInHidden));
-  const showDesktopHeader = Boolean(file && !compact && (directOpen || isSelectedReadOnly));
+  const showDesktopHeader = Boolean(file && !compact && (explorerCollapsed || directOpen || isSelectedReadOnly));
+  const revealExplorerAction =
+    !compact && explorerCollapsed && onToggleExplorer ? (
+      <Button size="sm" onClick={onToggleExplorer}>
+        {t("files.showExplorer")}
+      </Button>
+    ) : undefined;
   return (
     <div className="code-view" ref={box} style={{ "--file-explorer-width": `var(--drag-file-explorer-width, ${width}px)` } as CSSProperties}>
-      <div className="file-explorer" hidden={showFile}>
+      <div className="file-explorer" hidden={hideExplorer}>
         {git && ("failed" in git || git.available) ? (
           <div className="file-explorer-views">
             {"failed" in git ? (
@@ -662,7 +692,7 @@ export function CodePanel({
         ) : null}
         <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target, menuAt.target ? undefined : extraMenu) : []} onClose={() => setMenuAt(undefined)} />
       </div>
-      {!compact && (
+      {!compact && !explorerCollapsed && (
         <div
           className="file-explorer-resizer"
           role="separator"
@@ -710,7 +740,7 @@ export function CodePanel({
               );
             })()
           ) : (
-            <Empty fill icon={<CircleCheck size="md" />} title={changes?.length ? t("files.pick") : t("files.gitClean")} />
+            <Empty fill icon={<CircleCheck size="md" />} title={changes?.length ? t("files.pick") : t("files.gitClean")} action={revealExplorerAction} />
           )
         ) : file ? (
           <>
@@ -758,9 +788,13 @@ export function CodePanel({
               file={file}
               knownFiles={fileSet}
               visible={visible}
+              openTick={openTick}
+              preferredMode={preferredMode}
+              openSuffix={openSuffix}
               refreshTick={manualRefresh + openTick}
               onOpen={(path) => onSelect(path)}
               onOpenFile={openMarkdownFile}
+              fileLinks={fileLinks}
               referenced={referenced}
               onReference={onReference}
               onQuote={onQuote}
@@ -768,7 +802,12 @@ export function CodePanel({
             />
           </>
         ) : (
-          <Empty fill icon={<FolderOpen size="md" />} title={files.length || (showHidden && hidden.length) ? t("files.pick") : t("files.none")} />
+          <Empty
+            fill
+            icon={<FolderOpen size="md" />}
+            title={files.length || (showHidden && hidden.length) ? t("files.pick") : t("files.none")}
+            action={revealExplorerAction}
+          />
         )}
       </div>
     </div>
@@ -825,43 +864,22 @@ function treeRows(
   return rows;
 }
 
-/** One file as OhMyGame's code panel shows it. */
-function FileView({
-  root,
+/** Plain/highlighted text viewer for source and text files in the Code panel. */
+function CodeTextView({
   file,
-  knownFiles,
-  visible = true,
+  url,
   refreshTick = 0,
-  onOpen,
-  onOpenFile,
-  referenced,
-  onReference,
-  onQuote,
-  onOpenInDesign,
 }: {
-  root: string;
   file: ProjectFile;
-  knownFiles?: ReadonlySet<string>;
-  visible?: boolean;
+  url: string;
   refreshTick?: number;
-  onOpen: (path: string) => void;
-  onOpenFile?: OpenFile;
-  referenced?: string;
-  onReference?: (document: DesignReference | undefined) => void;
-  onQuote?: (text: string) => void;
-  onOpenInDesign?: (path: string) => void;
 }) {
-  const url = fileUrl(root, file.path, fileVersion(file));
-  const media = MEDIA[extensionOf(file.path)];
-  const isMarkdown = isMarkdownFile(file.path);
-  const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
   const loadedPath = useRef<string | undefined>(undefined);
   const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();
   useEffect(() => {
-    if (media || viewable(file.path) || isMarkdown) return;
     let current = true;
     const controller = new AbortController();
     if (loadedPath.current !== file.path) {
@@ -893,7 +911,247 @@ function FileView({
       current = false;
       controller.abort();
     };
-  }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt, refreshTick]);
+  }, [url, file.path, file.size, file.modifiedAt, refreshTick]);
+  if (!text) return <Loading label={t("files.loading")} />;
+  if (text === "failed") return <Empty fill tone="error" title={t("files.failed")} />;
+  if (text.binary) return <Empty fill title={t("files.binary")} />;
+  const note = text.truncated ? <p className="file-content-note">{t("files.truncated")}</p> : null;
+  return (
+    <>
+      <HighlightedCode path={file.path} content={text.content} />
+      {note}
+    </>
+  );
+}
+
+type HtmlViewMode = "preview" | "code";
+
+/** Isolated HTML artifact preview / source viewer inside the Code panel (mirrors CodeMarkdownView). */
+function CodeHtmlView({
+  root,
+  file,
+  url,
+  openTick = 0,
+  preferredMode = "code",
+  openSuffix,
+  refreshTick = 0,
+}: {
+  root: string;
+  file: ProjectFile;
+  url: string;
+  openTick?: number;
+  preferredMode?: HtmlViewMode;
+  openSuffix?: string;
+  refreshTick?: number;
+}) {
+  const client = useMemo(() => projectClient(root), [root]);
+  const toast = useToast();
+  const openToken = `${file.path}\0${openTick}\0${preferredMode}`;
+  const [lastOpenToken, setLastOpenToken] = useState(openToken);
+  const [view, setView] = useState<HtmlViewMode>(preferredMode);
+  if (lastOpenToken !== openToken) {
+    setLastOpenToken(openToken);
+    if (view !== preferredMode) setView(preferredMode);
+  }
+  const [previewState, setPreviewState] = useState<
+    { status: "idle" | "loading" | "local-only" } | { status: "ready"; file: string; url: string } | { status: "error"; error: string }
+  >({ status: "idle" });
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const [frameReload, setFrameReload] = useState(0);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    if (view !== "preview") return;
+    return onResync(() => {
+      setPreviewRetry((count) => count + 1);
+      setFrameReload((count) => count + 1);
+    });
+  }, [view]);
+
+  useEffect(() => {
+    if (view !== "preview") return;
+    if (!isLocal()) {
+      setPreviewState({ status: "local-only" });
+      return;
+    }
+    const seq = ++seqRef.current;
+    setPreviewState((current) => (current.status === "ready" && current.file === file.path ? current : { status: "loading" }));
+    void client.run("preview", { file: file.path }).then(
+      (result) => {
+        if (seq !== seqRef.current) return;
+        const data = result.data as { url?: string };
+        if (!data.url) {
+          setPreviewState({ status: "error", error: t("files.previewFailed") });
+          return;
+        }
+        setPreviewState({ status: "ready", file: file.path, url: appendDocumentSuffix(data.url, openSuffix) });
+      },
+      (cause: unknown) => {
+        if (seq !== seqRef.current) return;
+        const message = (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+        setPreviewState({ status: "error", error: message });
+      },
+    );
+    return () => {
+      seqRef.current++;
+    };
+  }, [client, file.path, openSuffix, openTick, previewRetry, view]);
+
+  const previewUrl = previewState.status === "ready" && previewState.file === file.path ? previewState.url : undefined;
+  const views: { value: HtmlViewMode; label: string }[] = [
+    { value: "preview", label: t("files.preview") },
+    { value: "code", label: t("files.code") },
+  ];
+
+  return (
+    <div className="design-doc-panel code-markdown-panel code-html-panel">
+      <div className="code-markdown-bar">
+        <SegmentedControl<HtmlViewMode> size="sm" label={t("files.previewView")} value={view} onChange={setView} options={views} />
+        <div className="code-markdown-actions">
+          {view === "preview" && isLocal() ? (
+            <>
+              <IconButton
+                size="sm"
+                label={t("game.reload")}
+                disabled={previewState.status === "loading"}
+                onClick={() => {
+                  // Always reacquire the preview server in case it was evicted, stopped via CLI, or the engine restarted.
+                  setPreviewRetry((count) => count + 1);
+                  setFrameReload((count) => count + 1);
+                }}
+              >
+                <RefreshCw size="sm" />
+              </IconButton>
+              {inShell() ? (
+                <IconButton
+                  size="sm"
+                  label={t("files.openInWindow")}
+                  disabled={!previewUrl}
+                  onClick={() => {
+                    if (!previewUrl) return;
+                    void openStandaloneWindow(previewUrl, file.path).catch((cause: unknown) => {
+                      toast({ title: t("files.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+                    });
+                  }}
+                >
+                  <ExternalLink size="sm" />
+                </IconButton>
+              ) : previewUrl ? (
+                <a
+                  className="ui-icon-button ui-icon-button-sm"
+                  href={previewUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={t("files.openInBrowser")}
+                  title={t("files.openInBrowser")}
+                >
+                  <ExternalLink size="sm" />
+                </a>
+              ) : (
+                <IconButton size="sm" label={t("files.openInBrowser")} disabled>
+                  <ExternalLink size="sm" />
+                </IconButton>
+              )}
+            </>
+          ) : null}
+        </div>
+      </div>
+      {view === "code" ? (
+        <div className="code-html-source">
+          <CodeTextView file={file} url={url} refreshTick={refreshTick} />
+        </div>
+      ) : previewState.status === "local-only" ? (
+        <Empty
+          fill
+          icon={<Globe2 size="md" />}
+          title={t("files.previewLocalOnly")}
+          action={
+            <>
+              <Button size="sm" onClick={() => setView("code")}>
+                {t("files.openInCode")}
+              </Button>
+              <Button size="sm" onClick={() => download(url, pathName(file.path))}>
+                {t("files.download")}
+              </Button>
+            </>
+          }
+        />
+      ) : previewState.status === "error" ? (
+        <Empty
+          fill
+          tone="error"
+          title={t("files.previewFailed")}
+          description={previewState.error}
+          action={
+            <>
+              <Button size="sm" variant="primary" onClick={() => setPreviewRetry((count) => count + 1)}>
+                {t("common.retry")}
+              </Button>
+              <Button size="sm" onClick={() => setView("code")}>
+                {t("files.openInCode")}
+              </Button>
+            </>
+          }
+        />
+      ) : previewUrl ? (
+        <div className="code-html-stage">
+          <iframe
+            key={`${previewUrl}\0${frameReload}`}
+            className="code-html-frame"
+            src={previewUrl}
+            title={file.path}
+            sandbox={GAME_IFRAME_SANDBOX}
+            allow={GAME_IFRAME_ALLOW}
+            referrerPolicy="no-referrer"
+          />
+        </div>
+      ) : (
+        <Loading label={t("files.loading")} />
+      )}
+    </div>
+  );
+}
+
+/** One file as OhMyGame's code panel shows it. */
+function FileView({
+  root,
+  file,
+  knownFiles,
+  visible = true,
+  openTick = 0,
+  preferredMode = "code",
+  openSuffix,
+  refreshTick = 0,
+  onOpen,
+  onOpenFile,
+  fileLinks,
+  referenced,
+  onReference,
+  onQuote,
+  onOpenInDesign,
+}: {
+  root: string;
+  file: ProjectFile;
+  knownFiles?: ReadonlySet<string>;
+  visible?: boolean;
+  openTick?: number;
+  preferredMode?: HtmlViewMode;
+  openSuffix?: string;
+  refreshTick?: number;
+  onOpen: (path: string) => void;
+  onOpenFile?: OpenFile;
+  fileLinks?: ProjectFileLinkController;
+  referenced?: string;
+  onReference?: (document: DesignReference | undefined) => void;
+  onQuote?: (text: string) => void;
+  onOpenInDesign?: (path: string) => void;
+}) {
+  const url = fileUrl(root, file.path, fileVersion(file));
+  const media = MEDIA[extensionOf(file.path)];
+  const isMarkdown = isMarkdownFile(file.path);
+  const isHtml = isPreviewableHtmlFile(file.path);
+  const client = useMemo(() => projectClient(root), [root]);
+  const toast = useToast();
   if (media)
     return (
       <div className="workspace-media-preview">
@@ -928,21 +1186,26 @@ function FileView({
         onReference={onReference}
         onQuote={onQuote}
         onOpenFile={onOpenFile ?? onOpen}
+        fileLinks={fileLinks}
         onOpenInDesign={onOpenInDesign}
         onFailed={(message) => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" })}
       />
     );
   }
-  if (!text) return <Loading label={t("files.loading")} />;
-  if (text === "failed") return <Empty fill tone="error" title={t("files.failed")} />;
-  if (text.binary) return <Empty fill title={t("files.binary")} />;
-  const note = text.truncated ? <p className="file-content-note">{t("files.truncated")}</p> : null;
-  return (
-    <>
-      <HighlightedCode path={file.path} content={text.content} />
-      {note}
-    </>
-  );
+  if (isHtml) {
+    return (
+      <CodeHtmlView
+        root={root}
+        file={file}
+        url={url}
+        openTick={openTick}
+        preferredMode={preferredMode}
+        openSuffix={openSuffix}
+        refreshTick={refreshTick}
+      />
+    );
+  }
+  return <CodeTextView file={file} url={url} refreshTick={refreshTick} />;
 }
 
 interface GitChange {

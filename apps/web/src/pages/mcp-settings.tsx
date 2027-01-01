@@ -290,8 +290,11 @@ function McpDialog({ server, onClose, onSaved }: { server?: McpServer; onClose: 
       if (way === "paste") {
         let servers: Record<string, { command?: string; args?: string[]; env?: Record<string, string>; url?: string; headers?: Record<string, string> }>;
         try {
-          const value = JSON.parse(pasted) as { mcpServers?: typeof servers };
-          servers = value.mcpServers ?? (value as typeof servers);
+          const value = JSON.parse(pasted) as unknown;
+          if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("bad");
+          const candidate = "mcpServers" in value ? (value as { mcpServers?: unknown }).mcpServers : value;
+          if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw new Error("bad");
+          servers = candidate as typeof servers;
         } catch {
           throw new Error(t("settings.mcp.badJson"));
         }

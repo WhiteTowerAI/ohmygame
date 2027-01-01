@@ -158,7 +158,7 @@ export function shouldReloadSkillStudio(
   );
 }
 
-/** Whether a `project.changed` event can affect the currently displayed `SKILL.md` file. */
+/** Whether a `project.changed` event can affect the currently displayed Skill document (`SKILL.md` or `README*.md`). */
 export function shouldReloadSkillContent(
   changed: Pick<ProjectChangedEvent, "files" | "truncated">,
   skillFilePath: string | undefined,
@@ -167,6 +167,17 @@ export function shouldReloadSkillContent(
   const files = changed.files ?? [];
   if (changed.truncated || !files.length) return true;
   return files.some((file) => pathsOverlap(file, skillFilePath));
+}
+
+/** Whether a `project.changed` event can affect Plugin Studio metadata (`ohmygame.json` or `<relative>/omg-plugin.json`). */
+export function shouldReloadPluginStudio(
+  changed: Pick<ProjectChangedEvent, "files" | "truncated">,
+  pluginRelative: string | undefined,
+): boolean {
+  const files = changed.files ?? [];
+  if (changed.truncated || !files.length || !pluginRelative) return true;
+  const manifestPath = pluginRelative === "." ? "omg-plugin.json" : `${pluginRelative.replace(/\/+$/, "")}/omg-plugin.json`;
+  return files.some((file) => file === "ohmygame.json" || pathsOverlap(file, manifestPath));
 }
 
 /** Whether a `plugin.changed` event is relevant to the current Plugin Studio project. */
@@ -315,4 +326,42 @@ export function createCoalescedLoader(run: (active: () => boolean) => Promise<un
       state.pending = false;
     },
   };
+}
+
+export type SkillStudioLifecycle =
+  | { kind: "draft"; totalCount: number }
+  | { kind: "partial"; linkedCount: number; totalCount: number }
+  | { kind: "disabled"; totalCount: number }
+  | { kind: "partial-disabled"; disabledCount: number; totalCount: number }
+  | { kind: "mixed"; totalCount: number }
+  | { kind: "on-demand"; totalCount: number }
+  | { kind: "always"; totalCount: number };
+
+/** Classifies a Skill Studio's global link and activation state for Skills › Mine. */
+export function classifySkillStudioLifecycle(
+  totalCount: number,
+  linked: readonly { scope: string; off?: string; mode?: "always" | "on-demand" }[],
+): SkillStudioLifecycle {
+  if (!linked.length) return { kind: "draft", totalCount };
+  if (totalCount > 1 && linked.length < totalCount) return { kind: "partial", linkedCount: linked.length, totalCount };
+  const disabledCount = linked.filter((skill) => skill.scope === "global" && skill.off === "disabled").length;
+  if (disabledCount === linked.length) return { kind: "disabled", totalCount };
+  if (disabledCount > 0) return { kind: "partial-disabled", disabledCount, totalCount };
+  const modes = new Set(linked.map((skill) => (skill.mode === "on-demand" ? "on-demand" : "always")));
+  if (modes.size > 1) return { kind: "mixed", totalCount };
+  return { kind: modes.has("on-demand") ? "on-demand" : "always", totalCount };
+}
+
+export type PluginStudioLifecycle = "global" | "disabled" | "studio" | "unlinked";
+
+/** Classifies a Plugin Studio's authoritative link and enabled state for Plugins › Mine. */
+export function classifyPluginStudioLifecycle(
+  linked: { disabled?: boolean } | undefined,
+  info: { linkScope?: "global" | "studio" | "none"; disabled?: boolean } | undefined,
+): PluginStudioLifecycle {
+  if (linked) return linked.disabled ? "disabled" : "global";
+  if (info?.linkScope === "global") return info.disabled ? "disabled" : "global";
+  if (info?.linkScope === "studio") return "studio";
+  if (info?.linkScope === "none") return "unlinked";
+  return "studio";
 }

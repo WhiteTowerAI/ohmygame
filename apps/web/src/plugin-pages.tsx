@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { engine, onNewEvents, onResync } from "./engine.ts";
 import { onLanguage, type Words, wordsIn } from "./i18n.ts";
-import { PluginTile } from "./plugin-tile.tsx";
+import { PluginTile, type PluginTileSize } from "./plugin-tile.tsx";
 
 export type PagePlace = "sidebar" | "settings" | "project" | "home";
 
@@ -102,11 +102,19 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
   return all?.filter((page) => page.place === place);
 }
 
+/** Finds one declared page of `plugin` by `id` (loading the cached page list on demand when needed). */
+export async function findPluginPage(plugin: string, id: string): Promise<PluginPageInfo | undefined> {
+  if (!pages) await refreshPluginPages();
+  return pages?.find((page) => page.plugin === plugin && page.id === id);
+}
+
 export const pluginPagePath = (page: Pick<PluginPageInfo, "plugin" | "id">) => `/plugin/${encodeURIComponent(page.plugin)}/${encodeURIComponent(page.id)}`;
+/** Path to a plugin's Settings tab inside Plugins. */
+export const pluginSettingsPath = (plugin: string) => `/plugins/${encodeURIComponent(plugin)}?tab=settings`;
 /** A Settings section's id for a plugin's settings page. */
 export const pluginSection = (page: Pick<PluginPageInfo, "plugin" | "id">) => `plugin:${page.plugin}:${page.id}`;
 
 /** The plugin's icon at an icon's size, or its colored monogram tile. */
-export function PluginPageIcon({ page }: { page: Pick<PluginPageInfo, "plugin" | "title" | "icon"> }) {
-  return <PluginTile size="xs" slug={page.plugin} name={page.title || page.plugin} icon={page.icon} />;
+export function PluginPageIcon({ page, size = "xs" }: { page: Pick<PluginPageInfo, "plugin" | "title" | "icon">; size?: PluginTileSize }) {
+  return <PluginTile size={size} slug={page.plugin} name={page.title || page.plugin} icon={page.icon} />;
 }

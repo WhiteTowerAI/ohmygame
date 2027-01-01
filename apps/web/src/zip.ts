@@ -10,10 +10,18 @@ export interface PickedFile {
   file: File;
 }
 
-/** Never packed: dependencies, version control, the file browser's own files. */
-export const SKIP = new Set(["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"]);
-export const MAX_FILES = 0xffff;
+/** Never packed: dependencies, version control, the file browser's own files (matched case-insensitively). */
+const SKIP = new Set(["node_modules", ".git", ".ds_store", "__macosx", "thumbs.db"]);
+/** Matches the engine's MAX_FILES cap (`packages/engine/src/project/archive.ts`). */
+export const MAX_FILES = 0xfffe;
 const MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** Whether `name` is OS/VCS clutter, `node_modules`, or a secret-bearing `.env` file (keeping `.env.example`/`.sample`/`.template`). */
+export function isSkippedName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (SKIP.has(lower) || name.startsWith("._")) return true;
+  return lower === ".env" || (lower.startsWith(".env.") && !/\.(example|sample|template)$/i.test(lower));
+}
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);

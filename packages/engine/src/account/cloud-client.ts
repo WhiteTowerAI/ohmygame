@@ -8,17 +8,23 @@ import type {
   AccountPlan,
   AccountQuotas,
   CatalogWarning,
+  CheckoutPreview,
+  CheckoutPreviewRequest,
+  CheckoutRequest,
+  CheckoutResult,
   FreeTierInfo,
   PlanChangePreview,
+  ReconcileTarget,
 } from "@omg/protocol";
 import { serviceUrlProblem, type Config } from "../core/config.ts";
-import { EngineError } from "../core/errors.ts";
-import { fetchErrorReason, netFetch } from "../core/network.ts";
+import { classifyDownloadError, EngineError } from "../core/errors.ts";
+import { fetchErrorReason, isTimeoutError, netFetch, readErrorJson, readResponseBytes } from "../core/network.ts";
 import { DEFAULT_ACCOUNT_URL, retryAfterHint } from "../gateway/errors.ts";
 import { type AccountAccess, fetchWithTokenRetry } from "./module.ts";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const USAGE_TIMEOUT_MS = 15_000;
+const CLOUD_RESULT_TIMEOUT_MS = 5 * 60_000;
 
 const RETRYABLE_BILLING_REASONS = new Set([
   "checkout_conflict",
@@ -163,22 +169,39 @@ function validateStripeUrl(value: unknown): string {
   return url.href;
 }
 
+/** Strips an untrusted `pending_checkout.url` from billing snapshots so links can only point to Stripe Checkout. */
+function sanitizeBilling(data: AccountBilling): AccountBilling {
+  const pending = data.pending_checkout;
+  if (!pending?.url) return data;
+  try {
+    const safeUrl = validateStripeUrl(pending.url);
+    return safeUrl === pending.url ? data : { ...data, pending_checkout: { ...pending, url: safeUrl } };
+  } catch {
+    const { url: _ignored, ...rest } = pending;
+    return { ...data, pending_checkout: rest };
+  }
+}
+
 function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
   const timeout = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-const isTimeoutError = (cause: unknown): boolean => cause instanceof Error && cause.name === "TimeoutError";
-
-function transportFailure(cause: unknown, signal: AbortSignal | undefined, target = "OhMyGame's cloud"): EngineError {
-  if (cause instanceof EngineError) return cause;
-  if (signal?.aborted) {
-    if (isTimeoutError(signal.reason) || isTimeoutError(cause)) {
-      return new EngineError("unavailable", `${target} took too long to answer.`, { retryable: true });
-    }
-    return new EngineError("cancelled", "Cancelled.");
+function transportFailure(
+  cause: unknown,
+  effective: AbortSignal | undefined,
+  callerSignal?: AbortSignal,
+): EngineError {
+  const timedOut = callerSignal?.aborted
+    ? isTimeoutError(callerSignal.reason)
+    : Boolean((effective?.aborted && isTimeoutError(effective.reason)) || isTimeoutError(cause));
+  if (cause instanceof EngineError && !(cause.code === "cancelled" && timedOut)) return cause;
+  if (callerSignal?.aborted || effective?.aborted) {
+    return timedOut
+      ? new EngineError("unavailable", "OhMyGame's cloud took too long to answer.", { retryable: true })
+      : new EngineError("cancelled", "Cancelled.");
   }
-  return new EngineError("unavailable", `Couldn't reach ${target} (${fetchErrorReason(cause)}).`, { retryable: true });
+  return new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${fetchErrorReason(cause)}).`, { retryable: true });
 }
 
 function mapCloudError(response: Response, body: CloudErrorEnvelope | undefined, fallback: string): EngineError {
@@ -267,8 +290,22 @@ export class CloudClient {
     this.#generation += 1;
   }
 
-  #isCurrent(cloud: string, user: string, generation: number): boolean {
+  #isCurrent(cloud: string | undefined, user: string | undefined, generation: number): boolean {
     return this.#generation === generation && this.cloudUrl() === cloud && this.userId() === user;
+  }
+
+  /** Captures the current cloud URL, user ID, and generation; the returned check throws `auth_required` if any changes. */
+  pinSession(): () => void {
+    const cloud = this.cloudUrl();
+    const user = this.userId();
+    const generation = this.#generation;
+    return () => {
+      if (!this.#isCurrent(cloud, user, generation)) {
+        throw new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.", {
+          next: "omg account login",
+        });
+      }
+    };
   }
 
   cloudUrl(): string | undefined {
@@ -327,39 +364,42 @@ export class CloudClient {
     try {
       return await this.#fetch(`${cloud}${pathname}`, { ...init, signal: effective });
     } catch (cause) {
-      throw transportFailure(cause, effective);
+      throw transportFailure(cause, effective, signal);
     }
   }
 
-  async requestAuthed(pathname: string, init: RequestInit = {}, signal?: AbortSignal, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
-    const { cloud, user } = this.#requireSignedIn();
-    const generation = this.#generation;
-    const effective = withTimeout(signal, timeoutMs);
-    const send = (token: string) => {
-      if (!this.#isCurrent(cloud, user, generation)) {
-        return Promise.reject(
-          new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.", {
-            next: "omg account login",
-          }),
-        );
-      }
+  async #sendAuthed(
+    pathname: string,
+    init: RequestInit,
+    effective: AbortSignal,
+  ): Promise<{ response: Response; assertCurrent: () => void }> {
+    const { cloud } = this.#requireSignedIn();
+    const assertCurrent = this.pinSession();
+    const send = async (token: string) => {
+      assertCurrent();
       return this.#fetch(`${cloud}${pathname}`, {
         ...init,
         headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${token}` },
         signal: effective,
       });
     };
+    const response = await fetchWithTokenRetry(this.#account, send, { signal: effective });
     try {
-      const response = await fetchWithTokenRetry(this.#account, send, { signal: effective });
-      if (!this.#isCurrent(cloud, user, generation)) {
-        await response.body?.cancel().catch(() => {});
-        throw new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.", {
-          next: "omg account login",
-        });
-      }
+      assertCurrent();
+    } catch (cause) {
+      await response.body?.cancel().catch(() => {});
+      throw cause;
+    }
+    return { response, assertCurrent };
+  }
+
+  async requestAuthed(pathname: string, init: RequestInit = {}, signal?: AbortSignal, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
+    const effective = withTimeout(signal, timeoutMs);
+    try {
+      const { response } = await this.#sendAuthed(pathname, init, effective);
       return response;
     } catch (cause) {
-      throw transportFailure(cause, effective);
+      throw transportFailure(cause, effective, signal);
     }
   }
 
@@ -387,7 +427,7 @@ export class CloudClient {
   /** `GET /api/v1/me/billing`. */
   async billing(signal?: AbortSignal): Promise<AccountBilling> {
     const response = await this.requestAuthed("/api/v1/me/billing", {}, signal);
-    const data = await this.#parseData<AccountBilling>(response, "OhMyGame's cloud couldn't read billing status");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "OhMyGame's cloud couldn't read billing status"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
@@ -427,19 +467,49 @@ export class CloudClient {
     };
   }
 
+  /** `POST /api/v1/billing/checkout-preview`. */
+  async checkoutPreview(input: CheckoutPreviewRequest, signal?: AbortSignal): Promise<CheckoutPreview> {
+    const response = await this.requestAuthed(
+      "/api/v1/billing/checkout-preview",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      signal,
+    );
+    return this.#parseData<CheckoutPreview>(response, "Couldn't preview checkout for that plan");
+  }
+
   /** `POST /api/v1/billing/checkout`. */
-  async checkout(planKey: string, signal?: AbortSignal): Promise<string> {
+  async checkout(input: CheckoutRequest, signal?: AbortSignal): Promise<CheckoutResult> {
     const response = await this.requestAuthed(
       "/api/v1/billing/checkout",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ plan_key: planKey }),
+        body: JSON.stringify(input),
       },
       signal,
     );
-    const data = await this.#parseData<{ url?: unknown }>(response, "Couldn't start checkout for that plan");
-    return validateStripeUrl(data.url);
+    const data = await this.#parseData<{
+      checkout_id?: unknown;
+      order_id?: unknown;
+      session_id?: unknown;
+      url?: unknown;
+      action?: { type?: unknown; url?: unknown };
+    }>(response, "Couldn't start checkout for that plan");
+    const url = validateStripeUrl(data.action?.url ?? data.url);
+    if (data.url !== undefined && data.action?.url !== undefined) {
+      validateStripeUrl(data.url);
+    }
+    return {
+      checkout_id: typeof data.checkout_id === "string" ? data.checkout_id : "",
+      ...(typeof data.order_id === "string" && data.order_id ? { order_id: data.order_id } : {}),
+      session_id: typeof data.session_id === "string" ? data.session_id : "",
+      url,
+      action: { type: "redirect", url },
+    };
   }
 
   /** `POST /api/v1/billing/portal`. */
@@ -482,7 +552,7 @@ export class CloudClient {
       },
       options.signal,
     );
-    const data = await this.#parseData<AccountBilling>(response, "Couldn't apply plan change");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "Couldn't apply plan change"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
@@ -490,23 +560,28 @@ export class CloudClient {
   /** `DELETE /api/v1/billing/change`. */
   async cancelChange(signal?: AbortSignal): Promise<AccountBilling> {
     const response = await this.requestAuthed("/api/v1/billing/change", { method: "DELETE" }, signal);
-    const data = await this.#parseData<AccountBilling>(response, "Couldn't cancel scheduled plan change");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "Couldn't cancel scheduled plan change"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
 
   /** `POST /api/v1/billing/reconcile`. */
-  async reconcile(sessionId?: string, signal?: AbortSignal): Promise<AccountBilling> {
+  async reconcile(input?: ReconcileTarget, signal?: AbortSignal): Promise<AccountBilling> {
+    const body = {
+      ...(input?.checkoutId ? { checkout_id: input.checkoutId } : {}),
+      ...(input?.sessionId ? { session_id: input.sessionId } : {}),
+      ...(input?.orderId ? { order_id: input.orderId } : {}),
+    };
     const response = await this.requestAuthed(
       "/api/v1/billing/reconcile",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+        body: JSON.stringify(body),
       },
       signal,
     );
-    const data = await this.#parseData<AccountBilling>(response, "Couldn't reconcile billing status");
+    const data = sanitizeBilling(await this.#parseData<AccountBilling>(response, "Couldn't reconcile billing status"));
     this.rememberDashboardUrl(data.dashboard_url);
     return data;
   }
@@ -553,13 +628,38 @@ export class CloudClient {
     return this.#parseData<Cloud3DJobSummary>(response, "OhMyGame's cloud couldn't read the 3D job status");
   }
 
-  /** `GET /api/v1/cloud/jobs/:id/result` (returns the raw binary or signed download response). */
-  async getCloudJobResult(jobId: string, signal?: AbortSignal): Promise<Response> {
-    const response = await this.requestAuthed(`/api/v1/cloud/jobs/${encodeURIComponent(jobId)}/result`, {}, signal, 60_000);
-    if (!response.ok) {
-      const body = (await response.json().catch(() => undefined)) as CloudErrorEnvelope | undefined;
-      throw mapCloudError(response, body, "OhMyGame's cloud couldn't download the 3D model");
+  /** `GET /api/v1/cloud/jobs/:id/result` (streams the binary model under a dedicated download timeout). */
+  async getCloudJobResult(
+    jobId: string,
+    options: { signal?: AbortSignal; maxBytes: number; label?: string; timeoutMs?: number },
+  ): Promise<Uint8Array> {
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? CLOUD_RESULT_TIMEOUT_MS);
+    const effective = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const resumeHint = "Run the same request again to resume the existing job.";
+    try {
+      const { response, assertCurrent } = await this.#sendAuthed(
+        `/api/v1/cloud/jobs/${encodeURIComponent(jobId)}/result`,
+        {},
+        effective,
+      );
+      if (!response.ok) {
+        const body = await readErrorJson<CloudErrorEnvelope>(response, effective);
+        assertCurrent();
+        throw mapCloudError(response, body, "OhMyGame's cloud couldn't download the 3D model");
+      }
+      const bytes = await readResponseBytes(response, options.maxBytes, options.label ?? "The 3D model OhMyGame Cloud sent");
+      assertCurrent();
+      if (bytes.byteLength === 0) {
+        throw new EngineError("unavailable", `OhMyGame's cloud sent an empty 3D model. ${resumeHint}`, { retryable: true });
+      }
+      return bytes;
+    } catch (cause) {
+      throw classifyDownloadError(cause, {
+        target: "the 3D model",
+        callerSignal: options.signal,
+        timeoutSignal: timeout,
+        resumeHint,
+      });
     }
-    return response;
   }
 }

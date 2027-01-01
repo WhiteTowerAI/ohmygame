@@ -4,15 +4,19 @@
 // modal); Installed uses a resizable 2-pane split (directory rail with Updates, Added, and a collapsible Built-in
 // models & agents section beside the shared About/Settings detail workspace).
 import { type CSSProperties, Fragment, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { keepChoice, useChoice } from "../choices.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
+import { pluginCategoryGroup, pluginCategoryName, type PluginCategoryGroup } from "@omg/protocol";
 import { navigate } from "../app.tsx";
-import { inShell, shellInvoke } from "../appearance.ts";
+import { inShell, pickDesktopFolder } from "../appearance.ts";
+import { useFileDrop } from "../file-drop.ts";
 import { engine, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
-import { t, type Words, wordsIn } from "../i18n.ts";
-import { within } from "../paths.ts";
+import { allWords, t, type Words, wordsIn } from "../i18n.ts";
+import { cleanTypedPath, shortFolderPath, within } from "../paths.ts";
 import {
+  ArrowLeftRight,
+  ArrowRight,
   Ban,
   Box,
   ChevronDown,
@@ -20,12 +24,14 @@ import {
   ChevronRight,
   CircleCheck,
   CirclePlus,
+  Copy,
   Cpu,
   FolderOpen,
   Globe2,
   type IconComponent,
   Layers3,
   LayoutGrid,
+  MoreHorizontal,
   PaintBrush,
   Play,
   RefreshCw,
@@ -42,15 +48,19 @@ import {
 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageHeader, projectPath, refreshProjects, useProjects } from "../shell.tsx";
+import { pluginPagePath } from "../plugin-pages.tsx";
+import { aggregateRunStatus, projectRunStatus, studioAttentionTone, useProjectAlerts } from "../run-alerts.ts";
+import { follow, PageHeader, projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
+import { classifyPluginStudioLifecycle } from "./project-refresh.ts";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { AsksList, KeyField, keyNote, ModalPanel, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugin-shared.tsx";
+import { type PluginEndpointRow, PluginEndpointsSection, type PluginEndpointsSpec } from "./plugin-endpoints.tsx";
+import { AsksList, followFromMine, KeyField, keyNote, ModalPanel, PluginOptions, PluginProcessesSection, StudioRunActivity, TryProject, type Used, usedCommands, usesAi } from "./plugin-shared.tsx";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ProviderCard } from "./providers.tsx";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Skeleton, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Skeleton, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 interface Entry {
@@ -92,10 +102,15 @@ interface Installed {
   entries: string[];
   templates?: { name: string; title: Words }[];
   keys: Record<string, boolean>;
+  missingKeys?: string[];
+  configured?: boolean;
+  optionalKeys?: string[];
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
   /** Where each key is sent, and nowhere else. */
   keyHosts: Record<string, string[]>;
+  endpointsSpec?: PluginEndpointsSpec;
+  endpoints?: PluginEndpointRow[];
   uses?: Used[];
   problems: string[];
   /** A newer version that comes with this version of OhMyGame. */
@@ -215,7 +230,8 @@ type Listed = Facts & { name: string; title: string; icon?: string; description:
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const titleOf = pluginTitle;
-const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
+const needsKey = (plugin: Installed) =>
+  plugin.configured !== undefined ? !plugin.configured : Object.values(plugin.keys).some((set) => !set);
 /** Whether a plugin belongs to the Built-in models & agents section (stays stable when configured/materialized). */
 const isBuiltInGroup = (plugin: Pick<Installed, "seeded" | "builtIn">) => Boolean(plugin.seeded ?? plugin.builtIn);
 /** Built-in providers stay quiet until the user configures them; non-built-in plugins surface missing keys proactively. */
@@ -225,20 +241,19 @@ const isOfficial = (source: string | undefined, name: string, builtIn?: boolean,
   official !== undefined ? official : Boolean(builtIn || !source || source === name || source.replace(/^market:/, "").startsWith("ohmygame/"));
 
 /**
- * Creator-first Discover taxonomy: creative tools and engines lead ahead of publishing platforms, built-in AI models,
- * and coding agents. Plugins tagged with both `engine` and `publishing` (mini-game publishers, Maker) group under
- * Platforms & publishing rather than mixing with standalone game engines.
+ * Creator-first Discover taxonomy: 6 live groups backed by the 15 canonical categories in `@omg/protocol`.
+ * Plugins carry 1–3 categories (primary first): `All` deduplicates each plugin to its primary group, while
+ * clicking a group or section pill matches every declared category so multi-domain plugins stay discoverable.
  */
 const GROUPS = [
-  { id: "create", sections: ["art", "3d", "audio", "video", "design", "story", "templates"] },
+  { id: "create", sections: ["art", "3d", "audio", "video", "design", "story"] },
   { id: "engine", sections: [] },
-  { id: "ship", sections: ["testing", "publishing", "online"] },
+  { id: "ship", sections: ["publishing", "online"] },
   { id: "models", sections: ["gateway", "image", "video", "audio", "3d"] },
   { id: "agents", sections: [] },
-  { id: "connect", sections: ["workflow", "integration"] },
-  { id: "more", sections: ["theme", "learning"] },
-] as const satisfies readonly { id: string; sections: readonly string[] }[];
-type GroupId = (typeof GROUPS)[number]["id"];
+  { id: "connect", sections: ["workflow", "testing", "integration"] },
+] as const satisfies readonly { id: PluginCategoryGroup; sections: readonly string[] }[];
+type GroupId = PluginCategoryGroup | "more";
 /** All, Featured, a group, or one of its sections (`<group>:<section>`). */
 type Shelf = "all" | "featured" | GroupId | `${GroupId}:${string}`;
 
@@ -264,7 +279,7 @@ interface MarketMeta {
 
 const EMPTY_MARKET: MarketMeta = { featured: [], stars: {}, repos: {} };
 
-const KNOWN_PLUGIN_CATEGORIES = new Set(["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"]);
+const MODEL_MEDIA_TAGS = new Set(["art", "3d", "audio", "video"]);
 
 export interface PluginSearchable {
   id?: string;
@@ -275,12 +290,11 @@ export interface PluginSearchable {
   source?: string;
   repository?: string;
   categories?: string[];
+  provides?: string[];
+  agents?: string[];
 }
 
-/** Flattens a localized `Words` value across every locale so English queries still match on localized UIs. */
-const everyWord = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
-
-/** Matches a plugin search query against id, name, title/description, repository/source, and categories. */
+/** Matches a plugin search query against id, name, title/description, repository/source, categories, groups, and media kinds. */
 export function matchesPluginQuery(plugin: PluginSearchable, query: string): boolean {
   const words = query.trim().toLowerCase();
   if (!words) return true;
@@ -292,19 +306,27 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
       ? githubSource.split("/")[0]
       : undefined;
   const repoOwner = plugin.repository?.includes("/") ? plugin.repository.split("/")[0] : undefined;
-  const categoryTerms = (plugin.categories ?? []).flatMap((category) => (KNOWN_PLUGIN_CATEGORIES.has(category) ? [category, t(`plugins.categories.${category}`)] : [category]));
+  const facts: Facts = { categories: plugin.categories, keys: 0, provides: plugin.provides, agents: plugin.agents };
+  const categoryTerms = (plugin.categories ?? []).flatMap((category) => {
+    const name = pluginCategoryName(category);
+    return name ? [category, allWords(name)] : [category];
+  });
+  const provideTerms = (isModelPlugin(facts) ? modelMediaKindsOf(plugin.categories, plugin.provides) : []).flatMap((kind) => [kind, t(`settings.providerKinds.${kind}`)]);
+  const groupTerms = groupsOf(facts).flatMap((group) => [group, groupLabel(group)]);
   const haystack = [
     plugin.id,
     marketId,
     githubSource,
     plugin.name,
     plugin.title,
-    everyWord(plugin.displayName),
-    everyWord(plugin.description),
+    allWords(plugin.displayName),
+    allWords(plugin.description),
     plugin.repository,
     repoOwner,
     sourceOwner,
     ...categoryTerms,
+    ...provideTerms,
+    ...groupTerms,
   ]
     .filter(Boolean)
     .join(" ")
@@ -313,7 +335,7 @@ export function matchesPluginQuery(plugin: PluginSearchable, query: string): boo
 }
 
 /** What places a plugin on Discover. */
-interface Facts {
+export interface Facts {
   categories?: string[];
   keys: number;
   provides?: string[];
@@ -321,29 +343,122 @@ interface Facts {
 }
 
 const KINDS = ["image", "video", "audio", "3d"];
-const toolGroup = (categories: string[]) => GROUPS.find((group) => group.id !== "models" && (group.sections as readonly string[]).some((section) => categories.includes(section)))?.id;
 
-/** A plugin's group: publishing platforms before engines, then agents, model services, or creative/workflow tools. */
-function groupOf(plugin: Facts): GroupId {
-  const categories = plugin.categories ?? [];
-  if (categories.includes("publishing") || categories.includes("testing") || categories.includes("online")) return "ship";
-  if (categories.includes("engine")) return "engine";
-  if (plugin.agents?.length || categories.includes("agent")) return "agents";
-  if (plugin.provides?.length || categories.includes("gateway")) return "models";
-  if (plugin.keys && !toolGroup(categories)) return "models";
-  return toolGroup(categories) ?? "more";
+/** Media kinds from `provides` and declared manifest media tags (`art` maps to `image`), ordered canonically. */
+function modelMediaKindsOf(categories: readonly string[] | undefined, provides?: readonly string[]): string[] {
+  const declared = (categories ?? []).map((category) => (category === "art" ? "image" : category));
+  const sources = provides?.length ? [...provides, ...declared] : declared;
+  return KINDS.filter((kind) => sources.includes(kind));
 }
 
-/** The sections of its group a plugin is in; a model service in the index makes the kinds its categories name. */
-function sectionsOf(plugin: Facts, group: GroupId): string[] {
+function isModelPlugin(plugin: Facts): boolean {
   const categories = plugin.categories ?? [];
-  if (group !== "models") return (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => categories.includes(section));
-  const kinds = plugin.provides?.length ? plugin.provides : categories.map((category) => (category === "art" ? "image" : category)).filter((kind) => KINDS.includes(kind));
-  return [...(categories.includes("gateway") ? ["gateway"] : []), ...KINDS.filter((kind) => kinds.includes(kind))];
+  if (plugin.provides?.length || categories.includes("model") || categories.includes("gateway")) return true;
+  const hasNonModelCategory = categories.some((category) => {
+    const group = pluginCategoryGroup(category);
+    return group !== undefined && group !== "models";
+  });
+  return Boolean(plugin.keys && !hasNonModelCategory);
+}
+
+/** Every Discover group a plugin belongs to, ordered by manifest `categories` (primary first). */
+export function groupsOf(plugin: Facts): PluginCategoryGroup[] {
+  const categories = plugin.categories ?? [];
+  const model = isModelPlugin(plugin);
+  const agent = Boolean(plugin.agents?.length || categories.includes("agent"));
+  const groups: PluginCategoryGroup[] = [];
+  const add = (group: PluginCategoryGroup | undefined) => {
+    if (group && !groups.includes(group)) groups.push(group);
+  };
+  for (const category of categories) {
+    const group = pluginCategoryGroup(category);
+    if (!group) continue;
+    // AI model plugins use media tags (art/3d/audio/video) as model sub-sections rather than Creative tools.
+    add(model && MODEL_MEDIA_TAGS.has(category) ? "models" : group);
+  }
+  if (agent) add("agents");
+  if (model) add("models");
+  return groups;
+}
+
+/** The primary Discover group for `All` shelves and modal breadcrumbs (`categories[0]` wins). */
+export function primaryGroupOf(plugin: Facts): GroupId {
+  return groupsOf(plugin)[0] ?? "more";
+}
+
+/** The sections of `group` a plugin belongs to, preserving manifest order for non-model groups. */
+export function sectionsOf(plugin: Facts, group: GroupId): string[] {
+  const categories = plugin.categories ?? [];
+  if (group === "models") {
+    // Gateways belong under Model gateways (plus any explicitly declared media tag) instead of expanding every
+    // `provides` kind into Image/Video/Audio/3D filters.
+    if (categories.includes("gateway")) return ["gateway", ...modelMediaKindsOf(categories)];
+    return modelMediaKindsOf(categories, plugin.provides);
+  }
+  const spec = GROUPS.find((each) => each.id === group);
+  if (!spec?.sections.length) return [];
+  const allowed = new Set<string>(spec.sections);
+  const model = isModelPlugin(plugin);
+  const seen = new Set<string>();
+  const matched: string[] = [];
+  for (const category of categories) {
+    if (group === "create" && model && MODEL_MEDIA_TAGS.has(category)) continue;
+    if (!allowed.has(category) || seen.has(category)) continue;
+    seen.add(category);
+    matched.push(category);
+  }
+  return matched;
 }
 
 const groupLabel = (group: GroupId) => t(`plugins.groups.${group}`);
-const sectionLabel = (group: GroupId, section: string) => (group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : t(`plugins.categories.${section}`));
+const sectionLabel = (group: GroupId, section: string) => {
+  if (group === "models" && section !== "gateway") return t(`settings.providerKinds.${section}`);
+  const name = pluginCategoryName(section);
+  return name ? wordsIn(name) : section;
+};
+
+/** Deduplicated category labels shown in the detail Information rail across all groups. */
+export function informationCategoriesOf(plugin: Facts): string[] {
+  const categories = plugin.categories ?? [];
+  const model = isModelPlugin(plugin);
+  const agent = Boolean(plugin.agents?.length || categories.includes("agent"));
+  const labels: string[] = [];
+  const add = (label: string) => {
+    if (label && !labels.includes(label)) labels.push(label);
+  };
+  for (const category of categories) {
+    if (model && MODEL_MEDIA_TAGS.has(category)) continue;
+    const name = pluginCategoryName(category);
+    if (name) add(wordsIn(name));
+  }
+  if (model) {
+    if (!categories.includes("model") && !categories.includes("gateway")) add(groupLabel("models"));
+    for (const kind of modelMediaKindsOf(categories, plugin.provides)) add(t(`settings.providerKinds.${kind}`));
+  }
+  if (agent && !categories.includes("agent")) add(groupLabel("agents"));
+  if (!labels.length) add(groupLabel(primaryGroupOf(plugin)));
+  return labels;
+}
+
+/** Ranks candidate related plugins by shared categories and groups, preserving existing list order on ties. */
+export function rankRelatedPlugins<T extends Facts & { name: string }>(viewing: Facts & { name: string }, candidates: readonly T[], limit = 3): T[] {
+  const ownCats = new Set(viewing.categories ?? []);
+  const ownGroups = new Set(groupsOf(viewing));
+  const ownPrimary = primaryGroupOf(viewing);
+  return candidates
+    .filter((item) => item.name !== viewing.name)
+    .map((item, index) => {
+      let score = 0;
+      for (const category of item.categories ?? []) if (ownCats.has(category)) score += 2;
+      for (const group of groupsOf(item)) if (ownGroups.has(group)) score += 1;
+      if (primaryGroupOf(item) === ownPrimary) score += 1;
+      return { item, score, index };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
 
 /** Discover's All shows this many of a group before linking into the full group. */
 const SHELF = 6;
@@ -388,6 +503,43 @@ export function withOfficialAlternatives(installed: Installed[], market: Indexed
     const officialAlternative = isLocalFolderPluginSource(plugin) && byId.get(`ohmygame/${plugin.name}`);
     return officialAlternative ? { ...plugin, officialAlternative } : plugin;
   });
+}
+
+function confirmExternalPluginStudio(
+  confirm: ReturnType<typeof useConfirm>[0],
+  name: string,
+  action: "fork" | "adopt",
+): Promise<boolean> {
+  return confirm({
+    title: t(action === "fork" ? "plugins.copyToStudioTitle" : "plugins.moveToStudioTitle", { name }),
+    description: t(action === "fork" ? "plugins.copyToStudioHint" : "plugins.moveToStudioHint"),
+    confirmLabel: t(action === "fork" ? "plugins.copyToStudioAction" : "plugins.moveToStudioAction"),
+  });
+}
+
+async function openPluginInStudio(name: string, action: "fork" | "adopt", toast: ReturnType<typeof useToast>): Promise<void> {
+  const result = await engine.run("plugin_studio", { source: name, action });
+  const data = result.data as { projectName: string; linked?: boolean };
+  await refreshProjects();
+  if (action === "adopt" && data.linked === false) {
+    toast({ title: t("plugins.studioPartialLink"), tone: "info" });
+  }
+  navigate(projectPath({ name: data.projectName }));
+}
+
+/** Accurate lifecycle summary for a Plugin Studio row in Plugins › Mine (`global`, `disabled`, `studio`, or `unlinked`). */
+function pluginStudioLifecycleText(
+  linked: Pick<Installed, "disabled"> | undefined,
+  info: Pick<NonNullable<Project["pluginInfo"]>, "linkScope" | "disabled"> | undefined,
+): string {
+  const state = classifyPluginStudioLifecycle(linked, info);
+  return state === "global"
+    ? t("plugins.scopeGlobalActive")
+    : state === "disabled"
+      ? t("plugins.disabled")
+      : state === "unlinked"
+        ? t("plugins.unlinked")
+        : t("plugins.scopeStudioOnly");
 }
 
 function PluginRowSkeleton() {
@@ -499,15 +651,17 @@ export function Plugins({ selected }: { selected?: string }) {
   const latestListRef = useRef<{ plugins: Installed[]; available?: Available[] } | undefined>(undefined);
   const latestMarketRef = useRef<Indexed[]>(kept<Indexed[]>("plugins:market:items") ?? []);
   const narrow = useSyncExternalStore(subscribeSplitNarrow, () => typeof matchMedia === "function" && matchMedia(SPLIT_NARROW).matches);
-  const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
+  const keptDirWidth = Number(useWindowChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
+  const alerts = useProjectAlerts();
   const local = useCanManageHost();
 
   const saveDirWidth = useCallback((width: number) => {
     const clamped = clampDirWidth(width);
     setDirWidth(clamped);
-    keepChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
+    keepWindowChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
   }, []);
 
   const startDirResize = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -664,25 +818,59 @@ export function Plugins({ selected }: { selected?: string }) {
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "plugin.changed") scheduleInstalled();
-        else if (event.type === "plugin.event" && (event.data as { event?: string })?.event === "process.changed") scheduleProcessState();
+        if (event.type === "plugin.changed") {
+          scheduleInstalled();
+          void refreshProjects();
+        } else if (event.type === "providers.changed") {
+          scheduleInstalled();
+        } else if (event.type === "plugin.event") {
+          const kind = (event.data as { event?: string })?.event;
+          if (kind === "process.changed") scheduleProcessState();
+          else if (kind === "secret.changed") scheduleInstalled();
+        }
       }),
     [scheduleInstalled, scheduleProcessState],
   );
 
-  // Deep link `/plugins/<name>` selects the plugin directly inside Installed's 2-pane split.
+  const lastSelected = useRef(selected);
+  const [detailTab, setDetailTab] = useState<{ tab: "about" | "settings"; seq: number }>(() => ({
+    tab: selected && new URLSearchParams(location.search).get("tab") === "settings" ? "settings" : "about",
+    seq: 0,
+  }));
+
+  // Deep link `/plugins/<name>` (and `/plugins/<name>?tab=settings`) selects the plugin directly inside Installed's 2-pane split.
   useEffect(() => {
-    if (selected) {
-      setTab("installed");
-      setViewing(undefined);
-      setHistoryStack([]);
-      return;
-    }
-    const requested = tabFromQuery();
-    if (requested) {
-      setTab(requested);
-      history.replaceState(null, "", location.pathname);
-    }
+    const syncDetail = (fromPopstate: boolean) => {
+      if (selected) {
+        const pathPlugin = location.pathname.startsWith("/plugins/") ? decodeURIComponent(location.pathname.slice("/plugins/".length)) : undefined;
+        // Ignore a `popstate` fired while navigating to a different plugin so the destination owns `?tab=settings`.
+        if (pathPlugin !== selected) return;
+        setTab("installed");
+        setViewing(undefined);
+        setHistoryStack([]);
+        const wantSettings = new URLSearchParams(location.search).get("tab") === "settings";
+        if (wantSettings) {
+          setDetailTab((prev) => ({ tab: "settings", seq: prev.seq + 1 }));
+          history.replaceState(null, "", location.pathname);
+        } else if (fromPopstate || lastSelected.current !== selected) {
+          setDetailTab((prev) => (prev.tab === "about" ? prev : { tab: "about", seq: prev.seq + 1 }));
+        }
+        lastSelected.current = selected;
+        return;
+      }
+      if (location.pathname !== "/plugins") return;
+      lastSelected.current = undefined;
+      setDetailTab((prev) => (prev.tab === "about" ? prev : { tab: "about", seq: prev.seq + 1 }));
+      const requested = tabFromQuery();
+      if (requested) {
+        setTab(requested);
+        history.replaceState(null, "", location.pathname);
+      }
+    };
+    syncDetail(false);
+    const onPop = () => syncDetail(true);
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
   }, [selected]);
 
   const closeModal = useCallback(() => {
@@ -712,6 +900,7 @@ export function Plugins({ selected }: { selected?: string }) {
       description: wordsIn(plugin.description),
       categories: plugin.categories,
       keys: Object.keys(plugin.keyNotes).length,
+      agents: plugin.agents,
       available: plugin,
     })),
   ]).sort((left, right) => {
@@ -814,28 +1003,32 @@ export function Plugins({ selected }: { selected?: string }) {
     };
     const featuredRows = (rows = shown) => rows.filter(isFeatured);
     const hasFeatured = featuredRows(listed).length > 0;
-    const inGroup = (group: GroupId, rows = shown) => rows.filter((plugin) => groupOf(plugin) === group);
-    const gateway = (plugin: Listed) => (plugin.categories?.includes("gateway") ? 1 : 0);
+    const inPrimaryGroup = (group: GroupId, rows = shown) => rows.filter((plugin) => primaryGroupOf(plugin) === group);
+    const inGroup = (group: GroupId, rows = shown) =>
+      rows.filter((plugin) => (group === "more" ? primaryGroupOf(plugin) === "more" : groupsOf(plugin).includes(group)));
     const inSection = (group: GroupId, section: string, rows = shown) =>
-      inGroup(group, rows)
-        .filter((plugin) => sectionsOf(plugin, group).includes(section))
-        .sort((left, right) => (section === "gateway" ? 0 : gateway(left) - gateway(right)));
+      inGroup(group, rows).filter((plugin) => sectionsOf(plugin, group).includes(section));
     const present = GROUPS.filter((group) => inGroup(group.id, listed).length);
-    const sectionsHere = (group: GroupId) => (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => inSection(group, section, listed).length);
+    const hasMoreGroup = inPrimaryGroup("more", listed).length > 0;
+    const sectionsHere = (group: GroupId) => {
+      const spec = GROUPS.find((each) => each.id === group);
+      return spec ? (spec.sections as readonly string[]).filter((section) => inSection(group, section, listed).length) : [];
+    };
     const count = (id: Shelf) => {
       if (id === "all") return shown.length;
       if (id === "featured") return featuredRows().length;
       const [group, section] = id.split(":") as [GroupId, string | undefined];
       return (section ? inSection(group, section) : inGroup(group)).length;
     };
-    const resolvedShelf: Shelf = shelf === "featured" && !hasFeatured ? "all" : shelf;
+    const resolvedShelf: Shelf = shelf === "featured" && !hasFeatured ? "all" : shelf === "more" && !hasMoreGroup ? "all" : shelf;
     const activeShelf: Shelf = words && count(resolvedShelf) === 0 && shown.length > 0 ? "all" : resolvedShelf;
     const [picked, pickedSection] = activeShelf.split(":") as [Shelf, string | undefined];
     const blocks: { id: string; title: string; plugins: Listed[]; more?: Shelf }[] =
       picked === "all"
         ? [
             ...(hasFeatured && !words ? [{ id: "featured", title: t("plugins.groups.featured"), plugins: featuredRows(), more: "featured" as Shelf }] : []),
-            ...present.map((group) => ({ id: group.id, title: groupLabel(group.id), plugins: inGroup(group.id), more: group.id })),
+            ...present.map((group) => ({ id: group.id, title: groupLabel(group.id), plugins: inPrimaryGroup(group.id), more: group.id as Shelf })),
+            ...(hasMoreGroup ? [{ id: "more", title: groupLabel("more"), plugins: inPrimaryGroup("more"), more: "more" as Shelf }] : []),
           ]
         : picked === "featured"
           ? [{ id: "featured", title: t("plugins.groups.featured"), plugins: featuredRows() }]
@@ -843,12 +1036,11 @@ export function Plugins({ selected }: { selected?: string }) {
             ? [{ id: activeShelf, title: sectionLabel(picked as GroupId, pickedSection), plugins: inSection(picked as GroupId, pickedSection) }]
             : sectionsHere(picked as GroupId).length > 1
               ? [
-                  ...((seen) =>
-                    sectionsHere(picked as GroupId).map((section) => ({
-                      id: `${picked}:${section}`,
-                      title: sectionLabel(picked as GroupId, section),
-                      plugins: inSection(picked as GroupId, section).filter((plugin) => !seen.has(plugin.name) && seen.add(plugin.name)),
-                    })))(new Set<string>()),
+                  ...sectionsHere(picked as GroupId).map((section) => ({
+                    id: `${picked}:${section}`,
+                    title: sectionLabel(picked as GroupId, section),
+                    plugins: inSection(picked as GroupId, section).filter((plugin) => sectionsOf(plugin, picked as GroupId)[0] === section),
+                  })),
                   { id: `${picked}:`, title: t("plugins.groups.more"), plugins: inGroup(picked as GroupId).filter((plugin) => !sectionsOf(plugin, picked as GroupId).length) },
                 ]
               : [{ id: picked, title: groupLabel(picked as GroupId), plugins: inGroup(picked as GroupId) }];
@@ -864,7 +1056,7 @@ export function Plugins({ selected }: { selected?: string }) {
         }
       }
     }
-    return { hasFeatured, present, sectionsHere, count, activeShelf, picked, pickedSection, sections, order };
+    return { hasFeatured, hasMoreGroup, present, sectionsHere, count, activeShelf, picked, pickedSection, sections, order };
   })();
 
   // Installed grouped directory: Updates first, then user-added plugins, then collapsible Built-in models & agents.
@@ -881,7 +1073,7 @@ export function Plugins({ selected }: { selected?: string }) {
 
   // Discover: clean horizontal category pills + clickable section headings + borderless 2-column store rows.
   const discover = () => {
-    const { hasFeatured, present, sectionsHere, count, picked, pickedSection, sections } = discoverView;
+    const { hasFeatured, hasMoreGroup, present, sectionsHere, count, picked, pickedSection, sections } = discoverView;
     const activeGroup = picked !== "all" && picked !== "featured" ? (picked as GroupId) : undefined;
     const subSections = activeGroup ? sectionsHere(activeGroup) : [];
 
@@ -1012,6 +1204,7 @@ export function Plugins({ selected }: { selected?: string }) {
           {catPill("all", t("plugins.groups.all"))}
           {hasFeatured ? catPill("featured", t("plugins.groups.featured")) : null}
           {present.map((group) => catPill(group.id, groupLabel(group.id)))}
+          {hasMoreGroup ? catPill("more", groupLabel("more")) : null}
         </nav>
         {marketNotice}
         {sections.length ? (
@@ -1047,7 +1240,7 @@ export function Plugins({ selected }: { selected?: string }) {
             <div className="plugins-sections-stack">
               {sections.map((block) => {
                 const items = picked === "all" && !words ? block.plugins.slice(0, SHELF) : block.plugins;
-                const hasMore = Boolean(block.more && items.length < block.plugins.length);
+                const hasMore = Boolean(block.more && items.length < count(block.more));
                 return (
                   <section key={block.id} className="plugins-section" aria-label={block.title}>
                     {hasMore ? (
@@ -1246,6 +1439,8 @@ export function Plugins({ selected }: { selected?: string }) {
                 stars={market.stars[open.source.replace(/^market:/, "")] ?? market.stars[open.name]}
                 repository={repositoryOf(open)}
                 local={local}
+                initialTab={selected === open.name ? detailTab.tab : "about"}
+                initialTabSeq={selected === open.name ? detailTab.seq : 0}
                 toggleIn={narrow ? "header" : openHasRowSwitch ? undefined : "rail"}
                 toggling={togglingPlugin === open.name}
                 onToggle={(enabled) => togglePlugin(open.name, enabled)}
@@ -1261,9 +1456,11 @@ export function Plugins({ selected }: { selected?: string }) {
     );
   };
 
-  // Mine: Plugin Studio banner + unified 2-column store list for plugin projects and dev-linked plugins.
+  // Mine: two clear sections — managed Plugin Studios and externally dev-linked folders, aligned with Skills › Mine.
   const [creating, setCreating] = useState(false);
-  const [adopting, setAdopting] = useState<string>();
+  const [externalBusy, setExternalBusy] = useState<string>();
+  const pluginStudios = (projects ?? []).filter((project) => projectKind(project) === "plugin" && !project.missing);
+  const mineActivity = aggregateRunStatus(alerts, pluginStudios.map((project) => project.root));
   const create = async () => {
     setCreating(true);
     try {
@@ -1273,49 +1470,86 @@ export function Plugins({ selected }: { selected?: string }) {
       setCreating(false);
     }
   };
-  const openInStudio = async (name: string, action: "fork" | "adopt") => {
-    setAdopting(name);
+  const openExternalFolder = async (plugin: Installed) => {
     setFailed(undefined);
     try {
-      const result = await engine.run("plugin_studio", { source: name, action });
-      const data = result.data as { projectName: string };
-      await refreshProjects();
-      navigate(projectPath({ name: data.projectName }));
+      await engine.run("plugin_open", { name: plugin.name });
     } catch (cause) {
       setFailed(failure(cause));
-      setAdopting(undefined);
+    }
+  };
+  const transferExternalPlugin = async (plugin: Installed, action: "fork" | "adopt") => {
+    if (!(await confirmExternalPluginStudio(confirm, titleOf(plugin), action))) return;
+    setExternalBusy(plugin.name);
+    setFailed(undefined);
+    try {
+      await openPluginInStudio(plugin.name, action, toast);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setExternalBusy(undefined);
+    }
+  };
+  const unlinkExternalPlugin = async (plugin: Installed) => {
+    const confirmed = await confirm({
+      title: t("plugins.unlinkTitle", { name: titleOf(plugin) }),
+      description: t("plugins.unlinkHint"),
+      confirmLabel: t("plugins.unlink"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setExternalBusy(plugin.name);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_remove", { name: plugin.name, keepData: true }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setExternalBusy(undefined);
     }
   };
 
   const mine = () => {
-    const made = (projects ?? []).filter((project) => projectKind(project) === "plugin" && !project.missing);
     const linkedTo = (project: Project) => plugins?.find((plugin) => plugin.dev && within(project.root, plugin.source) !== undefined);
-    const rows = [
-      ...made.map((project) => {
+    const studioRows = pluginStudios
+      .map((project) => {
         const plugin = linkedTo(project);
         const info = project.pluginInfo;
         const title = plugin ? pluginTitle(plugin) : projectDisplayName(project);
         const slug = plugin?.name ?? info?.name ?? project.name;
         const icon = plugin?.icon ?? info?.icon;
         const about = plugin?.description ? wordsIn(plugin.description) : info?.description ? wordsIn(info.description) : t("plugins.pluginProject");
-        const status = plugin ? t("pluginBuilder.scopeGlobal") : t("pluginBuilder.scopeStudio");
-        return { key: project.root, slug, title, icon, about, status, externalDev: false, open: () => navigate(projectPath(project)) };
-      }),
-      ...(plugins ?? [])
-        .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
-        .map((plugin) => ({
-          key: plugin.name,
-          slug: plugin.name,
-          title: titleOf(plugin),
-          icon: plugin.icon,
-          about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"),
-          status: undefined as string | undefined,
-          externalDev: true,
-          open: () => (local ? void openInStudio(plugin.name, "adopt") : navigate(`/plugins/${encodeURIComponent(plugin.name)}`)),
-        })),
-    ].filter((row) => matches({ name: `${row.slug} ${row.title}`, description: row.about }));
+        const lifecycle = pluginStudioLifecycleText(plugin, info);
+        return {
+          key: project.root,
+          slug,
+          title,
+          icon,
+          about,
+          lifecycle,
+          runStatus: projectRunStatus(alerts, project.root),
+          href: projectPath(project),
+          searchable: { name: `${slug} ${title} ${project.name}`, displayName: plugin?.displayName ?? info?.displayName, description: plugin?.description ?? info?.description ?? about },
+        };
+      })
+      .filter((row) => matches(row.searchable));
 
-    if (!rows.length) {
+    const externalDevRows = (plugins ?? [])
+      .filter((plugin) => plugin.dev && !pluginStudios.some((project) => linkedTo(project) === plugin))
+      .map((plugin) => ({
+        key: plugin.name,
+        plugin,
+        slug: plugin.name,
+        title: titleOf(plugin),
+        icon: plugin.icon,
+        about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"),
+        lifecycle: plugin.disabled ? t("plugins.disabled") : t("plugins.scopeGlobalActive"),
+        sourcePath: plugin.source ? shortFolderPath(plugin.source) : undefined,
+        detailHref: `/plugins/${encodeURIComponent(plugin.name)}`,
+      }))
+      .filter((row) => matches(row.plugin));
+
+    if (!studioRows.length && !externalDevRows.length) {
       return words ? (
         <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />
       ) : (
@@ -1336,35 +1570,103 @@ export function Plugins({ selected }: { selected?: string }) {
     }
     return (
       <div className="plugins-mine">
-        <section className="plugins-section" aria-label={t("plugins.mineTab")}>
-          <div className="plugins-group-bar">
-            <h2 className="plugins-section-title">{t("plugins.mineTab")}</h2>
-            {local ? (
-              <Button size="sm" variant="secondary" icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating} onClick={() => void create()}>
-                {t("plugins.createWithAi")}
-              </Button>
+        {studioRows.length || !words ? (
+          <section className="plugins-section" aria-label={t("plugins.mineStudios")}>
+            <div className="plugins-group-bar">
+              <h2 className="plugins-section-title">{t("plugins.mineStudios")}</h2>
+              {local ? (
+                <Button size="sm" variant="secondary" icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating} onClick={() => void create()}>
+                  {t("plugins.createWithAi")}
+                </Button>
+              ) : null}
+            </div>
+            {studioRows.length ? (
+              <div className="plugins-store-list">
+                {studioRows.map((row) => (
+                  <article key={row.key} className="plugins-row">
+                    <a className="plugins-row-main" href={row.href} onClick={(event) => follow(event, row.href)}>
+                      <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
+                      <span className="plugins-row-body">
+                        <span className="plugins-row-name">{row.title}</span>
+                        <span className="plugins-row-desc">{row.about}</span>
+                        <span className="plugins-row-meta">
+                          {row.runStatus ? (
+                            <>
+                              <StudioRunActivity status={row.runStatus} />
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                            </>
+                          ) : null}
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                        </span>
+                      </span>
+                    </a>
+                    <div className="plugins-row-action">
+                      <button type="button" className="plugins-action-pill is-open" onClick={() => navigate(row.href)}>
+                        {t("plugins.open")}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
             ) : null}
-          </div>
-          <div className="plugins-store-list">
-            {rows.map((row) => (
-              <article key={row.key} className="plugins-row">
-                <button className="plugins-row-main" type="button" onClick={row.open}>
-                  <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
-                  <span className="plugins-row-body">
-                    <span className="plugins-row-name">{row.title}</span>
-                    <span className="plugins-row-desc">{row.about}</span>
-                    {row.status ? <span className="plugins-row-meta">{row.status}</span> : null}
-                  </span>
-                </button>
-                <div className="plugins-row-action">
-                  <button type="button" className="plugins-action-pill is-open" disabled={adopting === row.slug} onClick={row.open}>
-                    {adopting === row.slug ? <Spinner size="sm" /> : t("plugins.open")}
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
+          </section>
+        ) : null}
+        {externalDevRows.length ? (
+          <section className="plugins-section" aria-label={t("plugins.mineLinked")}>
+            <div className="plugins-group-bar">
+              <h2 className="plugins-section-title">{t("plugins.mineLinked")}</h2>
+            </div>
+            <div className="plugins-store-list">
+              {externalDevRows.map((row) => {
+                const busy = externalBusy === row.plugin.name;
+                return (
+                  <article key={row.key} className="plugins-row">
+                    <a className="plugins-row-main" href={row.detailHref} onClick={(event) => followFromMine(row.detailHref, event)}>
+                      <PluginTile slug={row.slug} name={row.title} icon={row.icon} />
+                      <span className="plugins-row-body">
+                        <span className="plugins-row-name">{row.title}</span>
+                        <span className="plugins-row-desc">{row.about}</span>
+                        <span className="plugins-row-meta">
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                          {row.sourcePath ? (
+                            <>
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                              <span className="mine-meta-path" title={row.plugin.source}>
+                                {row.sourcePath}
+                              </span>
+                            </>
+                          ) : null}
+                        </span>
+                      </span>
+                    </a>
+                    <div className="plugins-row-action">
+                      <button type="button" className="plugins-action-pill is-open" disabled={busy} onClick={() => followFromMine(row.detailHref)}>
+                        {t("plugins.view")}
+                      </button>
+                      {local ? (
+                        <DropdownMenu
+                          placement="bottom-end"
+                          items={[
+                            { label: t("plugins.openFolder"), icon: <FolderOpen size="sm" />, disabled: busy, onSelect: () => void openExternalFolder(row.plugin) },
+                            { label: t("plugins.copyToStudio"), icon: <Copy size="sm" />, disabled: busy, onSelect: () => void transferExternalPlugin(row.plugin, "fork") },
+                            { label: t("plugins.moveToStudio"), icon: <ArrowLeftRight size="sm" />, disabled: busy, onSelect: () => void transferExternalPlugin(row.plugin, "adopt") },
+                            "separator",
+                            { label: t("plugins.unlink"), icon: <Trash2 size="sm" />, danger: true, disabled: busy, onSelect: () => void unlinkExternalPlugin(row.plugin) },
+                          ]}
+                          trigger={(props) => (
+                            <IconButton {...props} size="sm" label={t("plugins.more", { name: row.title })} disabled={busy}>
+                              {busy ? <Spinner size="xs" /> : <MoreHorizontal size="md" />}
+                            </IconButton>
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
       </div>
     );
   };
@@ -1394,7 +1696,7 @@ export function Plugins({ selected }: { selected?: string }) {
     const facts: Facts = currentInstalled
       ? { categories: currentInstalled.categories, keys: Object.keys(currentInstalled.keys).length, provides: currentInstalled.provides, agents: currentInstalled.agents }
       : { categories: currentAvailable!.categories, keys: Object.keys(currentAvailable!.keyNotes).length, agents: currentAvailable!.agents };
-    const currentGroup = groupOf(facts);
+    const currentGroup = primaryGroupOf(facts);
 
     const headerLeft = (
       <div className="discover-dialog-crumb">
@@ -1420,7 +1722,7 @@ export function Plugins({ selected }: { selected?: string }) {
     const onPrev = idx > 0 ? () => stepTo(idx - 1) : undefined;
     const onNext = idx >= 0 && idx < stepOrder.length - 1 ? () => stepTo(idx + 1) : undefined;
 
-    const related = listed.filter((item) => item.name !== viewing.name && groupOf(item) === currentGroup).slice(0, 3);
+    const related = rankRelatedPlugins({ ...facts, name: viewing.name }, listed, 3);
 
     if (currentAvailable) {
       return (
@@ -1485,7 +1787,12 @@ export function Plugins({ selected }: { selected?: string }) {
               tabs={[
                 { value: "discover", label: t("plugins.discoverTab") },
                 { value: "installed", label: t("plugins.installedTab"), attention: updates.length ? t("plugins.updatesAvailable") : undefined },
-                { value: "mine", label: t("plugins.mineTab") },
+                {
+                  value: "mine",
+                  label: t("plugins.mineTab"),
+                  attention: mineActivity ? t(`projectCard.${mineActivity}`) : undefined,
+                  attentionTone: studioAttentionTone(mineActivity),
+                },
               ]}
             />
           }
@@ -1816,9 +2123,7 @@ function InformationRail({
   asks?: ReactNode;
   actions?: ReactNode;
 }) {
-  const group = groupOf(facts);
-  const sections = sectionsOf(facts, group);
-  const shown = [groupLabel(group), ...sections.map((section) => sectionLabel(group, section))];
+  const shown = informationCategoriesOf(facts);
   const link = homepageLink(homepage, repository);
   const repoHref = repository ? `https://github.com/${repository}` : undefined;
   const starCount =
@@ -1896,6 +2201,7 @@ function PluginPage({
   repository,
   local,
   initialTab = "about",
+  initialTabSeq = 0,
   toggleIn,
   toggling,
   onToggle,
@@ -1911,6 +2217,7 @@ function PluginPage({
   repository?: string;
   local: boolean;
   initialTab?: "about" | "settings";
+  initialTabSeq?: number;
   toggleIn?: "header" | "rail";
   toggling: boolean;
   onToggle: (enabled: boolean) => Promise<void>;
@@ -1920,6 +2227,7 @@ function PluginPage({
   onRemoved?: () => void;
 }) {
   const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
   const [failed, setFailed] = useState<string>();
   const [templateBusy, setTemplateBusy] = useState<string>();
   const [removing, setRemoving] = useState(false);
@@ -1930,8 +2238,13 @@ function PluginPage({
   const service = Boolean(plugin.provides?.length);
   const options = usesAi(plugin.uses) || Boolean(plugin.ai) || Boolean(plugin.programs?.length);
   const settingsPages = (plugin.pages ?? []).filter((page) => page.place === "settings");
-  const settings = keys.length > 0 || service || options || settingsPages.length > 0;
+  const sidebarPages = (plugin.pages ?? []).filter((page) => page.place === "sidebar");
+  const settings = keys.length > 0 || Boolean(plugin.endpointsSpec) || service || options || settingsPages.length > 0;
   const [tab, setTab] = useState<"about" | "settings">(settings && initialTab === "settings" ? "settings" : "about");
+  useEffect(() => {
+    if (initialTabSeq === 0) return;
+    setTab(settings && initialTab === "settings" ? "settings" : "about");
+  }, [initialTab, initialTabSeq, settings]);
   const [trying, setTrying] = useState<string>();
   const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
   const devProject = plugin.dev ? projects.find((project) => projectKind(project) === "plugin" && !project.missing && within(project.root, plugin.source) !== undefined) : undefined;
@@ -1941,14 +2254,14 @@ function PluginPage({
     setForking(true);
     setFailed(undefined);
     try {
-      const result = await engine.run("plugin_studio", { source: plugin.name, action });
-      const data = result.data as { projectName: string };
-      await refreshProjects();
-      navigate(projectPath({ name: data.projectName }));
+      await openPluginInStudio(plugin.name, action, toast);
     } catch (cause) {
       setFailed(failure(cause));
       setForking(false);
     }
+  };
+  const confirmExternalStudio = async (action: "fork" | "adopt") => {
+    if (await confirmExternalPluginStudio(confirm, titleOf(plugin), action)) await openStudio(action);
   };
 
   const openFolder = async () => {
@@ -1984,7 +2297,9 @@ function PluginPage({
   const [updating, setUpdating] = useState(false);
   const [activating, setActivating] = useState(false);
   const [notice, setNotice] = useState<string>();
-  const dormantWithKey = Boolean(plugin.builtIn && !plugin.agents?.length && Object.values(plugin.keys).some(Boolean));
+  const dormantWithKey = Boolean(
+    plugin.builtIn && !plugin.agents?.length && (Object.values(plugin.keys).some(Boolean) || Boolean(plugin.endpoints?.length)),
+  );
   const activateDormant = async () => {
     setActivating(true);
     setFailed(undefined);
@@ -2067,9 +2382,14 @@ function PluginPage({
           {t("plugins.editWithAi")}
         </Button>
       ) : plugin.dev ? (
-        <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <Sparkles size="sm" />} onClick={() => void openStudio("adopt")}>
-          {t("plugins.openInStudio")}
-        </Button>
+        <>
+          <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <Copy size="sm" />} onClick={() => void confirmExternalStudio("fork")}>
+            {t("plugins.copyToStudio")}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <ArrowLeftRight size="sm" />} onClick={() => void confirmExternalStudio("adopt")}>
+            {t("plugins.moveToStudio")}
+          </Button>
+        </>
       ) : (
         <Button size="sm" variant="ghost" disabled={forking} icon={forking ? <Spinner size="sm" /> : <Sparkles size="sm" />} onClick={() => void openStudio("fork")}>
           {t("plugins.forkToStudio")}
@@ -2253,7 +2573,31 @@ function PluginPage({
         </>
       ) : (
         <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")}>
+          {sidebarPages.length > 0 && !plugin.disabled && !plugin.problems.length ? (
+            <div className="plugin-settings-links">
+              {sidebarPages.map((page) => (
+                <Button
+                  key={page.id}
+                  size="sm"
+                  variant="secondary"
+                  icon={<ArrowRight size="sm" />}
+                  onClick={() => navigate(pluginPagePath({ plugin: plugin.name, id: page.id }))}
+                >
+                  {t("plugins.openPage", { title: page.title ? wordsIn(page.title) : titleOf(plugin) })}
+                </Button>
+              ))}
+            </div>
+          ) : null}
           {service ? <ProviderCard plugin={plugin.name} fallback={keysSection} onChanged={onChanged} /> : keysSection}
+          {plugin.endpointsSpec ? (
+            <PluginEndpointsSection
+              plugin={plugin.name}
+              spec={plugin.endpointsSpec}
+              endpoints={plugin.endpoints ?? []}
+              local={local}
+              onChanged={onChanged}
+            />
+          ) : null}
           {settingsPages.length > 0 ? (
             !plugin.disabled && !plugin.problems.length ? (
               settingsPages.map((page) => (
@@ -2596,27 +2940,60 @@ function InstallReviewDialog({
 /** Add a plugin from GitHub or a local folder: what it would reach and keep, then install (or link in dev mode). */
 export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [source, setSource] = useState("");
+  const [sourcePicked, setSourcePicked] = useState(false);
   const [mode, setMode] = useState<"copy" | "dev">("copy");
   const [chosen, setChosen] = useState<{ source: string; dev: boolean }>({ source: "", dev: false });
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState<string>();
+  const [picking, setPicking] = useState(false);
   const [failed, setFailed] = useState<GitHubRetryError>();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
   const desktop = inShell();
   const isFolder = from === "folder";
 
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useFileDrop(dialogRef, {
+    disabled: !isFolder || busy !== undefined || Boolean(preview),
+    onHover: () => {},
+    onDrop: (entries) => {
+      const folder = entries.find((entry) => entry.dir);
+      if (folder) {
+        setSource(folder.path);
+        setSourcePicked(true);
+        setFailed(undefined);
+      }
+    },
+  });
+
   const pickFolder = async () => {
+    if (picking) return;
+    setPicking(true);
     try {
-      const picked = (await shellInvoke("pick_folder", { initial: source.trim() || null })) as string | null;
-      if (picked) { setSource(picked); setFailed(undefined); }
+      const picked = await pickDesktopFolder((sourcePicked ? source : cleanTypedPath(source)) || undefined);
+      if (mounted.current && picked) { setSource(picked); setSourcePicked(true); setFailed(undefined); }
     } catch (cause) {
-      setFailed({ error: cause });
+      if (mounted.current) setFailed({ error: cause });
+    } finally {
+      if (mounted.current) setPicking(false);
     }
   };
   const review = async (target: string, dev: boolean) => {
     setBusy(target);
     setFailed(undefined);
     try {
-      await (dev ? engine.run("plugin_dev", { folder: target }) : engine.run("plugin_add", { source: target }));
+      const result = await (dev ? engine.run("plugin_dev", { folder: target }) : engine.run("plugin_add", { source: target }));
+      const addedName = (result.data as { name?: string } | undefined)?.name;
+      if (addedName) {
+        await onAdded(addedName);
+        return;
+      }
     } catch (cause) {
       if (cause instanceof ConfirmRequired) {
         setChosen({ source: target, dev });
@@ -2641,11 +3018,12 @@ export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder
     }
   };
   const spinner = busy !== undefined ? <Spinner size="md" aria-hidden="true" /> : undefined;
-  const typed = source.trim();
+  const typed = !isFolder ? source.trim() : sourcePicked ? source : cleanTypedPath(source);
   const keys = Object.keys(preview?.keyNotes ?? {});
   return (
     <Dialog
       open
+      panelRef={dialogRef}
       onClose={() => busy === undefined && onClose()}
       size="sm"
       title={preview ? `${titleOf(preview)} ${preview.version}` : t(isFolder ? "plugins.addFolderTitle" : "plugins.addGitHubTitle")}
@@ -2660,7 +3038,7 @@ export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder
               {chosen.dev ? t("plugins.linkDev") : preview.replaces ? t("plugins.replace", { version: preview.replaces }) : t("plugins.install")}
             </Button>
           ) : (
-            <Button variant="primary" type="submit" form="add-plugin" disabled={busy !== undefined || !typed} icon={busy === typed && typed ? spinner : undefined}>
+            <Button variant="primary" type="submit" form="add-plugin" disabled={busy !== undefined || picking || !typed} icon={busy === typed && typed ? spinner : undefined}>
               {t("plugins.review")}
             </Button>
           )}
@@ -2722,9 +3100,9 @@ export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder
           <Field label={t(isFolder ? "plugins.folderPath" : "plugins.githubRepo")} hint={isFolder ? undefined : t("plugins.githubRepoHint")} error={failed && !rateLimitKind(failed.error) ? failure(failed.error) : undefined}>
             {(field) => (
               <div className="plugin-add-source-row">
-                <Input {...field} value={source} onChange={(event) => { setSource(event.target.value); setFailed(undefined); }} placeholder={isFolder ? t("plugins.folderPathPlaceholder") : "https://github.com/owner/repo"} spellCheck={false} disabled={busy !== undefined} />
+                <Input {...field} value={source} onChange={(event) => { setSource(event.target.value); setSourcePicked(false); setFailed(undefined); }} placeholder={isFolder ? t("plugins.folderPathPlaceholder") : "https://github.com/owner/repo"} spellCheck={false} disabled={busy !== undefined} />
                 {isFolder && desktop ? (
-                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy !== undefined} onClick={() => void pickFolder()}>
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy !== undefined || picking} onClick={() => void pickFolder()}>
                     {t("plugins.chooseFolder")}
                   </Button>
                 ) : null}

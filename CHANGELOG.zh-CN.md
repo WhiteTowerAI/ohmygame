@@ -3,15 +3,60 @@
 这里记录从 `0.0.0-beta.6` 起每个版本用户可见的变化，更早版本见
 [CHANGELOG.md](CHANGELOG.md) 或 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。
 
+## [0.0.0-beta.6.6] - 2027-01-01
+
+### 重点更新
+
+- **桌面端多窗口协作**：支持以对等窗口并行打开多个项目或页面（`⇧⌘N` / `Ctrl+Shift+N`），并支持智能复用与更精简的导航菜单。
+- **插件动态模型与自定义端点**：支持从 OpenRouter 等插件实时刷新模型目录、配置自托管插件端点，并在侧边栏与首页置顶插件应用。
+- **HTML 预览、发布海报与项目用量**：在文件面板直接预览独立 HTML 页面，发布游戏时导出可分享海报，并按项目查看 Token 用量。
+- **多支付方式订阅与更新抢先看**：在统一的方案弹窗中支持多种预付与续费支付方式，并在安装可用更新前抢先查看更新日志。
+- **技能工坊、Unity 技能与插件体验升级**：支持双语技能 README 预览、按日期发布技能版本、随包内置 Unity 工作流技能，以及统一的插件分类体系。
+
+### 新增
+
+- 为桌面端新增对等式多窗口支持（`⇧⌘N` / `Ctrl+Shift+N`、窗口级联定位、动态系统窗口标题与已有项目窗口自动复用），并精简导航菜单。
+  ([#2215](https://github.com/WhiteTowerAI/ohmygame/pull/2215) by @dogxii)
+- 新增基于 Schema 的插件动态模型发现（`modelSource`、`omg plugin refresh-models`）、插件页面同步（`omg.openPage`、`omg.openSettings`、`secret.changed`）、可选插件密钥以及用户自定义插件端点（`omg plugin endpoint`）。
+  ([#2227](https://github.com/WhiteTowerAI/ohmygame/pull/2227) by @dogxii)
+- 在侧边栏中独立分区展示插件应用并支持拖拽排序与置顶，优化首页应用卡片，并在「我的」视图中拆分工作室与本地链接文件夹、展示实时运行状态。
+  ([#2222](https://github.com/WhiteTowerAI/ohmygame/pull/2222), [#2221](https://github.com/WhiteTowerAI/ohmygame/pull/2221) by @dogxii)
+- 在统一的订阅方案弹窗中支持多种预付与续费结账方式，并在发布弹窗新增可导出 PNG 的游戏发布海报页签。
+  ([#2220](https://github.com/WhiteTowerAI/ohmygame/pull/2220), [#2198](https://github.com/WhiteTowerAI/ohmygame/pull/2198) by @dogxii)
+- 支持在文件面板直接预览独立 HTML 文档与在对话中右键操作文件，新增按项目统计用量（`omg chat usage --project`）与项目设置页签，并在 Unity 插件中随包内置 `unity-game` 项目工作流技能。
+  ([#2208](https://github.com/WhiteTowerAI/ohmygame/pull/2208), [#2206](https://github.com/WhiteTowerAI/ohmygame/pull/2206), [#2231](https://github.com/WhiteTowerAI/ohmygame/pull/2231) by @dogxii)
+- 支持在安装可用更新前拉取并查看对应版本的更新日志（`omg release notes --include-available` 与「设置 › 关于」）。
+  ([#2186](https://github.com/WhiteTowerAI/ohmygame/pull/2186) by @xinyang6879)
+- 为技能发布新增按日期命名的 GitHub Release（`YYYY.MM.DD`）与可选 `displayVersion`，在技能工坊默认预览本地化 README 并支持切换文档，将项目顶栏插件提示升级为胶囊入口并自动标星示例插件，并在对话输入框上方新增克制的 GitHub Star 提示条。
+  ([#2204](https://github.com/WhiteTowerAI/ohmygame/pull/2204), [#2203](https://github.com/WhiteTowerAI/ohmygame/pull/2203), [#2188](https://github.com/WhiteTowerAI/ohmygame/pull/2188), [#2193](https://github.com/WhiteTowerAI/ohmygame/pull/2193), [#2197](https://github.com/WhiteTowerAI/ohmygame/pull/2197) by @dogxii)
+
+### 变更
+
+- 在协议、发现页、编写规范、校验与发布流程中统一 15 项插件分类体系，将模型网关从发现页媒体子筛选中分离，并完善「新版本变化」重点更新文案规范。
+  ([#2196](https://github.com/WhiteTowerAI/ohmygame/pull/2196), [#2207](https://github.com/WhiteTowerAI/ohmygame/pull/2207), [#2200](https://github.com/WhiteTowerAI/ohmygame/pull/2200) by @dogxii)
+
+### 修复
+
+- 在导入项目弹窗中明确分离源路径与目标路径并加固原生路径选择器，允许 `omg new` 同时传入 `kind=web` 与 `--template`，并通过共享终端行流统一清除构建与终端输出中的 ANSI 转义符与敏感凭据。
+  ([#2243](https://github.com/WhiteTowerAI/ohmygame/pull/2243), [#2229](https://github.com/WhiteTowerAI/ohmygame/pull/2229), [#2230](https://github.com/WhiteTowerAI/ohmygame/pull/2230) by @dogxii)
+- 通过按任务隔离的发送受理与空 SSE 刷新修复对话延迟发送恢复问题，支持 Unicode 及紧邻中日韩字符的 `@` 提及检索，消除发送与排队期间思考强度的闪烁，在画布任务全生命周期发送 `canvas.changed` 并防连点，为媒体下载分配独立 5 分钟超时预算并细分流式错误类型。
+  ([#2235](https://github.com/WhiteTowerAI/ohmygame/pull/2235), [#2218](https://github.com/WhiteTowerAI/ohmygame/pull/2218), [#2190](https://github.com/WhiteTowerAI/ohmygame/pull/2190), [#2234](https://github.com/WhiteTowerAI/ohmygame/pull/2234), [#2233](https://github.com/WhiteTowerAI/ohmygame/pull/2233) by @dogxii)
+- 准确识别 NewAPI / 中转服务的端点类型并加固自定义服务商，通过 `/v1/skill-cover` 提供本地技能封面并统一 `SkillTile` 卡片，修复方案弹窗状态文案与 WebKit 悬停箭头重绘异常，并加固 GitHub Star 提示生命周期。
+  ([#2217](https://github.com/WhiteTowerAI/ohmygame/pull/2217), [#2213](https://github.com/WhiteTowerAI/ohmygame/pull/2213), [#2199](https://github.com/WhiteTowerAI/ohmygame/pull/2199), [#2228](https://github.com/WhiteTowerAI/ohmygame/pull/2228), [#2226](https://github.com/WhiteTowerAI/ohmygame/pull/2226) by @dogxii)
+- Windows 后台启动引擎改用 `CREATE_NO_WINDOW` 替代 `DETACHED_PROCESS` 避免闪黑窗，并保护 NSIS 更新期间的打包引擎启动流程。
+  ([#2192](https://github.com/WhiteTowerAI/ohmygame/pull/2192) by @ShiYioo, [#2194](https://github.com/WhiteTowerAI/ohmygame/pull/2194) by @dogxii)
+- 加固按 origin 绑定的插件端点凭据、动态模型默认值剥离、已修改官方插件升级版本号、非破坏性导入回滚与并发分享绑定锁、桌面多窗口级联/通知/重启处理、技能工坊冲突文案以及非 ASCII 路径下的 `X-OMG-Cwd` 请求头编码。
+  ([#2244](https://github.com/WhiteTowerAI/ohmygame/pull/2244) by @dogxii)
+
 ## [0.0.0-beta.6.5] - 2026-12-30
 
 ### 重点更新
 
-- **可折叠项目对话侧边栏**：在项目内随时展开或收起对话侧边栏，流畅切换、搜索、重命名、导出和归档对话，告别切对话闪烁。
-- **音频波形播放器与全面升级的媒体预览**：在画布与素材面板使用交互式波形播放和拖拽音频（支持空格快捷控制），在代码面板和 Markdown 灯箱中预览图片，并支持 3D 模型平移、真暂停与快捷键检视。
-- **全新 TapTap 开发者插件与 TapTap 制造升级**：新增独立 **TapTap** 插件，一站完成上架就绪度检查、提审预检与正式提审；同步升级 **TapTap 制造**插件并打通与商店提审的衔接。
-- **桌面端、引擎、画布与界面全面提速**：桌面端截屏改至后台线程并原生读取系统外观，引擎热路径去冗余 I/O，画布与对话高频状态隔离渲染，消除素材加载卡顿与 3D 位图泄漏。
-- **插件详情直达设置页与 GitHub 限流内联登录**：在插件详情页直接打开插件设置面板并安全确认外链跳转（`omg.openUrl`），在插件与技能市场触发 GitHub 限流时可就地完成 GitHub 授权恢复。
+- **可折叠对话侧边栏**：在项目内随时展开或收起对话侧边栏，流畅切换、搜索、重命名、导出和归档对话。
+- **音频波形与媒体预览**：在画布与素材面板拖动波形试听音频，支持代码与 Markdown 看图及更顺手的 3D 检视。
+- **全新 TapTap 开发者插件**：在工作区内完成上架检查、预检与提交审核，同步升级 TapTap 制造插件。
+- **画布、对话与桌面端更流畅**：减少素材加载和切换对话时的卡顿，整体响应更轻快流畅。
+- **插件内联设置与 GitHub 登录恢复**：在插件详情页直接打开设置，市场遇到 GitHub 限流时可就地完成授权。
 
 ### 新增
 
@@ -54,11 +99,11 @@
 
 ### 重点更新
 
-- **首页、技能与插件页全面焕新**：在首页通过快捷入口直接开始新项目并查看精选与更新抽屉，在技能页按学科浏览双语 README，在全新插件工作区管理与安装插件。
-- **跨项目 Agent 委派**：Agent 经明确确认后可通过 `omg chat delegate` 向其他已注册项目派发子对话协同开发，并实时展示子任务进度与状态。
-- **导出对话记录**：通过对话菜单或 `omg chat export` 将任意对话导出为已脱敏的 Markdown 或 JSON，自动移除本地路径与密钥，方便安全分享。
-- **Galgame、Voxa3D 与 8 款新示例游戏**：新增官方 **Galgame** 插件助力视觉小说创作、内置 **Voxa3D** 3D 生成服务商，并上线 8 款全新可玩示例游戏。
-- **默认开启后台自动更新**：自动更新（`update.auto`）现已默认启用，后台静默下载新版本并在退出时无感完成安装，升级后展示双语更新说明。
+- **首页、技能与插件页焕新**：从首页快捷入口直接开始创作，在技能页浏览双语 README，在全新插件工作区管理插件。
+- **跨项目 Agent 委派**：经你确认后，Agent 可向其他项目派发子对话协同开发，并实时显示进度。
+- **导出对话记录**：从对话菜单将任意对话导出为脱敏的 Markdown 或 JSON，方便分享。
+- **Galgame、Voxa3D 与 8 款焕新示例**：新增官方 Galgame 插件与 Voxa3D 3D 生成服务，并上线 8 款焕新可玩示例游戏。
+- **默认开启后台自动更新**：新版本会在后台静默下载，退出应用时自动完成安装。
 
 ### 新增
 
@@ -114,7 +159,7 @@
 - **画布视频支持裁剪**：双击画布里的视频节点，可以直接预览和裁剪片段。
 - **录屏和试玩现在带声音**：在预览面板录屏或让 Agent 试玩录制时，游戏声音会一起录下来。
 - **实时查看子 Agent 进展**：Agent 派出子任务时，对话里会实时显示每一步正在做什么。
-- **`⌘K` 可以直接搜进项目里**：按 `⌘K`（Windows 为 `Ctrl+K`）可以直接找项目里的文件、对话和面板，并优先提升最近打开的结果。
+- **项目内搜索**：按 `⌘K`（Windows 为 `Ctrl+K`）可直接搜索项目里的文件、对话和面板。
 - **新增多款图片、视频与音频模型**：支持 Doubao Seedream 5.5、Seedance 2.5 Flash、Seed Audio 1.5、GPT Image 2.5 Sunburst 与 Gemini Nano Banana 3。
 
 ### 新增
@@ -174,11 +219,11 @@
 
 ### 重点更新
 
-- **技能工作室与沙盒实验室**：在「技能 › 我的 › 用 AI 做一个」中独立编写和调试 Skill，实时查看 Token 占用，并在沙盒里做对照测试。
-- **Antigravity 生图与完整 Pi 模型目录**：支持通过 Antigravity CLI 直接生图，并在「设置 › 服务商」接入完整 Pi 目录与多用途自定义中转。
-- **3D 模型后处理**：Hyper3D 支持 3D 贴图重绘，Meshy 与 Tripo 支持贴图重绘、重拓扑、绑骨与动画。
-- **画布对齐参考线与快捷操作**：画布新增对齐参考线、Option/Alt 拖拽复制与端口拖放菜单，素材页支持按来源与时间筛选。
-- **引擎断线自动恢复**：系统休眠唤醒或窗口异常中断后会自动重连本地引擎，无法恢复时给出清晰操作提示。
+- **技能工作室与沙盒实验室**：在独立工作室里编写和调试 Skill，实时查看 Token 占用并在沙盒中对照测试。
+- **Antigravity 生图与完整 Pi 目录**：支持通过 Antigravity CLI 生图，并在服务商设置中接入完整 Pi 目录与自定义中转。
+- **3D 模型后处理**：Hyper3D 支持贴图重绘，Meshy 与 Tripo 支持重绘、重拓扑、绑骨与动画。
+- **画布对齐与快捷操作**：新增对齐参考线、Option/Alt 拖拽复制与端口拖放新建节点。
+- **引擎断线自动恢复**：系统休眠唤醒或窗口异常后自动重连引擎，无法恢复时给出清晰提示。
 
 ### 新增
 
@@ -219,10 +264,10 @@
 
 ### 重点更新
 
-- **画布分组与音视频参考**：画布支持节点分组、解组和重命名，视频生成支持音视频参考，并可直接播放预览 `.mov` 视频。
+- **画布分组与音视频参考**：画布支持节点分组和重命名，支持为兼容视频模型传入音视频参考并预览 `.mov` 视频。
 - **原生系统通知**：任务完成和待确认提问现已支持 macOS 与 Windows 原生系统通知。
-- **macOS 自动配置 `omg` 命令**：启动 `OhMyGame.app` 时自动在 `~/.local/bin` 链接 `omg` 命令，并支持在菜单一键安装到 `/usr/local/bin`。
-- **GitHub 插件定时检查更新**：从 GitHub 安装的插件支持按设定周期自动检查新版本（`plugins.refresh`）。
+- **macOS 自动配置 `omg` 命令**：启动应用时自动链接 `omg` 命令，并支持在菜单一键安装到系统路径。
+- **GitHub 插件定时检查更新**：从 GitHub 安装的插件支持按周期自动检查新版本。
 
 ### 新增
 
@@ -273,7 +318,7 @@
 
 - **一个本地引擎，处处可用**：桌面应用、浏览器、`omg` 命令行、局域网手机与外部 Agent 现已共用同一本地引擎和项目。
 - **项目就是普通文件夹**：画布、设计文档与对话记录都直接保存在项目文件夹里，任何工具都能打开和备份。
-- **更轻的插件与技能市场**：在项目菜单「插件与技能 › 插件」中按项目标星启用插件，一站式安装、分享或按项目开关 Skill。
+- **更轻的插件与技能市场**：按项目给插件加星标启用，并一站式安装、分享或开关 Skill。
 - **多 Agent 对话与内置浏览器**：对话中途可在内置 Agent、Claude Code、Codex、Antigravity 与 OpenCode 间切换，并在内置浏览器面板实时查看试玩。
 
 ### 变更

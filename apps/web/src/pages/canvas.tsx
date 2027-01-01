@@ -10,7 +10,7 @@ import { keepChoice, readChoice } from "../choices.ts";
 import { isInteractiveSpaceTarget } from "../audio-waveform.ts";
 import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClipboard } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
-import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.ts";
+import { fileOfUrl, fileUrl, fileVersion, onNewEvents, onResync, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
@@ -26,7 +26,7 @@ import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
 import { AUDIO_STAGE_SIZE, canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, renamedDocumentName, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
-import { CanvasUiStore } from "./canvas-store.ts";
+import { CanvasRunTracker, CanvasUiStore } from "./canvas-store.ts";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
@@ -314,7 +314,7 @@ function collectDownstream(outgoing: ReadonlyMap<string, string[]>, targetId: st
 }
 
 /** The board as React Flow draws it; unchanged nodes keep their prior references so memoized node views skip re-renders. */
-function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
+function toFlow(data: CanvasBoardData, root: string, before: Shown[], runs: CanvasBoardData["runs"]): Shown[] {
   const kept = new Map(before.map((node) => [node.id, node]));
   const boardNodes = orderParentsFirst(data.board?.nodes ?? []);
   const byId = new Map(boardNodes.map((node) => [node.id, node]));
@@ -360,7 +360,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
               ...(asset.width && asset.height ? { dimensions: { width: asset.width, height: asset.height } } : {}),
             }
         : {}),
-      ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}),
+      ...(runs[node.id] ? { run: runs[node.id] } : {}),
       ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}),
       ...(node.type === "document" && typeof node.data.path === "string" && data.documents?.[node.data.path] ? { document: data.documents[node.data.path] } : {}),
       ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}),
@@ -420,6 +420,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   // Reactive node state lives in a per-Board store; Actions keeps one identity across rename,
   // selection, picking and catalog updates, while its board-bound callbacks stay tied to their board.
   const [uiStore] = useState(() => new CanvasUiStore());
+  const [runTracker] = useState(() => new CanvasRunTracker());
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const dataRef = useRef<CanvasBoardData | undefined>(undefined);
   const boardIdRef = useRef(boardId);
@@ -443,9 +444,23 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     else pendingByBoard.current.set(id, next);
     return next;
   };
+  const reconcileTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const clearReconcileTimer = useCallback((jobId: string) => {
+    const timer = reconcileTimersRef.current.get(jobId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    reconcileTimersRef.current.delete(jobId);
+  }, []);
+  const clearReconcileTimers = useCallback(() => {
+    for (const timer of reconcileTimersRef.current.values()) clearTimeout(timer);
+    reconcileTimersRef.current.clear();
+  }, []);
+  useEffect(() => clearReconcileTimers, [clearReconcileTimers]);
   useEffect(() => {
     assetCacheRef.current.clear();
-  }, [root]);
+    clearReconcileTimers();
+    runTracker.reset();
+  }, [root, clearReconcileTimers, runTracker]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const snapSessionRef = useRef<{ id: string; context: SnapContext } | undefined>(undefined);
   const moveSettleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -488,6 +503,24 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     };
   }, []);
 
+  const flowFrom = useCallback(
+    (boardData: CanvasBoardData, before: Shown[]) => {
+      const id = boardData.board?.id;
+      const runs = id ? runTracker.overlayRuns(id, boardData.runs) : boardData.runs;
+      return toFlow(boardData, root, before, runs);
+    },
+    [root, runTracker],
+  );
+  const syncRunOverlay = useCallback(() => {
+    const currentData = dataRef.current;
+    if (!currentData?.board) return;
+    setNodes((before) => flowFrom(currentData, before));
+  }, [flowFrom, setNodes]);
+  const serverRunsFor = useCallback(
+    (targetBoard: string) => (dataRef.current?.board?.id === targetBoard ? dataRef.current.runs : undefined),
+    [],
+  );
+
   const load = useCallback(async () => {
     if (boardId !== boardIdRef.current || !mountedRef.current) return;
     const req = ++loadSeq.current;
@@ -512,6 +545,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         boardIdRef.current = result.board.id;
         setBoardId(result.board.id);
       }
+      if (result.board) runTracker.reconcileBoard(result.board.id, result.runs, req);
       dataRef.current = result;
       snapSessionRef.current = undefined;
       setData(result);
@@ -519,7 +553,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       const applyPending = Boolean(selectIds && result.board?.nodes.some((node) => selectIds.has(node.id)));
       if (applyPending) pendingSelectionRef.current = undefined;
       setNodes((before) => {
-        const next = toFlow(result, root, sameBoard ? before : []);
+        const next = flowFrom(result, sameBoard ? before : []);
         return applyPending && selectIds ? next.map((node) => ({ ...node, selected: selectIds.has(node.id) })) : next;
       });
       setEdges((before) => lines(result.board, sameBoard ? before : []));
@@ -529,7 +563,22 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       if (boardId && (cause as { body?: { code?: string } }).body?.code === "not_found") setBoardId(undefined);
       else say(cause);
     }
-  }, [client, boardId, root, say, setNodes, setEdges]);
+  }, [client, boardId, flowFrom, runTracker, say, setNodes, setEdges]);
+
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const scheduleReload = useCallback(() => {
+    clearTimeout(reloadTimerRef.current);
+    // Several writes land together (a node, its job, the registry, or a linked Markdown file): read once they settle.
+    reloadTimerRef.current = setTimeout(() => {
+      reloadTimerRef.current = undefined;
+      const activeBoard = boardIdRef.current ?? dataRef.current?.board?.id ?? "";
+      if (pendingCount(activeBoard) > 0) {
+        reloadAfterEdits.current.add(activeBoard);
+        return;
+      }
+      void load();
+    }, 60);
+  }, [load]);
 
   const referencedPathsSet = useMemo(
     () =>
@@ -544,8 +593,6 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const referencedPaths = useRef(referencedPathsSet);
   referencedPaths.current = referencedPathsSet;
 
-  const genJobs = useRef(new Set<string>());
-  const recentFailedJobs = useRef(new Set<string>());
   const surfaceJobError = useCallback(
     async (jobId: string) => {
       try {
@@ -558,27 +605,46 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     [client, say],
   );
 
+  const reconcileJob = useCallback(
+    async (jobId: string, attempt = 0) => {
+      clearReconcileTimer(jobId);
+      const outcome = await runTracker.reconcileJob(client, jobId);
+      if (!mountedRef.current) return;
+      if (outcome.kind === "retry") {
+        if (runTracker.hasJob(jobId)) {
+          const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
+          const timer = setTimeout(() => {
+            reconcileTimersRef.current.delete(jobId);
+            void reconcileJob(jobId, attempt + 1);
+          }, delay);
+          reconcileTimersRef.current.set(jobId, timer);
+        }
+        return;
+      }
+      if (outcome.kind !== "settled") return;
+      if (outcome.boardId === dataRef.current?.board?.id) {
+        if (outcome.hadNodes) syncRunOverlay();
+        scheduleReload();
+      }
+      if (outcome.errorMessage) say(outcome.errorMessage);
+    },
+    [clearReconcileTimer, client, runTracker, say, scheduleReload, syncRunOverlay],
+  );
+
   useEffect(() => {
     void load();
-    // Several writes land together (a node, its job, the registry, or a linked Markdown file): read once they settle.
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = onNewEvents((event) => {
       if (event.type === "job.finished") {
         const finished = event.data as JobFinishedEvent;
-        if (finished.entry !== "canvas_gen" || finished.cwd !== root) return;
-        if (finished.status === "failed") {
-          if (genJobs.current.has(finished.id)) {
-            genJobs.current.delete(finished.id);
-            void surfaceJobError(finished.id);
-          } else {
-            recentFailedJobs.current.add(finished.id);
-            if (recentFailedJobs.current.size > 30) {
-              const first = recentFailedJobs.current.values().next().value;
-              if (first !== undefined) recentFailedJobs.current.delete(first);
-            }
+        if (finished.entry !== "canvas_gen" || finished.cwd !== root || finished.status === "running") return;
+        clearReconcileTimer(finished.id);
+        const outcome = runTracker.finishJob(finished.id, finished.status);
+        if (outcome.tracked) {
+          if (outcome.hadNodes && outcome.boardId === dataRef.current?.board?.id) {
+            syncRunOverlay();
+            scheduleReload();
           }
-        } else {
-          genJobs.current.delete(finished.id);
+          if (finished.status === "failed") void surfaceJobError(finished.id);
         }
         return;
       }
@@ -593,21 +659,19 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           (referencedPaths.current.size > 0 && (Boolean(changed.truncated) || changed.files.some((file) => referencedPaths.current.has(file))));
         if (!relevant) return;
       } else return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        const activeBoard = boardId ?? dataRef.current?.board?.id ?? "";
-        if (pendingCount(activeBoard) > 0) {
-          reloadAfterEdits.current.add(activeBoard);
-          return;
-        }
-        void load();
-      }, 60);
+      scheduleReload();
+    });
+    const stopResync = onResync(() => {
+      for (const jobId of runTracker.markResync()) void reconcileJob(jobId);
+      scheduleReload();
     });
     return () => {
       stop();
-      clearTimeout(timer);
+      stopResync();
+      clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = undefined;
     };
-  }, [load, root, boardId, surfaceJobError]);
+  }, [clearReconcileTimer, load, root, boardId, reconcileJob, runTracker, scheduleReload, surfaceJobError, syncRunOverlay]);
 
   const current = data?.board?.id;
   const applyOptimistic = useCallback(
@@ -619,11 +683,11 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       dataRef.current = patched;
       snapSessionRef.current = undefined;
       setData(patched);
-      setNodes((before) => toFlow(patched, root, before));
+      setNodes((before) => flowFrom(patched, before));
       setEdges((before) => lines(patched.board, before));
       return true;
     },
-    [root, setNodes, setEdges],
+    [flowFrom, setNodes, setEdges],
   );
   const boardKey = current ? `${root}\0${current}` : undefined;
   const [readyBoard, setReadyBoard] = useState<string>();
@@ -873,31 +937,52 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   }, []);
 
   const startGen = useCallback(
-    async (nodeIds: string[]) => {
-      if (!current) return;
+    async (nodeIds: string[], targetBoard = current) => {
+      if (!targetBoard || !nodeIds.length) return;
+      const runs = serverRunsFor(targetBoard);
+      if (nodeIds.some((id) => runTracker.isBusy(targetBoard, id, runs))) return;
       setFailed(undefined);
+      const token = runTracker.begin(targetBoard, nodeIds);
+      if (targetBoard === dataRef.current?.board?.id) syncRunOverlay();
+      const releaseAndRefresh = () => {
+        const released = runTracker.release(token);
+        if (!released || !mountedRef.current) return false;
+        if (targetBoard === dataRef.current?.board?.id) {
+          syncRunOverlay();
+          scheduleReload();
+        }
+        return true;
+      };
       try {
         // Ensure any queued prompt, model, or parameter edit finishes persisting before `canvas_gen` reads the board.
         await queue.current;
+        if (!mountedRef.current || !runTracker.has(token)) return;
         // A person's click is their yes; pass `force: true` so explicit UI runs always generate a fresh variant.
-        const response = await client.call("canvas_gen", { board: current, nodes: nodeIds, force: true }, { wait: 0, yes: true });
+        const response = await client.call("canvas_gen", { board: targetBoard, nodes: nodeIds, force: true }, { wait: 0, yes: true });
         if ("error" in response) {
-          say(response.error.message);
+          if (releaseAndRefresh()) say(response.error.message);
         } else if ("confirm" in response) {
-          say(response.confirm.text);
+          if (releaseAndRefresh()) say(response.confirm.text);
         } else if ("job" in response && response.job.status === "running") {
-          if (recentFailedJobs.current.has(response.job.id)) {
-            recentFailedJobs.current.delete(response.job.id);
-            void surfaceJobError(response.job.id);
-          } else {
-            genJobs.current.add(response.job.id);
+          const accepted = runTracker.accept(token, response.job.id, loadSeq.current, serverRunsFor(targetBoard));
+          if (!accepted || !mountedRef.current) return;
+          if (accepted.boardId === dataRef.current?.board?.id) syncRunOverlay();
+          if (accepted.alreadyFinished) {
+            if (accepted.boardId === dataRef.current?.board?.id) scheduleReload();
+            if (accepted.alreadyFinished === "failed") void surfaceJobError(response.job.id);
+          } else if (accepted.crossedResync) {
+            void reconcileJob(response.job.id);
+          }
+        } else {
+          if (releaseAndRefresh() && "job" in response && response.job.status === "failed" && response.job.error) {
+            say(response.job.error.message);
           }
         }
       } catch (cause) {
-        say(cause);
+        if (releaseAndRefresh()) say(cause);
       }
     },
-    [client, current, say, surfaceJobError],
+    [client, current, reconcileJob, runTracker, say, scheduleReload, serverRunsFor, surfaceJobError, syncRunOverlay],
   );
 
   const run = useCallback((node: string) => startGen([node]), [startGen]);
@@ -942,8 +1027,13 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const [pickingOnCanvas, setPickingOnCanvas] = useState<string>();
   const showSelectionToolbar = !pickingOnCanvas && (offerBatch || canGroupSelected || canUngroupSelected);
   const runBatch = async (list = batch) => {
-    if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: list.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
-    await startGen(list.map((node) => node.id));
+    const targetBoard = current;
+    const ids = list.map((node) => node.id);
+    if (!targetBoard || !ids.length) return;
+    if (ids.some((id) => runTracker.isBusy(targetBoard, id, serverRunsFor(targetBoard)))) return;
+    if (!(await confirm({ title: t("canvas.runSelectedTitle", { count: ids.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
+    if (!mountedRef.current || (boardIdRef.current ?? dataRef.current?.board?.id) !== targetBoard) return;
+    await startGen(ids, targetBoard);
   };
 
   // A new node: in the middle of the view, where the board was double-clicked, or beside a node and connected to it.
@@ -1586,7 +1676,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     const one = chosen.length === 1 ? chosen[0] : undefined;
     const chosenGroups = chosen.filter((node) => node.data.node.type === "group");
     const downloadable = chosen.flatMap((node) => (node.data.file ? [{ url: node.data.file, name: canvasDownloadName(node.data.node.title, fileOfUrl(node.data.file) ?? "file") }] : []));
-    const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, disabled: batchRunning, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
     const chain = one && batch.length <= 1 ? following(one.id) : [];
     if (chain.length > 1 || (chain.length === 1 && chain[0] !== one)) running.push({ label: t("canvas.runFromHere"), icon: <Play size="sm" />, disabled: chain.some((node) => node.data.run?.status === "running"), onSelect: () => void runBatch(chain) });
     const path = one?.data.file && fileOfUrl(one.data.file);

@@ -9,6 +9,8 @@ fn main() {
         "game_capture",
         "game_fullscreen",
         "game_window",
+        "open_window",
+        "set_window_info",
         "open_terminal",
         "pick_folder",
         "pick_folders",

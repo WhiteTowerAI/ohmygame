@@ -23,7 +23,8 @@ interface DraftStorage {
 
 const EMPTY: ChatDraft = { text: "", planning: false };
 const memory = new Map<string, StoredDraft>();
-let hydrated = false;
+let lastRaw: string | null | undefined;
+let listeningStorage = false;
 
 function storage(): DraftStorage | undefined {
   try {
@@ -33,26 +34,48 @@ function storage(): DraftStorage | undefined {
   }
 }
 
-function hydrate(): void {
-  if (hydrated) return;
-  hydrated = true;
-  const store = storage();
-  if (!store) return;
+function parseStoredDrafts(raw: string | null): Map<string, StoredDraft> {
+  const next = new Map<string, StoredDraft>();
+  if (!raw) return next;
   try {
-    const raw = store.getItem(STORAGE_KEY);
-    if (!raw) return;
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return;
+    if (!Array.isArray(parsed)) return next;
     for (const entry of parsed) {
       if (!Array.isArray(entry) || typeof entry[0] !== "string" || !entry[1] || typeof entry[1] !== "object") continue;
       const value = entry[1] as Record<string, unknown>;
       const text = typeof value.text === "string" && value.text ? value.text.slice(0, MAX_TEXT_CHARS) : undefined;
       const planning = value.planning === true ? true : undefined;
-      if (text || planning) memory.set(entry[0], { ...(text ? { text } : {}), ...(planning ? { planning } : {}) });
+      if (text || planning) next.set(entry[0], { ...(text ? { text } : {}), ...(planning ? { planning } : {}) });
     }
+  } catch {
+    // Ignore malformed storage entries.
+  }
+  return next;
+}
+
+function ensureStorageListener(): void {
+  const host = globalThis as { addEventListener?: (type: string, listener: (event: { key?: string | null }) => void) => void };
+  if (listeningStorage || typeof host.addEventListener !== "function") return;
+  listeningStorage = true;
+  host.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== STORAGE_KEY) return;
+    lastRaw = undefined;
+  });
+}
+
+function syncFromStorage(): void {
+  ensureStorageListener();
+  const store = storage();
+  if (!store) return;
+  try {
+    const raw = store.getItem(STORAGE_KEY);
+    if (raw === lastRaw) return;
+    lastRaw = raw;
+    memory.clear();
+    for (const [key, draft] of parseStoredDrafts(raw)) memory.set(key, draft);
     trim();
   } catch {
-    // Ignore malformed storage entries and keep in-memory state.
+    // Keep in-memory state when storage cannot be read.
   }
 }
 
@@ -68,8 +91,14 @@ function persist(): void {
   const store = storage();
   if (!store) return;
   try {
-    if (!memory.size) store.removeItem(STORAGE_KEY);
-    else store.setItem(STORAGE_KEY, JSON.stringify([...memory.entries()]));
+    if (!memory.size) {
+      store.removeItem(STORAGE_KEY);
+      lastRaw = null;
+    } else {
+      const serialized = JSON.stringify([...memory.entries()]);
+      store.setItem(STORAGE_KEY, serialized);
+      lastRaw = serialized;
+    }
   } catch {
     // Storage quota exceeded or unavailable; in-memory drafts still work.
   }
@@ -80,14 +109,14 @@ export function chatDraftKey(root: string, chatId: string | undefined, panel?: s
 }
 
 export function readChatDraft(key: string): ChatDraft {
-  hydrate();
+  syncFromStorage();
   const found = memory.get(key);
   if (!found) return EMPTY;
   return { text: found.text ?? "", planning: Boolean(found.planning) };
 }
 
 export function writeChatDraft(key: string, patch: { text?: string; planning?: boolean }): void {
-  hydrate();
+  syncFromStorage();
   const prev = memory.get(key);
   const nextText = patch.text !== undefined ? patch.text.slice(0, MAX_TEXT_CHARS) : (prev?.text ?? "");
   const nextPlanning = patch.planning !== undefined ? patch.planning : Boolean(prev?.planning);
@@ -107,7 +136,7 @@ export function writeChatDraft(key: string, patch: { text?: string; planning?: b
  * (or unconditionally when `expectedText` is omitted), preventing async upload/send races from wiping newer typing.
  */
 export function clearChatDraftText(key: string, expectedText?: string): boolean {
-  hydrate();
+  syncFromStorage();
   const prev = memory.get(key);
   const currentText = prev?.text ?? "";
   if (expectedText !== undefined && currentText !== expectedText.slice(0, MAX_TEXT_CHARS)) return false;
@@ -117,7 +146,7 @@ export function clearChatDraftText(key: string, expectedText?: string): boolean 
 }
 
 export function deleteChatDraft(key: string): void {
-  hydrate();
+  syncFromStorage();
   if (!memory.delete(key)) return;
   persist();
 }
@@ -125,5 +154,5 @@ export function deleteChatDraft(key: string): void {
 /** Resets cached in-memory state (tests only). */
 export function resetChatDraftsForTest(): void {
   memory.clear();
-  hydrated = false;
+  lastRaw = undefined;
 }

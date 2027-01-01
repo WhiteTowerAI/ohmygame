@@ -4,15 +4,60 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6.6] - 2027-01-01
+
+### Highlights
+
+- **Multi-window desktop workspace**: Open projects and pages side by side in peer windows (`⇧⌘N` / `Ctrl+Shift+N`) with smart reuse and cleaner menus.
+- **Dynamic plugin models & endpoints**: Refresh live model catalogs from plugins like OpenRouter, connect custom plugin endpoints, and pin plugin apps in the sidebar and Home.
+- **HTML previews, launch posters & project usage**: Preview standalone HTML pages in Files, export shareable launch posters when publishing, and view token usage per project.
+- **Multi-payment plans & update previews**: Pick prepaid or recurring payment methods in a unified plans dialog, and preview release notes before installing available updates.
+- **Skill Studio, Unity Skill & plugin polish**: Preview localized Skill READMEs, publish dated Skill releases, use the bundled Unity workflow Skill, and browse unified plugin categories.
+
+### Added
+
+- Added peer multi-window support to the desktop app (`⇧⌘N` / `Ctrl+Shift+N`, cascading bounds, dynamic OS window titles, and automatic project-window reuse) alongside streamlined navigation menus.
+  ([#2215](https://github.com/WhiteTowerAI/ohmygame/pull/2215) by @dogxii)
+- Added schema-backed dynamic model discovery (`modelSource`, `omg plugin refresh-models`), plugin page sync (`omg.openPage`, `omg.openSettings`, `secret.changed`), optional plugin secrets, and user-bound plugin endpoints (`omg plugin endpoint`).
+  ([#2227](https://github.com/WhiteTowerAI/ohmygame/pull/2227) by @dogxii)
+- Separated plugin apps in the sidebar with drag-to-reorder and move-to-top actions, refined Home app cards, and separated Studios from linked folders in Mine with live run status indicators.
+  ([#2222](https://github.com/WhiteTowerAI/ohmygame/pull/2222), [#2221](https://github.com/WhiteTowerAI/ohmygame/pull/2221) by @dogxii)
+- Added multi-payment prepaid and recurring checkout flows in the unified Plans dialog, plus a shareable Launch Poster tab in the Publish dialog with PNG export.
+  ([#2220](https://github.com/WhiteTowerAI/ohmygame/pull/2220), [#2198](https://github.com/WhiteTowerAI/ohmygame/pull/2198) by @dogxii)
+- Added standalone HTML preview in the Files panel with chat file context menus, project-scoped usage stats (`omg chat usage --project`) with a Project Settings tab, and a bundled `unity-game` workflow Skill inside the Unity plugin.
+  ([#2208](https://github.com/WhiteTowerAI/ohmygame/pull/2208), [#2206](https://github.com/WhiteTowerAI/ohmygame/pull/2206), [#2231](https://github.com/WhiteTowerAI/ohmygame/pull/2231) by @dogxii)
+- Loaded release notes for available updates before installing (`omg release notes --include-available` and Settings › About).
+  ([#2186](https://github.com/WhiteTowerAI/ohmygame/pull/2186) by @xinyang6879)
+- Added dated GitHub Releases (`YYYY.MM.DD`) and optional `displayVersion` for Skills, localized README preview switching in Skill Studio, a project header plugin pill with automatic example-plugin starring, and a quiet GitHub star prompt above the chat composer.
+  ([#2204](https://github.com/WhiteTowerAI/ohmygame/pull/2204), [#2203](https://github.com/WhiteTowerAI/ohmygame/pull/2203), [#2188](https://github.com/WhiteTowerAI/ohmygame/pull/2188), [#2193](https://github.com/WhiteTowerAI/ohmygame/pull/2193), [#2197](https://github.com/WhiteTowerAI/ohmygame/pull/2197) by @dogxii)
+
+### Changed
+
+- Unified the 15-category plugin taxonomy across protocol, Discover, authoring, checks, and publishing, kept model gateways out of Discover media sub-filters, and refined What's New highlight copy guidelines.
+  ([#2196](https://github.com/WhiteTowerAI/ohmygame/pull/2196), [#2207](https://github.com/WhiteTowerAI/ohmygame/pull/2207), [#2200](https://github.com/WhiteTowerAI/ohmygame/pull/2200) by @dogxii)
+
+### Fixed
+
+- Separated source from destination in the Import Project dialog, hardened native path pickers, allowed `kind=web` alongside `--template` in `omg new`, and stripped ANSI escapes and secrets across build and terminal streams.
+  ([#2243](https://github.com/WhiteTowerAI/ohmygame/pull/2243), [#2229](https://github.com/WhiteTowerAI/ohmygame/pull/2229), [#2230](https://github.com/WhiteTowerAI/ohmygame/pull/2230) by @dogxii)
+- Recovered delayed chat sends via job-scoped admission with empty-SSE flushes, supported Unicode and CJK-adjacent `@` mentions, kept thinking effort flicker-free across sends and queues, emitted `canvas.changed` across run lifecycles while preventing duplicate clicks, and gave media downloads a dedicated 5-minute timeout budget with structured stream error classification.
+  ([#2235](https://github.com/WhiteTowerAI/ohmygame/pull/2235), [#2218](https://github.com/WhiteTowerAI/ohmygame/pull/2218), [#2190](https://github.com/WhiteTowerAI/ohmygame/pull/2190), [#2234](https://github.com/WhiteTowerAI/ohmygame/pull/2234), [#2233](https://github.com/WhiteTowerAI/ohmygame/pull/2233) by @dogxii)
+- Classified NewAPI/Relay endpoint types accurately in custom provider discovery, served local Skill covers via `/v1/skill-cover` with unified `SkillTile` cards, fixed Plans dialog status/copy and WebKit hover chevron paint glitches, and hardened the GitHub star prompt lifecycle.
+  ([#2217](https://github.com/WhiteTowerAI/ohmygame/pull/2217), [#2213](https://github.com/WhiteTowerAI/ohmygame/pull/2213), [#2199](https://github.com/WhiteTowerAI/ohmygame/pull/2199), [#2228](https://github.com/WhiteTowerAI/ohmygame/pull/2228), [#2226](https://github.com/WhiteTowerAI/ohmygame/pull/2226) by @dogxii)
+- Spawned the Windows background engine with `CREATE_NO_WINDOW` instead of `DETACHED_PROCESS` and guarded packaged engine startup during Windows NSIS updates.
+  ([#2192](https://github.com/WhiteTowerAI/ohmygame/pull/2192) by @ShiYioo, [#2194](https://github.com/WhiteTowerAI/ohmygame/pull/2194) by @dogxii)
+- Hardened origin-bound plugin endpoint secrets, dynamic model defaults, bundled plugin upgrade versions, non-destructive import rollback, concurrent share-binding imports, multi-window cascade/notification/restart handling, Skill Studio conflict i18n, and non-ASCII `X-OMG-Cwd` headers.
+  ([#2244](https://github.com/WhiteTowerAI/ohmygame/pull/2244) by @dogxii)
+
 ## [0.0.0-beta.6.5] - 2026-12-30
 
 ### Highlights
 
-- **Collapsible project conversations sidebar**: Toggle a conversations sidebar inside any project to switch, search, rename, export, and archive chats instantly without loading flashes.
-- **Waveform audio player & upgraded media viewers**: Scrub audio with interactive waveforms on Canvas and Assets (with Space shortcuts), inspect images in the Code panel and Markdown lightbox, and pan, pause, and inspect 3D models with keyboard shortcuts.
-- **TapTap Developer & modernized TapTap Maker plugins**: Check store readiness, run prechecks, and submit approved drafts with the standalone **TapTap** plugin, alongside a modernized **TapTap Maker** plugin with direct store handoff.
-- **Faster desktop, engine, Canvas & web UI**: Off-thread desktop capture, leaner engine hot paths, isolated Canvas and chat state updates, and smoother asset loading eliminate jank and 3D bitmap leaks.
-- **Plugin settings in detail views & GitHub rate-limit recovery**: Open plugin Settings pages directly inside plugin detail views with guarded external links (`omg.openUrl`), and connect GitHub inline when hitting API rate limits in Plugins or Skills.
+- **Collapsible conversations sidebar**: Switch, search, rename, export, and archive chats from a collapsible sidebar inside any project.
+- **Waveform audio & media previews**: Scrub audio waveforms on Canvas and Assets, preview images in Code and Markdown, and inspect 3D models more easily.
+- **New TapTap Developer plugin**: Check store readiness, run prechecks, and submit games for review in OhMyGame, alongside a refreshed TapTap Maker plugin.
+- **Smoother Canvas, chat & desktop**: Faster asset loading, smoother chat switching, and lighter background capture keep large projects responsive.
+- **Inline plugin settings & GitHub sign-in**: Open plugin settings inside detail views, and sign in to GitHub in place when hitting marketplace rate limits.
 
 ### Added
 
@@ -55,11 +100,11 @@ Older versions are documented in
 
 ### Highlights
 
-- **Redesigned Home, Skills & Plugins**: Start games straight from Home with curated shelves and an Updates drawer, browse Skills by discipline with localized READMEs, and manage Plugins in a redesigned workspace.
-- **Cross-project agent delegation**: Let an agent dispatch worker chats in other registered projects via `omg chat delegate` after explicit confirmation, showing live progress and status.
-- **Export conversations**: Save any chat as redacted Markdown or JSON from the chat menu or `omg chat export`, safe to share without local paths or secrets.
-- **Galgame, Voxa3D & 8 new examples**: Build visual novels with the official **Galgame** plugin, generate 3D assets with **Voxa3D**, and jump into 8 refreshed playable example games.
-- **Automatic background updates**: Auto-update (`update.auto`) is now enabled by default, downloading releases in the background and applying them cleanly on exit with bilingual What's New notes.
+- **Redesigned Home, Skills & Plugins**: Start projects straight from Home, browse Skills with localized READMEs, and manage Plugins in a cleaner workspace.
+- **Cross-project agent delegation**: Let an agent hand off sub-chats to other projects after your confirmation and track progress live.
+- **Export conversations**: Save any chat as redacted Markdown or JSON from the chat menu for easier sharing.
+- **Galgame, Voxa3D & refreshed examples**: Make visual novels with the official Galgame plugin, generate 3D models with Voxa3D, and try 8 refreshed playable example games.
+- **Automatic background updates**: New versions now download quietly in the background and install on exit.
 
 ### Added
 
@@ -115,7 +160,7 @@ Older versions are documented in
 - **Trim videos on Canvas**: Double-click any video node on the canvas to preview and trim clips right in place.
 - **Record game audio**: Preview recordings and agent playtests now capture game audio alongside video.
 - **Live subagent progress**: When an agent delegates work to helper tasks, Chat shows each step live as it runs.
-- **Search inside projects**: Press `⌘K` (or `Ctrl+K`) to jump straight to project files, chats, and panels, with recent items boosted in results.
+- **Search inside projects**: Press `⌘K` (or `Ctrl+K`) to jump straight to files, chats, and panels in your project.
 - **New image, video, and audio models**: Generate with Doubao Seedream 5.5, Seedance 2.5 Flash, Seed Audio 1.5, GPT Image 2.5 Sunburst, and Gemini Nano Banana 3.
 
 ### Added
@@ -175,11 +220,11 @@ Older versions are documented in
 
 ### Highlights
 
-- **Skill Studio & Sandbox Lab**: Create and test Skills in standalone workspaces via **Skills › Mine › Make with AI**, with inline editing, live token counts, and side-by-side A/B runs.
-- **Antigravity Image & full Pi catalog**: Generate images through Antigravity CLI, browse the full Pi provider catalog, and configure multi-usage custom relays in **Settings › Providers**.
-- **3D model post-processing**: Retexture 3D models in Hyper3D, and retexture, remesh, rig, and animate models in Meshy and Tripo.
-- **Canvas guides & node shortcuts**: Snap nodes with alignment guides, duplicate with Option/Alt-drag, drop ports to add nodes, and filter Assets by source and time.
-- **Automatic engine recovery**: Desktop and browser windows reconnect automatically after system sleep or a WebView crash, with a clear banner if manual action is needed.
+- **Skill Studio & Sandbox Lab**: Author and test Skills in a standalone studio with live token counts and A/B sandbox runs.
+- **Antigravity Image & full Pi catalog**: Generate images with Antigravity CLI and configure the full Pi catalog or custom relays in Settings.
+- **3D model post-processing**: Retexture models in Hyper3D, and retexture, remesh, rig, and animate models in Meshy and Tripo.
+- **Canvas alignment & shortcuts**: Snap nodes with alignment guides, Option/Alt-drag to duplicate, and drop ports to add nodes.
+- **Automatic engine recovery**: Desktop and browser windows reconnect automatically after sleep or a crash, with a clear recovery prompt if needed.
 
 ### Added
 
@@ -220,10 +265,10 @@ Older versions are documented in
 
 ### Highlights
 
-- **Canvas groups & video references**: Group, ungroup, and rename nodes on Canvas, pass audio or video references to supported video models, and preview `.mov` files directly.
+- **Canvas groups & video references**: Group and rename nodes on Canvas, pass audio or video references to supported models, and preview `.mov` clips.
 - **Native system notifications**: Run completion and pending question alerts now deliver natively on macOS and Windows.
-- **Automatic `omg` CLI setup on macOS**: Launching `OhMyGame.app` links `omg` in `~/.local/bin` automatically, with one-click `/usr/local/bin` install in the menu.
-- **Scheduled GitHub plugin checks**: Plugins installed from GitHub now check for new releases on a schedule (`plugins.refresh`).
+- **Automatic `omg` CLI setup on macOS**: Launching OhMyGame links the `omg` command automatically, with one-click system PATH install in the menu.
+- **Scheduled GitHub plugin update checks**: Plugins installed from GitHub now check for new releases automatically on a schedule.
 
 ### Added
 
@@ -274,7 +319,7 @@ Older versions are documented in
 
 - **One local engine everywhere**: The desktop app, browser, `omg` CLI, paired LAN phones, and external agents now share the same local engine and projects.
 - **Projects are ordinary folders**: Canvas boards, design docs, and chats live right inside each project folder so any tool can read or back them up.
-- **Lighter plugins & Skills market**: Star plugins per project from **Plugins & Skills › Plugins**, and install, share, or toggle Skills across projects.
+- **Lighter plugins & Skills market**: Star the plugins each project uses, and install, share, or toggle Skills across projects.
 - **Multi-agent chats & Browser panel**: Switch between the built-in agent, Claude Code, Codex, Antigravity, and OpenCode mid-chat, and watch agents test in the built-in Browser panel.
 
 ### Changed

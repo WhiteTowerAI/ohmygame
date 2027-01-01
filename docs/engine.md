@@ -94,9 +94,11 @@ desktop shell closes while the engine is idle, via `omg stop --no-start
 status`, pins target versions with `--expected-version`, swaps in the new
 package once no chat or generation is running, and starts the engine again
 (`--download` only fetches it). Packaged builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
-`CHANGELOG.zh-CN.md`), served offline to every frontend
-via `omg release notes` (`--since`, `--limit`, `--details`) and surfaced once
-per upgrade in the local web UI's What's New dialog. On macOS, updates stage and swap
+`CHANGELOG.zh-CN.md`, and published alongside release artifacts), served offline
+to every frontend via `omg release notes` (`--since`, `--limit`, `--details`,
+and opt-in `--include-available` to read staged or update-source notes for a
+known newer update) and surfaced once per upgrade in the local web UI's What's
+New dialog. On macOS, updates stage and swap
 `OhMyGame.app` on its own volume (including APFS external drives), verify
 SHA-256, optional minisign signature with signed version binding, and
 `codesign --verify --deep --strict`, then relaunch the app from its original
@@ -140,6 +142,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
 | `GET /v1/events?since=<id>` | Server-sent events; `x-omg-boot` names this run of the engine (ids start at 1 again in the next) and `x-omg-oldest` the oldest event still kept. While one is open the engine doesn't stop for being idle |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
+| `GET /v1/skill-cover?name=&scope=` | A Skill's local `cover.{webp,png,jpg,jpeg}` (with optional `plugin=`, registered project `root=`, and `?v=` revision token), for `<img>` |
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=<path>` | Stream a ZIP as `omg export` packs it. Repeat `root` for multiple known projects. |

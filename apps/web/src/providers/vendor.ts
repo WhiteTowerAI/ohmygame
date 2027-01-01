@@ -219,6 +219,15 @@ export function modelIconProvider(provider: string, modelId?: string): string {
   return vendorOf(provider);
 }
 
+/** Human-readable vendor name for a model: replaces missing or `"Unknown"` metadata with the inferred maker when known. */
+export function modelVendorLabel(provider: string, modelId: string, rawVendor?: string): string | undefined {
+  const trimmed = rawVendor?.trim();
+  if (trimmed && trimmed.toLowerCase() !== "unknown") return trimmed;
+  const inferred = modelIconProvider(provider, modelId);
+  if (inferred !== vendorOf(provider)) return providerLabel(inferred);
+  return undefined;
+}
+
 /**
  * Strips redundant namespace prefixes from a model's display name while leaving human-readable labels intact:
  * - Slash-namespaced slugs (no spaces, e.g. `openai/gpt-5.4`, `fal/flux-schnell`) keep only the bare model segment.

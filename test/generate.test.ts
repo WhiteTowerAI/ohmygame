@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData } from "../packages/protocol/src/index.ts";
+import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData, type CanvasChangedEvent, type EngineEvent, type JobFinishedEvent } from "../packages/protocol/src/index.ts";
 import { canvasModule, generateModule, pluginsModule, projectModule, providerKeys, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
 import { classifyFailure, sealedAntigravityImageSettings } from "../packages/engine/src/generate/antigravity-image.ts";
 import { sealedCodexImageConfig } from "../packages/engine/src/generate/codex-image.ts";
@@ -14,8 +14,10 @@ import { askFirst } from "../packages/engine/src/core/consent.ts";
 import { defineEntry } from "../packages/engine/src/core/entry.ts";
 import { EngineError } from "../packages/engine/src/core/errors.ts";
 import { customImageEntry, customVideoEntry } from "../packages/engine/src/providers/custom-media.ts";
+import { cleanModelConfig, mergeModelConfigs } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
+import { readBoard, writeBoard } from "../packages/engine/src/canvas/store.ts";
 import { fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
@@ -574,6 +576,221 @@ export default [{
     }
   });
 
+  test("NewAPI supported_endpoint_types, non-chat paths, seed-audio fallback, wire overrides, provenance, and precedence hardening", async () => {
+    let modelsPayload: Record<string, unknown>[] = [
+      { id: "bytedance-seed/seed-audio-1-5", object: "model", owned_by: "ohmygame", supported_endpoint_types: ["audio-generation"] },
+      { id: "acme/sound-v1", supported_endpoint_types: ["audio-generation"] },
+      { id: "acme/embed-v1", supported_endpoint_types: ["embeddings"] },
+      { id: "acme/rerank-v1", supported_endpoint_types: ["jina-rerank"] },
+      { id: "acme/future-music", supported_endpoint_types: ["suno"] },
+      { id: "acme/audio-mixed", supported_endpoint_types: ["openai", "audio-generation"] },
+      { id: "acme/embed-mixed", supported_endpoint_types: ["openai", "embeddings"] },
+      { id: "acme/pic-only", supported_endpoint_types: ["openai", "image-generation"] },
+      { id: "gemini-3.1-flash-image", supported_endpoint_types: ["image-generation"] },
+      { id: "acme/gem-pic", supported_endpoint_types: ["gemini", "image-generation"] },
+      { id: "acme/vid-only", supported_endpoint_types: ["openai", "openai-video"] },
+      { id: "gpt-image-2", supported_endpoint_types: ["openai"] },
+      { id: "veo-3.1", supported_endpoint_types: ["openai"] },
+      { id: "text-embedding-3-large", supported_endpoint_types: ["openai"] },
+      { id: "gpt-5.4", supported_endpoint_types: ["openai"] },
+      { id: "chat-audio-ok", supported_endpoint_types: ["openai"], architecture: { output_modalities: ["text", "audio"] } },
+      { id: "empty-types", supported_endpoint_types: [] },
+      { id: "claude-only", supported_endpoint_types: ["anthropic"] },
+      { id: "codex-only", supported_endpoint_types: ["openai-response"] },
+      { id: "gemini-only", supported_endpoint_types: ["gemini"] },
+      { id: "dual-declared", supported_endpoints: ["/messages"], supported_endpoint_types: ["anthropic"] },
+      { id: "order-a", supported_endpoint_types: ["anthropic", "openai-response"] },
+      { id: "order-b", supported_endpoint_types: ["openai-response", "anthropic"] },
+      { id: "audio-kind-hidden", model_type: "audio-generation" },
+      { id: "path-audio-only", supported_endpoints: ["/audio/speech"] },
+      { id: "path-music", supported_endpoints: ["/music/generate"] },
+      { id: "doubao-seed-audio-1-5-261128" },
+      { id: "gpt-4o-audio" },
+      { id: "flux-chat", type: "chat" },
+    ];
+    const server: Server = createServer((req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      res.setHeader("content-type", "application/json");
+      if (reqUrl.pathname === "/v1/models" || reqUrl.pathname === "/custom/models") {
+        res.end(JSON.stringify({ object: "list", data: modelsPayload }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await start(providersModule());
+
+      // 1. Preview discovery classifies NewAPI supported_endpoint_types without conflating wire transports with chat capability.
+      const fetched = (await client().run("provider_fetch_models", { url, api: "openai-completions" })).data as {
+        models: string[];
+        modelConfigs?: Record<string, { api?: string; usages?: Record<string, unknown> }>;
+      };
+      expect(fetched.models).not.toContain("audio-kind-hidden");
+      for (const nonChat of [
+        "bytedance-seed/seed-audio-1-5",
+        "acme/sound-v1",
+        "acme/embed-v1",
+        "acme/rerank-v1",
+        "acme/future-music",
+        "acme/audio-mixed",
+        "acme/embed-mixed",
+        "text-embedding-3-large",
+        "path-audio-only",
+        "path-music",
+        "doubao-seed-audio-1-5-261128",
+      ]) {
+        expect(fetched.modelConfigs?.[nonChat]?.usages, nonChat).toEqual({});
+      }
+      expect(fetched.modelConfigs?.["acme/pic-only"]?.usages).toEqual({ image: { protocol: "openai-images" } });
+      expect(fetched.modelConfigs?.["gemini-3.1-flash-image"]?.usages).toEqual({ image: { protocol: "openai-images" } });
+      expect(fetched.modelConfigs?.["acme/gem-pic"]?.usages).toEqual({ image: { protocol: "openai-images" } });
+      expect(fetched.modelConfigs?.["acme/vid-only"]?.usages).toEqual({ video: { protocol: "openrouter-videos" } });
+      expect(fetched.modelConfigs?.["gpt-image-2"]?.usages).toEqual({ image: { protocol: "openai-images" } });
+      expect(fetched.modelConfigs?.["veo-3.1"]?.usages).toEqual({ video: { protocol: "openrouter-videos" } });
+      expect(fetched.modelConfigs?.["gpt-5.4"]?.usages).toBeUndefined();
+      expect(fetched.modelConfigs?.["chat-audio-ok"]?.usages).toEqual({ language: true });
+      expect(fetched.modelConfigs?.["empty-types"]?.usages).toBeUndefined();
+      expect(fetched.modelConfigs?.["gpt-4o-audio"]?.usages).toBeUndefined();
+      expect(fetched.modelConfigs?.["flux-chat"]?.usages).toEqual({ language: true });
+      expect(fetched.modelConfigs?.["claude-only"]?.api).toBe("anthropic-messages");
+      expect(fetched.modelConfigs?.["dual-declared"]?.api).toBe("anthropic-messages");
+      expect(fetched.modelConfigs?.["codex-only"]?.api).toBe("openai-responses");
+      expect(fetched.modelConfigs?.["order-a"]?.api).toBe("openai-responses");
+      expect(fetched.modelConfigs?.["order-b"]?.api).toBe("openai-responses");
+      expect(fetched.modelConfigs?.["gemini-only"]?.api).toBe("google-generative-ai");
+
+      // Non-`/v1` custom URL cannot derive Anthropic/Gemini sibling paths, so incompatible chat-only models stay unassigned.
+      const customPathFetched = (await client().run("provider_fetch_models", { url: url.replace(/\/v1$/, "/custom"), api: "openai-completions" })).data as {
+        modelConfigs?: Record<string, { api?: string; usages?: Record<string, unknown> }>;
+      };
+      expect(customPathFetched.modelConfigs?.["claude-only"]?.usages).toEqual({});
+      expect(customPathFetched.modelConfigs?.["codex-only"]?.api).toBe("openai-responses");
+
+      // 2. Legacy `openai-images` discovery also keeps dedicated audio unassigned instead of coercing it to image.
+      const legacyImg = (await client().run("provider_fetch_models", { url, api: "openai-images" })).data as {
+        modelConfigs?: Record<string, { usages?: Record<string, unknown> }>;
+      };
+      expect(legacyImg.modelConfigs?.["bytedance-seed/seed-audio-1-5"]?.usages).toEqual({});
+      expect(legacyImg.modelConfigs?.["acme/sound-v1"]?.usages).toEqual({});
+
+      // 3. Auto-discovered `provider_add` writes only true language models to Pi (with per-model wire overrides) and keeps `flux-chat` as language.
+      await client().run("provider_add", { name: "NewAPI Relay", url, key: "sk-newapi" });
+      const piModels = JSON.parse(readFileSync(path.join(home, "pi", "models.json"), "utf8")).providers["newapi-relay"].models as {
+        id: string;
+        api?: string;
+        baseUrl?: string;
+      }[];
+      const piIds = piModels.map((m) => m.id);
+      expect(piIds).toEqual(expect.arrayContaining(["gpt-5.4", "chat-audio-ok", "empty-types", "claude-only", "dual-declared", "codex-only", "order-a", "order-b", "gemini-only", "gpt-4o-audio", "flux-chat"]));
+      for (const excluded of [
+        "bytedance-seed/seed-audio-1-5",
+        "acme/sound-v1",
+        "acme/embed-v1",
+        "acme/rerank-v1",
+        "acme/future-music",
+        "acme/audio-mixed",
+        "acme/embed-mixed",
+        "acme/pic-only",
+        "gemini-3.1-flash-image",
+        "acme/gem-pic",
+        "acme/vid-only",
+        "gpt-image-2",
+        "veo-3.1",
+        "text-embedding-3-large",
+        "path-audio-only",
+        "path-music",
+        "doubao-seed-audio-1-5-261128",
+      ]) {
+        expect(piIds, excluded).not.toContain(excluded);
+      }
+      expect(piModels.find((m) => m.id === "claude-only")).toMatchObject({ api: "anthropic-messages", baseUrl: url.replace(/\/v1$/, "") });
+      expect(piModels.find((m) => m.id === "codex-only")).toMatchObject({ api: "openai-responses" });
+      expect(piModels.find((m) => m.id === "gemini-only")).toMatchObject({ api: "google-generative-ai", baseUrl: url.replace(/\/v1$/, "/v1beta") });
+
+      // 4. Built-in language provider discovery filters out non-language models (audio, image, video, embedding).
+      await client().run("provider_url", { provider: "openai", url });
+      const builtInFetched = (await client().run("provider_fetch_models", { provider: "openai" })).data as { models: string[] };
+      expect(builtInFetched.models).toContain("gpt-5.4");
+      expect(builtInFetched.models).toContain("flux-chat");
+      expect(builtInFetched.models).not.toContain("bytedance-seed/seed-audio-1-5");
+      expect(builtInFetched.models).not.toContain("acme/pic-only");
+      expect(builtInFetched.models).not.toContain("acme/vid-only");
+      expect(builtInFetched.models).not.toContain("acme/embed-v1");
+
+      // 5. Manually added models keep manual ownership even if temporarily advertised and later delisted by `/models`.
+      await client().run("provider_update", { provider: "newapi-relay", models: [...fetched.models, "hand-added-model"] });
+      modelsPayload = [{ id: "gpt-5.4" }, { id: "hand-added-model" }];
+      await client().run("provider_fetch_models", { provider: "newapi-relay", refresh: true });
+      modelsPayload = [{ id: "gpt-5.4" }];
+      const afterDelist = await client().run("provider_fetch_models", { provider: "newapi-relay", refresh: true });
+      expect(afterDelist.data).toMatchObject({ removed: [] });
+      const relayAfter = ((await client().run("providers")).data as { providers: { id: string; custom?: { models: string[] } }[] }).providers.find((p) => p.id === "newapi-relay");
+      expect(relayAfter?.custom?.models).toContain("hand-added-model");
+
+      // 6. Canonical hostname matching (OpenRouter / Volcengine) and unknown stored protocol safety.
+      const orMerged = mergeModelConfigs(["google/gemini-3.1-flash-image", "bytedance/seedance-2"], "openai-completions", {}, {}, undefined, {}, "https://openrouter.ai/api/v1");
+      expect(orMerged?.["google/gemini-3.1-flash-image"]?.usages).toEqual({ image: { protocol: "openrouter-images" } });
+      expect(orMerged?.["bytedance/seedance-2"]?.usages).toEqual({ video: { protocol: "openrouter-videos" } });
+      const spoofMerged = mergeModelConfigs(["google/gemini-3.1-flash-image"], "openai-completions", {}, {}, undefined, {}, "https://evil.example/.openrouter.ai/v1");
+      expect(spoofMerged?.["google/gemini-3.1-flash-image"]?.usages).toEqual({ image: { protocol: "gemini-generate-content" } });
+      expect(cleanModelConfig({ usages: { image: { protocol: "future-v2" } } }, "openai-completions")).toEqual({ usages: {} });
+      expect(cleanModelConfig({ usages: { video: { protocol: "future-video" } } }, "openai-completions")).toEqual({ usages: {} });
+
+      // 7. Unknown stored protocols survive sibling provider writes and same-provider model edits/removals without being registered at runtime.
+      const statePath = path.join(home, "providers.json");
+      const rawState = JSON.parse(readFileSync(statePath, "utf8")) as {
+        custom: { id: string; models: string[]; modelConfigs?: Record<string, unknown> }[];
+      };
+      const relayEntry = rawState.custom.find((entry) => entry.id === "newapi-relay")!;
+      relayEntry.models.push("future-pic");
+      relayEntry.modelConfigs = {
+        ...relayEntry.modelConfigs,
+        "future-pic": { usages: { image: { protocol: "future-v2", resolutions: ["2K"] } } },
+      };
+      writeFileSync(statePath, JSON.stringify(rawState, null, 2));
+      await client().run("provider_add", { name: "Sibling", url, models: ["gpt-5.4"], auth: "none" });
+      await client().run("provider_model", { provider: "newapi-relay", model: "gpt-5.4", name: "GPT 5.4" });
+      await client().run("provider_model", { provider: "newapi-relay", model: "future-pic", name: "Future Pic" });
+      await client().run("provider_model", { provider: "newapi-relay", model: "hand-added-model", remove: true });
+      const imageModelsAfter = ((await client().run("models", { media: "image" })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(imageModelsAfter).not.toContain("newapi-relay/future-pic");
+      const persistedAfter = JSON.parse(readFileSync(statePath, "utf8")) as {
+        custom: { id: string; modelConfigs?: Record<string, { name?: string; usages?: { image?: { protocol: string; resolutions?: string[] } } }> }[];
+      };
+      expect(persistedAfter.custom.find((entry) => entry.id === "newapi-relay")?.modelConfigs?.["future-pic"]).toEqual({
+        name: "Future Pic",
+        usages: { image: { protocol: "future-v2", resolutions: ["2K"] } },
+      });
+
+      // 8. Preview-to-save handoff (interactive provider_add & provider_update) keeps explicit language models like `flux-chat` as language, never image.
+      await client().run("provider_add", {
+        name: "Wizard Relay",
+        url,
+        auth: "none",
+        models: ["flux-chat"],
+        modelConfigs: { "flux-chat": fetched.modelConfigs!["flux-chat"]! },
+      });
+      const wizardPiIds = (JSON.parse(readFileSync(path.join(home, "pi", "models.json"), "utf8")).providers["wizard-relay"].models as { id: string }[]).map((m) => m.id);
+      expect(wizardPiIds).toContain("flux-chat");
+      const imgAfterWizard = ((await client().run("models", { media: "image" })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(imgAfterWizard).not.toContain("wizard-relay/flux-chat");
+
+      await client().run("provider_update", {
+        provider: "sibling",
+        models: ["gpt-5.4", "flux-chat"],
+        modelConfigs: { "flux-chat": fetched.modelConfigs!["flux-chat"]! },
+      });
+      const siblingPiIds = (JSON.parse(readFileSync(path.join(home, "pi", "models.json"), "utf8")).providers["sibling"].models as { id: string }[]).map((m) => m.id);
+      expect(siblingPiIds).toContain("flux-chat");
+      const imgAfterRefresh = ((await client().run("models", { media: "image" })).data as { media: { models: { name: string }[] }[] }).media[0]!.models.map((m) => m.name);
+      expect(imgAfterRefresh).not.toContain("sibling/flux-chat");
+    } finally {
+      server.close();
+    }
+  });
+
   test("custom image and video protocols run through gen image and gen video", async () => {
     const pngBytes = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -599,7 +816,7 @@ export default [{
         contentType: req.headers["content-type"],
       });
 
-      if (reqUrl.pathname === "/v1/images/edits") {
+      if (reqUrl.pathname === "/v1/images/edits" || reqUrl.pathname === "/v1/images/generations") {
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify({ data: [{ b64_json: pngBase64 }] }));
         return;
@@ -762,7 +979,137 @@ export default [{
       if (linkIfAllowed(outside, path.join(game, "escape.png"))) {
         await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["escape.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
       }
+      // Frame mode rejects >2 reference pictures instead of silently dropping or duplicating `last_frame`.
+      await expect(
+        client().run("gen_video", { prompt: "x", model: "media-relay/doubao-seedance-2-5", images: ["refs/ref.png", "refs/ref.png", "refs/ref.png"] }),
+      ).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("at most 2 reference pictures in frame mode") } });
+      // OpenAI Images masked edit rejects a mask lacking an alpha channel before making a paid request.
+      const rgbPngNoAlpha = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+        "base64",
+      );
+      writeFileSync(path.join(game, "refs/opaque-mask.png"), rgbPngNoAlpha);
+      await expect(
+        client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["refs/ref.png"], options: { mask: "refs/opaque-mask.png" } }),
+      ).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("PNG alpha channel") } });
       expect(seen.length).toBe(beforeInvalid);
+
+      // 8. Restricted sibling models do not collapse unrestricted siblings' schema, and omitted settings respect constrained image and video limits.
+      await client().run("provider_add", {
+        name: "Scoped Media",
+        url: `${origin}/v1`,
+        key: "media-secret",
+        models: ["wide-only", "any-ratio", "scoped-vid"],
+        modelConfigs: {
+          "wide-only": { usages: { image: { protocol: "openai-images", aspectRatios: ["16:9"], resolutions: ["2K"] } } },
+          "any-ratio": { usages: { image: { protocol: "openai-images" } } },
+          "scoped-vid": { usages: { video: { protocol: "seedance", aspectRatios: ["16:9"], resolutions: ["1080p"], durations: [8] } } },
+        },
+      });
+      await client().run("gen_image", { prompt: "default wide", model: "scoped-media/wide-only" });
+      const wideReq = seen.find((req) => req.path === "/v1/images/generations" && req.body?.includes("default wide"));
+      expect(JSON.parse(wideReq!.body!)).toMatchObject({ size: "2048x1152" });
+      await client().run("gen_image", { prompt: "square sibling", model: "scoped-media/any-ratio", aspectRatio: "1:1" });
+      await client().run("gen_video", { prompt: "default scoped video", model: "scoped-media/scoped-vid" });
+      const scopedVidReq = seen.find((req) => req.path === "/v1/contents/generations/tasks" && req.body?.includes("default scoped video"));
+      expect(JSON.parse(scopedVidReq!.body!)).toMatchObject({ ratio: "16:9", resolution: "1080p", duration: 8 });
+
+      // 9. Chat-image refusal prose never fetches arbitrary URLs, line-wrapped base64 data URIs work, and direct or redirected SSRF URLs are rejected.
+      let refusalUrlHit = false;
+      const badServer: Server = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = Buffer.concat(chunks).toString("utf8");
+        const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+        if (reqUrl.pathname === "/files/redirect") {
+          res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data" }).end();
+          return;
+        }
+        if (reqUrl.pathname === "/files/reset") {
+          res.writeHead(200, { "content-type": "image/png", "content-length": "1000" });
+          res.flushHeaders();
+          res.write(Buffer.from([1, 2, 3]), () => res.destroy());
+          return;
+        }
+        if (reqUrl.pathname === "/files/oversize") {
+          res.writeHead(200, { "content-type": "image/png", "content-length": String(100 * 1024 * 1024) });
+          res.end();
+          return;
+        }
+        res.setHeader("content-type", "application/json");
+        if (reqUrl.pathname === "/v1/chat/completions") {
+          if (body.includes("wrapped-data-uri")) {
+            const wrapped = `${pngBase64.slice(0, 24)}\n  ${pngBase64.slice(24, 52)}\r\n\t${pngBase64.slice(52)}`;
+            res.end(JSON.stringify({ choices: [{ message: { content: `Here it is: data:image/png;base64,${wrapped} Enjoy!\nDone.` } }] }));
+            return;
+          }
+          res.end(JSON.stringify({ choices: [{ message: { content: `Cannot draw that. See ${badOrigin}/policy for details.` } }] }));
+          return;
+        }
+        if (reqUrl.pathname === "/policy") {
+          refusalUrlHit = true;
+          res.end("not an image");
+          return;
+        }
+        if (reqUrl.pathname === "/v1/images/generations") {
+          if (body.includes("redirect-ssrf")) {
+            res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/redirect` }] }));
+            return;
+          }
+          if (body.includes("stream-reset")) {
+            res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/reset` }] }));
+            return;
+          }
+          if (body.includes("stream-oversize")) {
+            res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/oversize` }] }));
+            return;
+          }
+          res.end(JSON.stringify({ data: [{ url: "http://169.254.169.254/latest/meta-data" }] }));
+          return;
+        }
+        if (reqUrl.pathname === "/v1/videos") {
+          res.end(JSON.stringify({ id: "vid-ssrf", polling_url: `${badOrigin}/files/redirect` }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      await new Promise<void>((resolve) => badServer.listen(0, "127.0.0.1", resolve));
+      const badOrigin = `http://127.0.0.1:${(badServer.address() as AddressInfo).port}`;
+      try {
+        await client().run("provider_add", {
+          name: "Guard Relay",
+          url: `${badOrigin}/v1`,
+          models: ["chat-refuse", "ssrf-img", "ssrf-vid"],
+          modelConfigs: {
+            "chat-refuse": { usages: { image: { protocol: "openai-chat-images" } } },
+            "ssrf-img": { usages: { image: { protocol: "openai-images" } } },
+            "ssrf-vid": { usages: { video: { protocol: "openrouter-videos" } } },
+          },
+        });
+        await expect(client().run("gen_image", { prompt: "nope", model: "guard-relay/chat-refuse" })).rejects.toMatchObject({
+          body: { code: "failed", message: expect.stringContaining("returned no picture") },
+        });
+        expect(refusalUrlHit).toBe(false);
+        const wrappedPic = await client().run("gen_image", { prompt: "wrapped-data-uri", model: "guard-relay/chat-refuse" });
+        expect(readFileSync(wrappedPic.files![0]!)).toEqual(pngBytes);
+        await expect(client().run("gen_image", { prompt: "ssrf", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "failed", message: expect.stringContaining("invalid download URL") },
+        });
+        await expect(client().run("gen_image", { prompt: "redirect-ssrf", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "failed", message: expect.stringContaining("invalid download URL") },
+        });
+        await expect(client().run("gen_video", { prompt: "poll-redirect-ssrf", model: "guard-relay/ssrf-vid" })).rejects.toMatchObject({
+          body: { code: "failed", message: expect.stringContaining("invalid download URL") },
+        });
+        await expect(client().run("gen_image", { prompt: "stream-reset", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "unavailable", retryable: true, message: expect.stringContaining("Couldn't download from Guard Relay") },
+        });
+        await expect(client().run("gen_image", { prompt: "stream-oversize", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "failed", retryable: false, message: expect.stringContaining("too large") },
+        });
+      } finally {
+        badServer.close();
+      }
     } finally {
       if (prevPoll === undefined) delete process.env.OMG_CUSTOM_POLL_MS;
       else process.env.OMG_CUSTOM_POLL_MS = prevPoll;
@@ -1528,6 +1875,238 @@ describe("on the canvas", () => {
       code: "conflict",
       message: expect.stringContaining("changed from pics/sketch"),
     });
+  });
+
+  test("gen_image and canvas_gen emit board-scoped canvas.changed across run lifecycle without canvas_board watch", async () => {
+    await start();
+    // Subscribe to the live event stream without ever calling `canvas_board` (so `CanvasWatch` is never started).
+    const events: CanvasChangedEvent[] = [];
+    const finishedJobs = new Map<string, JobFinishedEvent>();
+    const streamController = new AbortController();
+    let streamOpened!: () => void;
+    const opened = new Promise<void>((resolve) => (streamOpened = resolve));
+    const listening = (async () => {
+      try {
+        for await (const event of client().events({
+          signal: streamController.signal,
+          onOpen: () => streamOpened(),
+        }) as AsyncIterable<EngineEvent>) {
+          if (event.type === "canvas.changed") events.push(event.data as CanvasChangedEvent);
+          else if (event.type === "job.finished") {
+            const finished = event.data as JobFinishedEvent;
+            finishedJobs.set(finished.id, finished);
+          }
+        }
+      } catch {
+        // Stream aborted on cleanup.
+      }
+    })();
+
+    const waitFor = async (predicate: () => boolean, label: string) => {
+      for (let attempt = 0; attempt < 400; attempt++) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`Timed out waiting for ${label}`);
+    };
+
+    try {
+      await opened;
+
+      let enteredGate!: () => void;
+      let releaseGate!: () => void;
+      let gateEntered = new Promise<void>((resolve) => (enteredGate = resolve));
+      let gateReleased = new Promise<void>((resolve) => (releaseGate = resolve));
+      const resetGate = () => {
+        gateEntered = new Promise<void>((resolve) => (enteredGate = resolve));
+        gateReleased = new Promise<void>((resolve) => (releaseGate = resolve));
+      };
+
+      let outCount = 0;
+      engine!.catalog.register(
+        defineEntry({
+          name: "pics_gated",
+          command: ["pics", "gated"],
+          summary: "Gated image provider for lifecycle event tests",
+          risk: "paid",
+          scope: "project",
+          provides: "image",
+          input: { type: "object", properties: { prompt: { type: "string", minLength: 1 } }, required: ["prompt"] } as never,
+          async run(input, ctx) {
+            const prompt = (input as { prompt: string }).prompt;
+            enteredGate();
+            if (prompt === "gate-cancel") {
+              await new Promise<void>((resolve) => {
+                if (ctx.signal.aborted) resolve();
+                else ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+              throw new EngineError("cancelled", "Cancelled");
+            }
+            await gateReleased;
+            if (prompt === "gate-fail") throw new EngineError("failed", "provider boom");
+            if (prompt === "gate-empty") return { text: "no file" };
+            const out = path.join(game, `.ohmygame/media/plugins/pics/gated-${++outCount}.png`);
+            mkdirSync(path.dirname(out), { recursive: true });
+            await writePicture(out, sprite());
+            return { text: "gated ok", files: [out] };
+          },
+        }),
+      );
+
+      // 1. `gen_image` emits `canvas.changed` on start (while provider is still running) and again on completion.
+      const genPromise = client().run("gen_image", { prompt: "gate-success", model: "pics/gated" });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "gen_image start canvas.changed");
+      const boardId = (json(".ohmygame/canvas/index.json") as { boards: { id: string }[] }).boards[0]!.id;
+      expect(events).toEqual([{ project: game, board: boardId }]);
+      releaseGate();
+      await genPromise;
+      await waitFor(() => events.length >= 2, "gen_image finish canvas.changed");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // Seed nodes directly on disk via `writeBoard` so `CanvasWatch` is never started by any `canvas_*` RPC.
+      const board = await readBoard(game, boardId);
+      await writeBoard(game, boardId, {
+        ...board,
+        nodes: [
+          ...board.nodes,
+          { id: "n-ok", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-success", model: { provider: "pics", id: "gated" } } },
+          { id: "n-fail", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-fail", model: { provider: "pics", id: "gated" } } },
+          { id: "n-empty", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-empty", model: { provider: "pics", id: "gated" } } },
+          { id: "n-cancel", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-cancel", model: { provider: "pics", id: "gated" } } },
+          { id: "n-preflight", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "", model: { provider: "pics", id: "gated" } } },
+        ],
+      });
+
+      // 2. `canvas_gen` success emits on start and completion.
+      events.length = 0;
+      resetGate();
+      const okPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-ok"] });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen ok start");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+      releaseGate();
+      await okPromise;
+      await waitFor(() => events.length >= 2, "canvas_gen ok finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // 3. `canvas_gen` provider failure emits on start and failure.
+      events.length = 0;
+      resetGate();
+      const failPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-fail"] });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen fail start");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+      releaseGate();
+      await expect(failPromise).rejects.toMatchObject({ body: { code: "failed" } });
+      await waitFor(() => events.length >= 2, "canvas_gen fail finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // 4. `canvas_gen` missing-file exit emits on start and failure.
+      events.length = 0;
+      resetGate();
+      const emptyPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-empty"] });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen empty start");
+      releaseGate();
+      await expect(emptyPromise).rejects.toMatchObject({ body: { code: "failed" } });
+      await waitFor(() => events.length >= 2, "canvas_gen empty finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // 5. `canvas_gen` pre-flight failure emits once when node is idle.
+      events.length = 0;
+      await expect(client().run("canvas_gen", { board: boardId, nodes: ["n-preflight"] })).rejects.toMatchObject({ body: { code: "failed" } });
+      await waitFor(() => events.length >= 1, "canvas_gen preflight failure");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+
+      // 6. `canvas_gen` cancellation emits on start and cancel, and a concurrent pre-flight failure on the
+      //    already-running node does NOT emit a spurious `canvas.changed` or overwrite the active run.
+      events.length = 0;
+      resetGate();
+      const started = await client().call("canvas_gen", { board: boardId, nodes: ["n-cancel"] }, { wait: 0, yes: true });
+      if (!("job" in started)) throw new Error("expected running job");
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen cancel start");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+
+      // Make the running node fail pre-flight validation on a second concurrent submission without starting `CanvasWatch`.
+      const boardBeforePreflight = await readBoard(game, boardId);
+      await writeBoard(game, boardId, {
+        ...boardBeforePreflight,
+        nodes: boardBeforePreflight.nodes.map((node) =>
+          node.id === "n-cancel" ? { ...node, data: { ...node.data, prompt: "" } } : node,
+        ),
+      });
+      const conflictingPreflight = await client().call("canvas_gen", { board: boardId, nodes: ["n-cancel"], force: true }, { wait: 0, yes: true });
+      if ("job" in conflictingPreflight) {
+        await waitFor(() => finishedJobs.has(conflictingPreflight.job.id), "conflicting preflight job.finished");
+        expect(finishedJobs.get(conflictingPreflight.job.id)?.status).toBe("failed");
+      } else {
+        expect("error" in conflictingPreflight).toBe(true);
+      }
+      // Strict FIFO SSE ordering guarantees any spurious pre-flight `canvas.changed` would have arrived before `job.finished`.
+      expect(events).toEqual([{ project: game, board: boardId }]);
+
+      await client().cancel(started.job.id);
+      await waitFor(() => events.length >= 2 && finishedJobs.has(started.job.id), "canvas_gen cancel finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+      const cancelJobs = readdirSync(path.join(game, ".ohmygame/jobs"))
+        .filter((name) => name.endsWith(".json"))
+        .map((name) => json(`.ohmygame/jobs/${name}`) as { context?: { nodeId?: string }; status?: string })
+        .filter((job) => job.context?.nodeId === "n-cancel");
+      expect(cancelJobs).toHaveLength(1);
+      expect(cancelJobs[0]!.status).toBe("cancelled");
+
+      // 7. Asset attachment failure inside `finishRun` emits `canvas.changed` once on start and once after recording
+      //    the attach-error fallback (never twice for the failed attach attempt + fallback).
+      const assetsFile = path.join(game, ".ohmygame/assets.json");
+      const savedAssets = readFileSync(assetsFile, "utf8");
+      try {
+        events.length = 0;
+        resetGate();
+        const attachFailPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-ok"], force: true });
+        await gateEntered;
+        await waitFor(() => events.length >= 1, "canvas_gen attach-error start");
+        expect(events).toEqual([{ project: game, board: boardId }]);
+        // Corrupt assets.json after `startRun` so `finishRun`'s `registerAsset` fails while attaching the generated file.
+        writeFileSync(assetsFile, JSON.stringify({ version: 99, assets: {} }));
+        releaseGate();
+        await expect(attachFailPromise).rejects.toMatchObject({
+          body: { code: "failed", message: expect.stringContaining("could not attach it to canvas") },
+        });
+        await waitFor(() => events.length >= 2, "canvas_gen attach-error finish");
+        expect(events).toEqual([
+          { project: game, board: boardId },
+          { project: game, board: boardId },
+        ]);
+        const okJobs = readdirSync(path.join(game, ".ohmygame/jobs"))
+          .filter((name) => name.endsWith(".json"))
+          .map((name) => json(`.ohmygame/jobs/${name}`) as { context?: { nodeId?: string }; status?: string; error?: string; createdAt?: string })
+          .filter((job) => job.context?.nodeId === "n-ok")
+          .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+        expect(okJobs[0]).toMatchObject({ status: "failed", error: expect.stringContaining("could not attach it to canvas") });
+      } finally {
+        writeFileSync(assetsFile, savedAssets);
+      }
+    } finally {
+      streamController.abort();
+      await listening;
+    }
   });
 
   test("customImageEntry emits per-model allOf constraints and models prints per-model capabilities", async () => {

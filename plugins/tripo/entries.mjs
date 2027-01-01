@@ -11,7 +11,9 @@ const API = "https://openapi.tripo3d.ai/v3/";
 const KEY = { authorization: "Bearer {{secret:apiKey}}" };
 const POLL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const RECEIPTS_DIR = "pending-tasks";
 const RIGS_DIR = "rigs";
@@ -249,7 +251,7 @@ async function downloadGlb(host, state) {
   const url = state.output?.model_url;
   if (typeof url !== "string" || !url.startsWith("https://")) throw Object.assign(new Error("Tripo finished without a GLB"), { terminal: true });
   host.progress("Downloading");
-  const file = await host.fetch(url, { ...POLL_FETCH, signal: host.signal });
+  const file = await host.fetch(url, { ...DOWNLOAD_FETCH, signal: host.signal });
   if (!file.ok) throw Object.assign(new Error(`Could not download Tripo's model (HTTP ${file.status})`), { status: file.status });
   return Buffer.from(await file.arrayBuffer());
 }

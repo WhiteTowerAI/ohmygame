@@ -98,11 +98,14 @@ runtime whitelist.
    (`## [0.0.0-beta.6] - YYYY-MM-DD`):
    - Start feature releases with `### Highlights` (`### 重点更新` in
      `CHANGELOG.zh-CN.md`), containing up to 5 bullets (typically 2–5) in
-     `- **Title**: Body` (`- **标题**：正文`) form, with no PR links. Each bullet
-     covers one concrete user-facing change and names the exact UI path,
-     shortcut, or command when helpful (avoid bundling unrelated changes into
-     one sentence). Omit the highlights heading in both files for silent
-     micro-hotfixes (which surface a toast instead of a modal).
+     `- **Title**: Body` (`- **标题**：正文`) form, with no PR links. Write
+     for quick scanning in the What's New dialog: highlight only the most
+     noticeable changes rather than summarizing the entire release. Focus each
+     bullet on one user-facing topic with a short title and one brief,
+     plain-language sentence; leave internals, API names, and secondary
+     details to `Added` / `Changed` / `Fixed` below. Omit the highlights
+     heading in both files for silent micro-hotfixes (which surface a toast
+     instead of a modal).
    - Follow with `### Added`, `### Changed`, and `### Fixed` (`### 新增`,
      `### 变更`, `### 修复`) using concise single-topic bullets. Credit every
      contributor and fold consecutive PRs by the same author, e.g.
@@ -125,8 +128,9 @@ runtime whitelist.
    matches all four version files, packages macOS DMGs and update archives
    (arm64 and x64), Linux (arm64 and x64), and Windows (x64, plus the NSIS
    installer `OhMyGame-<version>-win-x64-setup.exe`), and puts them,
-   `macos-update.json`, `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft
-   release, and copies them to the mirror's `desktop/omg/v<version>/` on R2
+   `macos-update.json`, `release-notes.json`, `install.sh`, `install.ps1`, and
+   `SHA256SUMS` on a draft release, and copies them to the mirror's
+   `desktop/omg/v<version>/` on R2
    (the DMGs and the Windows installer also to the CNB mirror for mainland
    China, in a job of its own: if it fails, re-run it, or run the Release
    workflow by hand with the tag). Install the draft's packages on macOS and Windows before going on.

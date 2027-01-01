@@ -105,10 +105,57 @@ export function shellInvoke(command: string, args: Record<string, unknown> = {},
   return internals.invoke(command, window ? { label: internals.metadata?.currentWindow?.label, ...args } : args);
 }
 
+let folderPickInFlight = false;
+
+async function withFolderPick<T>(command: "pick_folder" | "pick_folders", initial: string | undefined, empty: T, parse: (raw: unknown) => T): Promise<T> {
+  if (!inShell() || folderPickInFlight) return empty;
+  folderPickInFlight = true;
+  try {
+    return parse(await shellInvoke(command, { initial: initial?.trim() || null }));
+  } finally {
+    folderPickInFlight = false;
+  }
+}
+
+/** Opens the native desktop single-folder picker; ignores concurrent clicks while one picker is already open. */
+export const pickDesktopFolder = (initial?: string): Promise<string | null> =>
+  withFolderPick("pick_folder", initial, null, (picked) => (typeof picked === "string" && picked.length > 0 ? picked : null));
+
+/** Opens the native desktop multi-folder picker; ignores concurrent clicks while one picker is already open. */
+export const pickDesktopFolders = (initial?: string): Promise<string[]> =>
+  withFolderPick("pick_folders", initial, [], (picked) =>
+    Array.isArray(picked) ? picked.filter((item): item is string => typeof item === "string" && item.length > 0) : [],
+  );
+
 /** Keeps the desktop shell's native application menu in the page's active language. */
 export function tellShellLanguage(language: string): void {
   if (!inShell()) return;
   void shellInvoke("set_menu_language", { language }).catch(() => {});
+}
+
+let lastWindowTitle = "";
+let lastWindowRoute = "";
+
+/** Updates the browser tab / native desktop window title and registers this window's current route for notification & dedup focus. */
+export function syncWindowMeta(title: string, route: string): void {
+  const cleanTitle = title.trim() || "OhMyGame";
+  if (typeof document !== "undefined" && document.title !== cleanTitle) document.title = cleanTitle;
+  if (!inShell()) return;
+  const cleanRoute = route.startsWith("/") && !route.startsWith("//") ? route : "/";
+  if (cleanTitle === lastWindowTitle && cleanRoute === lastWindowRoute) return;
+  lastWindowTitle = cleanTitle;
+  lastWindowRoute = cleanRoute;
+  void shellInvoke("set_window_info", { title: cleanTitle, route: cleanRoute }).catch(() => {});
+}
+
+/** Opens an internal app route in a new desktop window (focusing an existing window already on that project unless `forceNew`), or a new browser tab. */
+export async function openInNewWindow(path: string, options?: { forceNew?: boolean }): Promise<void> {
+  const target = path.startsWith("/") && !path.startsWith("//") ? path : "/?home=1";
+  if (!inShell()) {
+    window.open(target, "_blank");
+    return;
+  }
+  await shellInvoke("open_window", { path: target, ...(options?.forceNew ? { forceNew: true } : {}) });
 }
 
 /** The desktop shell matches the chosen mode, including following the OS in system mode. */

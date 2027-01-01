@@ -2,7 +2,7 @@
 // `omg play` or a phone (later) can open the game. One server per project. A game a plugin builds for the web
 // (project/web.ts) is served from its build, made first when the project changed.
 import { existsSync } from "node:fs";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import { listenHttp } from "../core/listen.ts";
-import { relativePath } from "../core/relative.ts";
+import { isWithinPath, relativePath, samePath } from "../core/relative.ts";
 import { formatHost, type LanAccess } from "../lan/module.ts";
 import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
@@ -63,6 +63,27 @@ interface PreviewWatchState {
 const SETTLE_MS = 400;
 /** Cap on open preview HTTP servers / recursive watchers across long uptimes; oldest unused previews close first. */
 const MAX_PREVIEWS = 16;
+/** Independent cap on static HTML document preview servers so opening reports never evicts active game previews. */
+const MAX_DOCUMENT_PREVIEWS = 8;
+
+const DOCUMENT_BLOCKED_EXTENSIONS = /\.(?:pem|key|p12|pfx|kdbx|netrc)$/i;
+
+/** Whether a lowercased canonical relative path (split into segments) may be served by a static HTML document preview. */
+export function isAllowedDocumentAsset(parts: readonly string[], isProjectRoot = false): boolean {
+  if (!parts.length) return false;
+  for (const segment of parts) {
+    if (!segment || segment.startsWith(".") || segment === "node_modules") return false;
+  }
+  const file = parts[parts.length - 1]!;
+  if (isProjectRoot && parts.length === 1 && file === PROJECT_FILE) return false;
+  if (DOCUMENT_BLOCKED_EXTENSIONS.test(file)) return false;
+  return true;
+}
+
+function documentPreviewKey(canonicalRoot: string, relFile: string): string {
+  const normalized = process.platform === "win32" ? `${canonicalRoot.toLowerCase()}\0${relFile.toLowerCase()}` : `${canonicalRoot}\0${relFile}`;
+  return `doc:${normalized}`;
+}
 
 export class Previews {
   readonly #servers = new Map<string, Listening>();
@@ -76,8 +97,12 @@ export class Previews {
   readonly #buildFolders = new Map<string, string>();
   /** Keys served without the preview bridge (static examples and plugin web builds such as Godot). */
   readonly #noBridge = new Set<string>();
-  /** Keys served as static read-only previews (example games): no bridge, no SDK manifest, no watcher. */
+  /** Keys served as static read-only previews (example games and HTML documents): no bridge, no SDK manifest, no watcher. */
   readonly #static = new Set<string>();
+  /** Keys kept strictly on local loopback (never exposed on LAN, even when LAN pairing toggles). */
+  readonly #localOnly = new Set<string>();
+  /** Static HTML document preview metadata (`doc:...` keys): owning canonical project root and per-request allow filter. */
+  readonly #documents = new Map<string, { ownerRoot: string; allow: (parts: readonly string[]) => boolean }>();
   readonly #onRequest: () => void;
   readonly #lan: LanAccess | undefined;
   readonly #registry: RootWatchRegistry;
@@ -109,7 +134,7 @@ export class Previews {
     this.#used.set(key, Date.now());
   }
 
-  async #ensureServer(key: string): Promise<void> {
+  async #ensureServer(key: string, hadServer: boolean): Promise<void> {
     if (this.#servers.has(key)) return;
     let pending = this.#opening.get(key);
     if (!pending) {
@@ -123,19 +148,40 @@ export class Previews {
         .finally(() => this.#opening.delete(key));
       this.#opening.set(key, pending);
     }
-    await pending;
+    try {
+      await pending;
+    } catch (cause) {
+      if (!hadServer && !this.#servers.has(key)) this.#dropMetadata(key);
+      throw cause;
+    }
   }
 
   async #evictOverflow(keep: string): Promise<void> {
-    if (this.#servers.size <= MAX_PREVIEWS) return;
-    const candidates = [...this.#servers.keys()]
-      .filter((key) => key !== keep && !this.#opening.has(key) && !this.#lanOpening.has(key))
-      .sort((a, b) => (this.#used.get(a) ?? 0) - (this.#used.get(b) ?? 0));
-    const excess = this.#servers.size - MAX_PREVIEWS;
-    for (const key of candidates.slice(0, excess)) await this.close(key);
+    // Enforce independent caps for document previews and game/example previews so opening HTML documents can never evict an active game.
+    const evictPool = async (keys: string[], limit: number) => {
+      if (keys.length <= limit) return;
+      const candidates = keys
+        .filter((key) => key !== keep && !this.#opening.has(key) && !this.#lanOpening.has(key))
+        .sort((a, b) => (this.#used.get(a) ?? 0) - (this.#used.get(b) ?? 0));
+      for (const key of candidates.slice(0, keys.length - limit)) await this.close(key);
+    };
+    const all = [...this.#servers.keys()];
+    await evictPool(all.filter((key) => this.#documents.has(key)), MAX_DOCUMENT_PREVIEWS);
+    await evictPool(all.filter((key) => !this.#documents.has(key)), MAX_PREVIEWS);
+  }
+
+  #dropMetadata(key: string): void {
+    this.#used.delete(key);
+    this.#served.delete(key);
+    this.#buildFolders.delete(key);
+    this.#noBridge.delete(key);
+    this.#static.delete(key);
+    this.#localOnly.delete(key);
+    this.#documents.delete(key);
   }
 
   async open(root: string, folder?: string, options: { bridge?: boolean; buildFolder?: string } = {}): Promise<Preview> {
+    const hadServer = this.#servers.has(root);
     this.#touch(root);
     if (folder) this.#served.set(root, await realpath(folder).catch(() => folder));
     else this.#served.delete(root);
@@ -144,7 +190,7 @@ export class Previews {
     else this.#buildFolders.delete(root);
     if (options.bridge === false) this.#noBridge.add(root);
     else this.#noBridge.delete(root);
-    await this.#ensureServer(root);
+    await this.#ensureServer(root, hadServer);
     this.#watch(root);
     await this.#openOnLan(root);
     await this.#evictOverflow(root);
@@ -153,15 +199,50 @@ export class Previews {
 
   /** Serves a read-only static folder (such as an unpacked example game) on its own isolated port. */
   async openStatic(key: string, folder: string): Promise<Preview> {
+    const hadServer = this.#servers.has(key);
     this.#touch(key);
     const canonical = await realpath(folder).catch(() => folder);
     this.#static.add(key);
     this.#noBridge.add(key);
     this.#served.set(key, canonical);
-    await this.#ensureServer(key);
+    await this.#ensureServer(key, hadServer);
     await this.#openOnLan(key);
     await this.#evictOverflow(key);
     return this.get(key)!;
+  }
+
+  /** Serves an individual project HTML document on its own local-only isolated port without bridge injection or builds. */
+  async openDocument(root: string, relFile: string, folder: string, isProjectRoot: boolean): Promise<{ url: string; root: string; file: string }> {
+    const canonicalRoot = await realpath(root).catch(() => path.resolve(root));
+    const key = documentPreviewKey(canonicalRoot, relFile);
+    const hadServer = this.#servers.has(key);
+    this.#touch(key);
+    const canonicalFolder = await realpath(folder).catch(() => folder);
+    this.#static.add(key);
+    this.#noBridge.add(key);
+    this.#localOnly.add(key);
+    this.#documents.set(key, {
+      ownerRoot: process.platform === "win32" ? canonicalRoot.toLowerCase() : canonicalRoot,
+      allow: (parts) => isAllowedDocumentAsset(parts, isProjectRoot),
+    });
+    this.#served.set(key, canonicalFolder);
+    await this.#ensureServer(key, hadServer);
+    await this.#evictOverflow(key);
+    const entryName = relFile.includes("/") ? relFile.slice(relFile.lastIndexOf("/") + 1) : relFile;
+    const base = this.get(key)!.url;
+    return { url: `${base}${encodeURIComponent(entryName)}`, root, file: relFile };
+  }
+
+  async closeDocument(root: string, relFile: string): Promise<boolean> {
+    const canonicalRoot = await realpath(root).catch(() => path.resolve(root));
+    return this.close(documentPreviewKey(canonicalRoot, relFile));
+  }
+
+  async closeProjectDocuments(root: string): Promise<void> {
+    const canonicalRoot = await realpath(root).catch(() => path.resolve(root));
+    const owner = process.platform === "win32" ? canonicalRoot.toLowerCase() : canonicalRoot;
+    const keys = [...this.#documents.entries()].filter(([, meta]) => meta.ownerRoot === owner).map(([key]) => key);
+    await Promise.all(keys.map((key) => this.close(key)));
   }
 
   get(root: string): Preview | undefined {
@@ -182,11 +263,7 @@ export class Previews {
     const known = this.#servers.get(root);
     if (!known) return false;
     this.#servers.delete(root);
-    this.#used.delete(root);
-    this.#served.delete(root);
-    this.#buildFolders.delete(root);
-    this.#noBridge.delete(root);
-    this.#static.delete(root);
+    this.#dropMetadata(root);
     this.#unwatch(root);
     await Promise.all([stop(known), this.#closeOnLan(root)]);
     return true;
@@ -331,9 +408,11 @@ export class Previews {
       }
       const servedRoot = this.#served.get(root) ?? root;
       const manifest = isStatic ? undefined : this.#manifest;
+      const allow = this.#documents.get(root)?.allow;
       void serveFile(servedRoot, request.url ?? "/", response, {
         ...(bridge ? { inject: BRIDGE_TAG } : {}),
         ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
+        ...(allow ? { allow } : {}),
         request,
       }).catch(() => response.destroy());
     };
@@ -384,6 +463,7 @@ export class Previews {
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */
   async #openOnLan(root: string): Promise<void> {
+    if (this.#localOnly.has(root)) return;
     const lan = this.#lan;
     const address = lan?.address();
     if (!lan || !address || this.#lanServers.has(root)) return;
@@ -455,10 +535,10 @@ export function previewModule(): EngineModule {
       (project, files) => publish("preview.changed", { project, files } satisfies PreviewChangedEvent),
       manifest,
     );
-    // A project being renamed: its preview stops, and starts again at the new folder when asked.
+    // A project being renamed: its preview and document previews stop, and start again at the new folder when asked.
     onRelease(async (root) => {
       clearBuildState(root);
-      await previews.close(root);
+      await Promise.all([previews.close(root), previews.closeProjectDocuments(root)]);
       return undefined;
     });
     catalog.register(
@@ -491,16 +571,56 @@ export function previewModule(): EngineModule {
       defineEntry({
         name: "preview",
         command: ["preview"],
-        summary: "Serve this project's folder and print its address",
+        summary: "Serve this project's folder or a standalone HTML file and print its address",
         description:
-          "Serves the project (the nearest folder with ohmygame.json, or this folder) on this computer, so a browser or `omg play` can open the game; a game a plugin builds (Godot) is built first when it changed, and its build is served. Running it again gives the same address; files are read fresh on every request. Previews stop with the engine.",
+          "Serves the project (the nearest folder with ohmygame.json, or this folder) on this computer, so a browser or `omg play` can open the game; a game a plugin builds (Godot) is built first when it changed, and its build is served. Pass --file <path> to preview an individual project HTML file on its own clean, local-only isolated port without running a build or disturbing the game preview. Running it again gives the same address; files are read fresh on every request. Previews stop with the engine.",
         risk: "write",
         scope: "project",
         input: Type.Object({
-          stop: Type.Optional(Type.Boolean({ description: "Stop this project's preview instead" })),
+          file: Type.Optional(Type.String({ minLength: 1, description: "A project-relative HTML file to preview on its own isolated port" })),
+          stop: Type.Optional(Type.Boolean({ description: "Stop this project's preview (or the --file document preview) instead" })),
         }),
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
+          if (input.file !== undefined) {
+            const rawFile = input.file.trim().replaceAll("\\", "/");
+            if (!rawFile || rawFile.includes("\0")) {
+              throw new EngineError("invalid_input", `${input.file} isn't a valid project HTML path.`);
+            }
+            const realRoot = await realpath(root).catch(() => path.resolve(root));
+            const normalized = normalizeProjectRelative(rawFile);
+            if (!normalized || !/\.html?$/i.test(normalized)) {
+              throw new EngineError("invalid_input", `${input.file} must be a project-relative .html or .htm file.`);
+            }
+            const candidate = path.resolve(realRoot, normalized);
+            if (!isWithinPath(realRoot, candidate)) {
+              throw new EngineError("invalid_input", `${input.file} isn't inside the project.`);
+            }
+            if (!isAllowedDocumentAsset(normalized.toLowerCase().split("/"), !normalized.includes("/"))) {
+              throw new EngineError("invalid_input", `${normalized} cannot be served as a document preview.`);
+            }
+            if (input.stop) {
+              const realStop = await realpath(candidate).catch(() => undefined);
+              const stopRel = realStop && isWithinPath(realRoot, realStop) ? (normalizeProjectRelative(relativePath(realRoot, realStop)) ?? normalized) : normalized;
+              const stopped = (await previews.closeDocument(root, stopRel)) || (stopRel !== normalized && (await previews.closeDocument(root, normalized)));
+              return { text: stopped ? `Stopped the preview of ${stopRel}.` : `No preview was running for ${stopRel}.`, data: { kind: "document", stopped, root, file: stopRel } };
+            }
+            const realFile = await realpath(candidate).catch(() => undefined);
+            if (!realFile) throw new EngineError("not_found", `There is no ${normalized} in the project.`);
+            if (!isWithinPath(realRoot, realFile)) {
+              throw new EngineError("invalid_input", `${normalized} leads outside the project.`);
+            }
+            const info = await stat(realFile).catch(() => undefined);
+            if (!info?.isFile()) throw new EngineError("invalid_input", `${normalized} is not a file.`);
+            const relFile = normalizeProjectRelative(relativePath(realRoot, realFile));
+            if (!relFile || !/\.html?$/i.test(relFile) || !isAllowedDocumentAsset(relFile.toLowerCase().split("/"), !relFile.includes("/"))) {
+              throw new EngineError("invalid_input", `${normalized} cannot be served as a document preview.`);
+            }
+            const serveFolder = path.dirname(realFile);
+            const isProjectRoot = samePath(serveFolder, realRoot);
+            const doc = await previews.openDocument(root, relFile, serveFolder, isProjectRoot);
+            return { text: doc.url, data: { kind: "document", root, file: doc.file, url: doc.url } };
+          }
           if (input.stop) {
             const stopped = await previews.close(root);
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };

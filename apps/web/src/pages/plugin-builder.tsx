@@ -2,7 +2,7 @@
 // writes in plugin/, with Check (`omg plugin check`), Use (`omg plugin dev`: linked, it loads again on every save)
 // and Publish (`omg plugin publish`, from the person's GitHub). Once in use its commands can be tried with a form made
 // from their input schema, and its pages show as they will in the app. What it asks for is listed beside them.
-import type { EntryDescriptor } from "@omg/protocol";
+import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_IDS, pluginCategoryName, toggleCategoryChip, type EntryDescriptor } from "@omg/protocol";
 import { Fragment, useEffect, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { pluginTitle, type projectClient, useCanManageHost } from "../engine.ts";
@@ -12,6 +12,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Textarea, useConfirm, type MenuEntry } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, usedCommands, usesAi } from "./plugin-shared.tsx";
+import { StarPromptInline } from "./star-cap.tsx";
 import { type ProjectPluginState, type ValidProjectPlugin } from "./studio-hooks.ts";
 
 type Client = ReturnType<typeof projectClient>;
@@ -21,6 +22,34 @@ const STARTERS = ["panel", "globalPanel", "command", "skill", "template"] as con
 type Schema = { type?: string | string[]; enum?: unknown[]; description?: string; default?: unknown; properties?: Record<string, Schema>; required?: string[] };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
+const KNOWN_PLUGIN_CATEGORY_IDS = new Set<string>(PLUGIN_CATEGORY_IDS);
+
+/** Resolves Discover category chips and publish override for a Plugin Studio project (1–3 canonical categories, primary first). */
+export function resolvePluginPublishCategories({
+  manifestCategories,
+  customCategories,
+}: {
+  manifestCategories?: readonly string[];
+  /** Explicit user selection after clicking category chips; undefined inherits from omg-plugin.json. */
+  customCategories?: readonly string[];
+}): {
+  selected: string[];
+  /** Categories to pass to `plugin_publish` when customized or when manifest categories need canonical sanitization. */
+  override?: string[];
+  /** True when 1–3 valid Discover categories are selected. */
+  valid: boolean;
+} {
+  const raw = manifestCategories ?? [];
+  const selected: string[] = [];
+  for (const id of customCategories ?? raw) {
+    if (KNOWN_PLUGIN_CATEGORY_IDS.has(id) && !selected.includes(id) && selected.length < MAX_PLUGIN_CATEGORIES) selected.push(id);
+  }
+  const valid = selected.length > 0;
+  const manifestDirty = raw.length !== selected.length || raw.some((id, idx) => id !== selected[idx]);
+  const override = valid && (customCategories !== undefined || manifestDirty) ? selected : undefined;
+  return { selected, override, valid };
+}
 
 export function PluginBuilder({
   client,
@@ -68,6 +97,12 @@ export function PluginBuilder({
 
   const title = pluginTitle(plugin);
   const pages = plugin.pages;
+  const categoryLabels = (plugin.categories ?? []).map((id) => {
+    const name = pluginCategoryName(id);
+    return name ? wordsIn(name) : id;
+  });
+  const warnings = plugin.warnings ?? [];
+  const askAiToFix = (details: string) => onPrompt?.(t("pluginBuilder.fixPrompt", { folder: plugin.relative, details }));
 
   const check = async () => {
     setBusy("check");
@@ -156,17 +191,49 @@ export function PluginBuilder({
             tone={checked.ok ? "success" : "danger"}
             title={checked.ok ? t("pluginBuilder.checkPassed") : t("pluginBuilder.checkFailed")}
             action={
-              <IconButton size="sm" label={t("common.close")} onClick={() => setChecked(undefined)}>
-                <X size="xs" />
-              </IconButton>
+              <>
+                {!checked.ok && onPrompt ? (
+                  <Button size="sm" variant="secondary" onClick={() => askAiToFix(checked.text)}>
+                    {t("pluginBuilder.fixWithAi")}
+                  </Button>
+                ) : null}
+                <IconButton size="sm" label={t("common.close")} onClick={() => setChecked(undefined)}>
+                  <X size="xs" />
+                </IconButton>
+              </>
             }
           >
             <pre className="plugin-builder-output">{checked.text}</pre>
           </Alert>
         ) : null}
         {plugin.problems.length ? (
-          <Alert tone="danger" title={t("pluginBuilder.problems")}>
+          <Alert
+            tone="danger"
+            title={t("pluginBuilder.problems")}
+            action={
+              onPrompt ? (
+                <Button size="sm" variant="secondary" onClick={() => askAiToFix(plugin.problems.join("\n"))}>
+                  {t("pluginBuilder.fixWithAi")}
+                </Button>
+              ) : undefined
+            }
+          >
             {plugin.problems.join("\n")}
+          </Alert>
+        ) : null}
+        {warnings.length ? (
+          <Alert
+            tone="info"
+            title={t("pluginBuilder.warningsFound")}
+            action={
+              onPrompt ? (
+                <Button size="sm" variant="secondary" onClick={() => askAiToFix(warnings.join("\n"))}>
+                  {t("pluginBuilder.fixWithAi")}
+                </Button>
+              ) : undefined
+            }
+          >
+            {warnings.join("\n")}
           </Alert>
         ) : null}
         {!plugin.linked && plugin.installedFrom ? (
@@ -274,6 +341,8 @@ export function PluginBuilder({
               </section>
             ) : null}
             <dl className="plugin-props">
+              <dt>{t("plugins.categoriesLabel")}</dt>
+              <dd>{categoryLabels.length ? categoryLabels.join("\u00a0· ") : t("pluginBuilder.noCategories")}</dd>
               <dt>{t("plugins.source")}</dt>
               <dd className="plugins-mono">{plugin.relative}/</dd>
             </dl>
@@ -419,7 +488,15 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const [published, setPublished] = useState<{ id: string; release: string }>();
+  const [customCategories, setCustomCategories] = useState<string[]>();
   const waiting = Boolean(account?.signIn);
+  const resolvedCategories = resolvePluginPublishCategories({
+    manifestCategories: plugin.categories,
+    customCategories,
+  });
+  const selectedCategories = resolvedCategories.selected;
+  const primaryCategory = selectedCategories[0] ? pluginCategoryName(selectedCategories[0]) : undefined;
+  const toggleCategory = (id: string) => setCustomCategories(toggleCategoryChip(selectedCategories, id, MAX_PLUGIN_CATEGORIES));
   const read = () =>
     client.run("github_status", {}).then((result) => {
       const next = result.data as Account;
@@ -472,7 +549,27 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
         {t("common.cancel")}
       </Button>
       {login ? (
-        <Button variant="primary" disabled={busy} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void act(async () => setPublished((await client.run("plugin_publish", { folder: plugin.folder }, { yes: true })).data as { id: string; release: string }))}>
+        <Button
+          variant="primary"
+          disabled={busy || !resolvedCategories.valid}
+          icon={busy ? <Spinner size="sm" /> : undefined}
+          onClick={() =>
+            void act(async () =>
+              setPublished(
+                (
+                  await client.run(
+                    "plugin_publish",
+                    {
+                      folder: plugin.folder,
+                      ...(resolvedCategories.override ? { categories: resolvedCategories.override } : {}),
+                    },
+                    { yes: true },
+                  )
+                ).data as { id: string; release: string },
+              ),
+            )
+          }
+        >
           {busy ? t("skillPublish.publishing") : t("skillPublish.publish")}
         </Button>
       ) : account?.signIn ? (
@@ -504,6 +601,7 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
             <CircleCheck size="lg" className="skill-publish-done-icon" />
             <strong>{t("pluginBuilder.published", { name: pluginTitle(plugin), version: plugin.version })}</strong>
             <p>{t("pluginBuilder.publishedHint", { id: published.id })}</p>
+            <StarPromptInline surface="plugin_publish" />
           </div>
         ) : !account ? (
           failed ? null : (
@@ -536,6 +634,28 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Va
                 </dd>
               </div>
             </dl>
+            <fieldset className="skill-publish-skills">
+              <legend>
+                {t("plugins.categoriesLabel")} ·{" "}
+                {primaryCategory
+                  ? t("pluginBuilder.primaryCategory", { name: wordsIn(primaryCategory), count: selectedCategories.length, max: MAX_PLUGIN_CATEGORIES })
+                  : t("pluginBuilder.categoriesHint")}
+              </legend>
+              <div className="skills-chips" role="group" aria-label={t("plugins.categoriesLabel")}>
+                {PLUGIN_CATEGORIES.map((each) => (
+                  <button
+                    key={each.id}
+                    type="button"
+                    className="skills-chip"
+                    aria-pressed={selectedCategories.includes(each.id)}
+                    disabled={busy || (!selectedCategories.includes(each.id) && selectedCategories.length >= MAX_PLUGIN_CATEGORIES)}
+                    onClick={() => toggleCategory(each.id)}
+                  >
+                    {wordsIn(each.name)}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
             <p className="plugin-publish-note">{t("pluginBuilder.summary", { version: plugin.version })}</p>
           </>
         ) : (

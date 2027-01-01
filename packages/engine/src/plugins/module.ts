@@ -4,11 +4,12 @@
 // the engine uses them. See docs/plugins.md.
 import { createHash } from "node:crypto";
 import { existsSync, watch } from "node:fs";
-import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import type { PluginEventData } from "@omg/protocol";
+import { Default } from "typebox/value";
+import { isLoopbackHostname, MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, type PluginEventData } from "@omg/protocol";
 import { type CallContext, defineEntry, requireLocal, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
@@ -16,20 +17,22 @@ import { changeSettings, chosenPlugin, claimStudioFolder, findProject, PROJECT_F
 import { ProjectRegistry } from "../project/registry.ts";
 import { DEFAULT_GITIGNORE, pluginTemplates, templatesOf } from "../project/templates.ts";
 import { skillsOf } from "../skills/library.ts";
+import { cleanBaseUrl, sameOrigin } from "../providers/custom.ts";
 import { providerKeys } from "../providers/module.ts";
 import { isOfficialSource, officialMarketSource, officialSharedProvider, PROVIDERS, sharedProvider } from "../providers/specs.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored } from "../core/stored.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
-import { BUNDLED_NAME, bundledFolder, bundledPluginsSync } from "./seeds.ts";
-import { checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
+import { BUNDLED_NAME, bundledFolder, bundledPluginsSync, providerMediaKinds } from "./seeds.ts";
+import { categoryNotes, checkEntry, ENDPOINT_ID, endpointOriginOf, endpointSecretKey, endpointSecretPrefix, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MAX_PLUGIN_ENDPOINTS, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, pluginSecretsStatus, readManifest, tooNew, validatePluginCategories, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
 import { ManagedProcesses } from "./processes.ts";
 import { agentPrograms, invalidatePluginAgents, pluginAgents, pluginProgram, pluginPrograms, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
 import { downloadPlugin, hydrateIndexIcons, indexUrl, keptIndex, type MarketPlugin, readIndex, refreshIntervalMs } from "./market.ts";
-import { type CachedPluginSpecs, type GitHubCachedRelease, type Installed, type PluginState as State, PluginStore, ReviewStore } from "./store.ts";
+import { type CachedPluginModels, type CachedPluginSpecs, type GitHubCachedRelease, type Installed, type PluginState as State, PluginStore, ReviewStore, type StoredPluginEndpoint } from "./store.ts";
+import { applyDynamicModels, type DynamicModelOverlay, modelSourceInput, modelSourceProblems, parseDynamicModels } from "./dynamic-models.ts";
 import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles, syncPluginSkill } from "./plugin-skill.ts";
 import { pluginFiles, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
@@ -40,23 +43,29 @@ import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { REPOSITORY_NAME_PATTERN } from "../github/commit.ts";
-import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
+import { cleanUserPath, expandTilde, isWithinPath, relativePath, samePath, shellPath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
 import { redactSecrets } from "../core/redact.ts";
 import { formatBytes } from "../share/pack.ts";
 
 /** What a plugin's keys are and where each goes, for lists and previews; an older bundled copy inherits secret titles from the shipped copy. */
-const keyFacts = (manifest: Manifest | undefined, shipped?: Manifest) => ({
-  keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
-  keyTitles: Object.fromEntries(
-    Object.entries(manifest?.secrets ?? {}).flatMap(([key, { title }]) => {
-      const resolved = title ?? shipped?.secrets[key]?.title;
-      return resolved ? [[key, resolved]] : [];
-    }),
-  ),
-  keyHosts: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
-});
+const keyFacts = (manifest: Manifest | undefined, shipped?: Manifest) => {
+  const optionalKeys = Object.entries(manifest?.secrets ?? {})
+    .filter(([, spec]) => Boolean(spec.optional))
+    .map(([key]) => key);
+  return {
+    keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
+    keyTitles: Object.fromEntries(
+      Object.entries(manifest?.secrets ?? {}).flatMap(([key, { title }]) => {
+        const resolved = title ?? shipped?.secrets[key]?.title;
+        return resolved ? [[key, resolved]] : [];
+      }),
+    ),
+    keyHosts: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
+    ...(optionalKeys.length ? { optionalKeys } : {}),
+  };
+};
 
 interface PluginLogEntry {
   at: string;
@@ -73,9 +82,41 @@ interface Loaded {
   manifest: Manifest;
   process?: PluginProcesses;
   entries: string[];
+  /** Base entry specs before dynamic model overlays are applied (for zero-spawn recompilation on refresh). */
+  baseSpecs?: EntrySpec[];
+  /** Code/folder identity base used with `baseSpecs` and secret digests to derive the models cache key. */
+  modelCacheBaseKey?: string;
+  /** Installed source recorded at load time (for computing effective shared-provider secret digests). */
+  modelCacheSource?: string;
+  /** True when the plugin was loaded from `plugins-spec-cache.json` and should clear it on load-failure errors. */
+  usedSpecCache?: boolean;
   problems: string[];
   incompatible?: string;
   fatalProblem?: boolean;
+}
+
+/** Extracts qualified model IDs currently advertised by a plugin's `provides` descriptors in the catalog. */
+function descriptorModelIds(entries: readonly Entry[]): string[] {
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (!entry.descriptor.provides) continue;
+    const owner = entry.descriptor.command[0]!;
+    const props = (entry.descriptor.input as { properties?: Record<string, { enum?: unknown[]; anyOf?: { const?: unknown }[]; const?: unknown }> }).properties;
+    const modelProp = props?.model;
+    const raw =
+      modelProp?.enum ??
+      modelProp?.anyOf?.map((item) => item.const) ??
+      (modelProp?.const !== undefined ? [modelProp.const] : undefined);
+    const emptyModelList =
+      (Array.isArray(modelProp?.enum) && modelProp.enum.length === 0) ||
+      (Array.isArray(modelProp?.anyOf) && modelProp.anyOf.length === 0);
+    if (Array.isArray(raw) && raw.length > 0) {
+      for (const value of raw) if (typeof value === "string") ids.push(`${owner}/${value}`);
+    } else if (!emptyModelList) {
+      ids.push(`${owner}/${entry.descriptor.command.slice(1).join("-")}`);
+    }
+  }
+  return ids;
 }
 
 /**
@@ -88,7 +129,7 @@ const comesInstalled = (manifest: Manifest, provides?: readonly MediaKind[]) =>
   Boolean(provides?.length) ||
   PROVIDERS.some((provider) => provider.plugin?.name === manifest.name);
 
-const TOOL_CATEGORIES = new Set(["engine", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "theme", "learning"]);
+const TOOL_CATEGORIES = new Set(PLUGIN_CATEGORIES.filter((category) => category.group !== "models" && category.group !== "agents").map((category) => category.id));
 
 /** Whether a plugin is a project tool, panel, or engine (rather than a global coding agent or AI model service). */
 function isProjectTool(manifest: Manifest | undefined, provides: readonly string[] = []): boolean {
@@ -97,7 +138,7 @@ function isProjectTool(manifest: Manifest | undefined, provides: readonly string
   const categories = manifest.categories ?? [];
   if (categories.includes("engine")) return true;
   if (manifest.agents?.length || categories.includes("agent")) return false;
-  if (provides.length || categories.includes("gateway")) return false;
+  if (provides.length || categories.includes("gateway") || categories.includes("model")) return false;
   if (Object.keys(manifest.secrets).length && !categories.some((category) => TOOL_CATEGORIES.has(category))) return false;
   return true;
 }
@@ -152,8 +193,83 @@ export function pluginsModule(): EngineModule {
     const loadKeys = (strict = false): Stored<Record<string, Record<string, string>>> => parseStored(keys.read({ strict }), {}, stringMapsOf);
     const ownKeys = () => loadKeys().value;
     let cachedSecrets: string[] | undefined;
-    const stopSharedSub = shared.onChange(() => {
+    const keyDigest = (value: string | undefined) => (value ? createHash("sha256").update(value).digest("hex") : "");
+    const sharedKeyDigests = new Map<string, string>(
+      Object.entries(shared.read()).map(([id, value]) => [id, keyDigest(value)]),
+    );
+    const publishSecretChanged = (plugin: string, key: string, configured: boolean) => {
+      publish("plugin.event", {
+        event: "secret.changed",
+        plugin,
+        data: { key, configured },
+      } satisfies PluginEventData);
+    };
+    type RefreshModelsResult = { text: string; data: { plugin: string; added: string[]; removed: string[]; total: number; models: string[]; truncated: boolean } };
+    interface RefreshFlight {
+      promise: Promise<RefreshModelsResult>;
+      controller: AbortController;
+      waiters: number;
+    }
+    const refreshingModels = new Map<string, RefreshFlight>();
+    const activeModelSources = new Set<string>();
+    const modelEpoch = new Map<string, number>();
+    const bumpModelEpoch = (name: string) => modelEpoch.set(name, (modelEpoch.get(name) ?? 0) + 1);
+    const awaitRefreshFlight = (flight: RefreshFlight, signal: AbortSignal): Promise<RefreshModelsResult> => {
+      if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Cancelled"));
+      flight.waiters++;
+      return new Promise<RefreshModelsResult>((resolve, reject) => {
+        let settled = false;
+        const release = () => {
+          if (settled) return false;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          flight.waiters = Math.max(0, flight.waiters - 1);
+          return true;
+        };
+        const onAbort = () => {
+          if (!release()) return;
+          if (flight.waiters === 0) flight.controller.abort();
+          reject(new EngineError("cancelled", "Cancelled"));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        flight.promise.then(
+          (result) => {
+            if (release()) resolve(result);
+          },
+          (cause) => {
+            if (release()) reject(cause);
+          },
+        );
+      });
+    };
+    let resetDynamicModelsRef: ((name: string) => Promise<void>) | undefined;
+    const stopSharedSub = shared.onChange((providerId) => {
       cachedSecrets = undefined;
+      const next = keyDigest(shared.read()[providerId]);
+      const prev = sharedKeyDigests.get(providerId) ?? "";
+      if (next === prev) return;
+      sharedKeyDigests.set(providerId, next);
+      const state = loadState().value.plugins;
+      const invalidated = new Set<string>();
+      for (const [name, current] of loaded) {
+        const source = state[name]?.source;
+        for (const [secret, spec] of Object.entries(current.manifest.secrets)) {
+          const provider = officialSharedProvider(name, secret, source, spec.hosts, approvedSharedHosts(name, secret));
+          if (provider?.id !== providerId) continue;
+          publishSecretChanged(name, secret, Boolean(next));
+          bumpModelEpoch(name);
+          invalidated.add(name);
+          if (prev && current.baseSpecs?.some((item) => item.provides && item.modelSource)) {
+            void resetDynamicModelsRef?.(name);
+          }
+        }
+      }
+      // Also clear cached dynamic models for a disabled official provider plugin when its shared key rotates/clears.
+      const officialPlugin = PROVIDERS.find((item) => item.id === providerId)?.plugin?.name;
+      if (officialPlugin && !invalidated.has(officialPlugin)) {
+        bumpModelEpoch(officialPlugin);
+        void resetDynamicModelsRef?.(officialPlugin);
+      }
     });
     const collectSecrets = (): string[] => [
       ...Object.values(ownKeys()).flatMap((map) => Object.values(map)),
@@ -183,17 +299,80 @@ export function pluginsModule(): EngineModule {
         return undefined;
       }
     };
+    const loadEndpoints = () => store.readEndpoints();
+    const endpointsFor = (name: string, allEndpoints = loadEndpoints().value): Record<string, StoredPluginEndpoint> => allEndpoints[name] ?? {};
+    const endpointRowsFor = (name: string, allKeys = ownKeys(), allEndpoints = loadEndpoints().value) =>
+      Object.entries(endpointsFor(name, allEndpoints)).map(([id, ep]) => {
+        const origin = endpointOriginOf(ep.url);
+        return {
+          id,
+          ...(ep.label ? { label: ep.label } : {}),
+          url: ep.url,
+          hasSecret: Boolean(origin && allKeys[name]?.[endpointSecretKey(id, origin)]),
+        };
+      });
+    const requireEndpointsManifest = async (plugin: string) => {
+      const state = await readState();
+      const installedState = installedOf(state, plugin);
+      const current = loaded.get(plugin);
+      const shipped =
+        !current && !installedState
+          ? bundledPluginsSync(release).find((each) => each.manifest.name === plugin && comesInstalled(each.manifest, each.provides))
+          : undefined;
+      const manifest =
+        current?.manifest ??
+        (installedState
+          ? await readManifest(installedState.dev ? installedState.source : path.join(folder, plugin)).catch(() => undefined)
+          : shipped?.manifest);
+      if (!manifest) throw new EngineError("not_found", `No installed plugin ${plugin}`, { next: "omg plugin list" });
+      if (!manifest.endpoints) throw new EngineError("invalid_input", `${plugin} does not declare user-configured endpoints.`);
+      return { manifest, shipped };
+    };
+    const effectivePluginKeys = (
+      name: string,
+      manifest: Manifest,
+      source: string | undefined,
+      allOwn = ownKeys(),
+      providers = shared.read(),
+    ): Record<string, string> => {
+      const own = { ...allOwn[name] };
+      for (const [secret, spec] of Object.entries(manifest.secrets)) {
+        const provider = officialSharedProvider(name, secret, source, spec.hosts, approvedSharedHosts(name, secret));
+        if (provider && providers[provider.id]) own[secret] = providers[provider.id]!;
+      }
+      return own;
+    };
+    /** Composite cache key binding cached dynamic models to plugin code/folder, base specs, endpoints, and secret digests (never raw secrets). */
+    const computeModelCacheKey = (
+      name: string,
+      manifest: Manifest,
+      source: string | undefined,
+      baseKey: string | undefined,
+      baseSpecs: readonly EntrySpec[],
+    ): string | undefined => {
+      if (!baseKey || !baseSpecs.some((spec) => spec.provides && spec.modelSource)) return undefined;
+      const effective = effectivePluginKeys(name, manifest, source);
+      const secrets = Object.keys(manifest.secrets)
+        .sort()
+        .map((key) => [key, keyDigest(effective[key])]);
+      const endpoints = manifest.endpoints
+        ? Object.entries(endpointsFor(name))
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([id, ep]) => {
+              const origin = endpointOriginOf(ep.url);
+              return [id, ep.url, keyDigest(origin ? effective[endpointSecretKey(id, origin)] : undefined)];
+            })
+        : [];
+      return createHash("sha256").update(JSON.stringify({ baseKey, specs: baseSpecs, secrets, endpoints })).digest("hex");
+    };
     /** The keys plugins use: their own, with a provider's shared key only for its official plugin and approved hosts. */
     const readKeys = (): Record<string, Record<string, string>> => {
       const state = loadState().value.plugins;
       const all = ownKeys();
       const providers = shared.read();
       for (const [name, current] of loaded) {
-        const source = state[name]?.source;
-        for (const [secret, spec] of Object.entries(current.manifest.secrets)) {
-          const provider = officialSharedProvider(name, secret, source, spec.hosts, approvedSharedHosts(name, secret));
-          if (provider && providers[provider.id]) (all[name] ??= {})[secret] = providers[provider.id]!;
-        }
+        const effective = effectivePluginKeys(name, current.manifest, state[name]?.source, all, providers);
+        if (Object.keys(effective).length) all[name] = effective;
       }
       return all;
     };
@@ -214,12 +393,13 @@ export function pluginsModule(): EngineModule {
     interface StagedRetentionPurge {
       dataBackup?: string;
       previousKeys?: Record<string, string>;
+      previousEndpoints?: Record<string, StoredPluginEndpoint>;
       previousPrograms: [string, string][];
     }
 
     /**
-     * Stages cleanup of keys, AI consent, program overrides, and `plugin-data/<name>` left by `--keep-data` when a
-     * different source installs the same plugin name. Keeps backups inside `stageParent` so rollback restores them intact.
+     * Stages cleanup of keys, endpoints, AI consent, program overrides, and `plugin-data/<name>` left by `--keep-data`
+     * when a different source installs the same plugin name. Keeps backups inside `stageParent` so rollback restores them intact.
      */
     const stageRetainedPurge = async (
       state: State,
@@ -234,9 +414,11 @@ export function pluginsModule(): EngineModule {
       delete state.retained![name];
       if (!Object.keys(state.retained!).length) delete state.retained;
       if (sameOwner) return undefined;
-      // Refuse cross-owner installation if existing keys cannot be read cleanly, so a new owner never inherits stale secrets later.
+      // Refuse cross-owner installation if existing keys or endpoints cannot be read cleanly, so a new owner never inherits stale secrets/origins later.
       const loadedKeys = loadKeys(true);
       refuseUnreadable(loadedKeys, `The plugin keys (in ${keys.keptIn})`);
+      const loadedEndpoints = loadEndpoints();
+      refuseUnreadable(loadedEndpoints, store.endpointsFile);
       const purge: StagedRetentionPurge = { previousPrograms: [] };
       const dataPath = dataOf(name);
       try {
@@ -245,6 +427,12 @@ export function pluginsModule(): EngineModule {
           const backup = path.join(stageParent, "retained-data");
           await replaceFile(dataPath, backup);
           purge.dataBackup = backup;
+        }
+        const allEndpoints = { ...loadedEndpoints.value };
+        if (Object.hasOwn(allEndpoints, name) && allEndpoints[name]) {
+          purge.previousEndpoints = { ...allEndpoints[name] };
+          delete allEndpoints[name];
+          await store.writeEndpoints(allEndpoints);
         }
         const all = loadedKeys.value;
         if (Object.hasOwn(all, name) && all[name]) {
@@ -272,6 +460,16 @@ export function pluginsModule(): EngineModule {
     const restoreRetainedPurge = async (name: string, purge: StagedRetentionPurge | undefined): Promise<boolean> => {
       if (!purge) return true;
       let ok = true;
+      if (purge.previousEndpoints) {
+        try {
+          const allEndpoints = { ...loadEndpoints().value };
+          allEndpoints[name] = { ...purge.previousEndpoints };
+          await store.writeEndpoints(allEndpoints);
+        } catch (cause) {
+          log(`plugin ${name}: failed to restore retained endpoints: ${cause instanceof Error ? cause.message : String(cause)}`);
+          ok = false;
+        }
+      }
       if (purge.previousKeys) {
         try {
           const all = ownKeys();
@@ -332,7 +530,17 @@ export function pluginsModule(): EngineModule {
         } satisfies PluginEventData);
       },
     });
-    const { dataOf, programAt, toEntries, pageCall } = pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries: (name) => loaded.get(name)?.entries ?? [], processes });
+    const { dataOf, programAt, toEntries, pageCall } = pluginHost({
+      home,
+      catalog,
+      ask,
+      readKeys,
+      readEndpoints: endpointsFor,
+      allowsAi,
+      ownEntries: (name) => loaded.get(name)?.entries ?? [],
+      processes,
+      isRefreshingModels: (name) => activeModelSources.has(name),
+    });
 
     /** The entries a plugin calls, with their commands where this engine has them. */
     const usesOf = (manifest: { uses?: string[] } | undefined) =>
@@ -342,11 +550,12 @@ export function pluginsModule(): EngineModule {
       });
 
 
-    /** What doesn't fit between its manifest and the entries it loaded: an entry "web" names that it hasn't. */
-    const wiringProblems = (manifest: Manifest, entries: Entry[]): string[] => {
+    /** What doesn't fit between its manifest and the entries it loaded: an entry "web" or `modelSource` names that it hasn't. */
+    const wiringProblems = (manifest: Manifest, entries: Entry[], specs?: readonly EntrySpec[]): string[] => {
       const has = (entry: string) => entries.some((each) => each.descriptor.name === `${entryPrefix(manifest.name)}_${entry}`);
       const problems: string[] = [];
       if (manifest.web && !has(manifest.web.build)) problems.push(`"web" builds with ${manifest.web.build}, which isn't one of its entries`);
+      if (specs) problems.push(...modelSourceProblems(specs));
       return problems;
     };
 
@@ -354,12 +563,83 @@ export function pluginsModule(): EngineModule {
     const deleteSpecCache = (name: string) => store.deleteSpecCache(name, () => closing);
     const readValidCachedSpecs = (name: string, version: string, sha256: string, snapshot?: Record<string, CachedPluginSpecs>) =>
       store.readValidCachedSpecs(name, version, sha256, snapshot);
+    const setModelsCache = (name: string, entry: CachedPluginModels) => store.setModelsCache(name, entry, () => closing);
+    const deleteModelsCache = (name: string) => store.deleteModelsCache(name, () => closing);
+    const readValidCachedModels = (
+      name: string,
+      version: string,
+      sha256: string,
+      baseSpecs: readonly EntrySpec[],
+      snapshot?: Record<string, CachedPluginModels>,
+    ) => store.readValidCachedModels(name, version, sha256, baseSpecs, snapshot);
+
+    const applyOverlaysToSpecs = (
+      baseSpecs: readonly EntrySpec[],
+      overlays: Record<string, DynamicModelOverlay> | undefined,
+    ): EntrySpec[] => {
+      if (!overlays) return [...baseSpecs];
+      return baseSpecs.map((spec) => {
+        const overlay = spec.provides && spec.modelSource ? overlays[spec.name] : undefined;
+        if (!overlay) return spec;
+        const applied = applyDynamicModels(spec, overlay);
+        return "spec" in applied ? applied.spec : spec;
+      });
+    };
+
+    const buildLoadedEntries = (
+      name: string,
+      manifest: Manifest,
+      runner: PluginProcesses,
+      specs: readonly EntrySpec[],
+      usedSpecCache: boolean,
+    ) => {
+      const onRunFailure = usedSpecCache
+        ? (cause: unknown, entryName: string) => {
+            if (!(cause instanceof EngineError) || cause.code !== "failed") return;
+            const loadFailed = cause.message.startsWith(`Plugin ${name} couldn't load:`) || cause.message.startsWith(`Plugin ${name} didn't load `);
+            if (loadFailed || cause.message === `No entry ${entryName}`) return deleteSpecCache(name);
+          }
+        : undefined;
+      return toEntries(name, manifest, runner, specs as unknown[], onRunFailure ? { onRunFailure } : undefined);
+    };
+
+    /** Restores a loaded plugin's static baseline model schemas (must run inside `exclusive`). */
+    const restoreBaselineEntries = (name: string): boolean => {
+      const current = loaded.get(name);
+      if (!current?.process || !current.baseSpecs?.some((spec) => spec.provides && spec.modelSource)) return false;
+      const made = buildLoadedEntries(name, current.manifest, current.process, current.baseSpecs, Boolean(current.usedSpecCache));
+      const prepared = catalog.prepareGroupReplacement(`plugin:${name}`, made.entries);
+      if (prepared.problems.length) return false;
+      const changed = catalog.commitGroupReplacement(prepared);
+      current.entries = prepared.entries.map((entry) => entry.descriptor.name);
+      return changed;
+    };
+
+    /** Unified post-mutation transition when a plugin's keys or endpoints change (must run inside `exclusive`). */
+    const onConfigMutation = async (name: string, { resetModels, notifyProviders }: { resetModels: boolean; notifyProviders: boolean }): Promise<void> => {
+      bumpModelEpoch(name);
+      await deleteModelsCache(name);
+      const changed = resetModels ? restoreBaselineEntries(name) : false;
+      const providesMedia = Boolean(
+        loaded.get(name)?.entries.some((entryName) => catalog.get(entryName)?.descriptor.provides) || loadState().value.plugins[name]?.provides?.length,
+      );
+      if (changed || (notifyProviders && providesMedia)) publish("providers.changed", { provider: name });
+    };
+
+    /** Clears cached dynamic models and restores static baseline schemas after a key is replaced or cleared. */
+    const resetDynamicModels = (name: string): Promise<void> =>
+      exclusive(async () => {
+        if (closing) return;
+        await onConfigMutation(name, { resetModels: true, notifyProviders: false });
+      });
+    resetDynamicModelsRef = resetDynamicModels;
 
     interface LoadOptions {
       useCache?: boolean;
       oneShotDiscovery?: boolean;
       strictCatalog?: boolean;
       specSnapshot?: Record<string, CachedPluginSpecs>;
+      modelsSnapshot?: Record<string, CachedPluginModels>;
       specBatch?: Map<string, CachedPluginSpecs | null>;
       pendingCatalog?: { group: string; entries: Entry[]; strict?: boolean }[];
     }
@@ -425,14 +705,19 @@ export function pluginsModule(): EngineModule {
             options.useCache && canCache && digest && existsSync(entriesFile)
               ? readValidCachedSpecs(name, manifest.version, digest, options.specSnapshot)
               : undefined;
+          const modelCacheBaseKey = installed?.dev ? `dev:${path.resolve(installed.source)}` : digest;
+          const modelCacheSource = installed?.source;
+          let baseSpecs: EntrySpec[];
           let made: { entries: Entry[]; specs: EntrySpec[]; problems: string[] };
+          const usedSpecCache = Boolean(cached);
+          const cachedOverlaysFor = (specs: readonly EntrySpec[]) => {
+            if (options.modelsSnapshot && !(name in options.modelsSnapshot)) return undefined;
+            const modelCacheKey = computeModelCacheKey(name, manifest, modelCacheSource, modelCacheBaseKey, specs);
+            return modelCacheKey ? readValidCachedModels(name, manifest.version, modelCacheKey, specs, options.modelsSnapshot) : undefined;
+          };
           if (cached) {
-            const onRunFailure = (cause: unknown, entryName: string) => {
-              if (!(cause instanceof EngineError) || cause.code !== "failed") return;
-              const loadFailed = cause.message.startsWith(`Plugin ${name} couldn't load:`) || cause.message.startsWith(`Plugin ${name} didn't load `);
-              if (loadFailed || cause.message === `No entry ${entryName}`) return deleteSpecCache(name);
-            };
-            made = toEntries(name, manifest, runner, cached, { onRunFailure });
+            baseSpecs = cached;
+            made = buildLoadedEntries(name, manifest, runner, applyOverlaysToSpecs(baseSpecs, cachedOverlaysFor(baseSpecs)), true);
           } else {
             let rawEntries: unknown[];
             inFlightRunners.add(runner);
@@ -449,11 +734,19 @@ export function pluginsModule(): EngineModule {
               runner.stop();
               return undefined;
             }
-            made = toEntries(name, manifest, runner, rawEntries);
-            if (canCache && digest && !made.problems.length) {
-              await recordSpec({ version: manifest.version, sha256: digest, release: cacheRelease, specs: made.specs });
+            const parsed = toEntries(name, manifest, runner, rawEntries);
+            baseSpecs = parsed.specs;
+            if (canCache && digest && !parsed.problems.length) {
+              await recordSpec({ version: manifest.version, sha256: digest, release: cacheRelease, specs: baseSpecs });
             } else {
               await recordSpec(null);
+            }
+            const overlays = cachedOverlaysFor(baseSpecs);
+            if (overlays) {
+              const overlaid = buildLoadedEntries(name, manifest, runner, applyOverlaysToSpecs(baseSpecs, overlays), false);
+              made = { entries: overlaid.entries, specs: overlaid.specs, problems: [...parsed.problems, ...overlaid.problems] };
+            } else {
+              made = parsed;
             }
           }
           if (closing) {
@@ -462,24 +755,46 @@ export function pluginsModule(): EngineModule {
           }
           const { entries, problems } = made;
           const strict = options.strictCatalog === true;
-          const preWiring = wiringProblems(manifest, entries);
+          const preWiring = wiringProblems(manifest, entries, baseSpecs);
           if (strict && (preWiring.length > 0 || (entries.length === 0 && problems.length > 0))) {
             runner.stop();
             state = { manifest, entries: [], problems: [...problems, ...preWiring], fatalProblem: true };
           } else {
+            const cacheFields = {
+              baseSpecs,
+              ...(modelCacheBaseKey ? { modelCacheBaseKey } : {}),
+              ...(modelCacheSource ? { modelCacheSource } : {}),
+              usedSpecCache,
+            };
             // Loaded before the catalog says it changed, so what reads the plugin then finds it.
-            loaded.set(name, { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems] });
+            loaded.set(name, {
+              ...state,
+              entries: entries.map((entry) => entry.descriptor.name),
+              ...cacheFields,
+              problems: [...problems],
+            });
             const catalogProblems = applyCatalog(entries, strict);
             problems.push(...catalogProblems);
             if (strict && catalogProblems.length) {
               runner.stop();
               state = { manifest, entries: [], problems, fatalProblem: true };
             } else if (options.pendingCatalog) {
-              state = { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems, ...preWiring] };
+              state = {
+                ...state,
+                entries: entries.map((entry) => entry.descriptor.name),
+                ...cacheFields,
+                problems: [...problems, ...preWiring],
+              };
             } else {
               const registered = entries.filter((entry) => catalog.get(entry.descriptor.name) === entry);
-              const postWiring = wiringProblems(manifest, registered);
-              state = { ...state, entries: registered.map((entry) => entry.descriptor.name), problems: [...problems, ...postWiring], ...(postWiring.length ? { fatalProblem: true } : {}) };
+              const postWiring = wiringProblems(manifest, registered, baseSpecs);
+              state = {
+                ...state,
+                entries: registered.map((entry) => entry.descriptor.name),
+                ...cacheFields,
+                problems: [...problems, ...postWiring],
+                ...(postWiring.length ? { fatalProblem: true } : {}),
+              };
             }
           }
         } catch (cause) {
@@ -510,6 +825,7 @@ export function pluginsModule(): EngineModule {
     };
 
     const unload = async (name: string) => {
+      bumpModelEpoch(name);
       watchers.get(name)?.();
       watchers.delete(name);
       loaded.get(name)?.process?.stop();
@@ -549,7 +865,19 @@ export function pluginsModule(): EngineModule {
     };
 
     /** A folder named on the command line, from the caller's folder. */
-    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(given));
+    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(cleanUserPath(given, cwd)));
+
+    /** Resolves `given` to its canonical existing directory for `plugin_dev`, or throws `not_found` / `invalid_input`. */
+    const existingFolder = async (given: string, cwd: string | undefined): Promise<string> => {
+      const target = folderOf(given, cwd);
+      const root = await realpath(target).catch(() => {
+        throw new EngineError("not_found", `No folder ${target}`);
+      });
+      if (!(await stat(root).catch(() => undefined))?.isDirectory()) {
+        throw new EngineError("invalid_input", `${target} is not a folder`);
+      }
+      return root;
+    };
 
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
     const stage = async (
@@ -561,8 +889,9 @@ export function pluginsModule(): EngineModule {
       const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
       const cleanup = () => rm(dir, { recursive: true, force: true });
       try {
-        const trimmed = source.trim();
-        const local = folderOf(trimmed, cwd);
+        const trimmed = cleanUserPath(source, cwd);
+        const local = path.resolve(cwd ?? process.cwd(), expandTilde(trimmed));
+        const isTilde = trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\");
         let root: string;
         let recorded: string;
         // A bundled plugin's name wins over a folder of that name here, and so does OhMyGame's own in the index
@@ -576,11 +905,17 @@ export function pluginsModule(): EngineModule {
         } else if (official) {
           root = await unpack(await downloadPlugin(official, config.get("plugins.download").value), dir, official.id);
           recorded = `market:${official.id}`;
-        } else if (existsSync(local) || trimmed.startsWith(".") || path.isAbsolute(trimmed)) {
-          if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
+        } else if (existsSync(local) || trimmed.startsWith(".") || path.isAbsolute(trimmed) || isTilde) {
+          const info = await stat(local).catch(() => undefined);
+          if (!info) throw new EngineError("not_found", `No folder ${local}`);
+          if (!info.isDirectory()) throw new EngineError("invalid_input", `${local} is not a folder`);
+          const realLocal = await realpath(local);
+          if (!existsSync(path.join(realLocal, MANIFEST))) {
+            throw new EngineError("invalid_input", `No ${MANIFEST} in ${realLocal}`);
+          }
           root = path.join(dir, "plugin");
-          await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
-          recorded = local;
+          await cp(realLocal, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
+          recorded = realLocal;
         } else {
           if (BUNDLED_NAME.test(trimmed))
             throw new EngineError("invalid_input", `${trimmed} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${trimmed} in the plugin index`, { next: "omg plugin list --all" });
@@ -643,6 +978,7 @@ export function pluginsModule(): EngineModule {
         // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
         `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with OhMyGame" : source.startsWith("market:") ? ` from the plugin index (${source.slice("market:".length)}, checked and signed)` : ` from ${source}`}: ${wordsIn(manifest.description)}`,
         `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${wordsIn(about)}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
+        ...(manifest.endpoints ? [`Endpoints: ${wordsIn(manifest.endpoints.about)} (you choose each server URL and optional HTTPS/localhost secret)`] : []),
         ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${wordsIn(about)})`).join("; ")}, in the project's folder`] : []),
         ...(manifest.agents?.length ? [`Agents: ${manifest.agents.map((agent) => `${agent.title} (${agent.id}, runs ${[agent.command, ...(agent.args ?? [])].join(" ")})`).join("; ")}`] : []),
@@ -670,8 +1006,8 @@ export function pluginsModule(): EngineModule {
       source: string;
       /** Set when there's a newer version to put in place. */
       staged?: Staged;
-      /** New keys, keys sent to more hosts than before (key → the new hosts), new programs, and added/changed agents. */
-      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[]; uses: string[]; agents: string[] };
+      /** New keys, keys sent to more hosts than before (key → the new hosts), new endpoints capability, new programs, and added/changed agents. */
+      changes: { secrets: string[]; keyHosts: Record<string, string[]>; endpoints?: boolean; programs: string[]; uses: string[]; agents: string[] };
       /** Why there's nothing to do, when there isn't. */
       note: string;
     }
@@ -880,6 +1216,7 @@ export function pluginsModule(): EngineModule {
                     .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
                     .filter(([, added]) => added.length),
                 ),
+                ...(next.endpoints && !earlier?.endpoints ? { endpoints: true } : {}),
                 programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
                 uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
                 agents: (next.agents ?? [])
@@ -906,12 +1243,13 @@ export function pluginsModule(): EngineModule {
 
     const describeUpdate = (plan: UpdatePlan) => {
       if (!plan.staged) return plan.note;
-      const { secrets, keyHosts, programs, uses, agents } = plan.changes;
+      const { secrets, keyHosts, endpoints, programs, uses, agents } = plan.changes;
       const keys = plan.staged.manifest.secrets;
       return [
         `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with OhMyGame" : ` from ${plan.source}`}: ${wordsIn(plan.staged.manifest.description)}`,
         ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${wordsIn(keys[key]!.about)}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
         ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
+        ...(endpoints && plan.staged.manifest.endpoints ? [`Now accepts user-configured endpoints: ${wordsIn(plan.staged.manifest.endpoints.about)}`] : []),
         ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
         ...(agents.length ? [`Now adds agents: ${agents.join("; ")}`] : []),
         ...(uses.length ? [`Now calls: ${uses.map((wanted) => { const entry = catalog.get(wanted)?.descriptor; return entry ? `omg ${entry.command.join(" ")}` : wanted; }).join(", ")}`] : []),
@@ -979,6 +1317,12 @@ export function pluginsModule(): EngineModule {
                 allKeys[nextManifest.name] = { ...allKeys[name], ...allKeys[nextManifest.name] };
                 delete allKeys[name];
                 writeKeys(allKeys);
+              }
+              const allEndpoints = { ...loadEndpoints().value };
+              if (Object.hasOwn(allEndpoints, name) && allEndpoints[name]) {
+                allEndpoints[nextManifest.name] = { ...allEndpoints[name], ...allEndpoints[nextManifest.name] };
+                delete allEndpoints[name];
+                await store.writeEndpoints(allEndpoints);
               }
               if (existsSync(dataOf(name)) && !existsSync(dataOf(nextManifest.name))) {
                 await replaceFile(dataOf(name), dataOf(nextManifest.name)).catch(() => {});
@@ -1111,7 +1455,7 @@ export function pluginsModule(): EngineModule {
             seen.add(entry.descriptor.name);
             seen.add(command);
           }
-          problems.push(...wiringProblems(manifest, entries));
+          problems.push(...wiringProblems(manifest, entries, made.specs));
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           for (const value of specs) {
             const spec = checkEntry(value);
@@ -1317,10 +1661,21 @@ export function pluginsModule(): EngineModule {
           await persistProvides(manifest.name, providesFromEntries(result.entries));
         }
         committed = true;
+        if (stagedPurge?.previousKeys) {
+          for (const key of Object.keys(stagedPurge.previousKeys)) {
+            if (!key.startsWith("endpoint:")) publishSecretChanged(manifest.name, key, false);
+          }
+        }
         if (!options.silent) {
           publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
         }
-        const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
+        const effectiveKeys = readKeys()[manifest.name] ?? {};
+        const secretStatus = pluginSecretsStatus(
+          manifest.secrets,
+          Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(effectiveKeys[key])])),
+          { endpointsDeclared: Boolean(manifest.endpoints), endpointCount: Object.keys(endpointsFor(manifest.name)).length },
+        );
+        const missing = secretStatus.missingKeys;
         const lines = [
           keepDisabled
             ? `Installed ${manifest.name} ${manifest.version} (remains disabled)`
@@ -1513,7 +1868,14 @@ export function pluginsModule(): EngineModule {
         throw new EngineError("not_found", `No plugin page ${page}`);
       }
       const { ask: why } = pageCall(name, current.manifest, entry.descriptor.name);
-      const given = (entry.descriptor.name === "chat_start" || entry.descriptor.name === "chats") && input && typeof input === "object" ? { ...input, panel: page } : input;
+      let given = (entry.descriptor.name === "chat_start" || entry.descriptor.name === "chats") && input && typeof input === "object" ? { ...input, panel: page } : input;
+      if (entry.descriptor.name === "plugin_refresh_models") {
+        const record = given && typeof given === "object" && !Array.isArray(given) ? (given as Record<string, unknown>) : {};
+        if (record.plugin !== undefined && record.plugin !== name) {
+          throw new EngineError("unauthorized", `The ${name} page may only refresh its own models, not ${String(record.plugin)}`);
+        }
+        given = { ...record, plugin: name };
+      }
       if (!why) return { input: given };
       const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : name;
       const command = `omg ${entry.descriptor.command.join(" ")}`;
@@ -1569,6 +1931,7 @@ export function pluginsModule(): EngineModule {
                 ...previewAgents(manifest),
                 secrets: Object.keys(manifest.secrets),
                 ...keyFacts(manifest),
+                ...(manifest.endpoints ? { endpoints: manifest.endpoints } : {}),
                 uses: usesOf(manifest),
                 code: Boolean(manifest.entries),
                 ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
@@ -1954,7 +2317,7 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const { root, manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
           const pages = manifest.pages?.length ?? 0;
-          const notes: string[] = [];
+          const notes: string[] = [...(await categoryNotes(root))];
           if (pages) {
             for (const file of files) {
               if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
@@ -2003,20 +2366,44 @@ export function pluginsModule(): EngineModule {
         input: Type.Object({
           folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }),
           repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: REPOSITORY_NAME_PATTERN, description: "The repository's name; the plugin's by default" })),
+          categories: Type.Optional(
+            Type.Array(Type.String({ minLength: 1 }), {
+              minItems: 1,
+              maxItems: MAX_PLUGIN_CATEGORIES,
+              description: "1–3 Discover categories (primary first), written into the published omg-plugin.json without editing local files",
+            }),
+          ),
         }),
         preview: async (input, context) => {
           const login = GitHubAccount.for(home).view().login;
           if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
-          const { manifest, files, size } = await checked(input.folder, context);
+          const override = input.categories ? validatePluginCategories(input.categories) : undefined;
+          const { root, manifest, files, size } = await checked(input.folder, context);
+          const effectiveCategories = override ?? manifest.categories ?? [];
           const repository = `github.com/${login}/${input.repository ?? manifest.name}`;
+          const warnings = override ? [] : await categoryNotes(root);
           return {
-            text: `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and OhMyGame's plugin index lists it as ${login.toLowerCase()}/${manifest.name}.`,
-            data: { login, repository: `https://${repository}`, id: `${login.toLowerCase()}/${manifest.name}`, name: manifest.name, version: manifest.version, files: files.length },
+            text: [
+              `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and OhMyGame's plugin index lists it as ${login.toLowerCase()}/${manifest.name}.`,
+              ...(effectiveCategories.length ? [`Categories: ${effectiveCategories.join(", ")}`] : []),
+              ...warnings.map((warning) => `Warning: ${warning}`),
+            ].join("\n"),
+            data: {
+              login,
+              repository: `https://${repository}`,
+              id: `${login.toLowerCase()}/${manifest.name}`,
+              name: manifest.name,
+              version: manifest.version,
+              files: files.length,
+              ...(effectiveCategories.length ? { categories: effectiveCategories } : {}),
+              ...(warnings.length ? { warnings } : {}),
+            },
           };
         },
         run: async (input, context) => {
+          const override = input.categories ? validatePluginCategories(input.categories) : undefined;
           const { root, manifest, files } = await checked(input.folder, context);
-          const published = await GitHubAccount.for(home).session((github) => publishPlugin(github, root, manifest, files, input.repository));
+          const published = await GitHubAccount.for(home).session((github) => publishPlugin(github, root, manifest, files, input.repository, undefined, override));
           return { text: `Published ${manifest.name} ${manifest.version}: ${published.release} (${published.asset}).`, data: published };
         },
       }),
@@ -2045,15 +2432,16 @@ export function pluginsModule(): EngineModule {
           const realFound = await realpath(found);
           const storedState = await readState();
           const installed = storedState.plugins[manifest.name];
-          const linked = Boolean(installed?.dev && installed.source === realFound);
+          const linked = Boolean(installed?.dev && samePath(installed.source, realFound));
           const scope = linked ? (installed?.studio ? ("studio" as const) : ("global" as const)) : undefined;
-          const previousName = !linked ? Object.entries(storedState.plugins).find(([, each]) => each.dev && each.source === realFound)?.[0] : undefined;
+          const previousName = !linked ? Object.entries(storedState.plugins).find(([, each]) => each.dev && samePath(each.source, realFound))?.[0] : undefined;
           const current = linked
             ? (loaded.get(manifest.name) ?? (installed?.studio ? await ensureStudioLoaded(manifest.name) : undefined))
             : previousName
               ? loaded.get(previousName)
               : undefined;
           const icon = await iconOf(found, manifest);
+          const warnings = await categoryNotes(found);
           const setKeys = readKeys()[manifest.name] ?? {};
           const plugin = {
             folder: found,
@@ -2062,6 +2450,8 @@ export function pluginsModule(): EngineModule {
             ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
             version: manifest.version,
             description: manifest.description,
+            categories: manifest.categories ?? [],
+            ...(warnings.length ? { warnings } : {}),
             ...(icon ? { icon } : {}),
             keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[key])])),
             ...keyFacts(manifest),
@@ -2100,9 +2490,7 @@ export function pluginsModule(): EngineModule {
           reviewId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "Optional review token from the preview step binding approval to the exact reviewed folder" })),
         }),
         preview: async (input, context) => {
-          const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
-            throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
-          });
+          const root = await existingFolder(input.folder, context.cwd);
           const manifest = await readManifest(root);
           runnable(manifest);
           await replaceable(manifest.name, root);
@@ -2139,9 +2527,7 @@ export function pluginsModule(): EngineModule {
           };
         },
         run: async (input, context) => {
-          const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
-            throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
-          });
+          const root = await existingFolder(input.folder, context.cwd);
           let studioRoot: string | undefined;
           if (input.studio) {
             const candidate = await findProject(root);
@@ -2311,17 +2697,20 @@ export function pluginsModule(): EngineModule {
           const madeBy = (entries: string[]) => [...new Set(entries.flatMap((entry) => { const made = catalog.get(entry)?.descriptor.provides; return made ? [made] : []; }))];
           const agentsOf = (manifest: Manifest | undefined) => (manifest?.agents?.length ? { agents: manifest.agents.map((agent) => agent.id) } : {});
           const providerSet = shared.read();
+          const allEndpoints = loadEndpoints().value;
           const aiAllowed = new Set(state.ai ?? []);
           const updateFromShippedSet = new Set<string>();
           const installedRows = globalEntries.map(([name, installed]) => {
             const current = loaded.get(name);
             const manifest = manifests.get(name);
             const liveProvides = madeBy(current?.entries ?? []);
-            const provides = liveProvides.length ? liveProvides : installed.disabled ? (installed.provides ?? []) : [];
+            const providerKinds = isOfficialSource(name, installed.source) ? (providerMediaKinds(name) ?? []) : [];
+            const provides = liveProvides.length ? liveProvides : installed.disabled ? (installed.provides?.length ? installed.provides : providerKinds) : providerKinds;
             const hasCommands = (current?.entries ?? []).some((entryName) => {
               const descriptor = catalog.get(entryName)?.descriptor;
               return Boolean(descriptor && !descriptor.provides && descriptor.agents !== false && descriptor.risk !== "secret");
             });
+            const dynamicModels = (current?.entries ?? []).some((entryName) => Boolean(catalog.get(entryName)?.descriptor.dynamicModels));
             const icon = icons.get(name);
             const official = isOfficialSource(name, installed.source);
             const seeded = official && shippedManifests.has(name);
@@ -2340,6 +2729,20 @@ export function pluginsModule(): EngineModule {
             const shippedOne = official ? shippedManifests.get(name) : undefined;
             const effectiveManifest = manifest ?? shippedOne;
             const incompatible = current?.incompatible ?? (manifest ? tooNew(manifest, release) : undefined);
+            const keysMap = Object.fromEntries(
+              secrets.map((key) => [
+                key,
+                Boolean(
+                  setKeys[name]?.[key] ||
+                    (installed.disabled && providerSet[officialSharedProvider(name, key, installed.source, manifest?.secrets[key]?.hosts, approvedSharedHosts(name, key))?.id ?? ""]),
+                ),
+              ]),
+            );
+            const endpoints = manifest?.endpoints ? endpointRowsFor(name, setKeys, allEndpoints) : [];
+            const status = pluginSecretsStatus(manifest?.secrets ?? {}, keysMap, {
+              endpointsDeclared: Boolean(manifest?.endpoints),
+              endpointCount: endpoints.length,
+            });
             return {
               name,
               version: installed.version,
@@ -2368,19 +2771,15 @@ export function pluginsModule(): EngineModule {
               ...(icon ? { icon } : {}),
               entries: current?.entries ?? [],
               ...(provides.length ? { provides } : {}),
+              ...(dynamicModels ? { dynamicModels: true } : {}),
               ...agentsOf(manifest),
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               skills: installed.disabled || incompatible ? [] : skillsOf(path.join(folder, name), manifest?.skills),
-              keys: Object.fromEntries(
-                secrets.map((key) => [
-                  key,
-                  Boolean(
-                    setKeys[name]?.[key] ||
-                      (installed.disabled && providerSet[officialSharedProvider(name, key, installed.source, manifest?.secrets[key]?.hosts, approvedSharedHosts(name, key))?.id ?? ""]),
-                  ),
-                ]),
-              ),
+              keys: keysMap,
+              missingKeys: status.missingKeys,
+              configured: status.ready,
               ...keyFacts(manifest, shippedOne),
+              ...(manifest?.endpoints ? { endpointsSpec: manifest.endpoints, endpoints } : {}),
               uses: usesOf(manifest),
               ...(aiAllowed.has(name) ? { ai: true } : {}),
               ...(errorCount ? { errorCount } : {}),
@@ -2394,9 +2793,17 @@ export function pluginsModule(): EngineModule {
             (input.all ? bundled : [])
               .filter(({ manifest, provides }) => !state.plugins[manifest.name] && comesInstalled(manifest, provides))
               .map(async ({ folder: shippedFolder, manifest, provides: seedProvides }) => {
-              const made = seedProvides?.length ? seedProvides : (PROVIDERS.find((provider) => provider.plugin?.name === manifest.name)?.plugin?.kinds ?? []);
+              const made = seedProvides?.length ? seedProvides : (providerMediaKinds(manifest.name) ?? []);
               const icon = await iconOf(shippedFolder, manifest);
               const incompatible = tooNew(manifest, release);
+              const keysMap = Object.fromEntries(
+                Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[manifest.name]?.[key] || providerSet[sharedProvider(manifest.name, key)?.id ?? ""])]),
+              );
+              const endpoints = manifest.endpoints ? endpointRowsFor(manifest.name, setKeys, allEndpoints) : [];
+              const status = pluginSecretsStatus(manifest.secrets, keysMap, {
+                endpointsDeclared: Boolean(manifest.endpoints),
+                endpointCount: endpoints.length,
+              });
               return {
                 name: manifest.name,
                 version: manifest.version,
@@ -2424,8 +2831,11 @@ export function pluginsModule(): EngineModule {
                 ...agentsOf(manifest),
                 templates: incompatible ? [] : (await templatesOf(shippedFolder, manifest)).map(({ name, title }) => ({ name, title })),
                 skills: incompatible ? [] : skillsOf(shippedFolder, manifest.skills),
-                keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[manifest.name]?.[key] || providerSet[sharedProvider(manifest.name, key)?.id ?? ""])])),
+                keys: keysMap,
+                missingKeys: status.missingKeys,
+                configured: status.ready,
                 ...keyFacts(manifest),
+                ...(manifest.endpoints ? { endpointsSpec: manifest.endpoints, endpoints } : {}),
                 uses: usesOf(manifest),
                 problems: [] as string[],
               };
@@ -2452,6 +2862,7 @@ export function pluginsModule(): EngineModule {
                   ...agentsOf(manifest),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
+                  ...(manifest.endpoints ? { endpointsSpec: manifest.endpoints } : {}),
                   ...(manifest.try ? { try: manifest.try } : {}),
                   ...(starredSet.has(manifest.name) ? { starred: true } : {}),
                   ...(isProjectTool(manifest) ? { projectTool: true } : {}),
@@ -2467,7 +2878,11 @@ export function pluginsModule(): EngineModule {
             ...(disabledStarred.length ? [`Starred in ${path.basename(project!)} (disabled): ${disabledStarred.join(", ")} (omg plugin enable <name>)`] : []),
           ];
           const offered = (available ?? []).map((plugin) => {
-            const needs = [...Object.keys(plugin.keyNotes), ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`)];
+            const needs = [
+              ...Object.keys(plugin.keyNotes),
+              ...(plugin.endpointsSpec ? ["endpoint"] : []),
+              ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`),
+            ];
             return `  ${plugin.name}  ${wordsIn(plugin.description)}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
           });
           const offer = offered.length ? ["", "Come with OhMyGame (omg plugin add <name>):", ...offered] : [];
@@ -2476,11 +2891,17 @@ export function pluginsModule(): EngineModule {
               text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...(starredNotes.length ? ["", ...starredNotes] : []), ...offer].join("\n"),
               data: { plugins, ...extra },
             };
-          const unsetOf = (plugin: { keys: Record<string, boolean> }) => Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
+          const unsetOf = (plugin: { missingKeys: string[] }) => plugin.missingKeys;
           const lines = installedRows.map((plugin) => {
             const unset = unsetOf(plugin);
+            const allOptionalKeys = Boolean(plugin.optionalKeys?.length && plugin.optionalKeys.length === Object.keys(plugin.keys).length);
+            const needsNote = unset.length
+              ? `  needs ${unset.join(", ")}${plugin.endpointsSpec && allOptionalKeys ? " or endpoint" : ""}`
+              : !plugin.configured && plugin.endpointsSpec
+                ? `  needs endpoint (omg plugin endpoint set ${plugin.name} <id> --url ...)`
+                : "";
             return [
-              `${plugin.name} ${plugin.version}${plugin.disabled ? "  (disabled)" : ""}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              `${plugin.name} ${plugin.version}${plugin.disabled ? "  (disabled)" : ""}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${needsNote}`,
               ...(plugin.description ? [`  ${wordsIn(plugin.description)}`] : []),
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
               ...(plugin.update ? [`  ${plugin.update} ${updateFromShippedSet.has(plugin.name) ? "comes with this OhMyGame" : plugin.source.startsWith("market:") || isOfficialSource(plugin.name, plugin.source) ? "is in the plugin index" : `is on GitHub (${plugin.source})`}: omg plugin update ${plugin.name}`] : []),
@@ -2489,7 +2910,12 @@ export function pluginsModule(): EngineModule {
           });
           const ready = builtIns.map((plugin) => {
             const unset = unsetOf(plugin);
-            if (!unset.length) return `  ${plugin.name} ${plugin.version}`;
+            if (!unset.length) {
+              if (!plugin.configured && plugin.endpointsSpec) {
+                return `  ${plugin.name} ${plugin.version}  needs endpoint (omg plugin endpoint set ${plugin.name} <id> --url ...)`;
+              }
+              return `  ${plugin.name} ${plugin.version}`;
+            }
             const viaProvider = unset.every((key) => Boolean(sharedProvider(plugin.name, key)));
             const someProvider = viaProvider || unset.some((key) => Boolean(sharedProvider(plugin.name, key)));
             const hint = viaProvider ? "omg provider key" : someProvider ? `omg provider key / omg plugin config ${plugin.name}` : `omg plugin config ${plugin.name}`;
@@ -2594,11 +3020,14 @@ export function pluginsModule(): EngineModule {
           const state = stored.value;
           const previous = installedOf(state, input.name);
           if (!previous) throw new EngineError("not_found", `No plugin ${input.name}`, { next: "omg plugin list" });
-          // Verify key stores are readable before mutating state or disk so a locked keychain cannot orphan secrets.
+          // Verify key & endpoint stores are readable before mutating state or disk so a locked keychain cannot orphan secrets.
           let loadedOwnKeys: Stored<Record<string, Record<string, string>>> | undefined;
+          let loadedEndpoints: Stored<Record<string, Record<string, StoredPluginEndpoint>>> | undefined;
           if (!input.keepData) {
             loadedOwnKeys = loadKeys(true);
             refuseUnreadable(loadedOwnKeys, `The plugin keys (in ${keys.keptIn})`);
+            loadedEndpoints = loadEndpoints();
+            refuseUnreadable(loadedEndpoints, store.endpointsFile);
           }
           const removing = loaded.get(input.name)?.manifest ?? (await readManifest(previous.dev ? previous.source : path.join(folder, input.name)).catch(() => undefined));
           delete state.plugins[input.name];
@@ -2625,15 +3054,23 @@ export function pluginsModule(): EngineModule {
           }
           loaded.get(input.name)?.process?.retire();
           await unload(input.name);
+          await deleteModelsCache(input.name);
           pluginLogs.delete(input.name);
           // Retried: on Windows a stopped plugin's process lets go of its files a moment later.
           await rm(path.join(folder, input.name), { recursive: true, force: true, maxRetries: 10 });
           if (!input.keepData) {
             await rm(dataOf(input.name), { recursive: true, force: true, maxRetries: 10 });
+            const allEndpoints = { ...loadedEndpoints!.value };
+            if (Object.hasOwn(allEndpoints, input.name)) {
+              delete allEndpoints[input.name];
+              await store.writeEndpoints(allEndpoints);
+            }
             const all = loadedOwnKeys!.value;
             if (Object.hasOwn(all, input.name) && all[input.name]) {
+              const clearedKeys = Object.keys(all[input.name]!).filter((key) => !key.startsWith("endpoint:"));
               delete all[input.name];
               writeKeys(all);
+              for (const key of clearedKeys) publishSecretChanged(input.name, key, false);
             }
             if (isOfficialSource(input.name, previous.source)) {
               for (const provider of PROVIDERS) {
@@ -2960,15 +3397,7 @@ export function pluginsModule(): EngineModule {
                 ? await readManifest(installedState.dev ? installedState.source : path.join(folder, input.plugin))
                 : shipped!.manifest;
             const effectiveSource = installedState?.source ?? (shipped ? input.plugin : undefined);
-            const savedOwn = readKeys()[input.plugin] ?? {};
-            const mine: Record<string, string> = { ...savedOwn };
-            if (!current) {
-              const providerSet = shared.read();
-              for (const [key, spec] of Object.entries(manifest.secrets)) {
-                const sharedOne = officialSharedProvider(input.plugin, key, effectiveSource, spec.hosts, approvedSharedHosts(input.plugin, key));
-                if (sharedOne && providerSet[sharedOne.id]) mine[key] = providerSet[sharedOne.id]!;
-              }
-            }
+            const mine = effectivePluginKeys(input.plugin, manifest, effectiveSource);
             const listed = () => Object.entries(manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
             if (input.key === undefined)
               return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
@@ -3004,14 +3433,382 @@ export function pluginsModule(): EngineModule {
             }
             const all = ownKeys();
             const own = all[input.plugin] ?? {};
+            const prevValue = own[input.key] ?? "";
             if (value) own[input.key] = value;
             else delete own[input.key];
             all[input.plugin] = own;
             writeKeys(all);
-            if (current?.entries.some((entryName) => catalog.get(entryName)?.descriptor.provides) || installedBundled) publish("providers.changed", { provider: input.plugin });
+            if (value !== prevValue) {
+              publishSecretChanged(input.plugin, input.key, Boolean(value));
+              await onConfigMutation(input.plugin, { resetModels: Boolean(prevValue), notifyProviders: true });
+            } else if (installedBundled) {
+              publish("providers.changed", { provider: input.plugin });
+            }
             return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(value), keptIn: keys.keptIn, ...(installedBundled ? { installed: input.plugin } : {}) } };
           };
           return input.value !== undefined ? exclusive(runConfig) : runConfig();
+        },
+      }),
+      defineEntry({
+        name: "plugin_endpoint_list",
+        command: ["plugin", "endpoint", "list"],
+        summary: "List user-configured endpoints for a plugin",
+        description: "Shows the saved server URLs and whether each has an engine-held secret (never prints secret values).",
+        risk: "read",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1, description: "Plugin name declaring endpoints" }),
+        }),
+        run: async (input) => {
+          await busy;
+          await requireEndpointsManifest(input.plugin);
+          const endpoints = endpointRowsFor(input.plugin);
+          const lines = endpoints.map((ep) => `${ep.id}${ep.label ? ` (${ep.label})` : ""}  ${ep.url}  ${ep.hasSecret ? "secret set" : "no secret"}`);
+          return {
+            text: lines.join("\n") || `${input.plugin} has no configured endpoints`,
+            data: { plugin: input.plugin, endpoints },
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_endpoint_set",
+        command: ["plugin", "endpoint", "set"],
+        agents: false,
+        localOnly: true,
+        summary: "Add or update a user-configured endpoint for a plugin",
+        description:
+          "Binds an endpoint id to an http:// or https:// base URL. Optional secrets are kept in the engine's secret store (never readable by the plugin), require https:// or localhost, and are automatically cleared when changing to a different origin.",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "id"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1, description: "Plugin name declaring endpoints" }),
+          id: Type.String({ minLength: 1, description: "Endpoint slug (lowercase letters, digits, hyphens)" }),
+          url: Type.String({ minLength: 1, description: "Endpoint base URL (https://... or http://...)" }),
+          label: Type.Optional(Type.String({ maxLength: 60, description: "Optional display label" })),
+          secret: Type.Optional(Type.String({ description: "Optional credential injected only into headers for this exact https:// or localhost origin" })),
+          clearSecret: Type.Optional(Type.Boolean({ description: "Clear any saved secret on this endpoint" })),
+          create: Type.Optional(Type.Boolean({ description: "Fail with conflict if this endpoint id already exists" })),
+        }),
+        run: (input) =>
+          exclusive(async () => {
+            if (!ENDPOINT_ID.test(input.id)) {
+              throw new EngineError("invalid_input", `Endpoint id "${input.id}" must be lowercase letters, digits, and hyphens (up to 40 characters).`);
+            }
+            const { shipped } = await requireEndpointsManifest(input.plugin);
+            const cleanedUrl = cleanBaseUrl(input.url);
+            const parsedUrl = new URL(cleanedUrl);
+            const secureTransport = parsedUrl.protocol === "https:" || isLoopbackHostname(parsedUrl.hostname);
+            const nextSecret = input.secret?.trim();
+            if (nextSecret && !secureTransport) {
+              throw new EngineError("invalid_input", `Endpoint secrets require https:// or localhost (use HTTPS or an SSH tunnel instead of ${parsedUrl.origin}).`);
+            }
+            const loadedEndpoints = loadEndpoints();
+            refuseUnreadable(loadedEndpoints, store.endpointsFile);
+            const loadedKeys = loadKeys(true);
+            refuseUnreadable(loadedKeys, `The plugin keys (in ${keys.keptIn})`);
+            const allEndpoints = { ...loadedEndpoints.value };
+            const pluginEndpoints = { ...allEndpoints[input.plugin] };
+            const prev = pluginEndpoints[input.id];
+            if (input.create && prev) {
+              throw new EngineError("conflict", `${input.plugin} already has an endpoint "${input.id}".`, {
+                next: `omg plugin endpoint list ${input.plugin}`,
+              });
+            }
+            if (!prev && Object.keys(pluginEndpoints).length >= MAX_PLUGIN_ENDPOINTS) {
+              throw new EngineError("invalid_input", `${input.plugin} already has ${MAX_PLUGIN_ENDPOINTS} endpoints; remove one first.`);
+            }
+            let installedBundled = false;
+            if (shipped) {
+              runnable(shipped.manifest);
+              const outcome = await install(
+                { root: shipped.folder, manifest: shipped.manifest, source: shipped.manifest.name },
+                { rollbackOnProblem: true },
+              );
+              if (shipped.manifest.entries && !outcome.data.entries.length && outcome.data.problems.length) {
+                throw new EngineError("failed", `Couldn't start ${input.plugin}: ${outcome.data.problems.join("; ")}`);
+              }
+              installedBundled = true;
+            }
+            const label = input.label?.trim();
+            const prevOrigin = prev ? endpointOriginOf(prev.url) : undefined;
+            const nextOrigin = parsedUrl.origin;
+            const originChanged = Boolean(prev && !sameOrigin(prev.url, cleanedUrl));
+            const prefix = endpointSecretPrefix(input.id);
+            const prevSecretKey = prevOrigin ? endpointSecretKey(input.id, prevOrigin) : undefined;
+            const nextSecretKey = endpointSecretKey(input.id, nextOrigin);
+            const prevKeysSnapshot = structuredClone(loadedKeys.value);
+            const prevOwn = { ...loadedKeys.value[input.plugin] };
+            const matchingSecretKeys = Object.keys(prevOwn).filter((key) => key.startsWith(prefix));
+            const hadSecret = Boolean(prevSecretKey && prevOwn[prevSecretKey]);
+            const shouldClearSecret = Boolean(input.clearSecret) || (originChanged && !nextSecret) || (!secureTransport && hadSecret);
+            const nextHasSecret = Boolean(nextSecret || (!shouldClearSecret && hadSecret));
+
+            pluginEndpoints[input.id] = { url: cleanedUrl, ...(label ? { label } : {}) };
+            allEndpoints[input.plugin] = pluginEndpoints;
+
+            // Credentials are origin-bound (`endpoint:<id>:<origin>`), so an old origin's key can never match a new
+            // origin. Still mutate keys before writing `endpoints.json` so concurrent requests never see a missing
+            // new secret or an un-cleared old secret, and prune stale prior-origin keys once the URL switch commits.
+            const stagedKeys = structuredClone(loadedKeys.value);
+            const stagedOwn = { ...stagedKeys[input.plugin] };
+            let wroteStagedKeys = false;
+            if (nextSecret) {
+              stagedOwn[nextSecretKey] = nextSecret;
+              stagedKeys[input.plugin] = stagedOwn;
+              writeKeys(stagedKeys);
+              wroteStagedKeys = true;
+            } else if (shouldClearSecret && matchingSecretKeys.length) {
+              for (const key of matchingSecretKeys) delete stagedOwn[key];
+              if (Object.keys(stagedOwn).length) stagedKeys[input.plugin] = stagedOwn;
+              else delete stagedKeys[input.plugin];
+              writeKeys(stagedKeys);
+              wroteStagedKeys = true;
+            }
+            try {
+              await store.writeEndpoints(allEndpoints);
+            } catch (cause) {
+              if (wroteStagedKeys) {
+                try {
+                  writeKeys(prevKeysSnapshot);
+                } catch {}
+              }
+              throw cause;
+            }
+            if (nextSecret) {
+              const staleKeys = matchingSecretKeys.filter((key) => key !== nextSecretKey);
+              if (staleKeys.length) {
+                const cleanupKeys = structuredClone(stagedKeys);
+                const cleanupOwn = { ...cleanupKeys[input.plugin] };
+                for (const key of staleKeys) delete cleanupOwn[key];
+                cleanupKeys[input.plugin] = cleanupOwn;
+                try {
+                  writeKeys(cleanupKeys);
+                } catch {}
+              }
+            }
+            await onConfigMutation(input.plugin, { resetModels: true, notifyProviders: true });
+            return {
+              text: `${prev ? "Updated" : "Added"} ${input.plugin} endpoint ${input.id} (${cleanedUrl}${nextHasSecret ? ", secret set" : ""}${shouldClearSecret && hadSecret && !nextSecret ? ", cleared prior secret" : ""})`,
+              data: {
+                plugin: input.plugin,
+                endpoint: { id: input.id, ...(label ? { label } : {}), url: cleanedUrl, hasSecret: nextHasSecret },
+                clearedSecret: Boolean(shouldClearSecret && hadSecret && !nextSecret),
+                ...(installedBundled ? { installed: input.plugin } : {}),
+              },
+            };
+          }),
+      }),
+      defineEntry({
+        name: "plugin_endpoint_remove",
+        command: ["plugin", "endpoint", "remove"],
+        agents: false,
+        localOnly: true,
+        summary: "Remove a user-configured endpoint and its saved secret from a plugin",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "id"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1, description: "Plugin name" }),
+          id: Type.String({ minLength: 1, description: "Endpoint slug to remove" }),
+        }),
+        run: (input) =>
+          exclusive(async () => {
+            const loadedEndpoints = loadEndpoints();
+            refuseUnreadable(loadedEndpoints, store.endpointsFile);
+            const loadedKeys = loadKeys(true);
+            refuseUnreadable(loadedKeys, `The plugin keys (in ${keys.keptIn})`);
+            const allEndpoints = { ...loadedEndpoints.value };
+            const pluginEndpoints = { ...allEndpoints[input.plugin] };
+            if (!Object.hasOwn(pluginEndpoints, input.id)) {
+              throw new EngineError("not_found", `${input.plugin} has no endpoint ${input.id}`, { next: `omg plugin endpoint list ${input.plugin}` });
+            }
+            const prevSnapshot = structuredClone(loadedEndpoints.value);
+            delete pluginEndpoints[input.id];
+            if (Object.keys(pluginEndpoints).length) allEndpoints[input.plugin] = pluginEndpoints;
+            else delete allEndpoints[input.plugin];
+            await store.writeEndpoints(allEndpoints);
+            const prefix = endpointSecretPrefix(input.id);
+            const matchingSecretKeys = Object.keys(loadedKeys.value[input.plugin] ?? {}).filter((key) => key.startsWith(prefix));
+            try {
+              if (matchingSecretKeys.length) {
+                const nextAllKeys = { ...loadedKeys.value };
+                const nextOwn = { ...nextAllKeys[input.plugin] };
+                for (const key of matchingSecretKeys) delete nextOwn[key];
+                if (Object.keys(nextOwn).length) nextAllKeys[input.plugin] = nextOwn;
+                else delete nextAllKeys[input.plugin];
+                writeKeys(nextAllKeys);
+              }
+            } catch (cause) {
+              await store.writeEndpoints(prevSnapshot).catch(() => {});
+              throw cause;
+            }
+            await onConfigMutation(input.plugin, { resetModels: true, notifyProviders: true });
+            return {
+              text: `Removed ${input.plugin} endpoint ${input.id}`,
+              data: { plugin: input.plugin, id: input.id, removed: true },
+            };
+          }),
+      }),
+      defineEntry({
+        name: "plugin_refresh_models",
+        command: ["plugin", "refresh-models"],
+        summary: "Refresh the dynamic models offered by a media-provider plugin",
+        description: "Runs each generator entry's declared modelSource read-only entry, validates and compiles the discovered model schemas into the catalog, and caches them for zero-spawn startup.",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1, description: "Installed plugin name declaring dynamic modelSource generators" }),
+        }),
+        run: async (input, context) => {
+          await busy;
+          const name = input.plugin;
+          const current = loaded.get(name) ?? (await ensureStudioLoaded(name));
+          if (!current) {
+            const installed = installedOf(await readState(), name);
+            if (installed?.disabled) throw new EngineError("invalid_input", `${name} is disabled; enable it first (omg plugin enable ${name}).`, { next: `omg plugin enable ${name}` });
+            throw new EngineError("not_found", `No loaded plugin ${name}`, { next: "omg plugin list" });
+          }
+          if (current.incompatible) throw new EngineError("conflict", current.incompatible, { next: "omg update" });
+          const baseSpecs = current.baseSpecs ?? [];
+          const dynamicSpecs = baseSpecs.filter((spec) => spec.provides && spec.modelSource);
+          if (!dynamicSpecs.length) {
+            throw new EngineError("invalid_input", `${name} does not declare dynamic model sources.`);
+          }
+
+          const existingFlight = refreshingModels.get(name);
+          if (existingFlight) return awaitRefreshFlight(existingFlight, context.signal);
+          if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+
+          const controller = new AbortController();
+          const expected = current;
+          const expectedVersion = expected.manifest.version;
+          const expectedEpoch = modelEpoch.get(name) ?? 0;
+          const expectedCacheKey = computeModelCacheKey(name, expected.manifest, expected.modelCacheSource, expected.modelCacheBaseKey, baseSpecs);
+
+          const promise = (async (): Promise<RefreshModelsResult> => {
+            const byName = new Map(baseSpecs.map((spec) => [spec.name, spec]));
+            const beforeEntries = expected.entries
+              .map((entryName) => catalog.get(entryName))
+              .filter((entry): entry is Entry => Boolean(entry));
+            const beforeModels = new Set(descriptorModelIds(beforeEntries));
+            const overlays: Record<string, DynamicModelOverlay> = {};
+            const compiledSpecs = new Map<string, EntrySpec>();
+            const fetchedByCall = new Map<string, { models: unknown }>();
+            let truncated = false;
+            const refreshedAt = new Date().toISOString();
+
+            activeModelSources.add(name);
+            try {
+              for (const spec of dynamicSpecs) {
+                const sourceName = spec.modelSource!;
+                const sourceEntryName = `${entryPrefix(name)}_${sourceName}`;
+                const sourceSpec = byName.get(sourceName);
+                const sourceEntry = expected.entries.includes(sourceEntryName) ? catalog.get(sourceEntryName) : undefined;
+                if (
+                  !sourceSpec ||
+                  !sourceEntry ||
+                  sourceEntry.descriptor.risk !== "read" ||
+                  sourceEntry.descriptor.scope !== "global" ||
+                  sourceEntry.descriptor.provides
+                ) {
+                  throw new EngineError("failed", `${name}: modelSource entry ${sourceName} is not a loaded global read-only entry of this plugin.`);
+                }
+                const sourceInput = Default(sourceEntry.schema, modelSourceInput(sourceSpec, spec.provides!));
+                catalog.validate(sourceEntry, sourceInput);
+                const callKey = `${sourceName}:${JSON.stringify(sourceInput)}`;
+                let rawModels: unknown;
+                if (fetchedByCall.has(callKey)) {
+                  rawModels = fetchedByCall.get(callKey)!.models;
+                } else {
+                  context.progress(`Refreshing ${name} ${spec.provides} models`);
+                  const result = await sourceEntry.run(sourceInput, {
+                    home,
+                    signal: controller.signal,
+                    progress: context.progress,
+                  });
+                  const data = result.data as { models?: unknown } | undefined;
+                  rawModels = data?.models;
+                  fetchedByCall.set(callKey, { models: rawModels });
+                }
+                const parsed = parseDynamicModels(rawModels, spec.input);
+                if ("error" in parsed) {
+                  throw new EngineError("failed", `${name} ${spec.name}: ${parsed.error}`);
+                }
+                if (parsed.truncated) truncated = true;
+                const overlay: DynamicModelOverlay = { refreshedAt, models: parsed.models };
+                const compiled = applyDynamicModels(spec, overlay);
+                if ("error" in compiled) {
+                  throw new EngineError("failed", `${name}: ${compiled.error}`);
+                }
+                overlays[spec.name] = overlay;
+                compiledSpecs.set(spec.name, compiled.spec);
+              }
+            } finally {
+              activeModelSources.delete(name);
+            }
+
+            return exclusive(async () => {
+              if (closing) throw new EngineError("cancelled", "OhMyGame is stopping.");
+              const live = loaded.get(name);
+              const liveCacheKey = live ? computeModelCacheKey(name, live.manifest, live.modelCacheSource, live.modelCacheBaseKey, baseSpecs) : undefined;
+              if (
+                !live ||
+                live !== expected ||
+                !live.process ||
+                live.manifest.version !== expectedVersion ||
+                (modelEpoch.get(name) ?? 0) !== expectedEpoch ||
+                liveCacheKey !== expectedCacheKey
+              ) {
+                throw new EngineError("conflict", `${name} changed while refreshing models; try again.`);
+              }
+              const nextSpecs = baseSpecs.map((spec) => compiledSpecs.get(spec.name) ?? spec);
+              const made = buildLoadedEntries(name, live.manifest, live.process, nextSpecs, Boolean(live.usedSpecCache));
+              if (made.problems.length) {
+                throw new EngineError("failed", `${name} dynamic model update failed validation: ${made.problems.join("; ")}`);
+              }
+              const prepared = catalog.prepareGroupReplacement(`plugin:${name}`, made.entries);
+              if (prepared.problems.length) {
+                throw new EngineError("failed", `${name} dynamic model update failed catalog check: ${prepared.problems.join("; ")}`);
+              }
+              catalog.commitGroupReplacement(prepared);
+              live.entries = prepared.entries.map((entry) => entry.descriptor.name);
+              if (liveCacheKey) {
+                await setModelsCache(name, { version: expectedVersion, sha256: liveCacheKey, entries: overlays });
+              }
+              await persistProvides(name, providesFromEntries(live.entries));
+              publish("providers.changed", { provider: name });
+
+              const afterModels = descriptorModelIds(prepared.entries);
+              const afterSet = new Set(afterModels);
+              const added = afterModels.filter((id) => !beforeModels.has(id));
+              const removed = [...beforeModels].filter((id) => !afterSet.has(id));
+              const title = live.manifest.displayName ? wordsIn(live.manifest.displayName) : name;
+              const summary =
+                added.length && removed.length
+                  ? `Updated ${title}: added ${added.length}, removed ${removed.length} model${removed.length === 1 ? "" : "s"}.`
+                  : added.length
+                    ? `Found ${added.length} new model${added.length === 1 ? "" : "s"} for ${title}.`
+                    : removed.length
+                      ? `Removed ${removed.length} unavailable model${removed.length === 1 ? "" : "s"} from ${title}.`
+                      : `${title} models are up to date (${afterModels.length}).`;
+              return {
+                text: summary,
+                data: { plugin: name, added, removed, total: afterModels.length, models: afterModels, truncated },
+              };
+            });
+          })();
+
+          const flight: RefreshFlight = { promise, controller, waiters: 0 };
+          refreshingModels.set(name, flight);
+          void promise
+            .finally(() => {
+              if (refreshingModels.get(name) === flight) refreshingModels.delete(name);
+            })
+            .catch(() => {});
+          return awaitRefreshFlight(flight, context.signal);
         },
       }),
     );
@@ -3068,10 +3865,25 @@ export function pluginsModule(): EngineModule {
           },
           () => closing,
         );
+        const activeAll = new Set(Object.keys(state.plugins));
+        await store.mutateModelsCache(
+          (plugins) => {
+            let changed = false;
+            for (const key of Object.keys(plugins)) {
+              if (!activeAll.has(key)) {
+                delete plugins[key];
+                changed = true;
+              }
+            }
+            return changed;
+          },
+          () => closing,
+        );
         for (const [name, installed] of enabled)
           if (installed.dev && existsSync(installed.source)) watchDev(name, installed.source);
         const toLoad = enabled.filter(([name]) => !loaded.has(name));
         const specSnapshot = store.readSpecCache().value;
+        const modelsSnapshot = store.readModelsCache().value;
         const specBatch = new Map<string, CachedPluginSpecs | null>();
         // Preserve deterministic plugin registration order regardless of async discovery completion timing.
         const catalogSlots: ({ group: string; entries: Entry[]; strict?: boolean } | undefined)[] = Array(toLoad.length);
@@ -3087,6 +3899,7 @@ export function pluginsModule(): EngineModule {
               useCache: true,
               oneShotDiscovery: true,
               specSnapshot,
+              modelsSnapshot,
               specBatch,
               pendingCatalog: slotBatch,
             }).catch((cause: unknown) => {
@@ -3105,7 +3918,7 @@ export function pluginsModule(): EngineModule {
             if (!current) continue;
             const groupProblems = catalogProblems.get(batch.group) ?? [];
             const registered = batch.entries.filter((entry) => catalog.get(entry.descriptor.name) === entry);
-            const extraProblems = [...groupProblems, ...wiringProblems(current.manifest, registered)];
+            const extraProblems = [...groupProblems, ...wiringProblems(current.manifest, registered, current.baseSpecs)];
             const deduped = [...new Set([...current.problems, ...extraProblems])];
             for (const problem of groupProblems) {
               recordLog(name, "error", problem);
@@ -3140,6 +3953,7 @@ export function pluginsModule(): EngineModule {
         for (const current of loaded.values()) current.process?.stop();
         loaded.clear();
         await store.drainSpecCache();
+        await store.drainModelsCache();
         await processes.stopAll();
         pageFiles.stop();
       },

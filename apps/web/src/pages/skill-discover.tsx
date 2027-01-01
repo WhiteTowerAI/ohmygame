@@ -5,10 +5,12 @@
 // or one of them. A collection installs all its Skills; a Skill brings the ones it links to.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
-import { inShell, shellInvoke } from "../appearance.ts";
+import { inShell, pickDesktopFolder } from "../appearance.ts";
+import { useFileDrop } from "../file-drop.ts";
+import { cleanTypedPath } from "../paths.ts";
 import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { language, t, wordsIn } from "../i18n.ts";
+import { allWords, language, t, wordsIn } from "../i18n.ts";
 import {
   Check,
   ChevronDown,
@@ -29,6 +31,7 @@ import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
 import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ModalPanel } from "./plugin-shared.tsx";
+import { cleanSkillReadme, marketReadmeCacheKey } from "./skill-docs.ts";
 
 export interface MarketSkill {
   id: string;
@@ -45,6 +48,9 @@ export interface MarketSkill {
   motion?: string;
   readme?: string;
   readmes?: Record<string, string>;
+  displayVersion?: string;
+  updatedAt?: string;
+  releaseTag?: string;
   scripts: boolean;
   size: number;
 }
@@ -60,6 +66,8 @@ export interface MarketCollection {
   cover?: string;
   readme?: string;
   readmes?: Record<string, string>;
+  updatedAt?: string;
+  releaseTag?: string;
   skills: string[];
 }
 
@@ -74,13 +82,22 @@ export interface Market {
 
 /** Picks localized UI text from a Skill or collection locale map, falling back to its canonical string. */
 export const localizedText = (map: Record<string, string> | undefined, fallback: string) => (map ? wordsIn(map) : "") || fallback;
-/** Joins every locale entry so search matches English, Chinese, and canonical slugs alike. */
-export const searchableWords = (map: Record<string, string> | undefined) => (map ? Object.values(map).join(" ") : "");
 
 const GITHUB_REPO_SLUG = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
 /** Formats a Skill market publisher handle with a single leading `@`. */
 export const publisherHandle = (publisher: string) => (publisher.startsWith("@") ? publisher : `@${publisher}`);
+
+/** Formats an optional author-declared Skill display version (e.g. `1.2.0` → `v1.2.0`, preserving existing `v` prefix). */
+export const formatSkillVersion = (version: string) => (/^\d/.test(version) ? `v${version}` : version);
+
+/** Formats an optional ISO timestamp into a short localized date; undefined when missing or invalid. */
+export function formatSkillDate(iso: string | undefined): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" });
+}
 
 /** Validated GitHub repository link from `owner/repo` or `https://github.com/owner/repo`. */
 export function skillRepoLink(repository: string | undefined): { href: string; label: string } | undefined {
@@ -176,101 +193,46 @@ export interface MarketReadmeTarget {
   readmes?: Record<string, string>;
 }
 
-function pickMarketReadmeUrl(target: MarketReadmeTarget | undefined, locale: string): string | undefined {
-  if (!target) return undefined;
-  const map = target.readmes;
-  if (map) {
-    const lower = locale.trim().toLowerCase();
-    const entries = Object.entries(map);
-    const exact = entries.find(([key]) => key.toLowerCase() === lower);
-    if (exact) return exact[1];
-    const base = lower.split("-")[0];
-    if (base) {
-      const neutral = entries.find(([key]) => key.toLowerCase() === base);
-      if (neutral) return neutral[1];
-      const regional = entries.find(([key]) => key.toLowerCase().startsWith(`${base}-`));
-      if (regional) return regional[1];
-    }
-  }
-  if (target.readme) return target.readme;
-  if (map) {
-    const english = Object.entries(map).find(([key]) => key.toLowerCase() === "en");
-    if (english) return english[1];
-    const first = Object.entries(map)[0];
-    if (first) return first[1];
-  }
-  return undefined;
-}
-
 /** Lazily loads a market README through the engine (`skill_readme`) so R2 CORS and proxy rules work transparently. */
 export function useMarketReadme(target: MarketReadmeTarget | undefined): { text?: string; loading: boolean } {
   const locale = language();
-  const url = pickMarketReadmeUrl(target, locale);
+  const cacheKey = marketReadmeCacheKey(target, locale);
   const id = target?.id;
   const kind = target?.kind;
-  const cached = url ? marketReadmeCache.get(url) : undefined;
-  const [loaded, setLoaded] = useState<{ url: string; text: string | null } | undefined>(() =>
-    url && cached !== undefined ? { url, text: cached } : undefined,
+  const cached = cacheKey ? marketReadmeCache.get(cacheKey) : undefined;
+  const [loaded, setLoaded] = useState<{ key: string; text: string | null } | undefined>(() =>
+    cacheKey && cached !== undefined ? { key: cacheKey, text: cached } : undefined,
   );
   useEffect(() => {
-    if (!url || !id || !kind) return;
-    if (marketReadmeCache.has(url)) {
-      setLoaded({ url, text: marketReadmeCache.get(url) ?? null });
+    if (!cacheKey || !id || !kind) return;
+    if (marketReadmeCache.has(cacheKey)) {
+      setLoaded({ key: cacheKey, text: marketReadmeCache.get(cacheKey) ?? null });
       return;
     }
     let active = true;
     engine
       .run("skill_readme", { id, kind, locale })
       .then(
-        (result): { cacheUrl?: string; text: string | null } => {
-          const data = result.data as { readme?: string; url?: string };
+        (result): { ok: true; text: string | null } => {
+          const data = result.data as { readme?: string };
           const raw = (data.readme ?? "").slice(0, MAX_MARKET_README_CHARS).trim();
-          return { cacheUrl: data.url ?? url, text: raw || null };
+          return { ok: true, text: raw || null };
         },
-        () => ({ cacheUrl: undefined as string | undefined, text: null }),
+        (): { ok: false; text: null } => ({ ok: false, text: null }),
       )
-      .then(({ cacheUrl, text }) => {
+      .then(({ ok, text }) => {
         if (!active) return;
-        if (cacheUrl) cacheMarketReadme(cacheUrl, text);
-        setLoaded({ url, text });
+        if (ok) cacheMarketReadme(cacheKey, text);
+        setLoaded({ key: cacheKey, text });
       });
     return () => {
       active = false;
     };
-  }, [url, id, kind, locale]);
-  if (!url) return { loading: false };
-  if (loaded?.url === url) return { text: loaded.text ?? undefined, loading: false };
+  }, [cacheKey, id, kind, locale]);
+  if (!cacheKey) return { loading: false };
+  if (loaded?.key === cacheKey) return { text: loaded.text ?? undefined, loading: false };
   if (cached !== undefined) return { text: cached ?? undefined, loading: false };
   return { loading: true };
-}
-
-/** Strips unresolved relative images and degrades relative links so market/global Skill READMEs render cleanly without a project root. */
-export function cleanSkillReadme(text: string): string {
-  const lines = text.split(/\r?\n/);
-  const out: string[] = [];
-  let fence: string | undefined;
-  for (const line of lines) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      if (!fence) fence = marker[0]!.repeat(marker.length);
-      else if (marker[0] === fence[0] && marker.length >= fence.length && /^\s*$/.test(line.slice(fenceMatch[0].length))) fence = undefined;
-      out.push(line);
-      continue;
-    }
-    if (fence) {
-      out.push(line);
-      continue;
-    }
-    // Drop standalone relative image lines (e.g. `![Title](cover.webp)` already shown in the right rail).
-    if (/^\s*!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)\s*$/i.test(line)) continue;
-    // Strip inline relative images and degrade relative Markdown links (`[label](path/SKILL.md)`) to their label.
-    const cleaned = line
-      .replace(/!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "")
-      .replace(/\[([^\]]+)\]\(\s*<?(?!(?:https?:|mailto:|#))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "$1");
-    out.push(cleaned);
-  }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** Installs `sources` (market ids, a folder, a GitHub address) at `target`; returns the names installed. */
@@ -373,7 +335,7 @@ export function SkillDiscover({
   const used = new Set(skills.flatMap((skill) => skill.categories));
   const marketCategories = (market.categories ?? []).filter(({ id }) => !SKILL_CATEGORY_ALIASES[id] && used.has(id));
   const nameOf = (id: string) => localizedText(market.categories?.find((each) => each.id === id)?.name, id);
-  const categoryWords = (id: string) => `${id} ${searchableWords(market.categories?.find((each) => each.id === id)?.name)}`;
+  const categoryWords = (id: string) => `${id} ${allWords(market.categories?.find((each) => each.id === id)?.name)}`;
 
   // Build active discipline super-groups (plus any unknown future marketplace category as a passthrough group).
   const groupedCategoryIds = new Set(SKILL_SUPER_GROUPS.flatMap((each) => each.categories));
@@ -396,7 +358,7 @@ export function SkillDiscover({
     if (!words) return true;
     const rawCats = rawCategoriesById.get(skill.id) ?? skill.categories;
     const catText = new Set([...skill.categories, ...rawCats]);
-    return `${skill.name} ${skill.publisher} ${skill.description} ${searchableWords(skill.displayName)} ${searchableWords(skill.summary)} ${[...catText].map((id) => `${categoryWords(id)} ${groupTitleForCat(id)}`).join(" ")}`.toLowerCase().includes(words);
+    return `${skill.name} ${skill.publisher} ${skill.description} ${allWords(skill.displayName)} ${allWords(skill.summary)} ${[...catText].map((id) => `${categoryWords(id)} ${groupTitleForCat(id)}`).join(" ")}`.toLowerCase().includes(words);
   };
   const inFilter = (skill: MarketSkill) => {
     if (activeSub) return skill.categories.includes(activeSub);
@@ -418,7 +380,7 @@ export function SkillDiscover({
   const collections = (market.collections ?? []).filter(
     (each) =>
       membersOf(each).some((skill) => inFilter(skill) && matches(skill)) ||
-      (!activeGroup && !!words && `${each.title} ${each.description} ${each.publisher ?? ""} ${searchableWords(each.displayName)} ${searchableWords(each.summary)}`.toLowerCase().includes(words)),
+      (!activeGroup && !!words && `${each.title} ${each.description} ${each.publisher ?? ""} ${allWords(each.displayName)} ${allWords(each.summary)}`.toLowerCase().includes(words)),
   );
   const inCollections = new Set((market.collections ?? []).flatMap((each) => each.skills));
   const loose = skills.filter((skill) => !inCollections.has(skill.id) && inFilter(skill) && matches(skill));
@@ -876,6 +838,7 @@ function CollectionView({
   const lead = members.find(({ id }) => id === collection.id) ?? members[0];
   const isInstalled = members.length > 0 && members.every((each) => installed.has(each.id));
   const repo = skillRepoLink(collection.repository);
+  const updatedDate = formatSkillDate(collection.updatedAt);
   const hasCover = Boolean(collection.cover);
 
   return (
@@ -954,6 +917,12 @@ function CollectionView({
             ) : null}
             <dt>{t("skills.title")}</dt>
             <dd>{t("skillDiscover.count", { count: members.length })}</dd>
+            {updatedDate ? (
+              <>
+                <dt>{t("skills.updated")}</dt>
+                <dd>{updatedDate}</dd>
+              </>
+            ) : null}
             {repo ? (
               <>
                 <dt>{t("skills.source")}</dt>
@@ -1004,6 +973,7 @@ function SkillView({
   const description = localizedText(skill.summary, skill.description);
   const isInstalled = installed.has(skill.id);
   const repo = skillRepoLink(skill.repository ?? partOf?.repository);
+  const updatedDate = formatSkillDate(skill.updatedAt);
   const hasCover = Boolean(skill.cover || skill.motion);
   // When a Skill has a README or linked Skills, the cover moves into the right rail so the main column
   // stays dedicated to documentation. Otherwise place the cover in the main column so there is no empty void.
@@ -1070,6 +1040,18 @@ function SkillView({
           <dl className="plugin-props">
             <dt>{t("skillDiscover.publisher")}</dt>
             <dd>{publisherHandle(skill.publisher)}</dd>
+            {skill.displayVersion ? (
+              <>
+                <dt>{t("skills.version")}</dt>
+                <dd className="plugins-mono">{formatSkillVersion(skill.displayVersion)}</dd>
+              </>
+            ) : null}
+            {updatedDate ? (
+              <>
+                <dt>{t("skills.updated")}</dt>
+                <dd>{updatedDate}</dd>
+              </>
+            ) : null}
             {skill.categories.length ? (
               <>
                 <dt>{t("skillDiscover.categories")}</dt>
@@ -1332,30 +1314,60 @@ export function MarketCover({ cover, motion, categories, large = false }: { cove
 /** `from`: a GitHub repository's address, or a folder or ZIP on this computer by its path or file picker. */
 export function AddSkill({ from, projects, onClose, onInstalled }: { from: "github" | "computer"; projects: Project[]; onClose: () => void; onInstalled: (name: string, target: Target) => void }) {
   const [source, setSource] = useState("");
+  const [sourcePicked, setSourcePicked] = useState(false);
   const [zipFile, setZipFile] = useState<File>();
   const zipInput = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
   const [place, setPlace] = useState("global");
   const [preview, setPreview] = useState<{ source: string; folder: string; skills: { name: string; description: string; scripts: boolean; replaces: boolean }[] }>();
   const [reviewed, setReviewed] = useState<{ source: string; target: Target }>();
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [failed, setFailed] = useState<GitHubRetryError>();
   const desktop = inShell();
   const choices = projects.filter((project) => isGameProject(project));
   const target: Target = place === "global" ? { scope: "global" } : { scope: "project", root: place };
-  const typed = source.trim();
+  const typed = from !== "computer" ? source.trim() : sourcePicked ? source : cleanTypedPath(source);
   const canContinue = Boolean(typed || (from === "computer" && zipFile));
 
-  const pickFolder = async () => {
-    try {
-      const picked = (await shellInvoke("pick_folder", { initial: typed || null })) as string | null;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useFileDrop(dialogRef, {
+    disabled: from !== "computer" || busy || Boolean(preview),
+    onHover: () => {},
+    onDrop: (entries) => {
+      const picked = entries.find((entry) => entry.dir || /\.zip$/i.test(entry.name));
       if (picked) {
+        setSource(picked.path);
+        setSourcePicked(true);
+        setZipFile(undefined);
+        setFailed(undefined);
+      }
+    },
+  });
+
+  const pickFolder = async () => {
+    if (picking) return;
+    setPicking(true);
+    try {
+      const picked = await pickDesktopFolder(typed || undefined);
+      if (mounted.current && picked) {
         setSource(picked);
+        setSourcePicked(true);
         setZipFile(undefined);
         setFailed(undefined);
       }
     } catch (cause) {
-      setFailed({ error: cause });
+      if (mounted.current) setFailed({ error: cause });
+    } finally {
+      if (mounted.current) setPicking(false);
     }
   };
 
@@ -1373,7 +1385,12 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
         setPreview(data);
         setReviewed({ source: resolvedSource, target: activeTarget });
         setSelectedNames(new Set(data.skills.map((skill) => skill.name)));
-      } else setFailed({ error: cause, retry: () => void review({ source: resolvedSource, target: activeTarget }) });
+      } else {
+        setFailed({
+          error: cause,
+          retry: () => void review(resolvedSource ? { source: resolvedSource, target: activeTarget } : undefined),
+        });
+      }
     }
     setBusy(false);
   };
@@ -1400,9 +1417,11 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
   const chosenSkills = preview ? (selectable ? preview.skills.filter((skill) => selectedNames.has(skill.name)) : preview.skills) : [];
   const replacing = chosenSkills.filter((skill) => skill.replaces);
   const reviewTarget = reviewed?.target ?? target;
+  const reviewProject = reviewTarget.scope === "project" ? choices.find((project) => project.root === reviewTarget.root) : undefined;
   return (
     <Dialog
       open
+      panelRef={dialogRef}
       onClose={() => !busy && onClose()}
       size="sm"
       title={t(from === "github" ? "skills.addFromGitHub" : "skills.addFromComputer")}
@@ -1416,7 +1435,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
               {replacing.length ? t("skillAdd.replace") : chosenSkills.length > 1 ? t("skillAdd.installCount", { count: chosenSkills.length }) : t("skillDiscover.install")}
             </Button>
           ) : (
-            <Button variant="primary" type="submit" form="add-skill" disabled={busy || !canContinue} icon={busy ? <Spinner size="sm" /> : undefined}>
+            <Button variant="primary" type="submit" form="add-skill" disabled={busy || picking || !canContinue} icon={busy ? <Spinner size="sm" /> : undefined}>
               {t("skillAdd.review")}
             </Button>
           )}
@@ -1429,7 +1448,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             {preview.skills.map((skill) => {
               const row = (
                 <span className="skills-open-row">
-                  <SkillTile size="sm" slug={skill.name} name={skill.name} preferMonogram />
+                  <SkillTile size="sm" slug={skill.name} name={skill.name} />
                   <span className="skills-open-row-text">
                     <strong>{skill.name}</strong>
                     <small>{skill.description || t("skills.noDescription")}</small>
@@ -1464,7 +1483,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             <dt>{t("skills.source")}</dt>
             <dd>{zipFile && !typed ? zipFile.name : preview.source}</dd>
             <dt>{t("skillAdd.to")}</dt>
-            <dd>{reviewTarget.scope === "global" ? t("skills.everyProject") : (choices.find((project) => project.root === reviewTarget.root)?.name ?? reviewTarget.root)}</dd>
+            <dd>{reviewTarget.scope === "global" ? t("skills.everyProject") : (reviewProject ? projectDisplayName(reviewProject) : reviewTarget.root)}</dd>
           </dl>
           {replacing.length ? <p className="plugins-note">{t("skillAdd.replaces", { names: replacing.map((skill) => skill.name).join(", ") })}</p> : null}
           {chosenSkills.some((skill) => skill.scripts) ? <p className="plugins-note">{t("skillDiscover.scriptsHint")}</p> : null}
@@ -1488,6 +1507,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                   disabled={busy}
                   onChange={(event) => {
                     setSource(event.target.value);
+                    setSourcePicked(false);
                     if (event.target.value.trim()) setZipFile(undefined);
                     setFailed(undefined);
                   }}
@@ -1495,8 +1515,8 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                   spellCheck={false}
                 />
                 {from === "computer" && desktop ? (
-                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy} onClick={() => void pickFolder()}>
-                    {t("plugins.chooseFolder")}
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy || picking} onClick={() => void pickFolder()}>
+                    {t("skillAdd.chooseFolder")}
                   </Button>
                 ) : null}
               </div>
@@ -1507,13 +1527,13 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             <div className="plugin-file-picker">
               <span className="plugin-file-picker-label">{t("skillAdd.zip")}</span>
               <div className="plugin-file-picker-control">
-                <button className="plugin-file-picker-button" type="button" disabled={busy} onClick={() => zipInput.current?.click()}>
+                <Button size="sm" variant="secondary" disabled={busy || picking} onClick={() => zipInput.current?.click()}>
                   {t("skillAdd.chooseZip")}
-                </button>
+                </Button>
                 <span className={`plugin-file-picker-name${zipFile ? "" : " is-empty"}`}>{zipFile?.name ?? t("skillAdd.noZip")}</span>
                 {zipFile ? (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setZipFile(undefined)}>
-                    {t("plugins.clearKey")}
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setZipFile(undefined); setFailed(undefined); }}>
+                    {t("skillAdd.clearZip")}
                   </Button>
                 ) : null}
               </div>
@@ -1524,9 +1544,10 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                 hidden
                 onChange={(event) => {
                   const picked = event.target.files?.[0];
-                  if (picked) {
+                  if (picked && /\.zip$/i.test(picked.name)) {
                     setZipFile(picked);
                     setSource("");
+                    setSourcePicked(false);
                     setFailed(undefined);
                   }
                   event.target.value = "";

@@ -515,6 +515,45 @@ describe("the gateway to OhMyGame's models", () => {
     expect(byId.has("veo-3")).toBe(false);
     expect(byId.has("hyper3d-rodin-v2")).toBe(false);
   });
+
+  test("Gateway.relay classifies signal timeouts as unavailable instead of cancelled across fetch and credential waits", async () => {
+    const cfg = new Config(home, { "cloud.url": cloud.url });
+    const acct = makeAccount(FAKE_USER.id);
+    const cc = new CloudClient({ config: cfg, account: acct });
+    const creds = new RelayCredentials({ home, cloud: cc });
+    const gw = new Gateway({
+      home,
+      cloud: cc,
+      credentials: creds,
+      token: "tok",
+      fetch: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new TypeError("terminated")), { once: true });
+        }),
+    });
+    const caller = new AbortController();
+    const timed = AbortSignal.any([caller.signal, AbortSignal.timeout(40)]);
+    await expect(gw.relay("/videos/vid_timeout", { method: "GET" }, timed)).rejects.toMatchObject({
+      code: "unavailable",
+      retryable: true,
+      message: expect.stringMatching(/took too long/i),
+    });
+
+    // Timeout while awaiting relay credential trade (withAbort) also maps to unavailable, not cancelled.
+    creds.forget();
+    const slowCloud = new CloudClient({
+      config: cfg,
+      account: acct,
+      fetch: () => new Promise<Response>(() => {}),
+    });
+    const slowCreds = new RelayCredentials({ home, cloud: slowCloud });
+    const slowGw = new Gateway({ home, cloud: slowCloud, credentials: slowCreds, token: "tok" });
+    await expect(slowGw.relay("/videos/vid_timeout", { method: "GET" }, AbortSignal.timeout(40))).rejects.toMatchObject({
+      code: "unavailable",
+      retryable: true,
+      message: expect.stringMatching(/took too long/i),
+    });
+  });
 });
 
 describe("omg gen on the account: images, cloud 3D, and explicit tombstone errors", () => {
@@ -974,6 +1013,198 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     cloud.cloudJobs.nextStatus = undefined;
     cloud.cloudJobs.nextMessage = undefined;
   }, 30_000);
+
+  test("Cloud 3D download errors and caller cancels preserve receipts for resume without starting a second job", async () => {
+    cloud.relay.models = [VOXA_MODEL];
+    signIn();
+    const root = game();
+    let mode: "reset" | "hang" | "ok" = "reset";
+    let downloadStarted!: () => void;
+    const waitDownloadStarted = new Promise<void>((resolve) => { downloadStarted = resolve; });
+    const progressMessages: string[] = [];
+    engine = await startEngine({
+      home,
+      modules: [projectModule()],
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/cjob_1/result")) {
+          if (mode === "reset") {
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new Uint8Array([0x67, 0x6c]));
+                  controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+                },
+              }),
+              { status: 200, headers: { "content-type": "model/gltf-binary" } },
+            );
+          }
+          if (mode === "hang") {
+            downloadStarted();
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new Uint8Array([0x67, 0x6c]));
+                  init?.signal?.addEventListener("abort", () => controller.error(new TypeError("terminated")), { once: true });
+                },
+              }),
+              { status: 200, headers: { "content-type": "model/gltf-binary" } },
+            );
+          }
+        }
+        return fetch(input, init);
+      },
+    });
+    await settled("ohmygame_3d", true);
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
+
+    // (a) Mid-stream ECONNRESET classifies as unavailable + retryable and preserves the receipt.
+    await expect(inGame.run("ohmygame_3d", { model: VOXA_MODEL.id, prompt: "lantern" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringMatching(/ECONNRESET.*resume the existing job/i) },
+    });
+    expect(cloud.cloudJobs.created).toHaveLength(1);
+    const receiptsFile = path.join(home, "ohmygame-receipts.json");
+    expect(Object.values(JSON.parse(readFileSync(receiptsFile, "utf8")).receipts)).toMatchObject([{ remoteJobId: "cjob_1" }]);
+
+    // (b) Caller cancel mid-download aborts via context.signal, maps to cancelled, and preserves the receipt.
+    mode = "hang";
+    const started = await inGame.call("ohmygame_3d", { model: VOXA_MODEL.id, prompt: "lantern" }, { wait: 0, yes: true });
+    if (!("job" in started)) throw new Error("expected running job");
+    await waitDownloadStarted;
+    const midJob = ((await inGame.job(started.job.id)) as { job: { progress?: { message?: string } } }).job;
+    if (midJob.progress?.message) progressMessages.push(midJob.progress.message);
+    await inGame.cancel(started.job.id);
+    expect(await inGame.job(started.job.id, 5000)).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    expect(cloud.cloudJobs.created).toHaveLength(1);
+    expect(progressMessages.join("\n")).toContain("Downloading");
+
+    // Re-running resumes cjob_1 and finishes without creating a second job.
+    mode = "ok";
+    const finished = await inGame.run("ohmygame_3d", { model: VOXA_MODEL.id, prompt: "lantern" }, { yes: true });
+    expect(cloud.cloudJobs.created).toHaveLength(1);
+    expect(readFileSync(finished.files![0]!)).toEqual(cloud.cloudJobs.glbBytes);
+    expect(JSON.parse(readFileSync(receiptsFile, "utf8")).receipts).toEqual({});
+  });
+
+  test("video and audio download stream errors, empty bodies, and size caps map to EngineError and preserve video receipts", async () => {
+    cloud.relay.models = [
+      { ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] },
+      AUDIO_MODEL,
+    ];
+    signIn();
+    const root = game();
+    let mode: "reset" | "oversize" | "empty" | "ok" = "reset";
+    let audioMode: "reset" | "oversize" | "ok" = "reset";
+    let directImmediate = false;
+    const original = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (directImmediate && url.endsWith("/videos") && init?.method === "POST") {
+        return Response.json({ status: "completed", url: "https://cdn.invalid/immediate.mp4" });
+      }
+      if (url === "https://cdn.invalid/immediate.mp4") {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([0, 0, 0, 0x20]));
+              controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+            },
+          }),
+          { status: 200, headers: { "content-type": "video/mp4" } },
+        );
+      }
+      if (url.endsWith("/videos/vid_test_1/content")) {
+        if (mode === "reset") {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array([0, 0, 0, 0x20]));
+                controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+              },
+            }),
+            { status: 200, headers: { "content-type": "video/mp4" } },
+          );
+        }
+        if (mode === "oversize") {
+          return new Response(new Uint8Array([1, 2]), {
+            status: 200,
+            headers: { "content-type": "video/mp4", "content-length": String(300 * 1024 * 1024) },
+          });
+        }
+        if (mode === "empty") {
+          return new Response(null, { status: 204 });
+        }
+      }
+      if (url.endsWith("/audio/speech")) {
+        if (audioMode === "reset") {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array([0x52, 0x49]));
+                controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+              },
+            }),
+            { status: 200, headers: { "content-type": "audio/wav" } },
+          );
+        }
+        if (audioMode === "oversize") {
+          return new Response(new Uint8Array([1, 2]), {
+            status: 200,
+            headers: { "content-type": "audio/wav", "content-length": String(300 * 1024 * 1024) },
+          });
+        }
+      }
+      return original(input, init);
+    });
+    engine = await startEngine({ home, modules: [projectModule()] });
+    await settled("ohmygame_video", true);
+    await settled("ohmygame_audio", true);
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
+    const run = () => inGame.run("ohmygame_video", { model: "video", prompt: "tides" }, { yes: true });
+
+    // Stream reset on /videos/:id/content -> unavailable + retryable, receipt preserved.
+    await expect(run()).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringMatching(/ECONNRESET.*resume the existing job/i) },
+    });
+
+    // Oversized Content-Length on /videos/:id/content -> failed + non-retryable, receipt preserved.
+    mode = "oversize";
+    await expect(run()).rejects.toMatchObject({
+      body: { code: "failed", retryable: false, message: expect.stringContaining("larger than 256 MB") },
+    });
+
+    // Empty 204 response on /videos/:id/content -> unavailable + retryable, receipt preserved (never saves empty file).
+    mode = "empty";
+    await expect(run()).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringMatching(/empty video.*resume the existing job/i) },
+    });
+
+    // Retry succeeds using the preserved receipt without a second POST /videos, then clears the receipt.
+    mode = "ok";
+    const done = await run();
+    expect(done.files?.[0]).toMatch(/\.mp4$/);
+    expect(cloud.relay.seen.filter((s) => s.method === "POST" && s.path === "/videos")).toHaveLength(1);
+    expect(JSON.parse(readFileSync(path.join(home, "ohmygame-receipts.json"), "utf8")).receipts).toEqual({});
+
+    // Immediate direct video URL without a task ID preserves classified download failure (not masked as submission_unknown)
+    // while retaining the protective submission receipt against duplicate charges.
+    directImmediate = true;
+    await expect(inGame.run("ohmygame_video", { model: "video", prompt: "immediate-clip" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringContaining("ECONNRESET") },
+    });
+    expect(Object.values(JSON.parse(readFileSync(path.join(home, "ohmygame-receipts.json"), "utf8")).receipts)).toMatchObject([
+      { submissionId: expect.any(String) },
+    ]);
+    directImmediate = false;
+
+    // Audio stream reset and oversize map cleanly to EngineError.
+    await expect(inGame.run("ohmygame_audio", { model: "seed-audio", prompt: "chime" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringContaining("ECONNRESET") },
+    });
+    audioMode = "oversize";
+    await expect(inGame.run("ohmygame_audio", { model: "seed-audio", prompt: "chime" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "failed", retryable: false, message: expect.stringContaining("larger than 256 MB") },
+    });
+  });
 });
 
 describe("account billing, plans, upgrades/downgrades, and provider toggling", () => {
@@ -1034,7 +1265,7 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
       risk: "write",
       agents: false,
     });
-    expect(Object.keys((reconcileDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["sessionId"]);
+    expect(Object.keys((reconcileDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["checkoutId", "sessionId", "orderId"]);
 
     process.env.OMG_CLOUD_URL = "bad host name";
     await expect(client().run("account_plans", {})).rejects.toMatchObject({ body: { code: "invalid_input", retryable: false } });
@@ -1094,8 +1325,42 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     expect((await client().run("account_subscription", { refresh: true })).text).toContain("Activate a plan to use your $5.00 credit.");
     expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
     cloud.quotas = originalQuotas;
-    const checkout = await client().run("account_checkout", { plan: "plus", browser: false });
-    expect(checkout.data).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_plus", opened: false });
+    const checkoutPreview = await client().run("account_checkout_preview", {
+      plan: "plus",
+      intent: "subscribe",
+      mode: "prepaid",
+      method: "alipay",
+    });
+    expect(checkoutPreview.data).toMatchObject({
+      plan_key: "plus",
+      intent: "subscribe",
+      billing_mode: "prepaid",
+      payment_method: "alipay",
+      quote_token: "qt_checkout_plus_subscribe_alipay",
+    });
+    const checkout = await client().run("account_checkout", {
+      plan: "plus",
+      intent: "subscribe",
+      mode: "prepaid",
+      method: "alipay",
+      quoteToken: "qt_checkout_plus_subscribe_alipay",
+      browser: false,
+    });
+    expect(checkout.data).toEqual({
+      checkout_id: "chk_test_plus",
+      order_id: "ord_test_plus",
+      session_id: "cs_test_plus",
+      url: "https://checkout.stripe.com/c/pay/cs_test_plus",
+      action: { type: "redirect", url: "https://checkout.stripe.com/c/pay/cs_test_plus" },
+      opened: false,
+    });
+    expect(cloud.lastCheckoutBody).toMatchObject({
+      plan_key: "plus",
+      intent: "subscribe",
+      billing_mode: "prepaid",
+      payment_method: "alipay",
+      quote_token: "qt_checkout_plus_subscribe_alipay",
+    });
 
     // Activation -> subscription read automatically syncs relay models.
     cloud.billing = {
@@ -1196,14 +1461,39 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
       billingUrl: "https://account-staging.ohmygame.ai/billing",
     });
 
-    // When `catalog_revision` drifts during reconcile, `account_reconcile` forwards `sessionId` and refreshes RelayCatalog.
+    // When `catalog_revision` drifts during reconcile, `account_reconcile` forwards `sessionId`/`checkoutId` and refreshes RelayCatalog.
     cloud.relay.catalogRevision = "sha256:cat-v2";
     const catalogReadsBeforeDrift = cloud.relay.catalogReads;
-    await client().run("account_reconcile", { sessionId: "cs_test_reconcile_1" });
+    await client().run("account_reconcile", { checkoutId: "chk_test_reconcile_1", sessionId: "cs_test_reconcile_1" });
     expect(cloud.reconcileCalls).toBe(reconcileBefore + 2);
+    expect(cloud.lastReconcileCheckoutId).toBe("chk_test_reconcile_1");
     expect(cloud.lastReconcileSessionId).toBe("cs_test_reconcile_1");
     expect(cloud.relay.catalogReads).toBeGreaterThan(catalogReadsBeforeDrift);
     expect((await client().run("gateway_status", {})).data).toMatchObject({ revision: "sha256:cat-v2" });
+
+    // Prepaid subscription renders expiry, queued cycles, and payment method accurately.
+    cloud.billing = {
+      ...cloud.billing,
+      has_billing_portal: false,
+      allowed_actions: ["renew", "upgrade"],
+      current: {
+        ...cloud.billing.current!,
+        managed_by: "prepaid",
+        renewal_mode: "manual",
+        payment_method: "alipay",
+        queued_cycles: 2,
+        period: {
+          started_at: "2026-12-05T00:00:00.000Z",
+          current_cycle_ends_at: "2027-01-05T00:00:00.000Z",
+          ends_at: "2027-03-05T00:00:00.000Z",
+          renews_at: null,
+        },
+      },
+    };
+    const prepaidRead = await client().run("account_subscription", { refresh: true });
+    expect(prepaidRead.text).toContain("expires 2027-03-05");
+    expect(prepaidRead.text).toContain("+2 queued");
+    expect(prepaidRead.text).toContain("one-time via Alipay");
 
     // Structured 409 checkout conflict propagates cleanly.
     cloud.checkoutError = { status: 409, code: "subscription_activating", message: "Payment received and activating." };
@@ -2062,7 +2352,8 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
         const localCheckout = await checkout.run({ plan: "plus", browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
         const localBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
         expect(openedUrls).toHaveLength(2);
-        expect(localCheckout.data).toEqual({ opened: true });
+        expect(localCheckout.data).toEqual({ checkout_id: "chk_test_plus", session_id: "cs_test_plus", opened: true });
+        expect(JSON.stringify(localCheckout.data)).not.toContain("stripe.com");
         expect(localCheckout.text).not.toContain("stripe.com");
         expect(localBilling.data).toEqual({ opened: true });
         expect(localBilling.text).not.toContain("stripe.com");
@@ -2188,6 +2479,136 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     } finally {
       seqState.stopActivationPolling();
     }
+
+    // 4b. Correlated checkout settlement on already-active prepaid renewal + boundary-aware cache expiry.
+    let staleCount = 0;
+    let quotaFetchCount = 0;
+    let billingFetchCount = 0;
+    const soonEndIso = new Date(Date.now() + 80).toISOString();
+    const prepaidCloud = new CloudClient({
+      config,
+      account: acc,
+      fetch: async (input, init) => {
+        const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (target.endsWith("/api/v1/billing/checkout")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                checkout_id: "chk_prepaid_renew_1",
+                order_id: "ord_prepaid_renew_1",
+                session_id: "cs_prepaid_renew_1",
+                url: "https://checkout.stripe.com/c/pay/cs_prepaid_renew_1",
+                action: { type: "redirect", url: "https://checkout.stripe.com/c/pay/cs_prepaid_renew_1" },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (target.endsWith("/api/v1/me/quotas") || target.includes("/api/v1/me/quotas?")) {
+          quotaFetchCount += 1;
+          return new Response(JSON.stringify({ data: cloud.quotas }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (target.endsWith("/api/v1/me/billing")) {
+          billingFetchCount += 1;
+          return new Response(
+            JSON.stringify({
+              data: {
+                ...cloud.billing,
+                current: {
+                  ...cloud.billing.current!,
+                  managed_by: "prepaid",
+                  queued_cycles: 0,
+                  period: { started_at: "2026-12-01T00:00:00Z", current_cycle_ends_at: soonEndIso, ends_at: soonEndIso, renews_at: null },
+                },
+                fulfillment: { state: "synced", desired_revision: 4, applied_revision: 4, since: null },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (target.endsWith("/api/v1/billing/reconcile")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { checkout_id?: string };
+          expect(body.checkout_id).toBe("chk_prepaid_renew_1");
+          const settled = staleCount === 0 && quotaFetchCount === 0;
+          return new Response(
+            JSON.stringify({
+              data: {
+                ...cloud.billing,
+                current: {
+                  ...cloud.billing.current!,
+                  managed_by: "prepaid",
+                  queued_cycles: settled ? 1 : 0,
+                  period: { started_at: "2026-12-01T00:00:00Z", current_cycle_ends_at: soonEndIso, ends_at: "2027-02-01T00:00:00Z", renews_at: null },
+                },
+                fulfillment: { state: "synced", desired_revision: 5, applied_revision: 5, since: null },
+                checkout: {
+                  id: "chk_prepaid_renew_1",
+                  order_id: "ord_prepaid_renew_1",
+                  intent: "renew",
+                  billing_mode: "prepaid",
+                  payment_method: "alipay",
+                  plan_key: "plus",
+                  state: "fulfilled",
+                  fulfilled_revision: 5,
+                },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return fetch(input, init);
+      },
+    });
+    const prepaidState = new AccountState({ cloud: prepaidCloud, onCatalogStale: () => { staleCount += 1; } });
+    try {
+      await prepaidState.checkout({ plan_key: "plus", intent: "renew", billing_mode: "prepaid", payment_method: "alipay" });
+      // An active billing read without matching fulfilled checkout must NOT prematurely trigger quota refresh / settle.
+      await prepaidState.getBilling({ fresh: true });
+      expect(quotaFetchCount).toBe(0);
+      // Bare reconcile() automatically correlates the pending checkout_id and settles when fulfilled + applied_revision >= 5.
+      await prepaidState.reconcile();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(quotaFetchCount).toBe(1);
+      expect(staleCount).toBeGreaterThanOrEqual(1);
+      // Boundary-aware cache expiry: once `current_cycle_ends_at` passes, getBilling() fetches fresh without waiting 60s TTL.
+      const beforeBoundaryReads = billingFetchCount;
+      await prepaidState.getBilling({ fresh: true });
+      expect(billingFetchCount).toBe(beforeBoundaryReads + 1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await prepaidState.getBilling();
+      expect(billingFetchCount).toBe(beforeBoundaryReads + 2);
+    } finally {
+      prepaidState.stopActivationPolling();
+    }
+
+    // 4c. Untrusted pending_checkout.url in billing responses is stripped by CloudClient.
+    const untrustedCloud = new CloudClient({
+      config,
+      account: acc,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              ...cloud.billing,
+              pending_checkout: {
+                id: "chk_evil",
+                intent: "subscribe",
+                billing_mode: "prepaid",
+                payment_method: "alipay",
+                plan_key: "plus",
+                plan_name: "Plus",
+                state: "open",
+                url: "https://evil.example/phish",
+                expires_at: "2027-02-01T00:00:00Z",
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    const sanitized = await untrustedCloud.billing();
+    expect(sanitized.pending_checkout?.id).toBe("chk_evil");
+    expect(sanitized.pending_checkout?.url).toBeUndefined();
 
     // 5. Stale 304 Not Modified never regresses a newer concurrent 200 snapshot.
     let releaseSlow304: (() => void) | undefined;

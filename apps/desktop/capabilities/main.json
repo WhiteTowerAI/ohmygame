@@ -17,6 +17,8 @@
     "allow-game-capture",
     "allow-game-fullscreen",
     "allow-game-window",
+    "allow-open-window",
+    "allow-set-window-info",
     "allow-open-terminal",
     "allow-pick-folder",
     "allow-pick-folders",

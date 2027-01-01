@@ -6,25 +6,30 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { SKILL_LOCALE_TAG } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { fetchErrorReason, fetchWithRetry, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
-import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { PACKAGED_BUNDLE } from "../plugins/manifest.ts";
+import { hasControlChar, MAX_DISPLAY_NAME, MAX_SUMMARY, parseDisplayVersion, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
 export const MAX_SKILL_BYTES = 50 * 1024 * 1024;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
 const MAX_README_BYTES = 256 * 1024;
 const MAX_README_URL = 512;
+const MAX_RELEASE_TAG = 128;
 const MAX_README_CACHE = 200;
 /** Read again after this long; until then the kept one serves (revalidated via ETag/digest). */
 const FRESH_MS = 5 * 60_000;
 const TIMEOUT_MS = 15_000;
 const ARCHIVE_TIMEOUT_MS = 120_000;
 
-/** The market's key (public, Ed25519). `OMG_SKILLS_KEYS` (`{"<id>": "<base64 SPKI>"}`) replaces it, for tests. */
+/** The market's key (public, Ed25519). `OMG_SKILLS_KEYS` (`{"<id>": "<base64 SPKI>"}`) replaces it in dev/tests only. */
 const KEYS: Record<string, string> = { "ohmygame-skills-1": "MCowBQYDK2VwAyEAUpEcRV7qtO5SMuLibqxMY/c/qpEzswqXmmk75EJhKDs=" };
-const keys = (): Record<string, string> => (process.env.OMG_SKILLS_KEYS ? (JSON.parse(process.env.OMG_SKILLS_KEYS) as Record<string, string>) : KEYS);
+/** Packaged bundles (`PACKAGED_BUNDLE === true`) ignore `OMG_SKILLS_KEYS` so an env var cannot replace the trust root. */
+export const trustedSkillKeys = (allowOverride = !PACKAGED_BUNDLE): Record<string, string> =>
+  allowOverride && process.env.OMG_SKILLS_KEYS ? (JSON.parse(process.env.OMG_SKILLS_KEYS) as Record<string, string>) : KEYS;
 
 export interface MarketRelease {
   id: string;
@@ -58,6 +63,12 @@ export interface MarketSkill {
   readme?: string;
   /** Optional localized README paths by locale tag (e.g. `zh-CN`), relative to the index's folder. */
   readmes?: Record<string, string>;
+  /** Optional author-declared display version (`metadata.version`); updates still compare `release.version`. */
+  displayVersion?: string;
+  /** Optional ISO timestamp of the release that last changed this Skill's content. */
+  updatedAt?: string;
+  /** Optional GitHub release tag containing this Skill snapshot. */
+  releaseTag?: string;
   scripts: boolean;
   size: number;
   release: MarketRelease;
@@ -77,6 +88,8 @@ export interface MarketIndex {
     cover?: string;
     readme?: string;
     readmes?: Record<string, string>;
+    updatedAt?: string;
+    releaseTag?: string;
     skills: string[];
   }[];
   skills: MarketSkill[];
@@ -102,7 +115,7 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 
 /** A release whose signature checks with the market's key. */
 export function signed(release: MarketRelease): boolean {
-  const key = keys()[release.key];
+  const key = trustedSkillKeys()[release.key];
   if (!key) return false;
   try {
     return verify(null, Buffer.from(`ohmygame-skill-release:2\n${release.id}\n${release.version}\n${release.sha256}`), createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" }), Buffer.from(release.signature, "base64"));
@@ -116,7 +129,7 @@ function localeMap(raw: unknown, maxLength: number): Record<string, string> | un
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out: Record<string, string> = {};
   for (const [locale, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!LOCALE_TAG.test(locale) || typeof value !== "string") continue;
+    if (!SKILL_LOCALE_TAG.test(locale) || typeof value !== "string") continue;
     const trimmed = value.trim();
     if (!trimmed) continue;
     out[locale] = trimmed.slice(0, maxLength);
@@ -125,18 +138,48 @@ function localeMap(raw: unknown, maxLength: number): Record<string, string> | un
   return Object.keys(out).length ? out : undefined;
 }
 
-function withLocalized<T extends { displayName?: Record<string, string>; summary?: Record<string, string>; readme?: unknown; readmes?: Record<string, string> }>(item: T): T {
+function isoTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || !Number.isFinite(Date.parse(trimmed))) return undefined;
+  return trimmed;
+}
+
+function safeTag(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChar(trimmed)) return undefined;
+  return trimmed.slice(0, MAX_RELEASE_TAG);
+}
+
+function withLocalized<
+  T extends {
+    displayName?: Record<string, string>;
+    summary?: Record<string, string>;
+    readme?: unknown;
+    readmes?: Record<string, string>;
+    displayVersion?: unknown;
+    updatedAt?: unknown;
+    releaseTag?: unknown;
+  },
+>(item: T): T {
   const displayName = localeMap(item.displayName, MAX_DISPLAY_NAME);
   const summary = localeMap(item.summary, MAX_SUMMARY);
   const readme = typeof item.readme === "string" && item.readme.trim() ? item.readme.trim().slice(0, MAX_README_URL) : undefined;
   const readmes = localeMap(item.readmes, MAX_README_URL);
-  const { displayName: _dn, summary: _sum, readme: _r, readmes: _rm, ...base } = item;
+  const displayVersion = parseDisplayVersion(item.displayVersion);
+  const updatedAt = isoTimestamp(item.updatedAt);
+  const releaseTag = safeTag(item.releaseTag);
+  const { displayName: _dn, summary: _sum, readme: _r, readmes: _rm, displayVersion: _dv, updatedAt: _ua, releaseTag: _rt, ...base } = item;
   return {
     ...base,
     ...(displayName ? { displayName } : {}),
     ...(summary ? { summary } : {}),
     ...(readme ? { readme } : {}),
     ...(readmes ? { readmes } : {}),
+    ...(displayVersion ? { displayVersion } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(releaseTag ? { releaseTag } : {}),
   } as T;
 }
 
@@ -311,38 +354,6 @@ function cacheReadme(address: string, text: string | null): void {
     const oldest = readmeCache.keys().next().value;
     if (oldest !== undefined) readmeCache.delete(oldest);
   }
-}
-
-/** Selects the best matching README path for `locale`, falling back to the default `readme` or `en`. */
-export function pickMarketReadme(
-  entry: { readme?: string; readmes?: Record<string, string> },
-  locale?: string,
-): { file: string; locale?: string } | undefined {
-  const map = entry.readmes;
-  if (map && locale) {
-    const wanted = locale.trim();
-    if (wanted) {
-      const lower = wanted.toLowerCase();
-      const entries = Object.entries(map);
-      const exact = entries.find(([key]) => key.toLowerCase() === lower);
-      if (exact) return { file: exact[1], locale: exact[0] };
-      const base = lower.split("-")[0];
-      if (base) {
-        const neutral = entries.find(([key]) => key.toLowerCase() === base);
-        if (neutral) return { file: neutral[1], locale: neutral[0] };
-        const regional = entries.find(([key]) => key.toLowerCase().startsWith(`${base}-`));
-        if (regional) return { file: regional[1], locale: regional[0] };
-      }
-    }
-  }
-  if (entry.readme) return { file: entry.readme };
-  if (map) {
-    const english = Object.entries(map).find(([key]) => key.toLowerCase() === "en");
-    if (english) return { file: english[1], locale: english[0] };
-    const first = Object.entries(map)[0];
-    if (first) return { file: first[1], locale: first[0] };
-  }
-  return undefined;
 }
 
 /** Reads a same-origin market README through the engine (using its proxy and retries), caching immutable results. */

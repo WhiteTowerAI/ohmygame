@@ -2,14 +2,14 @@
 // Skill Studio workspaces `omg new --kind skill`). Follows agentskills.io and OhMyGame's Skills guide (docs/skills.md).
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { SKILL_CATEGORY_IDS } from "@omg/protocol";
+import { SKILL_CATEGORY_IDS, SKILL_LOCALE_TAG } from "@omg/protocol";
 import { isInsidePath, isWithinPath, relativePath } from "../core/relative.ts";
 import {
   findLocalCover,
   isShowcaseRelativePath,
-  LOCALE_TAG,
   MAX_DISPLAY_NAME,
   MAX_SUMMARY,
+  MAX_VERSION,
   parseFrontMatter,
   readSkillText,
   SKILL_COVER_FILE,
@@ -97,7 +97,9 @@ export interface CheckedSkill {
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
   categories?: string[];
+  displayVersion?: string;
   cover?: string;
+  coverVersion?: string;
   descriptionChars: number;
   estimatedTokens: number;
   bodyTokens: number;
@@ -175,15 +177,18 @@ function checkOhMyGameMetadata(metadata: Record<string, string>, warnings: strin
     if (key === "ohmygame-title" || key.startsWith("ohmygame-title-")) {
       if (key !== "ohmygame-title") {
         const locale = key.slice("ohmygame-title-".length);
-        if (!LOCALE_TAG.test(locale)) warnings.push(`metadata.${key} uses an invalid locale tag "${locale}".`);
+        if (!SKILL_LOCALE_TAG.test(locale)) warnings.push(`metadata.${key} uses an invalid locale tag "${locale}".`);
       }
       if (value.length > MAX_DISPLAY_NAME) warnings.push(`metadata.${key} is ${value.length} characters (truncated at ${MAX_DISPLAY_NAME}).`);
     } else if (key === "ohmygame-description" || key.startsWith("ohmygame-description-")) {
       if (key !== "ohmygame-description") {
         const locale = key.slice("ohmygame-description-".length);
-        if (!LOCALE_TAG.test(locale)) warnings.push(`metadata.${key} uses an invalid locale tag "${locale}".`);
+        if (!SKILL_LOCALE_TAG.test(locale)) warnings.push(`metadata.${key} uses an invalid locale tag "${locale}".`);
       }
       if (value.length > MAX_SUMMARY) warnings.push(`metadata.${key} is ${value.length} characters (truncated at ${MAX_SUMMARY}).`);
+    } else if (key === "version") {
+      if (/[\r\n]/.test(value)) warnings.push("metadata.version must be a single-line string.");
+      else if (value.length > MAX_VERSION) warnings.push(`metadata.version is ${value.length} characters (truncated at ${MAX_VERSION}).`);
     } else if (key === "ohmygame-icon") {
       warnings.push('Skills do not use metadata.ohmygame-icon; use an optional root cover.webp/cover.png and metadata.ohmygame-categories instead.');
     }
@@ -391,7 +396,8 @@ export function checkSkillFolder(root: string): SkillCheckResult {
       ...(parsed?.displayName ? { displayName: parsed.displayName } : {}),
       ...(parsed?.summary ? { summary: parsed.summary } : {}),
       ...(parsed?.categories?.length ? { categories: parsed.categories } : {}),
-      ...(cover ? { cover } : {}),
+      ...(parsed?.displayVersion ? { displayVersion: parsed.displayVersion } : {}),
+      ...(cover ? { cover: cover.file, coverVersion: cover.version } : {}),
       descriptionChars: description.length,
       estimatedTokens,
       bodyTokens,

@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseJson } from "../core/stored.ts";
-import { TOOL_MEDIA, type Tool } from "@omg/protocol";
+import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORY_IDS, TOOL_MEDIA, type Tool } from "@omg/protocol";
 import { schemaPatternProblem } from "../core/catalog.ts";
 import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
@@ -16,6 +16,21 @@ export const PACKAGED_BUNDLE = import.meta.url.endsWith("/main.mjs");
 /** Becomes the first word of its commands (`omg pixel-sprites search`) and, with `_`, its entries' prefix. */
 export const PLUGIN_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;
+/** Slug identifying one user-configured endpoint for a plugin. */
+export const ENDPOINT_ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+export const MAX_PLUGIN_ENDPOINTS = 20;
+/** Prefix in `plugin-keys` for an endpoint's origin-bound credentials (disjoint from `SECRET_NAME`, which forbids `:`). */
+export const endpointSecretPrefix = (id: string) => `endpoint:${id}:`;
+/** Internal key in `plugin-keys` binding an endpoint credential to its exact authorized URL origin. */
+export const endpointSecretKey = (id: string, origin: string) => `${endpointSecretPrefix(id)}${origin}`;
+/** Canonical URL origin for an endpoint URL, or undefined if unparseable. */
+export const endpointOriginOf = (url: string): string | undefined => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+};
 /** A host name, or `*.` and a domain for all its subdomains. */
 const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 const ENTRY_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
@@ -39,6 +54,8 @@ export interface Manifest {
   homepage?: string;
   /** Name → what it is and where to get it, and the only hosts `host.fetch` puts it into requests for. */
   secrets: Record<string, Secret>;
+  /** Opt-in declaration for user-configured BYO servers (HTTPS with optional credential, or exact-origin unauthenticated HTTP). */
+  endpoints?: EndpointsSpec;
   /** The entries module, relative to the plugin's folder. */
   entries?: string;
   /** Its pages: self-contained HTML files, each shown in one place of the web UI. */
@@ -121,6 +138,43 @@ export interface Secret {
   about: Words;
   /** Host names, or `*.` and a domain for all its subdomains. */
   hosts: string[];
+  /** True when this key is an alternative or optional credential (setting any one optional secret/endpoint configures the plugin). */
+  optional?: boolean;
+}
+
+export interface EndpointsSpec {
+  /** Short heading shown in Settings; defaults to "Endpoints". */
+  title?: Words;
+  /** One sentence explaining what user-configured servers this plugin connects to. */
+  about: Words;
+}
+
+/**
+ * Computes plugin-level configuration readiness from declared secrets (and optional user-configured endpoints).
+ * Required secrets (`!optional`) must all be set; when every declared secret is `optional: true`, any one set secret
+ * or configured endpoint marks the plugin configured.
+ */
+export function pluginSecretsStatus(
+  secrets: Record<string, Secret>,
+  configured: Record<string, boolean>,
+  options?: { endpointsDeclared?: boolean; endpointCount?: number },
+): { ready: boolean; missingKeys: string[]; optionalKeys: string[] } {
+  const allKeys = Object.keys(secrets);
+  const optionalKeys = allKeys.filter((key) => Boolean(secrets[key]?.optional));
+  const requiredKeys = allKeys.filter((key) => !secrets[key]?.optional);
+  const endpointCount = options?.endpointCount ?? 0;
+  if (requiredKeys.length > 0) {
+    const missingKeys = requiredKeys.filter((key) => !configured[key]);
+    return { ready: missingKeys.length === 0, missingKeys, optionalKeys };
+  }
+  if (optionalKeys.length > 0) {
+    const anySet = optionalKeys.some((key) => Boolean(configured[key])) || endpointCount > 0;
+    return { ready: anySet, missingKeys: anySet ? [] : allKeys, optionalKeys };
+  }
+  if (options?.endpointsDeclared) {
+    return { ready: endpointCount > 0, missingKeys: [], optionalKeys: [] };
+  }
+  return { ready: true, missingKeys: [], optionalKeys: [] };
 }
 
 /** Where a page goes: a whole page from the sidebar, a section of Settings, a panel of the project page, a card on Home. */
@@ -172,8 +226,66 @@ export function words(value: unknown, max: number): Words | undefined {
 /** A name in `language`, else in English. */
 export const wordsIn = (value: Words, language = "en"): string => (typeof value === "string" ? value : (value[language] ?? value.en!));
 
-/** OhMyGame's plugin categories, the same words its plugins use; others are left out, so newer ones don't break a plugin. */
-export const CATEGORIES = ["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"];
+/** OhMyGame's plugin categories (single source of truth in `@omg/protocol`); unknown tags are ignored on read. */
+export const CATEGORIES: readonly string[] = PLUGIN_CATEGORY_IDS;
+
+/** Validates and deduplicates 1–3 canonical plugin categories (for publish overrides). */
+export function validatePluginCategories(raw: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const id = item.trim();
+    if (!CATEGORIES.includes(id)) throw new EngineError("invalid_input", `Unknown plugin category "${item}". Valid categories: ${CATEGORIES.join(", ")}.`);
+    seen.add(id);
+  }
+  const unique = [...seen];
+  if (!unique.length || unique.length > MAX_PLUGIN_CATEGORIES) {
+    throw new EngineError("invalid_input", `Choose 1 to ${MAX_PLUGIN_CATEGORIES} categories (primary first). Valid categories: ${CATEGORIES.join(", ")}.`);
+  }
+  return unique;
+}
+
+/** Non-blocking advisory messages for a raw `omg-plugin.json` `categories` field (used by `plugin_check` and Studio). */
+export function categoryAdvisories(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw.filter((each): each is string => typeof each === "string") : [];
+  if (!list.length) {
+    return [`Add 1–${MAX_PLUGIN_CATEGORIES} categories in ${MANIFEST} (primary first) so Discover places this plugin accurately (${CATEGORIES.join(", ")}).`];
+  }
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  const unknown: string[] = [];
+  for (const item of list) {
+    if (!CATEGORIES.includes(item)) {
+      if (!unknown.includes(item)) unknown.push(item);
+      continue;
+    }
+    if (seen.has(item)) {
+      if (!duplicates.includes(item)) duplicates.push(item);
+    } else {
+      seen.add(item);
+    }
+  }
+  if (unknown.length) {
+    notes.push(`Unrecognized ${unknown.length === 1 ? "category" : "categories"} in ${MANIFEST}: ${unknown.join(", ")}. Valid categories: ${CATEGORIES.join(", ")}.`);
+  }
+  if (duplicates.length) {
+    notes.push(`Duplicate ${duplicates.length === 1 ? "category" : "categories"} in ${MANIFEST}: ${duplicates.join(", ")}.`);
+  }
+  if (seen.size > MAX_PLUGIN_CATEGORIES) {
+    notes.push(`${MANIFEST} lists ${seen.size} categories; keep 1–${MAX_PLUGIN_CATEGORIES} (primary first).`);
+  }
+  return notes;
+}
+
+/** Reads the raw manifest's `categories` field and returns non-blocking Discover taxonomy advisories. */
+export async function categoryNotes(root: string): Promise<string[]> {
+  try {
+    const raw = parseJson(await readFile(path.join(root, MANIFEST), "utf8")) as Record<string, unknown>;
+    return categoryAdvisories(raw?.categories);
+  } catch {
+    return [];
+  }
+}
 
 export interface Program {
   /** What it is and where to get it. */
@@ -209,6 +321,8 @@ export interface EntrySpec {
   input: Record<string, unknown>;
   positional?: string[];
   provides?: (typeof MEDIA)[number];
+  /** Local global read-only entry in the same plugin whose `data.models` refreshes this generator's model choices. */
+  modelSource?: string;
   tool?: Tool;
   /** Only its pages call it (writing their own files): left out of agents' MCP tools and a panel chat's list. */
   agents?: false;
@@ -237,10 +351,22 @@ export function parseManifest(raw: Record<string, unknown>, folder: string): Man
     const secret = value as Partial<Secret>;
     const title = secret?.title === undefined ? undefined : words(secret.title, 60);
     if (secret?.title !== undefined && !title) throw bad(`Secret "${key}" "title" must be text (at most 60 characters)`);
+    if (secret?.optional !== undefined && typeof secret.optional !== "boolean")
+      throw bad(`Secret "${key}" "optional" must be a boolean`);
     const about = words(secret?.about, 400);
     if (!SECRET_NAME.test(key) || !about || !hostList(secret.hosts))
       throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);
-    secrets[key] = { ...(title ? { title } : {}), about, hosts: secret.hosts! };
+    secrets[key] = { ...(title ? { title } : {}), about, hosts: secret.hosts!, ...(secret.optional ? { optional: true } : {}) };
+  }
+  let endpoints: EndpointsSpec | undefined;
+  if (raw.endpoints !== undefined) {
+    const spec = raw.endpoints as Partial<EndpointsSpec> | null;
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw bad(`${MANIFEST} "endpoints" must be { "about", "title"? }`);
+    const title = spec.title === undefined ? undefined : words(spec.title, 60);
+    if (spec.title !== undefined && !title) throw bad(`${MANIFEST} "endpoints.title" must be text (at most 60 characters)`);
+    const about = words(spec.about, 400);
+    if (!about) throw bad(`${MANIFEST} "endpoints" needs "about" (what user-configured servers this plugin connects to)`);
+    endpoints = { ...(title ? { title } : {}), about };
   }
   let entries: string | undefined;
   if (raw.entries !== undefined) {
@@ -319,7 +445,7 @@ export function parseManifest(raw: Record<string, unknown>, folder: string): Man
   }
   const categories = raw.categories ?? [];
   if (!Array.isArray(categories) || !categories.every((category) => typeof category === "string")) throw bad(`${MANIFEST} "categories" must list words, such as "engine" or "art"`);
-  const known = categories.filter((category) => CATEGORIES.includes(category));
+  const known = [...new Set(categories.filter((category) => CATEGORIES.includes(category)))];
   const displayName = raw.displayName === undefined ? undefined : words(raw.displayName, 60);
   if (raw.displayName !== undefined && !displayName) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters, or language → name with "en"`);
   const description = words(raw.description, 500);
@@ -331,7 +457,7 @@ export function parseManifest(raw: Record<string, unknown>, folder: string): Man
   const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   const agents = readAgents(raw.agents);
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(endpoints ? { endpoints } : {}), ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
 /** Synchronously reads and validates the manifest in `folder`. */
@@ -418,6 +544,12 @@ export function checkEntry(value: unknown): EntrySpec | string {
   const patternIssue = schemaPatternProblem(input);
   if (patternIssue) return `Entry ${spec.name} schema ${patternIssue}`;
   if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
+  if (spec.modelSource !== undefined) {
+    if (!spec.provides) return `Entry ${spec.name} sets modelSource, which is only valid on entries with provides`;
+    if (typeof spec.modelSource !== "string" || !ENTRY_NAME.test(spec.modelSource)) {
+      return `Entry ${spec.name} modelSource must name a snake_case entry in the same plugin`;
+    }
+  }
   let tool: Tool | undefined;
   if (spec.tool !== undefined) {
     const { media, title } = spec.tool as { media?: unknown; title?: unknown };
@@ -440,6 +572,7 @@ export function checkEntry(value: unknown): EntrySpec | string {
     input: input as Record<string, unknown>,
     ...(Array.isArray(spec.positional) ? { positional: spec.positional.filter((item): item is string => typeof item === "string") } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(spec.modelSource ? { modelSource: spec.modelSource } : {}),
     ...(tool ? { tool } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
     ...(examples.length ? { examples: examples.map(({ input, about }) => ({ input, ...(about ? { about } : {}) })) } : {}),

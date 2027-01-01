@@ -4,17 +4,17 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
-import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
+import { effectiveChatConfig, findMentions, type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, SKILL_CATEGORY_IDS, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { expandTilde, nameProblem } from "../core/relative.ts";
+import { expandTilde, nameProblem, samePath } from "../core/relative.ts";
 import { imageExtension } from "../image/picture.ts";
 import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import { chatOwnerProjectSync, chosenDesign, chosenTitle } from "../project/paths.ts";
+import { chatOwnerProjectSync, chosenDesign, chosenTitle, findProject, PROJECT_FILE } from "../project/paths.ts";
 import { hasOhMyGameChatModels, isOwnModel, relayCatalogFor } from "../gateway/module.ts";
 import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { mediaUsageRows } from "../generate/usage.ts";
@@ -29,7 +29,7 @@ import type { Board } from "../canvas/edit.ts";
 import { CANVAS_FOLDER, readBoard, readIndex, readJobs, type CanvasIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
-import { dayIn, describeUsageRows, type TokenCounts, type UsageRow, usageRows } from "./usage.ts";
+import { dayIn, describeUsageRows, type UnpricedBucket, type UsageRow, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
@@ -222,8 +222,7 @@ const commandsOf = (plugin: string, entries: EntryDescriptor[], usesMcp = false)
 function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false, snapshot?: PluginSnapshot): string {
   const isLab = isSkillLabPanel(panel);
   const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
-  const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
-  const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
+  const named = new Set(findMentions(text).map((mention) => mention.name));
   const plugins = named.size ? pluginFolders(home, snapshot) : new Map<string, string>();
   const allSkills = named.size ? listSkills(home, project, snapshot) : [];
   const labSkillNames = panel === SKILL_LAB_PANEL ? new Set(studioSkillFolders(project).map((folder) => path.basename(folder))) : new Set<string>();
@@ -566,12 +565,13 @@ export function chatModule(options: ChatOptions): EngineModule {
         agents: false,
         summary: "Show the tokens agents used in chats on this computer, by model and project",
         description:
-          'Adds up what each turn\'s agent reported in the chats of every project on the projects list: the last --days days (0 for all), the models and projects that used the most, and the agents\' time. --json has every day\'s rows for the whole history, by project, agent and model ("" for the agent\'s default); --time-zone sets which day a turn falls on, this computer\'s by default. The API-price figure is the agent\'s own; a subscription isn\'t charged it.',
+          'Adds up what each turn\'s agent reported in the chats of every project on the projects list, or one registered project with --project (pass a folder or . for the current project): the last --days days (0 for all), the models and projects that used the most, and the agents\' time. --json has every day\'s rows for the whole history, by project, agent and model ("" for the agent\'s default), with pricing coverage; --time-zone sets which day a turn falls on, this computer\'s by default. The API-price figure is estimated at public API rates; a subscription isn\'t charged it.',
         risk: "read",
         scope: "global",
         input: Type.Object({
           days: Type.Integer({ minimum: 0, maximum: 3660, default: 30, description: "How many days back the summary covers, today included; 0 for all" }),
           timeZone: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "An IANA time zone, such as Asia/Shanghai" })),
+          project: Type.Optional(Type.String({ minLength: 1, description: "Limit usage to one registered project (its folder, or . for the current project)" })),
         }),
         async run(input, call) {
           let today: string;
@@ -580,8 +580,44 @@ export function chatModule(options: ChatOptions): EngineModule {
           } catch {
             throw new EngineError("invalid_input", `${input.timeZone} isn't a time zone.`);
           }
-          const projects = (await ProjectRegistry.for(context.home).list({ visuals: false })).filter((project) => !project.missing);
-          const unpriced = new Map<UsageRow, TokenCounts>();
+          const registry = ProjectRegistry.for(context.home);
+          const display = (entry: { name: string; title?: string }) => (entry.title && entry.title !== UNTITLED_PROJECT ? entry.title : entry.name);
+          let scopedProject: { root: string; name: string } | undefined;
+          let projects: { root: string; name: string }[];
+          if (input.project !== undefined) {
+            const raw = input.project.trim();
+            if (!raw) throw new EngineError("invalid_input", "Give a project folder.");
+            const resolved = path.resolve(call.cwd ?? process.cwd(), expandTilde(raw));
+            const canonicalResolved = await realpath(resolved).catch(() => resolved);
+            const records = await registry.records();
+            // Match an exact registered root first so a missing nested project never silently resolves to its parent.
+            let record = records.find((each) => samePath(each.root, canonicalResolved));
+            if (!record) {
+              const found = await findProject(resolved).catch(() => undefined);
+              if (found) {
+                const candidate = chatOwnerProjectSync(found);
+                record = records.find((each) => samePath(each.root, candidate));
+              }
+            }
+            if (!record) {
+              throw new EngineError("not_found", `${input.project} isn't on the projects list.`, { next: "omg project list" });
+            }
+            const present = await stat(path.join(record.root, PROJECT_FILE)).then(
+              (info) => info.isFile(),
+              () => false,
+            );
+            if (!present) {
+              throw new EngineError("not_found", `${record.root} isn't on disk anymore.`);
+            }
+            const title = await chosenTitle(record.root);
+            scopedProject = { root: record.root, name: display({ name: path.basename(record.root), title }) };
+            projects = [scopedProject];
+          } else {
+            projects = (await registry.list({ visuals: false }))
+              .filter((project) => !project.missing)
+              .map((project) => ({ root: project.root, name: display(project) }));
+          }
+          const unpriced = new Map<UsageRow, UnpricedBucket>();
           const rows = usageRows(
             projects.map((project) => project.root),
             input.timeZone,
@@ -590,20 +626,40 @@ export function chatModule(options: ChatOptions): EngineModule {
           const needCost = [...new Set([...unpriced.keys()].filter((row) => row.model).map((row) => row.model))];
           if (needCost.length) {
             const rates: Record<string, ModelCost> = await lookupModelsDevCosts(needCost, call.signal).catch(() => ({}));
-            for (const [row, tokens] of unpriced) {
+            for (const [row, bucket] of unpriced) {
               const rate = row.model ? rates[row.model] : undefined;
               if (rate) {
-                row.costUsd = Math.round((row.costUsd + estimateTokenCost(tokens, rate)) * 1e9) / 1e9;
+                row.costUsd = Math.round((row.costUsd + estimateTokenCost(bucket, rate)) * 1e9) / 1e9;
+                row.pricing.estimatedTurns += bucket.turns;
+                row.pricing.unpricedTurns = Math.max(0, row.pricing.unpricedTurns - bucket.turns);
               }
             }
           }
-          const mediaRows = mediaUsageRows(context.home, input.timeZone);
-          const display = (project: { name: string; title?: string }) => (project.title && project.title !== UNTITLED_PROJECT ? project.title : project.name);
-          const names = Object.fromEntries(projects.map((project) => [project.root, display(project)]));
+          const canonicalCache = new Map<string, string>();
+          const matchRegistered = (target: string) => projects.find((entry) => samePath(entry.root, target))?.root;
+          const normalizeProject = (rawProject: string): string => {
+            const cached = canonicalCache.get(rawProject);
+            if (cached !== undefined) return cached;
+            const direct = matchRegistered(rawProject);
+            if (direct) {
+              canonicalCache.set(rawProject, direct);
+              return direct;
+            }
+            // Unwrap legacy Skill Studio `<studio>/sandbox` media rows and symlinks onto their owning registered project.
+            const owner = existsSync(path.join(rawProject, PROJECT_FILE)) ? chatOwnerProjectSync(rawProject) : rawProject;
+            const normalized = matchRegistered(owner) ?? owner;
+            canonicalCache.set(rawProject, normalized);
+            return normalized;
+          };
+          const mediaRows = mediaUsageRows(context.home, input.timeZone, {
+            ...(scopedProject ? { project: scopedProject.root } : {}),
+            normalizeProject,
+          });
+          const names = Object.fromEntries(projects.map((project) => [project.root, project.name]));
           const agents = Object.fromEntries(Object.entries(chats.drivers).map(([id, driver]) => [id, driver.title]));
           return {
-            text: describeUsageRows(rows, input.days, today, names, agents, mediaRows),
-            data: { rows, mediaRows, today, projects: projects.map((project) => ({ root: project.root, name: display(project) })), agents },
+            text: describeUsageRows(rows, input.days, today, names, agents, mediaRows, scopedProject ? { projectName: scopedProject.name } : undefined),
+            data: { rows, mediaRows, today, projects, agents },
           };
         },
       }),
@@ -618,13 +674,15 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })), panel: panelInput }),
         async run(input, call) {
           await userPathRead();
-          const list = chats.list(await project(call.cwd), input.archived ?? false, input.panel);
+          const root = await project(call.cwd);
+          const needs = await Promise.all(chats.agents.map((name) => needsOf(name)));
+          // Snapshot chats after async auth probes settle so concurrent turns' model/effort updates aren't missed.
+          const list = chats.list(root, input.archived ?? false, input.panel);
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
             : input.archived
               ? "No archived chats."
               : 'No chats yet. Start one with omg chat send "<message>".';
-          const needs = await Promise.all(chats.agents.map((name) => needsOf(name)));
           // The default once every agent has said whether it is signed in: one asked later may change it.
           const chosen = chats.defaultAgent;
           const hidden = chats.hidden;
@@ -724,7 +782,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "models"],
         agents: false,
         summary: "List the models a chat's agent offers",
-        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, one of its effort levels to `omg chat send --effort`, and one of its speed tiers to `omg chat send --speed`.",
+        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, one of its effort levels to `omg chat start --effort` or `omg chat send --effort`, and one of its speed tiers to `omg chat start --speed` or `omg chat send --speed`.",
         risk: "read",
         scope: "global",
         experimental: true,
@@ -824,13 +882,24 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({
           agent: agentInput,
           model: modelInput,
+          effort: effortInput,
+          speed: speedInput,
           panel: panelInput,
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for the new chat: ask, accept-edits, auto, or bypass" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
           chats.assertWritable(root);
-          const chat = chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
+          const named = input.agent ?? chats.defaultAgent;
+          checkTurnOptions(named, { model: input.model, effort: input.effort, speed: input.speed });
+          const chat = chats.start(root, {
+            agent: input.agent,
+            model: input.model,
+            effort: input.effort,
+            speed: input.speed,
+            panel: input.panel,
+            permission: input.mode as ChatPermissionMode | undefined,
+          });
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -878,12 +947,24 @@ export function chatModule(options: ChatOptions): EngineModule {
             const root = await project(call.cwd);
             const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
             chats.assertWritable(root, found?.meta.id);
-            const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
-            // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
-            const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
-            const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
+            const base = found ? effectiveChatConfig(found.meta, found.visibleQueue()) : undefined;
+            const named = input.agent ?? base?.agent ?? chats.defaultAgent;
+            // Another agent for this chat: validate against the projected queue state, but preserve any explicit `input.agent`
+            // on `Outgoing` so `--now` or unqueuing an earlier switch can never run on the wrong agent.
+            const switching = found && input.agent && input.agent !== base?.agent ? input.agent : undefined;
+            const explicitAgent = found && input.agent && (input.agent !== found.meta.agent || input.agent !== base?.agent) ? input.agent : undefined;
+            const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : base?.model) ?? undefined;
             checkTurnOptions(named, { plan: input.plan, model, effort: input.effort, speed: input.speed });
-            chat = found ?? chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
+            chat =
+              found ??
+              chats.start(root, {
+                agent: input.agent,
+                model: input.model,
+                effort: input.effort,
+                speed: input.speed,
+                panel: input.panel,
+                permission: input.mode as ChatPermissionMode | undefined,
+              });
             if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
             const prepare = async (): Promise<Outgoing> => {
               const control = isSlashControlCommand(input.text, named);
@@ -891,7 +972,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               const { files, folders } = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : { files: [], folders: [] };
               if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
               const sent = input.document ? await documentContext(root, input.document) : undefined;
-              const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(switching)) : undefined;
+              const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(explicitAgent)) : undefined;
               const picked = input.elements?.length ? elementContext(input.elements) : undefined;
               const design = control ? "" : await designContext(chat);
               const trailing = (usesMcp: boolean) =>
@@ -899,7 +980,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               // Format `@` mentions, canvas/skill hints, and panel context when dispatching to the receiving agent (after any queued agent switches).
               const turnContext = (usesMcp: boolean) =>
                 design + (control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp, context.plugins.snapshot())) + trailing(usesMcp);
-              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
+              const outgoing: Outgoing = { text: input.text, ...(explicitAgent ? { agent: explicitAgent } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
               return outgoing;
             };
             sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
@@ -1120,7 +1201,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         }),
         async run(input, call) {
           const root = await project(call.cwd);
-          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent);
+          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, { agent: input.agent });
           const { at, afterLimit } = laterTime(input.when, Date.now(), () => (isOwnModel(chat.meta.model ?? undefined) ? undefined : chats.limitAt(chat.meta.agent)));
           const item = later.add(chat.project, chat.meta.id, input.text?.trim() || CONTINUE, at, afterLimit);
           return { text: `${describeLater(item)} (omg chat unschedule ${item.id} takes it out)`, data: { later: item, chat: chat.summary() } };
@@ -1475,16 +1556,17 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
           const agent = titleOf(chat.meta.agent);
+          const cursor = context.eventCursor?.();
           const said = speakers(chat.items.values(), chat.meta.agent);
           const items = snapshotChatItems(chat);
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
           // What a chat went back from is left out of the text; `data.items` has it, `data.folded` says which.
           const folded = foldedItems(items);
           const usage = chatUsage(items);
-          const queued = chat.queue.map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
+          const queued = chat.visibleQueue().map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
           const scheduled = later.list(chat.project, chat.meta.id);
           const foot = [...queued, ...scheduled.map(describeLater), ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
-          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
+          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}), ...(cursor ? { boot: cursor.boot, event: cursor.latest } : {}) } };
         },
       }),
       defineEntry({

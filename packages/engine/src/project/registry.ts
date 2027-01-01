@@ -7,9 +7,10 @@ import path from "node:path";
 import type { ProjectsChangedEvent } from "@omg/protocol";
 import { ASSETS_FILE, CANVAS_FOLDER, IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
 import { mapConcurrent } from "../core/files.ts";
-import { isInsidePath, relativePath } from "../core/relative.ts";
+import { isInsidePath, relativePath, samePath } from "../core/relative.ts";
 import { parseJson, parseStored, replaceFile } from "../core/stored.ts";
 import { iconOf, MANIFEST, words, type Words } from "../plugins/manifest.ts";
+import { parsePluginState } from "../plugins/store.ts";
 import { findLocalCover, readSkill } from "../skills/library.ts";
 import { discoverSkillDirs } from "../skills/scaffold.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, isSandboxProject, PROJECT_FILE, readProjectSettings } from "./paths.ts";
@@ -31,6 +32,10 @@ export interface ProjectPluginInfo {
   displayName?: Words;
   description?: Words;
   icon?: string;
+  /** Current dev-link scope for this Plugin Studio (`global`, `studio`, or `none`). */
+  linkScope?: "global" | "studio" | "none";
+  /** True when this Plugin Studio is globally linked and currently disabled. */
+  disabled?: boolean;
 }
 
 export interface ProjectSkillInfo {
@@ -142,7 +147,7 @@ export async function readPluginInfo(pluginFolder: string): Promise<ProjectPlugi
   return value;
 }
 
-export async function readSkillInfo(root: string, skillFolder: string, settings?: Record<string, unknown>): Promise<ProjectSkillInfo | undefined> {
+export function readSkillInfo(root: string, skillFolder: string, settings?: Record<string, unknown>): ProjectSkillInfo | undefined {
   const dirs = discoverSkillDirs(skillFolder);
   const found = dirs.map((dir) => {
     const read = readSkill(dir);
@@ -153,7 +158,6 @@ export async function readSkillInfo(root: string, skillFolder: string, settings?
       description: read?.description || "",
       summary: read?.summary,
       categories: read?.categories,
-      coverFile: findLocalCover(dir),
     };
   });
   const rawCol = settings?.collection;
@@ -172,12 +176,13 @@ export async function readSkillInfo(root: string, skillFolder: string, settings?
   const isCollection = found.length > 1;
   const categories = [...new Set(found.flatMap((each) => each.categories ?? []))];
   const rootCover = findLocalCover(root);
-  const coverAbs =
-    (isCollection && rootCover ? path.join(root, rootCover) : undefined) ??
-    (primary?.coverFile ? path.join(primary.dir, primary.coverFile) : undefined) ??
-    (rootCover ? path.join(root, rootCover) : undefined);
-  const cover = coverAbs ? relativePath(root, coverAbs) : undefined;
-  const coverVersion = coverAbs ? await pictureVersion(coverAbs) : undefined;
+  const primaryCover = !(isCollection && rootCover) && primary ? findLocalCover(primary.dir) : undefined;
+  const pickedCover =
+    (isCollection && rootCover ? { abs: path.join(root, rootCover.file), version: rootCover.version } : undefined) ??
+    (primary && primaryCover ? { abs: path.join(primary.dir, primaryCover.file), version: primaryCover.version } : undefined) ??
+    (rootCover ? { abs: path.join(root, rootCover.file), version: rootCover.version } : undefined);
+  const cover = pickedCover ? relativePath(root, pickedCover.abs) : undefined;
+  const coverVersion = pickedCover?.version;
   const canonicalSlug = isCollection
     ? collection?.repository || folderName
     : primary?.name && primary.name !== "my-skill"
@@ -217,6 +222,7 @@ export class ProjectRegistry {
     registries.delete(path.resolve(home));
   }
 
+  readonly #home: string;
   readonly #file: string;
   #records: Map<string, ProjectRecord> | undefined;
   #loading: Promise<Map<string, ProjectRecord>> | undefined;
@@ -226,6 +232,7 @@ export class ProjectRegistry {
   readonly #listeners = new Set<(event: ProjectsChangedEvent) => void>();
 
   constructor(home: string) {
+    this.#home = home;
     this.#file = path.join(home, FILE);
   }
 
@@ -275,6 +282,14 @@ export class ProjectRegistry {
     return this.#writing;
   }
 
+  #keyOf(records: Map<string, ProjectRecord>, root: string): string | undefined {
+    if (records.has(root)) return root;
+    for (const key of records.keys()) {
+      if (samePath(key, root)) return key;
+    }
+    return undefined;
+  }
+
   /** Notes that `root` was made or used now. */
   async record(root: string, options: { force?: boolean } = {}): Promise<void> {
     const settings = await readProjectSettings(root);
@@ -283,9 +298,11 @@ export class ProjectRegistry {
     const skill = !plugin && (await chosenSkill(root, settings)) ? (true as const) : undefined;
     const records = await this.#load();
     const now = new Date();
-    const known = records.get(root);
+    const existingKey = this.#keyOf(records, root);
+    const known = existingKey ? records.get(existingKey) : undefined;
     if (known && !options.force && known.plugin === plugin && known.skill === skill && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
     const added = !known;
+    if (existingKey && existingKey !== root) records.delete(existingKey);
     records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString(), ...(plugin ? { plugin } : {}), ...(skill ? { skill } : {}) });
     await this.#save(records);
     if (added) this.#notify({ added: [root] });
@@ -307,6 +324,11 @@ export class ProjectRegistry {
   async list(options?: { visuals?: boolean }): Promise<ProjectListing[]> {
     const visuals = options?.visuals ?? true;
     const records = await this.records();
+    let pluginLinksPromise: Promise<ReturnType<typeof parsePluginState>["value"]["plugins"]> | undefined;
+    const readPluginLinks = () =>
+      (pluginLinksPromise ??= readFile(path.join(this.#home, "plugins.json"), "utf8")
+        .catch(() => undefined)
+        .then((raw) => parsePluginState(raw).value.plugins));
     return mapConcurrent(records, 8, async (record): Promise<ProjectListing> => {
       const missing = !(await stat(path.join(record.root, PROJECT_FILE)).then(
         (info) => info.isFile(),
@@ -330,8 +352,19 @@ export class ProjectRegistry {
           ? await pictureVersion(cover).then((version) => [version, version] as const)
           : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
       const symbol = !visuals || missing || kind !== "game" ? undefined : await chosenSymbol(record.root, settings);
-      const pluginInfo = visuals && pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
-      const skillInfo = visuals && skillFolder ? await readSkillInfo(record.root, skillFolder, settings) : undefined;
+      let pluginInfo = visuals && pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
+      if (pluginInfo && pluginFolder) {
+        const [pluginLinks, realPluginFolder] = await Promise.all([readPluginLinks(), realpath(pluginFolder).catch(() => pluginFolder)]);
+        const byName = pluginLinks[pluginInfo.name];
+        const linked =
+          byName?.dev && samePath(byName.source, realPluginFolder)
+            ? byName
+            : Object.values(pluginLinks).find((entry) => entry.dev && samePath(entry.source, realPluginFolder));
+        const linkScope = linked ? (linked.studio ? ("studio" as const) : ("global" as const)) : ("none" as const);
+        const disabled = Boolean(linked && !linked.studio && linked.disabled);
+        pluginInfo = { ...pluginInfo, linkScope, ...(disabled ? { disabled: true } : {}) };
+      }
+      const skillInfo = visuals && skillFolder ? readSkillInfo(record.root, skillFolder, settings) : undefined;
       return {
         ...record,
         name: path.basename(record.root),
@@ -353,23 +386,27 @@ export class ProjectRegistry {
 
   /** Whether `root` is on the list. */
   async has(root: string): Promise<boolean> {
-    return (await this.#load()).has(root);
+    return this.#keyOf(await this.#load(), root) !== undefined;
   }
 
   /** Takes `root` off the list; its folder isn't touched. */
   async forget(root: string): Promise<void> {
     const records = await this.#load();
-    if (records.delete(root)) {
+    const key = this.#keyOf(records, root);
+    if (key && records.delete(key)) {
       await this.#save(records);
-      this.#notify({ removed: [root] });
+      this.#notify({ removed: [key] });
     }
   }
 
   /** The project's folder is now `to`: same project, used now. */
   async move(from: string, to: string): Promise<void> {
     const records = await this.#load();
-    const known = records.get(from);
-    records.delete(from);
+    const fromKey = this.#keyOf(records, from);
+    const known = fromKey ? records.get(fromKey) : undefined;
+    if (fromKey) records.delete(fromKey);
+    const toKey = this.#keyOf(records, to);
+    if (toKey && toKey !== to) records.delete(toKey);
     records.set(to, {
       root: to,
       addedAt: known?.addedAt ?? new Date().toISOString(),

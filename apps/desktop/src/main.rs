@@ -36,12 +36,151 @@ const MAIN: &str = "main";
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
-static PENDING_NAVIGATE: Mutex<Option<String>> = Mutex::new(None);
-static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
+static PENDING_NAVIGATE: Mutex<Option<(Option<String>, String)>> = Mutex::new(None);
+static LOADED_PAGES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static WINDOW_ROUTES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static WINDOW_TITLES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static LAST_FOCUSED_PAGE: Mutex<Option<String>> = Mutex::new(None);
 static SHOWING_MAIN: AtomicBool = AtomicBool::new(false);
 static ENGINE_WAKE_LOCK: Mutex<()> = Mutex::new(());
 static LAST_HEALTH_OK: Mutex<Option<Instant>> = Mutex::new(None);
 const FOCUS_HEALTH_COOLDOWN: Duration = Duration::from_secs(5);
+
+fn set_page_loaded(label: &str, loaded: bool) {
+    let mut guard = LOADED_PAGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let set = guard.get_or_insert_with(HashSet::new);
+    if loaded {
+        set.insert(label.to_owned());
+    } else {
+        set.remove(label);
+    }
+}
+
+fn is_page_loaded(label: &str) -> bool {
+    LOADED_PAGES.lock().ok().and_then(|guard| guard.as_ref().map(|set| set.contains(label))).unwrap_or(false)
+}
+
+fn any_page_loaded(app: &AppHandle) -> bool {
+    app.windows().keys().any(|label| is_page_label(label) && is_page_loaded(label))
+}
+
+fn set_window_route(label: &str, route: Option<String>) {
+    let mut guard = WINDOW_ROUTES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    match route {
+        Some(value) if valid_app_route(&value) => {
+            map.insert(label.to_owned(), value);
+        }
+        _ => {
+            map.remove(label);
+        }
+    }
+}
+
+fn window_route(label: &str) -> Option<String> {
+    WINDOW_ROUTES.lock().ok().and_then(|guard| guard.as_ref().and_then(|map| map.get(label).cloned()))
+}
+
+fn set_last_focused_page(label: Option<&str>) {
+    if let Ok(mut guard) = LAST_FOCUSED_PAGE.lock() {
+        match label {
+            Some(next) => *guard = Some(next.to_owned()),
+            None => *guard = None,
+        }
+    }
+}
+
+fn clear_last_focused_if(label: &str) {
+    if let Ok(mut guard) = LAST_FOCUSED_PAGE.lock() {
+        if guard.as_deref() == Some(label) {
+            *guard = None;
+        }
+    }
+}
+
+fn last_focused_page() -> Option<String> {
+    LAST_FOCUSED_PAGE.lock().ok().and_then(|guard| guard.clone())
+}
+
+fn page_window_count(app: &AppHandle) -> usize {
+    app.windows().keys().filter(|label| is_page_label(label)).count()
+}
+
+/// Extracts the canonical `/p/<name>` workspace key (without query, hash, or trailing slash) when `route` targets a project.
+fn project_route_key(route: &str) -> Option<&str> {
+    let path = route.split(['?', '#']).next().unwrap_or(route).trim_end_matches('/');
+    let rest = path.strip_prefix("/p/")?;
+    (!rest.is_empty() && !rest.contains('/')).then_some(path)
+}
+
+/// Sanitizes an incoming window title from the web UI to a single bounded line.
+fn sanitize_window_title(raw: &str) -> String {
+    let collapsed: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed: String = collapsed.chars().take(200).collect();
+    if trimmed.is_empty() { "OhMyGame".to_owned() } else { trimmed }
+}
+
+/// Finds an existing open page window currently displaying the same `/p/<name>` workspace as `route`.
+fn find_window_for_project(app: &AppHandle, route: &str) -> Option<String> {
+    let wanted = project_route_key(route)?;
+    let windows = app.windows();
+    let mut labels: Vec<String> = windows.keys().filter(|label| is_page_label(label)).cloned().collect();
+    let preferred = last_focused_page();
+    labels.sort_by(|a, b| {
+        let a_pref = preferred.as_deref() == Some(a.as_str());
+        let b_pref = preferred.as_deref() == Some(b.as_str());
+        b_pref.cmp(&a_pref).then_with(|| (a != MAIN).cmp(&(b != MAIN))).then_with(|| a.cmp(b))
+    });
+    for label in labels {
+        if let Some(current) = window_route(&label) {
+            if project_route_key(&current) == Some(wanted) {
+                return Some(label);
+            }
+        }
+        if let Some(page) = app.get_webview(&label) {
+            if let Ok(url) = page.url() {
+                if project_route_key(url.path()) == Some(wanted) {
+                    return Some(label);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Picks the best existing page window to target: focused, else last-focused visible, else any visible, else any hidden page window.
+fn pick_page_window(app: &AppHandle, require_loaded: bool) -> Option<tauri::Window> {
+    let windows = app.windows();
+    let eligible = |label: &str, _window: &tauri::Window| -> bool {
+        is_page_label(label) && (!require_loaded || is_page_loaded(label))
+    };
+    if let Some((_, window)) = windows.iter().find(|(label, window)| eligible(label, window) && window.is_focused().unwrap_or(false)) {
+        return Some(window.clone());
+    }
+    if let Some(last) = last_focused_page() {
+        if let Some(window) = windows.get(&last).filter(|window| eligible(&last, window) && window.is_visible().unwrap_or(false)) {
+            return Some(window.clone());
+        }
+    }
+    if let Some((_, window)) = windows.iter().find(|(label, window)| eligible(label, window) && window.is_visible().unwrap_or(false)) {
+        return Some(window.clone());
+    }
+    if let Some(last) = last_focused_page() {
+        if let Some(window) = windows.get(&last).filter(|window| eligible(&last, window)) {
+            return Some(window.clone());
+        }
+    }
+    if let Some(window) = windows.get(MAIN).filter(|window| eligible(MAIN, window)) {
+        return Some(window.clone());
+    }
+    windows.iter().find(|(label, window)| eligible(label, window)).map(|(_, window)| window.clone())
+}
 
 /// Maximum automatic reloads for a WebView within `CRASH_WINDOW` before stopping the crash-reload loop.
 #[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
@@ -145,14 +284,22 @@ fn confirm_windows_recovery(owner: Option<isize>, title: &str, message: &str) ->
 
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn recover_webview(app: &AppHandle, label: &str, browser_exited: bool) {
-    if browser_exited && label == MAIN {
-        retry_main(app, false);
+    if browser_exited && is_page_label(label) {
+        if page_window_count(app) <= 1 || label == MAIN {
+            retry_main(app, false);
+        } else {
+            let route = window_route(label).unwrap_or_else(|| "/?home=1".to_owned());
+            if let Some(window) = app.get_window(label) {
+                let _ = window.destroy();
+            }
+            let _ = open_page_window(app, None, &route, true);
+        }
         return;
     }
     if is_page_label(label) {
         if app.get_webview(label).is_some() {
             ensure_engine_then_reload(app.clone(), label.to_owned(), false);
-        } else if label == MAIN {
+        } else if page_window_count(app) == 0 {
             retry_main(app, false);
         }
         return;
@@ -234,9 +381,7 @@ fn handle_webview_crash(app: &AppHandle, label: &str, expected_generation: Optio
         let game_label = format!("{}{label}", game_view::GAME);
         game_view::remove(app, &game_label);
         clear_crash_history(&game_label);
-        if label == MAIN {
-            MAIN_LOADED.store(false, Ordering::Relaxed);
-        }
+        set_page_loaded(label, false);
         set_drag_active(label, false);
         update_webview_badge(app, label, None);
     }
@@ -380,22 +525,46 @@ fn smoke() -> bool {
     std::env::var("OMG_DESKTOP_SMOKE").is_ok_and(|value| value == "1")
 }
 
+#[cfg(windows)]
+static QUIT_BY_INSTALLER: AtomicBool = AtomicBool::new(false);
+
+fn resolve_omg_in(
+    folder: Option<&Path>,
+    env_bin: Option<&std::ffi::OsStr>,
+    installed: Option<PathBuf>,
+    windows: bool,
+    macos: bool,
+) -> PathBuf {
+    if let Some(path) = env_bin.filter(|value| !value.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let name = if windows { "omg.exe" } else { "omg" };
+    if let Some(folder) = folder {
+        // Keep packaged desktop shells bound to their own bundled CLI so a missing/updating CLI never escapes to
+        // another installation or PATH.
+        if macos && folder.ends_with("Contents/MacOS") {
+            return folder.join(name);
+        }
+        if windows && (folder.join("uninstall.exe").is_file() || folder.join("lib").join("omg").exists()) {
+            return folder.join("bin").join(name);
+        }
+    }
+    // Beside this binary first (bin/omg.exe), then Windows NSIS (<dir>/bin/omg.exe), then legacy layout.
+    let beside = folder.into_iter().flat_map(|folder| [folder.join(name), folder.join("bin").join(name), folder.join("../../../bin/omg")]);
+    beside.chain(installed).find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("omg"))
+}
+
 /// The `omg` to run: `OMG_BIN` first (dev/test override), then beside this executable (including `Contents/MacOS/omg`
 /// inside a self-contained macOS `.app`), then the legacy package/install folder, else on `PATH`.
 fn omg() -> PathBuf {
-    if let Some(path) = std::env::var_os("OMG_BIN").filter(|value| !value.is_empty()) {
-        return PathBuf::from(path);
-    }
+    let env_bin = std::env::var_os("OMG_BIN");
     let folder = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()).and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let name = format!("omg{}", std::env::consts::EXE_SUFFIX);
-    // Beside this binary first (self-contained OhMyGame.app/Contents/MacOS/omg or bin/omg.exe), then Windows NSIS (<dir>/bin/omg.exe), then legacy layout.
-    let beside = folder.iter().flat_map(|folder| [folder.join(&name), folder.join("bin").join(&name), folder.join("../../../bin/omg")]);
     let installed = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join(&name))
+        std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join("omg.exe"))
     } else {
         std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/omg"))
     };
-    beside.chain(installed).find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("omg"))
+    resolve_omg_in(folder.as_deref(), env_bin.as_deref(), installed, cfg!(windows), cfg!(target_os = "macos"))
 }
 
 /// A command-line program, run without a console window flashing up on Windows.
@@ -411,23 +580,29 @@ pub(crate) fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
-    let output = quiet(omg())
-        .args(args)
-        .arg("--json")
-        .output()
-        .map_err(|cause| format!("Could not run {}: {cause}", omg().display()))?;
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| String::from_utf8_lossy(&output.stderr).trim().to_owned())?;
-    if value["ok"].as_bool() == Some(true) {
-        Ok(value["result"]["data"].clone())
-    } else {
-        Err(value["error"]["message"].as_str().unwrap_or("The engine refused.").to_owned())
-    }
+fn run_omg_raw(args: &[&str]) -> Result<(Option<i32>, Result<serde_json::Value, String>), String> {
+    let program = omg();
+    let output = quiet(&program).args(args).arg("--json").output().map_err(|cause| format!("Could not run {}: {cause}", program.display()))?;
+    let parsed = match serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+        Ok(value) if value["ok"].as_bool() == Some(true) => Ok(value["result"]["data"].clone()),
+        Ok(value) => Err(value["error"]["message"].as_str().unwrap_or("The engine refused.").to_owned()),
+        Err(_) => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+    };
+    Ok((output.status.code(), parsed))
 }
 
-/// Stops a conflicting or mismatched engine without triggering exit auto-update (falling back for older `omg` engines).
+fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
+    run_omg_raw(args)?.1
+}
+
+/// Stops a conflicting or mismatched engine without triggering exit auto-update (falling back only when an older
+/// engine rejects `--maintenance` with usage exit code 2).
 pub(crate) fn stop_engine_for_maintenance() -> bool {
-    run_omg(&["stop", "--no-start", "--maintenance"]).is_ok() || run_omg(&["stop", "--no-start"]).is_ok()
+    match run_omg_raw(&["stop", "--no-start", "--maintenance"]) {
+        Ok((_, Ok(_))) => true,
+        Ok((Some(2), Err(_))) => run_omg(&["stop", "--no-start"]).is_ok(),
+        _ => false,
+    }
 }
 
 /// Asks an idle engine to stop and apply a staged auto-update when the desktop shell exits cleanly.
@@ -631,7 +806,7 @@ fn notify_open_external_failed(app: &AppHandle, target: Option<&str>, url: &Url,
                     .find(|window| is_page_label(window.label()) && window.is_focused().unwrap_or(false))
                     .and_then(|window| handle.get_webview(window.label()))
             })
-            .or_else(|| handle.get_webview(MAIN));
+            .or_else(|| pick_page_window(&handle, false).and_then(|window| handle.get_webview(window.label())));
         if let Some(page) = page {
             let _ = page.eval(script);
         }
@@ -778,14 +953,33 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
         Ok(new_url) => {
             mark_engine_healthy();
             if same_origin(&new_url, &previous) {
+                let mut unloaded: Vec<String> = app
+                    .webviews()
+                    .keys()
+                    .filter(|label| is_page_label(label) && !is_page_loaded(label))
+                    .cloned()
+                    .collect();
+                unloaded.sort_by(|a, b| (a != MAIN).cmp(&(b != MAIN)).then_with(|| a.cmp(b)));
+                let mut reload_urls: HashMap<String, Url> = HashMap::with_capacity(unloaded.len());
+                for (index, label) in unloaded.into_iter().enumerate() {
+                    let target = if index == 0 {
+                        new_url.clone()
+                    } else if let Ok(extra) = sign_in_address_unchecked() {
+                        extra
+                    } else {
+                        new_url.clone()
+                    };
+                    reload_urls.insert(label, target);
+                }
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     for (label, page) in handle.webviews() {
                         if !is_page_label(&label) {
                             continue;
                         }
-                        if label == MAIN && !MAIN_LOADED.load(Ordering::Acquire) {
-                            let dest = sign_in_with_route(new_url.clone(), page.url().ok().as_ref(), Some(&previous));
+                        if !is_page_loaded(&label) {
+                            let target = reload_urls.get(&label).cloned().unwrap_or_else(|| new_url.clone());
+                            let dest = sign_in_with_route(target, page.url().ok().as_ref(), Some(&previous));
                             let _ = page.navigate(dest);
                         } else if let Some((_, force)) = reload.as_ref().filter(|(target, _)| target == &label) {
                             reload_page_webview(&page, *force);
@@ -825,16 +1019,18 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
         Err(error) => {
             let message = error.message.clone();
             let can_stop_other = error.can_stop_other;
-            if !MAIN_LOADED.load(Ordering::Acquire)
-                && app.get_window(MAIN).is_some()
+            if !any_page_loaded(app)
+                && page_window_count(app) > 0
                 && SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
             {
                 let guard = ClearFlag(&SHOWING_MAIN);
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     let _guard = guard;
-                    if let Some(window) = handle.get_window(MAIN) {
-                        let _ = window.destroy();
+                    for (label, window) in handle.windows() {
+                        if is_page_label(&label) {
+                            let _ = window.destroy();
+                        }
                     }
                     if let Err(cause) = make_main(&handle, Err(error)) {
                         eprintln!("Could not open the window: {cause}");
@@ -1019,9 +1215,20 @@ fn open_terminal(webview: tauri::Webview, command: Option<String>, cwd: Option<S
     }
 }
 
+fn strip_outer_quotes(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"')) || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+}
+
 fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
     initial.and_then(|raw| {
-        let trimmed = raw.trim();
+        let trimmed = strip_outer_quotes(&raw);
         let expanded = if let Some(rest) = trimmed.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\'])) {
             window_state::user_home().map(|home| home.join(rest.trim_start_matches(['/', '\\'])))
         } else if !trimmed.is_empty() {
@@ -1029,20 +1236,43 @@ fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
         } else {
             None
         };
-        // The Windows picker can't start in a folder written with `/`.
-        let expanded = if cfg!(windows) { expanded.map(|path| PathBuf::from(path.to_string_lossy().replace('/', "\\"))) } else { expanded };
-        expanded.filter(|path| path.is_dir())
+        // The Windows picker can't start in a folder written with `/` or a bare drive letter like `E:`.
+        let mut candidate = if cfg!(windows) {
+            expanded.map(|path| {
+                let mut text = path.to_string_lossy().replace('/', "\\");
+                if text.len() == 2 && text.as_bytes()[0].is_ascii_alphabetic() && text.as_bytes()[1] == b':' {
+                    text.push('\\');
+                }
+                PathBuf::from(text)
+            })
+        } else {
+            expanded
+        }?;
+        // Walk up to the nearest existing directory so an uncreated default (`~/Games`) or a file path opens its parent.
+        loop {
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+            match candidate.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() && parent != candidate => {
+                    candidate = parent.to_path_buf();
+                }
+                _ => return None,
+            }
+        }
     })
 }
 
 fn parse_picked_paths(raw: &str, delimiter: char, trim_trailing_slash: bool) -> Vec<String> {
-    let stripped = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(raw);
+    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let stripped = cleaned.strip_suffix("\r\n").or_else(|| cleaned.strip_suffix('\n')).unwrap_or(cleaned);
     stripped
         .split(delimiter)
         .filter(|entry| !entry.is_empty())
         .map(|entry| {
             if trim_trailing_slash && entry.len() > 1 {
-                entry.trim_end_matches('/').to_owned()
+                let trimmed = entry.trim_end_matches('/');
+                if trimmed.is_empty() { "/".to_owned() } else { trimmed.to_owned() }
             } else {
                 entry.to_owned()
             }
@@ -1127,7 +1357,7 @@ public static class OmgFolderPicker {
     private interface IItem {
         void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr result);
         void GetParent(out IItem parent);
-        void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+        [PreserveSig] int GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
         void GetAttributes(uint mask, out uint attrs);
         void Compare(IItem other, uint hint, out int order);
     }
@@ -1146,6 +1376,18 @@ public static class OmgFolderPicker {
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
     private static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IItem item);
 
+    private static string ReadPath(IItem item, string message) {
+        try {
+            string path;
+            if (item.GetDisplayName(0x80058000u, out path) != 0 || string.IsNullOrEmpty(path)) {
+                throw new InvalidOperationException(message);
+            }
+            return path;
+        } finally {
+            Marshal.ReleaseComObject(item);
+        }
+    }
+
     public static string[] Pick(string initial, bool multiple, long owner) {
         var dialog = (IOpenDialog)new DialogClass();
         try {
@@ -1162,27 +1404,34 @@ public static class OmgFolderPicker {
                     Marshal.ReleaseComObject(start);
                 }
             }
-            if (dialog.Show(new IntPtr(owner)) != 0) return new string[0];
-            var found = new List<string>();
-            IItemArray results;
-            dialog.GetResults(out results);
-            try {
-                uint count;
-                results.GetCount(out count);
-                for (uint i = 0; i < count; i++) {
-                    IItem item;
-                    results.GetItemAt(i, out item);
-                    try {
-                        string path;
-                        item.GetDisplayName(0x80058000u, out path);
-                        if (!string.IsNullOrEmpty(path)) found.Add(path);
-                    } finally {
-                        Marshal.ReleaseComObject(item);
-                    }
-                }
-            } finally {
-                Marshal.ReleaseComObject(results);
+            const int ERROR_CANCELLED = unchecked((int)0x800704C7);
+            int hr = dialog.Show(new IntPtr(owner));
+            if (hr != 0 && hr != ERROR_CANCELLED && owner != 0) {
+                hr = dialog.Show(IntPtr.Zero);
             }
+            if (hr == ERROR_CANCELLED) return new string[0];
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            var found = new List<string>();
+            if (!multiple) {
+                IItem item;
+                dialog.GetResult(out item);
+                found.Add(ReadPath(item, "Choose a regular folder on disk."));
+            } else {
+                IItemArray results;
+                dialog.GetResults(out results);
+                try {
+                    uint count;
+                    results.GetCount(out count);
+                    for (uint i = 0; i < count; i++) {
+                        IItem item;
+                        results.GetItemAt(i, out item);
+                        found.Add(ReadPath(item, "Choose regular folders on disk."));
+                    }
+                } finally {
+                    Marshal.ReleaseComObject(results);
+                }
+            }
+            if (found.Count == 0) throw new InvalidOperationException("Choose a regular folder on disk.");
             return found.ToArray();
         } finally {
             Marshal.ReleaseComObject(dialog);
@@ -1218,29 +1467,43 @@ fn pick_folders_blocking(initial: Option<&Path>, multiple: bool, owner: Option<i
                 return POSIX path of chosen\n\
             end run"
         };
-        let mut command = Command::new("osascript");
-        command.args(["-e", script, "--"]);
-        if let Some(dir) = initial {
-            command.arg(dir);
-        }
-        let output = command.output().map_err(|cause| cause.to_string())?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
-                return Ok(Vec::new());
+        let run = |dir: Option<&Path>| -> Result<Vec<String>, String> {
+            let mut command = Command::new("osascript");
+            command.args(["-e", script, "--"]);
+            if let Some(dir) = dir {
+                command.arg(dir);
             }
-            return Err(stderr.trim().to_owned());
+            let output = command.output().map_err(|cause| cause.to_string())?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
+                    return Ok(Vec::new());
+                }
+                return Err(stderr.trim().to_owned());
+            }
+            Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', true))
+        };
+        match run(initial) {
+            Err(_) if initial.is_some() => run(None),
+            other => other,
         }
-        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', true))
     }
     #[cfg(windows)]
     {
-        let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+        // Write UTF-8 (without BOM) straight to redirected stdout so GUI builds without a console handle never fail
+        // `[Console]::OutputEncoding` or fall back to an OEM codepage that corrupts non-ASCII paths.
+        let script = "$ErrorActionPreference = 'Stop'; \
             Add-Type -TypeDefinition $env:OMG_PICK_CS; \
             $multi = $env:OMG_PICK_MULTI -eq '1'; \
             $init = if ($env:OMG_PICK_INITIAL -and (Test-Path -LiteralPath $env:OMG_PICK_INITIAL)) { $env:OMG_PICK_INITIAL } else { '' }; \
-            foreach ($p in [OmgFolderPicker]::Pick($init, $multi, [Int64]$env:OMG_PICK_OWNER)) { [Console]::Out.Write($p); [Console]::Out.Write([char]0) }";
-        let mut command = quiet("powershell.exe");
+            $out = [System.IO.StreamWriter]::new([Console]::OpenStandardOutput(), [System.Text.UTF8Encoding]::new($false)); \
+            foreach ($p in [OmgFolderPicker]::Pick($init, $multi, [Int64]$env:OMG_PICK_OWNER)) { $out.Write($p); $out.Write([char]0) }; \
+            $out.Flush()";
+        let powershell = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+            .filter(|candidate| candidate.is_file())
+            .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+        let mut command = quiet(powershell);
         command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
         command.env("OMG_PICK_CS", WIN_FOLDER_PICKER_CS);
         command.env("OMG_PICK_MULTI", if multiple { "1" } else { "0" });
@@ -1265,7 +1528,8 @@ fn pick_folders_blocking(initial: Option<&Path>, multiple: bool, owner: Option<i
             command.args(["--multiple", "--separator=\x1f"]);
         }
         if let Some(dir) = initial {
-            command.arg(format!("--filename={}/", dir.display()));
+            let text = dir.display().to_string();
+            command.arg(if text.ends_with('/') { format!("--filename={text}") } else { format!("--filename={text}/") });
         }
         let output = command.output().map_err(|cause| cause.to_string())?;
         if !output.status.success() {
@@ -1297,17 +1561,25 @@ fn apply_zoom(app: &AppHandle, percent: u32, persist: bool) -> u32 {
     step
 }
 
-/// Follows the page's appearance without starting a WebView navigation.
+const APPEARANCE_UNSET: u8 = 0;
+const APPEARANCE_SYSTEM: u8 = 1;
+const APPEARANCE_LIGHT: u8 = 2;
+const APPEARANCE_DARK: u8 = 3;
+static LAST_APPEARANCE: AtomicU8 = AtomicU8::new(APPEARANCE_UNSET);
+
+/// Follows the page's appearance without starting a WebView navigation (idempotent across sibling windows).
 #[tauri::command]
 fn set_appearance(webview: tauri::Webview, app: AppHandle, appearance: &str) -> Result<(), String> {
     require_page(&webview)?;
-    let theme = match appearance {
-        "system" => None,
-        "light" => Some(Theme::Light),
-        "dark" => Some(Theme::Dark),
+    let (code, theme) = match appearance {
+        "system" => (APPEARANCE_SYSTEM, None),
+        "light" => (APPEARANCE_LIGHT, Some(Theme::Light)),
+        "dark" => (APPEARANCE_DARK, Some(Theme::Dark)),
         _ => return Err("Unknown appearance.".to_owned()),
     };
-    app.set_theme(theme);
+    if LAST_APPEARANCE.swap(code, Ordering::AcqRel) != code {
+        app.set_theme(theme);
+    }
     if smoke() {
         println!("appearance {appearance}");
     }
@@ -1350,7 +1622,7 @@ fn set_macos_dock_icon(bytes: &'static [u8]) {
     }
 }
 
-/// Switches the desktop app icon between the default classic black and blue variants.
+/// Switches the desktop app icon between the default classic black and blue variants (idempotent across sibling windows).
 #[tauri::command]
 fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(), String> {
     require_page(&webview)?;
@@ -1359,7 +1631,9 @@ fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(
         "blue" => 1,
         _ => return Err("Unknown app icon.".to_owned()),
     };
-    APP_ICON.store(kind, Ordering::Relaxed);
+    if APP_ICON.swap(kind, Ordering::AcqRel) == kind {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     {
         let bytes = icon_bytes(kind);
@@ -1376,11 +1650,16 @@ fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(
     Ok(())
 }
 
-/// Sets the desktop zoom from Settings › Appearance or startup restore.
+/// Sets the desktop zoom from Settings › Appearance or startup restore (avoiding redundant broadcasts when unchanged).
 #[tauri::command]
 fn set_zoom(webview: tauri::Webview, app: AppHandle, percent: u32) -> Result<u32, String> {
     require_page(&webview)?;
-    Ok(apply_zoom(&app, percent, false))
+    let step = ZOOMS.into_iter().min_by_key(|each| each.abs_diff(percent)).unwrap_or(100);
+    if ZOOM.load(Ordering::Relaxed) == step {
+        let _ = webview.set_zoom(f64::from(step) / 100.0);
+        return Ok(step);
+    }
+    Ok(apply_zoom(&app, step, false))
 }
 
 fn reveal_window(window: &tauri::Window) {
@@ -1484,13 +1763,10 @@ fn show_windows_toast(app: AppHandle, label: String, title: &str, body: &str, ro
         let label_ui = label.clone();
         let route_ui = safe_route.clone();
         let _ = app_click.run_on_main_thread(move || {
-            if let Some(window) = app_ui.get_window(&label_ui).or_else(|| app_ui.get_window(MAIN)) {
-                reveal_window(&window);
-            }
             if !route_ui.is_empty() {
-                if let Some(page) = app_ui.get_webview(&label_ui).or_else(|| app_ui.get_webview(MAIN)) {
-                    navigate_page(&page, &route_ui);
-                }
+                navigate_or_queue(&app_ui, &route_ui);
+            } else if let Some(window) = app_ui.get_window(&label_ui).or_else(|| pick_page_window(&app_ui, false)) {
+                reveal_window(&window);
             }
         });
         Ok(())
@@ -1818,17 +2094,125 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
     }
     game_view::configure_window(&window);
     game_window_urls(|map| map.insert(label.clone(), address.to_string()));
-    let page = webview.label().to_owned();
+    broadcast_game_window(&app, address.as_str(), true);
     let closed_label = label.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             clear_crash_history(&closed_label);
             let latest_url = game_window_urls(|map| map.remove(&closed_label)).unwrap_or_else(|| url.clone());
-            if let Some(page) = app.get_webview(&page) {
-                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": latest_url, "open": false })));
-            }
+            broadcast_game_window(&app, &latest_url, false);
         }
     });
+    Ok(())
+}
+
+fn broadcast_game_window(app: &AppHandle, url: &str, open: bool) {
+    let detail = serde_json::json!({ "url": url, "open": open });
+    let script = format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {detail} }}))");
+    for (label, page) in app.webviews() {
+        if is_page_label(&label) {
+            let _ = page.eval(&script);
+        }
+    }
+}
+
+/// Updates the calling page window's native OS title and registers its current route for smart focus & notifications.
+#[tauri::command]
+fn set_window_info(webview: tauri::Webview, title: String, route: String) -> Result<(), String> {
+    require_page(&webview)?;
+    let label = webview.label().to_owned();
+    let clean = sanitize_window_title(&title);
+    let title_changed = {
+        let mut guard = WINDOW_TITLES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        if map.get(&label).map(String::as_str) == Some(clean.as_str()) {
+            false
+        } else {
+            map.insert(label.clone(), clean.clone());
+            true
+        }
+    };
+    if title_changed {
+        let _ = webview.window().set_title(&clean);
+    }
+    if valid_app_route(&route) {
+        set_window_route(&label, Some(route));
+    }
+    Ok(())
+}
+
+/// Opens an internal app route in a peer desktop window (reusing and focusing an existing window already on the same
+/// `/p/<name>` project unless `force_new` is true). Async: on Windows building a window synchronously deadlocks.
+#[tauri::command]
+async fn open_window(webview: tauri::Webview, app: AppHandle, path: String, force_new: Option<bool>) -> Result<(), String> {
+    require_page(&webview)?;
+    if !valid_app_route(&path) {
+        return Err("Only an internal OhMyGame page opens in a desktop window.".to_owned());
+    }
+    let anchor = webview.window();
+    open_page_window(&app, Some(&anchor), &path, force_new == Some(true))
+}
+
+/// Focuses an existing peer window already showing `route`'s project, forwarding any `?chat=...` query.
+fn focus_existing_project_window(app: &AppHandle, route: &str) -> bool {
+    let Some(existing_label) = find_window_for_project(app, route) else {
+        return false;
+    };
+    let Some(window) = app.get_window(&existing_label) else {
+        return false;
+    };
+    reveal_window(&window);
+    if route.contains('?') {
+        if let Some(page) = app.get_webview(&existing_label) {
+            navigate_page(&page, route);
+        }
+    }
+    true
+}
+
+/// Applies bounds, frameless chrome, route tracking, lifecycle hooks, and current zoom to a newly built peer window.
+fn configure_peer_page_window(window: &tauri::WebviewWindow, label: &str, route: String, bounds: window_state::WindowBounds) {
+    window_state::apply_bounds(window, &bounds);
+    frameless(window);
+    set_window_route(label, Some(route));
+    attach_page_window_events(window, Some(bounds));
+    let zoom = ZOOM.load(Ordering::Relaxed);
+    if zoom != 100 {
+        let _ = window.set_zoom(f64::from(zoom) / 100.0);
+    }
+}
+
+fn open_page_window(app: &AppHandle, anchor: Option<&tauri::Window>, route: &str, force_new: bool) -> Result<(), String> {
+    if !valid_app_route(route) {
+        return Err("Only an internal OhMyGame page opens in a desktop window.".to_owned());
+    }
+    if !force_new && focus_existing_project_window(app, route) {
+        return Ok(());
+    }
+    let Some(engine) = current_engine_origin() else {
+        queue_pending_navigate(route.to_owned());
+        show(app);
+        return Ok(());
+    };
+    let target = engine.join(route).map_err(|cause| cause.to_string())?;
+    if !same_origin(&target, &engine) {
+        return Err("Only an internal OhMyGame page opens in a desktop window.".to_owned());
+    }
+    let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
+    let bounds = window_state::resolve_cascaded_bounds(app, anchor, smoke());
+    let (theme, bg) = window_state::initial_appearance();
+    let mut builder = page_window(app, &label, WebviewUrl::External(target), true)
+        .title("OhMyGame")
+        .visible(false)
+        .min_inner_size(720.0, 480.0)
+        .background_color(bg);
+    if let Some(theme) = theme {
+        builder = builder.theme(Some(theme));
+    }
+    let window = builder.build().map_err(|cause| cause.to_string())?;
+    configure_peer_page_window(&window, &label, route.to_owned(), bounds);
+    let _ = window.show();
+    let _ = window.set_focus();
     Ok(())
 }
 
@@ -1844,13 +2228,29 @@ fn page_navigation_stays(url: &Url, engine: &Url, main_frame: bool) -> bool {
         || (!main_frame && (loopback(url) || community_game(url)))
 }
 
-fn take_pending_navigate() -> Option<String> {
-    PENDING_NAVIGATE.lock().ok().and_then(|mut guard| guard.take())
+fn take_pending_navigate_for(label: &str) -> Option<String> {
+    let mut guard = PENDING_NAVIGATE.lock().ok()?;
+    let matches = guard.as_ref().is_some_and(|(target, _)| target.as_deref().is_none_or(|wanted| wanted == label));
+    if matches { guard.take().map(|(_, route)| route) } else { None }
+}
+
+fn clear_pending_navigate_for(label: &str) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        if guard.as_ref().is_some_and(|(target, _)| target.as_deref() == Some(label)) {
+            *guard = None;
+        }
+    }
 }
 
 fn queue_pending_navigate(route: String) {
     if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
-        *guard = Some(route);
+        *guard = Some((None, route));
+    }
+}
+
+fn queue_pending_navigate_for(label: String, route: String) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        *guard = Some((Some(label), route));
     }
 }
 
@@ -1862,23 +2262,24 @@ fn navigate_page(page: &tauri::Webview, route: &str) {
 }
 
 fn navigate_or_queue(app: &AppHandle, route: &str) {
-    let windows = app.windows();
-    let focused = windows
-        .values()
-        .find(|window| window.is_focused().unwrap_or(false))
-        .filter(|window| is_page_label(window.label()));
-    if let Some(window) = focused {
-        if window.label() != MAIN || MAIN_LOADED.load(Ordering::Relaxed) {
-            if let Some(page) = app.get_webview(window.label()) {
-                reveal_window(window);
-                navigate_page(&page, route);
+    // Prefer an existing window already displaying the target project so notifications never hijack unrelated work.
+    if let Some(existing_label) = find_window_for_project(app, route) {
+        if let Some(window) = app.get_window(&existing_label) {
+            reveal_window(&window);
+            if is_page_loaded(&existing_label) {
+                if let Some(page) = app.get_webview(&existing_label) {
+                    navigate_page(&page, route);
+                    return;
+                }
+            } else {
+                queue_pending_navigate_for(existing_label, route.to_owned());
                 return;
             }
         }
     }
-    if app.get_window(MAIN).is_some() && MAIN_LOADED.load(Ordering::Relaxed) {
-        show(app);
-        if let Some(page) = app.get_webview(MAIN) {
+    if let Some(window) = pick_page_window(app, true) {
+        if let Some(page) = app.get_webview(window.label()) {
+            reveal_window(&window);
             navigate_page(&page, route);
             return;
         }
@@ -1887,11 +2288,11 @@ fn navigate_or_queue(app: &AppHandle, route: &str) {
     show(app);
 }
 
-/// Shows the main window, making it (and starting the engine) when there is none.
-/// When the window already exists (e.g. hidden to the Dock overnight), also checks the engine in the background.
+/// Shows an existing page window (preferring visible/last-focused, else revealing a hidden Dock window),
+/// or opens the initial window and starts the engine when none exist.
 fn show(app: &AppHandle) {
     // A window with a game child is no longer a WebviewWindow in Tauri's lookup.
-    if let Some(window) = app.get_window(MAIN) {
+    if let Some(window) = pick_page_window(app, false) {
         reveal_window(&window);
         ensure_engine_background(app.clone());
         return;
@@ -1903,14 +2304,16 @@ fn show(app: &AppHandle) {
 }
 
 /// Retries engine startup from the startup error page: holds `SHOWING_MAIN` across the error window's
-/// destruction so `ExitRequested` keeps the app alive until the replacement `MAIN` window opens.
+/// destruction so `ExitRequested` keeps the app alive until the replacement page window opens.
 /// When `stop_first` is true, explicitly stops the conflicting engine before launching this app's engine.
 fn retry_main(app: &AppHandle, stop_first: bool) {
     if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
-    if let Some(window) = app.get_window(MAIN) {
-        let _ = window.destroy();
+    for (label, window) in app.windows() {
+        if is_page_label(&label) {
+            let _ = window.destroy();
+        }
     }
     spawn_main(app.clone(), stop_first);
 }
@@ -1933,16 +2336,72 @@ fn spawn_main(app: AppHandle, stop_first: bool) {
     });
 }
 
+fn attach_page_window_events(window: &tauri::WebviewWindow, initial_bounds: Option<window_state::WindowBounds>) {
+    let tracked = window.clone();
+    let last_bounds = Mutex::new(initial_bounds);
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested {
+            #[cfg(target_os = "macos")]
+            api,
+            ..
+        } => {
+            if let Ok(mut guard) = last_bounds.lock() {
+                window_state::record_window_bounds(&tracked, &mut guard, smoke(), true);
+            } else {
+                window_state::flush_pending_bounds();
+            }
+            // On macOS only the last remaining page window hides to the Dock; closing any peer window destroys it cleanly.
+            #[cfg(target_os = "macos")]
+            if page_window_count(tracked.app_handle()) <= 1 {
+                api.prevent_close();
+                let _ = tracked.hide();
+                game_view::sync_window_views(&tracked.as_ref().window());
+            }
+        }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            if let Ok(mut guard) = last_bounds.lock() {
+                window_state::record_window_bounds(&tracked, &mut guard, smoke(), false);
+            }
+        }
+        WindowEvent::Focused(true) => {
+            set_last_focused_page(Some(tracked.label()));
+            game_view::sync_window_views(&tracked.as_ref().window());
+            ensure_engine_on_focus(tracked.app_handle());
+            if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
+                let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
+            }
+        }
+        WindowEvent::Destroyed => {
+            let label = tracked.label();
+            set_page_loaded(label, false);
+            set_window_route(label, None);
+            if let Ok(mut guard) = WINDOW_TITLES.lock() {
+                if let Some(map) = guard.as_mut() {
+                    map.remove(label);
+                }
+            }
+            clear_pending_navigate_for(label);
+            clear_last_focused_if(label);
+            if !SHOWING_MAIN.load(Ordering::Acquire) {
+                clear_crash_history(label);
+            }
+            set_drag_active(label, false);
+            update_webview_badge(tracked.app_handle(), label, None);
+        }
+        _ => {}
+    });
+}
+
 fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Result<()> {
-    if let Some(window) = app.get_window(MAIN) {
+    if let Some(window) = pick_page_window(app, false) {
         reveal_window(&window);
         return Ok(());
     }
-    MAIN_LOADED.store(false, Ordering::Relaxed);
+    set_page_loaded(MAIN, false);
     let (url, engine) = match address {
         Ok(mut url) => {
             if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
-                if let Some(route) = take_pending_navigate() {
+                if let Some(route) = take_pending_navigate_for(MAIN) {
                     url.query_pairs_mut().append_pair("then", &route);
                 }
             }
@@ -1975,51 +2434,8 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
     let window = builder.build()?;
     window_state::apply_bounds(&window, &bounds);
     frameless(&window);
+    attach_page_window_events(&window, Some(bounds));
     let _ = window.show();
-    // On macOS closing hides to the Dock; elsewhere it closes the shell (the engine keeps running until idle).
-    // Track bounds so restarts restore where the user left the window.
-    let tracked = window.clone();
-    let last_bounds = Mutex::new(Some(bounds));
-    window.on_window_event(move |event| match event {
-        WindowEvent::CloseRequested {
-            #[cfg(target_os = "macos")]
-            api,
-            ..
-        } => {
-            if let Ok(mut guard) = last_bounds.lock() {
-                window_state::record_window_bounds(&tracked, &mut guard, smoke(), true);
-            } else {
-                window_state::flush_pending_bounds();
-            }
-            #[cfg(target_os = "macos")]
-            {
-                api.prevent_close();
-                let _ = tracked.hide();
-                game_view::sync_window_views(&tracked.as_ref().window());
-            }
-        }
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-            if let Ok(mut guard) = last_bounds.lock() {
-                window_state::record_window_bounds(&tracked, &mut guard, smoke(), false);
-            }
-        }
-        WindowEvent::Focused(true) => {
-            game_view::sync_window_views(&tracked.as_ref().window());
-            ensure_engine_on_focus(tracked.app_handle());
-            if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
-                let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
-            }
-        }
-        WindowEvent::Destroyed => {
-            MAIN_LOADED.store(false, Ordering::Relaxed);
-            if !SHOWING_MAIN.load(Ordering::Acquire) {
-                clear_crash_history(tracked.label());
-            }
-            set_drag_active(tracked.label(), false);
-            update_webview_badge(tracked.app_handle(), tracked.label(), None);
-        }
-        _ => {}
-    });
     Ok(())
 }
 
@@ -2176,31 +2592,31 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
         })
         .on_new_window(move |url, features| match current_engine_origin() {
             Some(engine) if has_engine && same_origin(&url, &engine) => {
+                let route = format!(
+                    "{}{}",
+                    url.path(),
+                    url.query().map(|q| format!("?{q}")).unwrap_or_default()
+                );
+                if focus_existing_project_window(&opener, &route) {
+                    return NewWindowResponse::Deny;
+                }
                 let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
                 // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
                 let blank = Url::parse("about:blank").expect("about:blank is an address");
-                match page_window(&opener, &label, WebviewUrl::External(blank), true)
+                let anchor = opener.get_window(&new_window_label);
+                let bounds = window_state::resolve_cascaded_bounds(&opener, anchor.as_ref(), smoke());
+                let (theme, bg) = window_state::initial_appearance();
+                let mut builder = page_window(&opener, &label, WebviewUrl::External(blank), true)
                     .window_features(features)
                     .title("OhMyGame")
-                    .build()
-                {
+                    .min_inner_size(720.0, 480.0)
+                    .background_color(bg);
+                if let Some(theme) = theme {
+                    builder = builder.theme(Some(theme));
+                }
+                match builder.build() {
                     Ok(window) => {
-                        let tracked = window.clone();
-                        window.on_window_event(move |event| match event {
-                            WindowEvent::Focused(true) => {
-                                game_view::sync_window_views(&tracked.as_ref().window());
-                                ensure_engine_on_focus(tracked.app_handle());
-                                if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
-                                    let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
-                                }
-                            }
-                            WindowEvent::Destroyed => {
-                                clear_crash_history(tracked.label());
-                                set_drag_active(tracked.label(), false);
-                                update_webview_badge(tracked.app_handle(), tracked.label(), None);
-                            }
-                            _ => {}
-                        });
+                        configure_peer_page_window(&window, &label, route, bounds);
                         NewWindowResponse::Create { window }
                     }
                     Err(_) => NewWindowResponse::Deny,
@@ -2214,15 +2630,17 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
         .on_page_load(move |window, payload| {
             // A page loading anew starts without a game: the one the last page placed goes.
             if matches!(payload.event(), PageLoadEvent::Started) {
-                if window.label() == MAIN {
-                    MAIN_LOADED.store(false, Ordering::Relaxed);
-                }
+                set_page_loaded(window.label(), false);
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
                 update_webview_badge(window.app_handle(), window.label(), None);
             }
-            if matches!(payload.event(), PageLoadEvent::Finished) && window.label() == MAIN {
-                MAIN_LOADED.store(true, Ordering::Relaxed);
-                if let Some(route) = take_pending_navigate() {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                set_page_loaded(window.label(), true);
+                let zoom = ZOOM.load(Ordering::Relaxed);
+                if zoom != 100 {
+                    let _ = window.set_zoom(f64::from(zoom) / 100.0);
+                }
+                if let Some(route) = take_pending_navigate_for(window.label()) {
                     navigate_page(window.as_ref(), &route);
                 }
             }
@@ -2261,13 +2679,12 @@ fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWi
     WebviewWindowBuilder::from_config(app, &config).unwrap_or_else(|_| WebviewWindowBuilder::new(app, label, url))
 }
 
-/// On Windows the main window, as OhMyGame's: no title bar of its own; the page's top row is it, with the window's
-/// controls drawn by the page at its right end (WindowControls in shell.tsx) and the menu bar hidden (see
-/// `frameless`). More windows keep the system's: they may hold a file, not the page, so nothing would draw them.
+/// On Windows every engine page window (`main`, `page-*`) uses OhMyGame's frameless chrome with custom top-right
+/// window controls (`WindowControls` in shell.tsx) and hidden menu bar (`frameless`).
 #[cfg(not(target_os = "macos"))]
 fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let make = || {
-        let builder = WebviewWindowBuilder::new(app, label, url.clone()).decorations(!(cfg!(windows) && label == MAIN));
+        let builder = WebviewWindowBuilder::new(app, label, url.clone()).decorations(!(cfg!(windows) && is_page_label(label)));
         match webview_data() {
             Some(folder) => builder.data_directory(folder),
             None => builder,
@@ -2294,7 +2711,7 @@ pub(crate) fn webview_data() -> Option<PathBuf> {
 fn title_bar<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let mark = if cfg!(target_os = "macos") {
         "desktop-macos"
-    } else if cfg!(windows) && label == MAIN {
+    } else if cfg!(windows) && is_page_label(label) {
         "desktop-windows"
     } else {
         return builder;
@@ -2435,6 +2852,7 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
             say("&File", "文件(&F)"),
             true,
             &[
+                &item("new-window", "New Window", "新建窗口", "Ctrl+Shift+N")?,
                 &item("settings", "Settings…", "设置…", "Ctrl+,")?,
                 &separator()?,
                 &item("close-window", "Close Window", "关闭窗口", "Ctrl+W")?,
@@ -2483,7 +2901,16 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::quit(app, Some(say("Quit OhMyGame", "退出 OhMyGame")))?,
         ],
     )?;
-    let file = Submenu::with_items(app, say("File", "文件"), true, &[&PredefinedMenuItem::close_window(app, Some(say("Close Window", "关闭窗口")))?])?;
+    let file = Submenu::with_items(
+        app,
+        say("File", "文件"),
+        true,
+        &[
+            &item("new-window", "New Window", "新建窗口", "Shift+CmdOrCtrl+N")?,
+            &separator()?,
+            &PredefinedMenuItem::close_window(app, Some(say("Close Window", "关闭窗口")))?,
+        ],
+    )?;
     let edit = Submenu::with_items(
         app,
         say("Edit", "编辑"),
@@ -2525,6 +2952,8 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::maximize(app, Some(say("Zoom", "缩放")))?,
         ],
     )?;
+    #[cfg(target_os = "macos")]
+    let _ = window.set_as_windows_menu_for_nsapp();
     Menu::with_items(app, &[&application, &file, &edit, &view, &window])
 }
 
@@ -2557,10 +2986,12 @@ async fn set_menu_language(app: AppHandle, webview: tauri::Webview, language: St
             }
             let menu = build_menu(&handle, zh).map_err(|cause| cause.to_string())?;
             handle.set_menu(menu).map_err(|cause| cause.to_string())?;
-            // Keep the Windows frameless main window's menu bar hidden after replacing the app menu.
+            // Keep all Windows frameless page windows' menu bars hidden after replacing the app menu.
             if cfg!(windows) {
-                if let Some(window) = handle.get_window(MAIN) {
-                    let _ = window.hide_menu();
+                for (label, window) in handle.windows() {
+                    if is_page_label(&label) {
+                        let _ = window.hide_menu();
+                    }
                 }
             }
             MENU_BUILT_CHINESE.store(target, Ordering::Relaxed);
@@ -2597,6 +3028,13 @@ fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
     match command {
         #[cfg(target_os = "macos")]
         "install-cli" => return mac_install::install_cli(app),
+        "new-window" => {
+            let anchor = source
+                .and_then(|label| app.get_window(label))
+                .or_else(|| pick_page_window(app, false));
+            let _ = open_page_window(app, anchor.as_ref(), "/?home=1", true);
+            return;
+        }
         "settings" => return navigate_or_queue(app, "/settings"),
         "check-updates" => return navigate_or_queue(app, "/settings/about?check=1"),
         "whats-new" => return navigate_or_queue(app, "/settings/about?notes=1"),
@@ -2605,8 +3043,12 @@ fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
     }
     let windows = app.windows();
     let window = match source {
-        Some(label) => windows.get(label),
-        None => windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)),
+        Some(label) => windows.get(label).cloned(),
+        None => windows
+            .values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .cloned()
+            .or_else(|| pick_page_window(app, false)),
     };
     let Some(window) = window else { return };
     let page = app.get_webview(window.label());
@@ -2738,6 +3180,7 @@ fn watch_quit_event(app: AppHandle) {
         let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
         unsafe { CloseHandle(handle) };
         if waited == WAIT_OBJECT_0 {
+            QUIT_BY_INSTALLER.store(true, Ordering::Release);
             app.exit(0);
         }
     });
@@ -2823,6 +3266,8 @@ fn main() {
             game_view::game_capture,
             game_view::game_fullscreen,
             game_window,
+            open_window,
+            set_window_info,
             open_terminal,
             pick_folder,
             pick_folders,
@@ -2891,7 +3336,11 @@ fn main() {
             let relaunching = mac_install::restart_on_exit(_app);
             #[cfg(not(target_os = "macos"))]
             let relaunching = false;
-            if !relaunching {
+            #[cfg(windows)]
+            let installer_quit = QUIT_BY_INSTALLER.load(Ordering::Acquire);
+            #[cfg(not(windows))]
+            let installer_quit = false;
+            if !relaunching && !installer_quit {
                 stop_engine_if_update_ready();
             }
         }
@@ -3249,5 +3698,80 @@ mod tests {
             assert!(matches!(decide_permission("game-main", false, kind), PermissionResponse::Default));
             assert!(matches!(decide_permission("play-abcd1234", false, kind), PermissionResponse::Default));
         }
+    }
+
+    #[test]
+    fn resolve_omg_keeps_packaged_shells_bound_to_bundled_cli() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("omg-desktop-cli-resolve-{stamp}"));
+        let fallback = root.join("fallback/omg.exe");
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        std::fs::write(&fallback, "").unwrap();
+
+        // Windows NSIS folder (has uninstall.exe) stays pinned to <dir>/bin/omg.exe even if bin/omg.exe is temporarily absent.
+        let win_app = root.join("OhMyGame");
+        std::fs::create_dir_all(&win_app).unwrap();
+        std::fs::write(win_app.join("uninstall.exe"), "").unwrap();
+        assert_eq!(
+            resolve_omg_in(Some(&win_app), None, Some(fallback.clone()), true, false),
+            win_app.join("bin/omg.exe")
+        );
+
+        // macOS self-contained bundle stays pinned to Contents/MacOS/omg even if missing.
+        let mac_bin = root.join("OhMyGame.app/Contents/MacOS");
+        std::fs::create_dir_all(&mac_bin).unwrap();
+        assert_eq!(
+            resolve_omg_in(Some(&mac_bin), None, Some(fallback.clone()), false, true),
+            mac_bin.join("omg")
+        );
+
+        // Unpackaged dev folder falls back to installed copy, and OMG_BIN always wins.
+        let dev_dir = root.join("target/debug");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        assert_eq!(resolve_omg_in(Some(&dev_dir), None, Some(fallback.clone()), true, false), fallback);
+        assert_eq!(
+            resolve_omg_in(Some(&win_app), Some(std::ffi::OsStr::new("/custom/omg")), Some(fallback), true, false),
+            PathBuf::from("/custom/omg")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_route_key_and_window_title_sanitization_handle_edge_cases() {
+        assert_eq!(project_route_key("/p/coin-pusher"), Some("/p/coin-pusher"));
+        assert_eq!(project_route_key("/p/coin-pusher/?chat=abc#top"), Some("/p/coin-pusher"));
+        assert_eq!(project_route_key("/p/%E6%8B%9B%E8%B4%A2%E7%8C%AB?new=1"), Some("/p/%E6%8B%9B%E8%B4%A2%E7%8C%AB"));
+        assert_eq!(project_route_key("/p/"), None);
+        assert_eq!(project_route_key("/p/a/b"), None);
+        assert_eq!(project_route_key("/skills?tab=mine"), None);
+        assert_eq!(project_route_key("/"), None);
+
+        assert_eq!(sanitize_window_title("  招财猫\n· 推币铺 — OhMyGame  "), "招财猫 · 推币铺 — OhMyGame");
+        assert_eq!(sanitize_window_title("   \t\n  "), "OhMyGame");
+        assert_eq!(sanitize_window_title(&"a".repeat(250)).chars().count(), 200);
+    }
+
+    #[test]
+    fn parse_picked_paths_strips_bom_and_preserves_root() {
+        assert_eq!(parse_picked_paths("\u{feff}E:\\MyGame\\foo\0E:\\MyGame\\bar\0", '\0', false), vec!["E:\\MyGame\\foo", "E:\\MyGame\\bar"]);
+        assert_eq!(parse_picked_paths("//\n", '\0', true), vec!["/"]);
+    }
+
+    #[test]
+    fn expand_initial_dir_strips_quotes_and_falls_back_to_nearest_parent() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("omg-expand-init-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("archive.zip");
+        std::fs::write(&file, b"zip").unwrap();
+        let missing_child = root.join("not-yet-created").join("nested");
+
+        assert_eq!(expand_initial_dir(Some(format!("\"{}\"", root.display()))), Some(root.clone()));
+        assert_eq!(expand_initial_dir(Some(file.display().to_string())), Some(root.clone()));
+        assert_eq!(expand_initial_dir(Some(missing_child.display().to_string())), Some(root.clone()));
+        assert_eq!(expand_initial_dir(Some("   ".to_owned())), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -11,6 +11,9 @@ let currentBoot = "";
 let baselineBoot = "";
 let baselineId = Number.POSITIVE_INFINITY;
 
+/** Identifier for the currently connected engine process boot (event IDs restart at 1 on each boot). */
+export const engineBoot = (): string => currentBoot || baselineBoot;
+
 /** Records the earliest pre-read event watermark for the current engine boot before the SSE stream opens. */
 function noteEventBaseline(boot: string, latest: number, startedBeforeStream: boolean): void {
   if (!startedBeforeStream || !boot || !Number.isFinite(latest)) return;
@@ -53,7 +56,7 @@ function subscribeAccess(listener: () => void): () => void {
 
 export const trackedFetch: typeof fetch = async (input, init) => {
   const startedBeforeStream = !streamOpened;
-  const response = await fetch(input, init);
+  const response = await fetch(input, init?.cache ? init : { ...init, cache: "no-store" });
   noteAccessScope(response.headers.get(ACCESS_SCOPE_HEADER));
   if (startedBeforeStream) {
     const boot = response.headers.get(EVENTS_BOOT_HEADER);
@@ -121,6 +124,8 @@ export interface ProjectPluginInfo {
   displayName?: Words;
   description?: Words;
   icon?: string;
+  linkScope?: "global" | "studio" | "none";
+  disabled?: boolean;
 }
 
 export interface ProjectSkillInfo {
@@ -299,6 +304,20 @@ export function fileUrl(root: string, file: string, options?: string | { id: str
 /** The project path a `fileUrl` address is for. */
 export const fileOfUrl = (url: string) => new URL(url, location.href).searchParams.get("path") ?? undefined;
 
+/** Engine-served local cover URL for an installed or project Skill (`GET /v1/skill-cover`). */
+export function skillCoverUrl(
+  skill: { name: string; scope?: string; plugin?: string; cover?: string; coverVersion?: string },
+  root?: string,
+): string | undefined {
+  if (!skill.cover || (skill.scope === "project" && !root)) return undefined;
+  const params: Record<string, string> = { name: skill.name };
+  if (skill.scope) params.scope = skill.scope;
+  if (skill.plugin) params.plugin = skill.plugin;
+  if (skill.scope === "project" && root) params.root = root;
+  if (skill.coverVersion) params.v = skill.coverVersion;
+  return `/v1/skill-cover?${new URLSearchParams(params)}`;
+}
+
 const pageLoaded = new Promise<void>((resolve) => {
   if (document.readyState === "complete") resolve();
   else addEventListener("load", () => resolve(), { once: true });
@@ -383,10 +402,14 @@ interface EnsureEngineOutcome {
   canStopOther?: boolean;
 }
 
+type BackoffOutcome = "timeout" | "retry" | "reset";
+
 let connection: EngineConnection = { status: "connected" };
 const connectionListeners = new Set<() => void>();
 let updateHolding = false;
-let wakePending: (() => void) | undefined;
+let streamRequestedEarly = false;
+let wakeInitialStream: (() => void) | undefined;
+let wakePending: ((reason: "retry" | "reset") => void) | undefined;
 let autoWoke = false;
 let wasDisconnected = false;
 
@@ -461,38 +484,78 @@ function waitUntilActive(signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Waits for cold-load `pageSettled` unless `ensureEventStream()` wakes the stream early for active user work. */
+function waitInitialStream(signal: AbortSignal): Promise<void> {
+  if (signal.aborted || streamRequestedEarly) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener("abort", finish);
+      if (wakeInitialStream === finish) wakeInitialStream = undefined;
+      resolve();
+    };
+    wakeInitialStream = finish;
+    signal.addEventListener("abort", finish, { once: true });
+    void pageSettled.then(finish);
+  });
+}
+
 /** Waits up to `ms`, waking early on foreground/focus, network recovery, desktop engine wake, or an explicit retry. */
-function waitBackoff(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
+function waitBackoff(ms: number, signal: AbortSignal): Promise<BackoffOutcome> {
+  if (signal.aborted) return Promise.resolve("timeout");
+  return new Promise<BackoffOutcome>((resolve) => {
     const hasWindow = typeof window !== "undefined";
-    const finish = (woke: boolean) => {
+    const finish = (outcome: BackoffOutcome) => {
       clearTimeout(timer);
       if (hasWindow) {
         document.removeEventListener("visibilitychange", wake);
         window.removeEventListener("online", wake);
         window.removeEventListener("focus", wake);
-        window.removeEventListener("omg-engine-ready", wakeNow);
+        window.removeEventListener("omg-engine-ready", wakeReset);
       }
       signal.removeEventListener("abort", abort);
-      if (wakePending === wakeNow) wakePending = undefined;
-      resolve(woke);
+      if (wakePending === wakeReason) wakePending = undefined;
+      resolve(outcome);
     };
-    const wakeNow = () => finish(true);
+    const wakeReason = (reason: "retry" | "reset") => finish(reason);
+    const wakeReset = () => finish("reset");
     const wake = () => {
-      if (isPageActive()) finish(true);
+      if (isPageActive()) finish("reset");
     };
-    const abort = () => finish(false);
-    wakePending = wakeNow;
+    const abort = () => finish("timeout");
+    wakePending = wakeReason;
     const timer = setTimeout(abort, ms);
     if (hasWindow) {
       document.addEventListener("visibilitychange", wake);
       window.addEventListener("online", wake);
       window.addEventListener("focus", wake);
-      window.addEventListener("omg-engine-ready", wakeNow);
+      window.addEventListener("omg-engine-ready", wakeReset);
     }
     signal.addEventListener("abort", abort, { once: true });
   });
+}
+
+function wakeEventStream(reason: "retry" | "reset"): void {
+  streamRequestedEarly = true;
+  if (wakeInitialStream) {
+    wakeInitialStream();
+    return;
+  }
+  if (wakePending) {
+    wakePending(reason);
+    return;
+  }
+  if (!following && listeners.size && !streamLife.signal.aborted) {
+    following = true;
+    void follow();
+  }
+}
+
+/** Opens the shared SSE stream immediately (skipping cold-load deferral or reconnect backoff without resetting failure counts). */
+export function ensureEventStream(): void {
+  wakeEventStream("retry");
 }
 
 async function wakeDesktopEngine(stopFirst = false): Promise<EnsureEngineOutcome | undefined> {
@@ -516,11 +579,7 @@ export async function reconnectEngine(options: { stopFirst?: boolean } = {}): Pr
     }
     if (outcome?.status === "navigating") return;
   }
-  if (wakePending) wakePending();
-  else if (!following && listeners.size && !streamLife.signal.aborted) {
-    following = true;
-    void follow();
-  }
+  wakeEventStream("reset");
   const healthy = await engine.health();
   if (!healthy) setDisconnected();
   else if (!listeners.size) setConnection({ status: "connected" });
@@ -549,7 +608,7 @@ export function onEvents(listener: (event: EngineEvent) => void): () => void {
 }
 
 async function follow(): Promise<void> {
-  await pageSettled;
+  await waitInitialStream(streamLife.signal);
   let last = 0;
   let boot = "";
   for (let failures = 0; ; ) {
@@ -640,8 +699,8 @@ async function follow(): Promise<void> {
     }
     const cap = Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** Math.min(failures, 6));
     const delay = Math.round(cap * (0.5 + Math.random() * 0.5));
-    const woke = await waitBackoff(delay, streamLife.signal);
-    if (woke) {
+    const outcome = await waitBackoff(delay, streamLife.signal);
+    if (outcome === "reset") {
       failures = 0;
       if (connection.status === "disconnected") autoWoke = false;
     }

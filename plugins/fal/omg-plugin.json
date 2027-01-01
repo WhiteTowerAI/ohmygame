@@ -1,7 +1,7 @@
 {
   "name": "fal",
   "displayName": "fal",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": {"en": "fal.ai pictures, video, 3D models and sound, on your fal.ai account", "zh-CN": "fal.ai 的图片、视频、3D 模型和声音，使用你的 fal.ai 账号"},
   "try": [{"en": "Use fal.ai to animate the title screen background into a 5-second looping video and check the seam.", "zh-CN": "用 fal.ai 把标题画面的背景做成 5 秒循环动画，并检查首尾衔接效果。"}],
   "icon": "assets/icon.svg",

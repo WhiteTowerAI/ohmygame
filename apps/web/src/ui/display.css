@@ -534,6 +534,26 @@
   background: var(--color-accent);
 }
 
+.ui-tab-dot.is-warning {
+  background: var(--color-warning);
+}
+
+.ui-tab-dot.is-working {
+  background: var(--color-text-tertiary);
+  animation: ui-tab-dot-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ui-tab-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-tab-dot.is-working {
+    animation: none;
+  }
+}
+
 .ui-tab-count {
   color: var(--color-text-tertiary);
   font-family: var(--font-mono);

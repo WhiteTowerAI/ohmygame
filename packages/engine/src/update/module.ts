@@ -18,11 +18,11 @@ import type { Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
-import { netFetch, fetchErrorReason } from "../core/network.ts";
+import { netFetch, fetchErrorReason, parseIpv4Octets, readResponseText, ResponseTooLargeError } from "../core/network.ts";
 import { isProcessAlive, TAR, tarFailure, tarPath } from "../core/process.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
-import { releaseNotesEntry } from "./notes.ts";
+import { raceAbort, releaseNotesEntry } from "./notes.ts";
 import { compareVersion, type UpdateActivityStatus, type UpdateChangedEvent, type UpdateCheckStatus, type UpdateFailureStatus } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
@@ -253,8 +253,11 @@ export function newer(candidate: string, current: string): boolean {
 
 /** This computer or the local network (where a maintainer serves a test build), the only places plain http is used. */
 function nearby(host: string): boolean {
-  if (["localhost", "[::1]"].includes(host)) return true;
-  const [a = -1, b = -1] = host.split(".").map(Number);
+  const normalized = host.toLowerCase();
+  if (["localhost", "[::1]"].includes(normalized)) return true;
+  const octets = parseIpv4Octets(normalized);
+  if (!octets) return false;
+  const [a, b] = octets;
   return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 
@@ -368,13 +371,24 @@ async function fetchFile(source: string, name: string, target: string, signal?: 
 }
 
 /** A small text file from the download place, kept in memory: nothing is left behind if the engine stops meanwhile. */
-async function readText(source: string, name: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS): Promise<string> {
-  if (!isUrl(source)) return readFileSync(inFolder(source, name), "utf8").trim();
+async function readText(source: string, name: string, signal?: AbortSignal, timeoutMs = METADATA_TIMEOUT_MS, maxBytes?: number): Promise<string> {
+  if (!isUrl(source)) {
+    const file = inFolder(source, name);
+    const info = statSync(file);
+    if (!info.isFile()) throw new EngineError("not_found", `There is no ${name} in ${source}.`);
+    if (maxBytes !== undefined && info.size > maxBytes) {
+      throw new EngineError("failed", `${name} exceeds ${maxBytes} bytes.`);
+    }
+    return readFileSync(file, "utf8").trim();
+  }
   const timeout = withTimeout(signal, timeoutMs);
   try {
-    return (await (await download(source, name, timeout.signal)).text()).trim();
+    const response = await download(source, name, timeout.signal);
+    if (maxBytes === undefined) return (await response.text()).trim();
+    return (await readResponseText(response, maxBytes, name)).trim();
   } catch (cause) {
     if (signal?.aborted) throw cause;
+    if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", cause.message);
     if (timeout.timedOut()) throw new EngineError("unavailable", `Timed out reaching ${new URL(source).origin}.`);
     throw cause;
   } finally {
@@ -1123,21 +1137,7 @@ export function updateEntries(options: {
       void promise.then(clear, clear);
     }
     if (!signal || signal === checkAbort.signal) return entry.promise;
-    return new Promise((resolve, reject) => {
-      if (signal.aborted) return reject(signal.reason);
-      const onAbort = () => reject(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-      entry!.promise.then(
-        (value) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(value);
-        },
-        (cause) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(cause);
-        },
-      );
-    });
+    return raceAbort(entry.promise, signal);
   };
   const look = async (startupRetryIndex?: number) => {
     if (stopped) return;
@@ -1408,7 +1408,23 @@ export function updateEntries(options: {
     },
   });
   return {
-    entries: [entry, releaseNotesEntry({ root })],
+    entries: [
+      entry,
+      releaseNotesEntry({
+        root,
+        available: () => effectiveDownloaded(available, staged) ?? available,
+        stagedRoot: () => {
+          if (!root) return undefined;
+          const ready = usableStaged(available, staged);
+          if (!ready || bySetup(root)) return undefined;
+          return stagedRoot(root, ready.folder);
+        },
+        sources: () => orderedSources(foundSource ?? staged?.source),
+        checkedAt: () => lastCheckedAt,
+        readRemote: (source, signal, timeoutMs, maxBytes) => readText(source, "release-notes.json", signal, timeoutMs, maxBytes),
+        shutdownSignal: checkAbort.signal,
+      }),
+    ],
     available: () => available,
     downloaded: () => effectiveDownloaded(available, staged),
     autoEnabled,

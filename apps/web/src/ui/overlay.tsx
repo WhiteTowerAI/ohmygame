@@ -24,7 +24,7 @@ import { rankCommands, type SearchableCommand, type TextRange } from "./command-
 import { Kbd } from "./display.js";
 import "./overlay.css";
 
-type Placement =
+export type Placement =
   | "bottom-start"
   | "bottom-end"
   | "top-start"
@@ -150,7 +150,13 @@ function useDismiss(
         event.stopPropagation();
         const focused = refs.some((ref) => ref.current?.contains(document.activeElement));
         closeRef.current();
-        if (focused) refs[0]?.current?.focus();
+        if (focused) {
+          const anchorEl = refs[0]?.current;
+          if (anchorEl) {
+            const target = anchorEl.tabIndex >= 0 ? anchorEl : anchorEl.querySelector<HTMLElement>("button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])");
+            (target ?? anchorEl).focus();
+          }
+        }
       }
     };
     document.addEventListener("pointerdown", onPointer, true);
@@ -333,7 +339,7 @@ export interface MenuItem {
   checked?: boolean;
   /** With `checked`, one choice of several, like a segmented control's. */
   radio?: boolean;
-  onSelect?: () => void;
+  onSelect?: (event?: React.MouseEvent<HTMLButtonElement>) => void;
 }
 export type MenuEntry = MenuItem | "separator" | { heading: string };
 
@@ -383,8 +389,8 @@ function MenuList({
             aria-checked={item.checked}
             disabled={item.disabled}
             className={`ui-menu-item${item.danger ? " is-danger" : ""}${item.description ? " has-description" : ""}`}
-            onClick={() => {
-              item.onSelect?.();
+            onClick={(event) => {
+              item.onSelect?.(event);
               onClose();
             }}
           >
@@ -476,14 +482,48 @@ export function DropdownMenu({
 }
 
 /**
+ * Whether the user has an active text selection extending outside `container` that includes the pointer.
+ * Keeps native Copy / Look Up / Translate menus working when right-clicking a multi-word prose selection
+ * that happens to cross an inline link, while still letting entity menus open on unselected or smart-selected links.
+ */
+export function hasExternalTextSelection(container: EventTarget | null, event: { clientX: number; clientY: number }): boolean {
+  if (!(container instanceof Node) || (event.clientX === 0 && event.clientY === 0)) return false;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0 || !selection.toString().length) return false;
+  let spansOutside = false;
+  let hitsPointer = false;
+  const pad = 2;
+  for (let i = 0; i < selection.rangeCount; i++) {
+    const range = selection.getRangeAt(i);
+    if (!container.contains(range.commonAncestorContainer)) spansOutside = true;
+    const rects = range.getClientRects();
+    for (let j = 0; j < rects.length; j++) {
+      const rect = rects[j]!;
+      if (rect.width === 0 && rect.height === 0) continue;
+      if (
+        event.clientX >= rect.left - pad &&
+        event.clientX <= rect.right + pad &&
+        event.clientY >= rect.top - pad &&
+        event.clientY <= rect.bottom + pad
+      ) {
+        hitsPointer = true;
+      }
+    }
+  }
+  return spansOutside && hitsPointer;
+}
+
+/**
  * A right-click menu for an element of the caller's own: spread
  * `onContextMenu` on it and render `menu` beside it.
  */
-export function useContextMenu(items: readonly MenuEntry[], { disabled = false, contained = false, menuClassName = "", resetKey }: {
+export function useContextMenu(items: readonly MenuEntry[], { disabled = false, contained = false, preserveExternalSelection = false, menuClassName = "", resetKey }: {
   /** Right-click does nothing, and the browser's own menu stays away. */
   disabled?: boolean;
   /** Keeps the right-click from an enclosing area's menu. */
   contained?: boolean;
+  /** Let native selection menus win when the pointer sits inside a text selection spanning outside this element. */
+  preserveExternalSelection?: boolean;
   /** Added to the menu's popover, so a menu opened over a high overlay can stack above it. */
   menuClassName?: string;
   /** Dismisses an open menu when the target it represents changes (e.g. a refreshed media URL). */
@@ -499,9 +539,16 @@ export function useContextMenu(items: readonly MenuEntry[], { disabled = false, 
   }, [resetKey]);
   return {
     onContextMenu: (event) => {
+      if (preserveExternalSelection && hasExternalTextSelection(event.currentTarget, event)) return;
       event.preventDefault();
       if (contained && !disabled) event.stopPropagation();
-      if (!disabled) setPoint({ x: event.clientX, y: event.clientY });
+      if (disabled) return;
+      if (event.clientX === 0 && event.clientY === 0 && event.currentTarget instanceof Element) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        setPoint({ x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.bottom) });
+      } else {
+        setPoint({ x: event.clientX, y: event.clientY });
+      }
     },
     menu: <MenuAtPoint point={disabled ? undefined : point} items={items} onClose={close} className={menuClassName} />,
   };
@@ -575,8 +622,8 @@ export function ContextMenu({
   menuClassName?: string;
   children: ReactNode;
 }) {
-  // An inline target sits inside a larger area that may have a menu of its own.
-  const { onContextMenu, menu } = useContextMenu(items, { disabled, contained: inline, menuClassName });
+  // An inline target sits inside a larger area that may have a menu of its own or span a prose selection.
+  const { onContextMenu, menu } = useContextMenu(items, { disabled, contained: inline, preserveExternalSelection: inline, menuClassName });
   const Wrapper = inline ? "span" : "div";
   return (
     <Wrapper className="ui-context-area" onContextMenu={onContextMenu}>
@@ -685,6 +732,7 @@ export function Dialog({
   nav,
   className,
   backdropClassName,
+  panelRef,
   children,
 }: {
   open: boolean;
@@ -697,9 +745,18 @@ export function Dialog({
   className?: string;
   /** Extra class on the backdrop, e.g. `ui-backdrop-viewer` to stack media viewers above Windows window controls. */
   backdropClassName?: string;
+  /** Optional ref to the dialog panel container (e.g. for dialog-wide native OS file-drop targets). */
+  panelRef?: RefObject<HTMLDivElement | null>;
   children?: ReactNode;
 }) {
   const panel = useModal(open, onClose);
+  const setPanel = useCallback(
+    (node: HTMLDivElement | null) => {
+      panel.current = node;
+      if (panelRef) panelRef.current = node;
+    },
+    [panel, panelRef],
+  );
   const id = useId();
   const hasNav = Boolean(nav && nav.total > 1);
   const onPrev = nav?.onPrev;
@@ -734,7 +791,7 @@ export function Dialog({
       }}
     >
       <div
-        ref={panel}
+        ref={setPanel}
         tabIndex={-1}
         className={`ui-dialog ui-dialog-${size}${className ? ` ${className}` : ""}`}
         role="dialog"
@@ -835,6 +892,8 @@ export interface Command extends SearchableCommand {
   icon?: ReactNode;
   shortcut?: string;
   run: () => void;
+  /** Optional handler invoked on Cmd/Ctrl+Enter or Cmd/Ctrl+Click. */
+  openInNewWindow?: () => void;
 }
 
 function HighlightedText({ text, ranges }: { text: string; ranges: readonly TextRange[] }) {
@@ -897,11 +956,12 @@ export function CommandMenu({
     list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
   if (!open) return null;
-  const run = (command?: Command) => {
+  const run = (command?: Command, inNewWindow = false) => {
     if (!command) return;
     onSelect?.(command);
     onClose();
-    command.run();
+    if (inNewWindow && command.openInNewWindow) command.openInNewWindow();
+    else command.run();
   };
   const option = (index: number) => `${id}-option-${index}`;
   return createPortal(
@@ -937,7 +997,7 @@ export function CommandMenu({
                 setActiveId(filtered[(active - 1 + filtered.length) % filtered.length]?.command.id);
               } else if (event.key === "Enter") {
                 event.preventDefault();
-                run(filtered[active]?.command);
+                run(filtered[active]?.command, event.metaKey || event.ctrlKey);
               } else if (event.key === "Escape") {
                 // Closes the menu before Escape reaches a dialog beneath that
                 // listens for it on the document or window.
@@ -962,7 +1022,7 @@ export function CommandMenu({
                   aria-selected={index === active}
                   className={`ui-command-item${index === active ? " is-active" : ""}`}
                   onPointerMove={() => setActiveId(command.id)}
-                  onClick={() => run(command)}
+                  onClick={(event) => run(command, event.metaKey || event.ctrlKey)}
                 >
                   <span className="ui-command-icon" aria-hidden="true">{command.icon}</span>
                   <span className="ui-command-text">

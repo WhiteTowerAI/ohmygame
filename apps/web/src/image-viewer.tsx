@@ -70,7 +70,19 @@ export function RevealFileButton({ root, path }: { root: string; path: string })
 export function useImageContextMenu(
   url: string,
   name: string,
-  { disabled = false, contained = false, copyDisabled = false }: { disabled?: boolean; contained?: boolean; copyDisabled?: boolean } = {},
+  {
+    disabled = false,
+    contained = false,
+    copyDisabled = false,
+    before,
+    after,
+  }: {
+    disabled?: boolean;
+    contained?: boolean;
+    copyDisabled?: boolean;
+    before?: readonly MenuEntry[];
+    after?: readonly MenuEntry[];
+  } = {},
 ) {
   const toast = useToast();
   const canCopy = canCopyImage();
@@ -82,6 +94,7 @@ export function useImageContextMenu(
   }, [toast, url]);
   const items = useMemo<MenuEntry[]>(
     () => [
+      ...(before?.length ? [...before, "separator" as const] : []),
       {
         label: canCopy ? t("chat.copyImage") : t("common.copyLink"),
         icon: <Copy size="sm" />,
@@ -93,8 +106,9 @@ export function useImageContextMenu(
         icon: <Download size="sm" />,
         onSelect: () => download(url, name),
       },
+      ...(after?.length ? ["separator" as const, ...after] : []),
     ],
-    [canCopy, copy, copyDisabled, name, url],
+    [after, before, canCopy, copy, copyDisabled, name, url],
   );
   const contextMenu = useContextMenu(items, { disabled, contained, resetKey: url });
   return { ...contextMenu, copy, canCopy };

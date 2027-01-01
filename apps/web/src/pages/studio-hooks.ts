@@ -7,7 +7,7 @@ import type { Words } from "../i18n.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
 import { refreshProjects } from "../shell.tsx";
 import type { Used } from "./plugin-shared.tsx";
-import { shouldReloadPluginBuilder, shouldReloadSkillStudio } from "./project-refresh.ts";
+import { shouldReloadPluginBuilder, shouldReloadPluginStudio, shouldReloadSkillStudio } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 type Client = ReturnType<typeof projectClient>;
@@ -22,6 +22,8 @@ export interface ValidProjectPlugin {
   displayName?: Words;
   version: string;
   description: Words;
+  categories?: string[];
+  warnings?: string[];
   icon?: string;
   keys?: Record<string, boolean>;
   keyNotes: Record<string, Words>;
@@ -119,6 +121,10 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
         if (shouldReloadPluginBuilder(data, currentName, lastKnownNameRef.current, !current || current.problem !== undefined)) {
           scheduleReload();
         }
+      } else if (event.type === "project.changed") {
+        const data = event.data as ProjectChangedEvent;
+        const current = pluginRef.current;
+        if (data.project === root && shouldReloadPluginStudio(data, current?.relative)) scheduleReload();
       } else if (event.type === "chat.status") {
         const data = event.data as { project?: string; status?: string };
         if (data.project === root && data.status === "idle") scheduleReload();
@@ -181,6 +187,7 @@ export interface StudioSkill {
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
   categories?: string[];
+  displayVersion?: string;
   cover?: string;
   coverVersion?: string;
   descriptionChars: number;
@@ -195,6 +202,7 @@ export interface StudioSkill {
   mode: "always" | "on-demand";
   installedFrom?: string;
   filesList: string[];
+  readableReadmes?: string[];
 }
 
 export interface ProjectSkillStudio {
@@ -204,7 +212,7 @@ export interface ProjectSkillStudio {
   errors: string[];
   warnings: string[];
   skills: StudioSkill[];
-  collection?: { repository?: string; title?: string; description?: string };
+  collection?: { repository?: string; title?: string; description?: string; skills?: string[] };
   labCases: SkillLabCase[];
   sandbox: { files: number; hasGame: boolean };
 }

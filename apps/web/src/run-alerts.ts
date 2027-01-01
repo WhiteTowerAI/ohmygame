@@ -6,12 +6,13 @@ import type { ChatItemEvent, ChatStatusEvent, ProjectRenamedEvent } from "@omg/p
 import { useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
-import { engine, isHistoricalEvent, onEvents, onResync, pageSettled } from "./engine.ts";
+import { engine, engineBoot, isHistoricalEvent, onEvents, onResync, pageSettled } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
 import { alertChatKey, createRunAlertTracker, type ReadBroadcast, sameAlertPath } from "./run-alert-state.ts";
 import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
+import { noteCleanChatTurn } from "./star-prompt.ts";
 
 export interface ProjectAlerts {
   /** Project roots with a chat turn currently working. */
@@ -86,6 +87,8 @@ export function subscribeProjectAlerts(listener: () => void): () => void {
 export function isProjectBusy(alerts: Pick<ProjectAlerts, "ready" | "working" | "waiting">, root: string): boolean {
   return !alerts.ready || alerts.working.has(root) || alerts.waiting.has(root);
 }
+
+export { aggregateRunStatus, projectRunStatus, studioAttentionTone, type RunActivityStatus } from "./run-alert-state.ts";
 
 /** Reactive per-project working, waiting, and unread states fed by the single `watchRuns` event subscription. */
 export function useProjectAlerts(): ProjectAlerts {
@@ -435,6 +438,7 @@ export function watchRuns(): () => void {
       viewingChat: viewed.chat,
       viewingProject: viewed.project,
     });
+    if (outcome.completed) noteCleanChatTurn(event.id, engineBoot());
     if (outcome.readBroadcast) broadcastRead(outcome.readBroadcast);
     sync();
     const { kind, where } = outcome;

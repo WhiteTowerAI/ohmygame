@@ -298,7 +298,7 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     // A failed swap can leave only the backup, with the desktop app still running from it.
     renameSync(place(), old);
     startDesktop(old);
-    expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
+    expect(install("-Uninstall")).toMatchObject({ stderr: "", status: 0, stdout: expect.stringContaining("Removed omg.") });
     expect(existsSync(old)).toBe(false);
     expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
   }, 120_000);
@@ -329,7 +329,10 @@ describe("scripts/release.ts collect (win32-x64 setup)", () => {
     writeFileSync(path.join(downloads, `${setup}.sha256`), `${createHash("sha256").update("setup-exe").digest("hex")}  ${setup}\n`);
     expect(release("--tag", tag, "--platforms", "win32-x64")).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, ${setup}, install.sh, install.ps1 and SHA256SUMS\n` });
     const sums = readFileSync(path.join(downloads, "SHA256SUMS"), "utf8").trim().split("\n");
-    expect(sums.map((line) => line.split("  ")[1])).toEqual(["omg-win32-x64.tar.gz", setup, "install.sh", "install.ps1"]);
+    expect(sums.map((line) => line.split("  ")[1])).toEqual(["omg-win32-x64.tar.gz", setup, "install.sh", "install.ps1", "release-notes.json"]);
+    const notesRaw = readFileSync(path.join(downloads, "release-notes.json"));
+    expect(JSON.parse(notesRaw.toString("utf8"))).toMatchObject({ version: 2, appVersion: ENGINE_VERSION });
+    expect(sums[4]).toBe(`${createHash("sha256").update(notesRaw).digest("hex")}  release-notes.json`);
   });
 });
 
@@ -342,7 +345,10 @@ describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what 
     makePackage(ENGINE_VERSION);
     expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, install.sh, install.ps1 and SHA256SUMS\n` });
     const sums = readFileSync(path.join(downloads, "SHA256SUMS"), "utf8").trim().split("\n");
-    expect(sums.map((line) => line.split("  ")[1])).toEqual([`${name}.tar.gz`, "install.sh", "install.ps1"]);
+    expect(sums.map((line) => line.split("  ")[1])).toEqual([`${name}.tar.gz`, "install.sh", "install.ps1", "release-notes.json"]);
+    const notesRaw = readFileSync(path.join(downloads, "release-notes.json"));
+    expect(JSON.parse(notesRaw.toString("utf8"))).toMatchObject({ version: 2, appVersion: ENGINE_VERSION });
+    expect(sums[3]).toBe(`${createHash("sha256").update(notesRaw).digest("hex")}  release-notes.json`);
     expect(sums[0]).toBe(readFileSync(path.join(downloads, `${name}.tar.gz.sha256`), "utf8").trim());
     shell = "sh";
     expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed omg ${ENGINE_VERSION} (protocol 1)`) });

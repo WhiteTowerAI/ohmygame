@@ -106,4 +106,4 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   "command-code": monochrome(commandCode),
 };
 
-export { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, modelIconProvider, providerLabel, vendorOf } from "./vendor.ts";
+export { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, modelIconProvider, modelVendorLabel, providerLabel, vendorOf } from "./vendor.ts";

@@ -7,6 +7,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { SKILL_LOCALE_TAG } from "@omg/protocol";
 import { openProjectPlugins } from "../plugins/pages.ts";
 import { chosenSkillSync, projectPlugins, projectPluginsFrom, readProjectSettingsSync } from "../project/paths.ts";
 import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
@@ -19,8 +20,15 @@ export const SKILL_COVER_MAX_BYTES = 5 * 1024 * 1024;
 export const SKILL_COVER_FILE = /^cover\.(?:webp|png|jpe?g)$/i;
 const COVER_EXTENSION_PRIORITY = [".webp", ".png", ".jpg", ".jpeg"];
 
-/** Finds a top-level regular non-symlink `cover.{webp,png,jpg,jpeg}` file (≤ 5 MB) inside a Skill folder. */
-export function findLocalCover(folder: string): string | undefined {
+export interface LocalCover {
+  /** Top-level filename inside the Skill folder (e.g. `cover.webp`). */
+  file: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) matching `/v1/files` and `/v1/skill-cover`'s `?v=` immutable check. */
+  version: string;
+}
+
+/** Finds a top-level regular non-symlink `cover.{webp,png,jpg,jpeg}` file (≤ 5 MB) inside a Skill folder with its cache revision token. */
+export function findLocalCover(folder: string): LocalCover | undefined {
   let root: string;
   try {
     root = realpathSync(folder);
@@ -47,7 +55,7 @@ export function findLocalCover(folder: string): string | undefined {
     try {
       const info = lstatSync(full);
       if (info.isSymbolicLink() || !info.isFile() || info.size <= 0 || info.size > SKILL_COVER_MAX_BYTES) continue;
-      return name;
+      return { file: name, version: `${Math.trunc(info.mtimeMs)}-${info.size}` };
     } catch {
       continue;
     }
@@ -67,6 +75,8 @@ export interface Skill {
   summary?: Record<string, string>;
   /** Category ids declared in SKILL.md `metadata.ohmygame-categories`. */
   categories?: string[];
+  /** Optional author-declared version from SKILL.md `metadata.version` (display only; market updates compare content hashes). */
+  displayVersion?: string;
   scope: SkillScope;
   /** The plugin it comes with, for a plugin's. */
   plugin?: string;
@@ -93,11 +103,12 @@ export interface SkillMeta {
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
   categories?: string[];
+  displayVersion?: string;
 }
 
-export const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 export const MAX_DISPLAY_NAME = 120;
 export const MAX_SUMMARY = 500;
+export const MAX_VERSION = 64;
 
 /** The `name`, `description`, and optional UI metadata of a SKILL.md's front matter; undefined when it has none, no name, or SKILL.md is an unsupported interior symlink. */
 export function readSkill(folder: string): SkillMeta | undefined {
@@ -190,13 +201,32 @@ export function readSkillText(text: string): SkillMeta | undefined {
   const displayName = localizedMetadata(metadata, "ohmygame-title", MAX_DISPLAY_NAME);
   const summary = localizedMetadata(metadata, "ohmygame-description", MAX_SUMMARY);
   const categories = parseCategoryList(metadata["ohmygame-categories"]);
+  const displayVersion = parseDisplayVersion(metadata.version);
   return {
     name,
     description: (fields.description ?? "").trim(),
     ...(displayName ? { displayName } : {}),
     ...(summary ? { summary } : {}),
     ...(categories?.length ? { categories } : {}),
+    ...(displayVersion ? { displayVersion } : {}),
   };
+}
+
+/** True when `value` contains any ASCII control character (`< 0x20` or `0x7f`). */
+export function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Sanitizes an optional author-declared display version string (`metadata.version`, per agentskills.io). */
+export function parseDisplayVersion(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChar(trimmed)) return undefined;
+  return trimmed.slice(0, MAX_VERSION);
 }
 
 function localizedMetadata(metadata: Record<string, string>, prefix: string, maxLength: number): Record<string, string> | undefined {
@@ -207,7 +237,7 @@ function localizedMetadata(metadata: Record<string, string>, prefix: string, max
     if (!key.startsWith(`${prefix}-`)) continue;
     const locale = key.slice(prefix.length + 1);
     const value = raw.trim();
-    if (!value || !LOCALE_TAG.test(locale)) continue;
+    if (!value || !SKILL_LOCALE_TAG.test(locale)) continue;
     out[locale] = value.slice(0, maxLength);
   }
   return Object.keys(out).length ? out : undefined;
@@ -256,9 +286,62 @@ function readYamlValue(lines: readonly string[], startAt: number, raw: string, m
   return { value: (value.startsWith(">") ? block.join(" ").replace(/\s+/g, " ") : block.join("\n")).trim(), endAt: at };
 }
 
+/** Splits a simple single-line YAML flow mapping body (`a: 1, b: "x, y"`) into raw key/value pairs; undefined if unsupported syntax is present. */
+export function parseFlowMetadataEntries(body: string): [string, string][] | undefined {
+  const entries: [string, string][] = [];
+  let i = 0;
+  while (i < body.length) {
+    while (i < body.length && /[\s,]/.test(body[i]!)) i++;
+    if (i >= body.length) break;
+    const colon = body.indexOf(":", i);
+    if (colon < 0) return undefined;
+    const rawKey = body.slice(i, colon).trim();
+    const key = rawKey.replace(/^["']|["']$/g, "");
+    if (!/^[A-Za-z0-9_.-]+$/.test(key)) return undefined;
+    i = colon + 1;
+    while (i < body.length && /[ \t]/.test(body[i]!)) i++;
+    if (i >= body.length || body[i] === "{" || body[i] === "[") return undefined;
+    let value = "";
+    if (body[i] === '"' || body[i] === "'") {
+      const quote = body[i]!;
+      let end = i + 1;
+      let closed = false;
+      while (end < body.length) {
+        if (quote === '"' && body[end] === "\\") {
+          end += 2;
+          continue;
+        }
+        if (quote === "'" && body[end] === "'" && body[end + 1] === "'") {
+          end += 2;
+          continue;
+        }
+        if (body[end] === quote) {
+          end++;
+          closed = true;
+          break;
+        }
+        end++;
+      }
+      if (!closed) return undefined;
+      value = body.slice(i, end).trim();
+      i = end;
+      while (i < body.length && /[ \t]/.test(body[i]!)) i++;
+      if (i < body.length && body[i] !== ",") return undefined;
+    } else {
+      const comma = body.indexOf(",", i);
+      const end = comma < 0 ? body.length : comma;
+      value = body.slice(i, end).trim();
+      if (!value || /[{}[\]]/.test(value)) return undefined;
+      i = end;
+    }
+    entries.push([key, value]);
+  }
+  return entries;
+}
+
 /**
  * The top-level text fields and flat `metadata` map of YAML front matter: `key: value`, quoted or not, and `>` or `|`
- * blocks. Enough for a Skill's name, description, and Agent Skills `metadata` string entries.
+ * blocks. Enough for a Skill's name, description, and Agent Skills `metadata` string entries (block or simple inline flow).
  */
 function frontMatter(yaml: string): { fields: Record<string, string>; metadata: Record<string, string> } {
   const fields: Record<string, string> = {};
@@ -268,29 +351,38 @@ function frontMatter(yaml: string): { fields: Record<string, string>; metadata: 
     const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[at]!);
     if (!match) continue;
     const [, key, raw] = match as unknown as [string, string, string];
-    if (key === "metadata" && /^\s*(?:#.*)?$/.test(raw)) {
-      let entryIndent: number | undefined;
-      while (at + 1 < lines.length) {
-        const next = lines[at + 1]!;
-        const trimmed = next.trim();
-        if (trimmed === "" || trimmed.startsWith("#")) {
-          at++;
-          continue;
+    if (key === "metadata") {
+      const flow = /^\{([\s\S]*)\}\s*(?:#.*)?$/.exec(raw.trim());
+      if (flow) {
+        for (const [entryKey, entryRaw] of parseFlowMetadataEntries(flow[1]!.trim()) ?? []) {
+          metadata[entryKey] = unquoteScalar(entryRaw);
         }
-        const leading = /^([ \t]+)/.exec(next)?.[1]?.length ?? 0;
-        if (leading === 0) break;
-        if (entryIndent !== undefined && leading > entryIndent) {
-          at++;
-          continue;
-        }
-        const entry = /^([ \t]+)([A-Za-z0-9_.-]+):\s*(.*)$/.exec(next);
-        if (!entry) break;
-        entryIndent ??= entry[1]!.length;
-        const parsed = readYamlValue(lines, at + 1, entry[3]!, entry[1]!.length);
-        metadata[entry[2]!] = parsed.value;
-        at = parsed.endAt;
+        continue;
       }
-      continue;
+      if (/^\s*(?:#.*)?$/.test(raw)) {
+        let entryIndent: number | undefined;
+        while (at + 1 < lines.length) {
+          const next = lines[at + 1]!;
+          const trimmed = next.trim();
+          if (trimmed === "" || trimmed.startsWith("#")) {
+            at++;
+            continue;
+          }
+          const leading = /^([ \t]+)/.exec(next)?.[1]?.length ?? 0;
+          if (leading === 0) break;
+          if (entryIndent !== undefined && leading > entryIndent) {
+            at++;
+            continue;
+          }
+          const entry = /^([ \t]+)([A-Za-z0-9_.-]+):\s*(.*)$/.exec(next);
+          if (!entry) break;
+          entryIndent ??= entry[1]!.length;
+          const parsed = readYamlValue(lines, at + 1, entry[3]!, entry[1]!.length);
+          metadata[entry[2]!] = parsed.value;
+          at = parsed.endAt;
+        }
+        continue;
+      }
     }
     const parsed = readYamlValue(lines, at, raw, 0);
     fields[key] = parsed.value;
@@ -482,6 +574,49 @@ export function listProjectOwnSkills(project: string, sharedNames: ReadonlySet<s
   ];
 }
 
+/** True when `name` is a single non-hidden directory segment safe to join under a Skill root. */
+const isSafeSkillFolderName = (name: string) => Boolean(name) && !name.startsWith(".") && !/[/\\\0]/.test(name);
+
+/** Resolves a single Skill folder directly under `baseDir` without scanning sibling Skills. */
+function directSkillFolder(baseDir: string, name: string): string | undefined {
+  if (!isSafeSkillFolderName(name)) return undefined;
+  const folder = path.join(baseDir, name);
+  if (!isInsidePath(baseDir, folder)) return undefined;
+  if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+  return readSkill(folder) ? folder : undefined;
+}
+
+/**
+ * Resolves a single Skill's folder in O(1) when `scope` is known (avoiding full-library `SKILL.md` scans on
+ * concurrent `GET /v1/skill-cover` requests), falling back to `listSkills` only when `scope` is omitted.
+ */
+export function resolveSkillFolder(
+  home: string,
+  target: { name: string; scope?: SkillScope; plugin?: string; root?: string },
+  snapshot?: PluginSnapshot,
+): string | undefined {
+  const { name, scope, plugin, root } = target;
+  if (!isSafeSkillFolderName(name)) return undefined;
+  if (scope === "builtin") return name === "ohmygame" ? builtinSkill() : undefined;
+  if (scope === "global") return name === "ohmygame" ? undefined : directSkillFolder(globalSkills(home), name);
+  if (scope === "project") {
+    if (!root) return undefined;
+    return directSkillFolder(path.join(root, PROJECT_SKILLS), name) ?? directSkillFolder(path.join(root, ".claude", "skills"), name);
+  }
+  if (scope === "plugin" && plugin) {
+    if (name === "ohmygame") return undefined;
+    const owner = (snapshot ?? readPluginSnapshot(home)).active.find((entry) => entry.name === plugin);
+    if (!owner || typeof owner.manifest.skills !== "string") return undefined;
+    const base = path.resolve(owner.folder, owner.manifest.skills);
+    if (!isInsidePath(owner.folder, base)) return undefined;
+    return directSkillFolder(base, name);
+  }
+  const matching = listSkills(home, root, snapshot).filter(
+    (skill) => skill.name === name && (!scope || skill.scope === scope) && (!plugin || skill.plugin === plugin),
+  );
+  return (matching.find((each) => each.on) ?? matching[0])?.folder;
+}
+
 /** The folders of the Skills a chat in `project` hands to its agent. */
 export function sessionSkills(home: string, project: string, snapshot?: PluginSnapshot): string[] {
   // In a Skill Studio's authoring chat, exclude the studio's own dev-linked Skills so the authoring agent edits them
@@ -510,7 +645,12 @@ export function sessionSkills(home: string, project: string, snapshot?: PluginSn
     .map((skill) => skill.folder);
 }
 
-/** True for top-level human-facing relative paths (`cover.*`, `preview/`, and `README*.md`) stripped from agent sessions. */
+/**
+ * True for top-level human-facing relative paths (`cover.*`, `preview/`, and `README.md` / single-suffix
+ * `README.<tag>.md`) stripped from agent sessions. Intentionally broader than `isSkillReadmeFile` (stripping
+ * single-suffix drafts like `README.draft.md` too so human notes never leak into agent workspaces, while UI/reader
+ * surfaces only expose recognized locale READMEs).
+ */
 export function isShowcaseRelativePath(relative: string, isDirectory = false): boolean {
   const normalized = relative.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
   if (!normalized) return false;

@@ -542,32 +542,36 @@ pub fn handle_mac_navigation_failed(ptr: usize, error: &str) {
     }
 }
 
-/// The window whose page fills it with its game in full screen: whether it was full screen already (it stays so
-/// afterwards), and whether it has been seen full screen since (a resize before that is the way in, not out).
+/// Fullscreen state for a page window whose game fills it: whether the window was already full screen
+/// (it stays so afterwards), and whether it has been observed full screen since (a resize before that is entering, not leaving).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Filling {
-    window: String,
     was: bool,
     entered: bool,
 }
 
-static FILLING: Mutex<Option<Filling>> = Mutex::new(None);
+static FILLING: Mutex<Option<HashMap<String, Filling>>> = Mutex::new(None);
 
-fn filling<T>(change: impl FnOnce(&mut Option<Filling>) -> T) -> T {
-    change(&mut FILLING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+fn filling<T>(change: impl FnOnce(&mut HashMap<String, Filling>) -> T) -> T {
+    let mut guard = FILLING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    change(guard.get_or_insert_with(HashMap::new))
 }
 
-/// The page fills the window with its game (`on`), which goes full screen, or stops (it left the page).
+/// The page fills its window with its game (`on`), which goes full screen, or stops (it left the page).
 #[tauri::command]
 pub fn game_fullscreen(webview: Webview, on: bool) -> Result<(), String> {
     crate::require_page(&webview)?;
     let window = webview.window();
+    let label = window.label().to_owned();
     if on {
         let was = window.is_fullscreen().map_err(|cause| cause.to_string())?;
-        filling(|each| *each = Some(Filling { window: window.label().to_owned(), was, entered: was }));
+        filling(|map| {
+            map.insert(label, Filling { was, entered: was });
+        });
         if !was {
             window.set_fullscreen(true).map_err(|cause| cause.to_string())?;
         }
-    } else if let Some(each) = filling(|each| each.take_if(|each| each.window == window.label())) {
+    } else if let Some(each) = filling(|map| map.remove(&label)) {
         if !each.was {
             window.set_fullscreen(false).map_err(|cause| cause.to_string())?;
         }
@@ -577,13 +581,13 @@ pub fn game_fullscreen(webview: Webview, on: bool) -> Result<(), String> {
 
 /// Full screen ended another way than the page's: the window leaves it (unless it was full screen before) and the
 /// page stops filling it.
-fn left(app: &tauri::AppHandle, each: Filling, leave: bool) {
+fn left(app: &tauri::AppHandle, window_label: &str, each: Filling, leave: bool) {
     if leave && !each.was {
-        if let Some(window) = app.get_window(&each.window) {
+        if let Some(window) = app.get_window(window_label) {
             let _ = window.set_fullscreen(false);
         }
     }
-    if let Some(page) = app.get_webview(&each.window) {
+    if let Some(page) = app.get_webview(window_label) {
         let _ = page.eval("dispatchEvent(new CustomEvent('omg-game-fullscreen', { detail: { on: false } }))");
     }
 }
@@ -597,8 +601,8 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             crate::clear_crash_history(&label);
             #[cfg(target_os = "macos")]
             mac::forget_label(&label);
-            filling(|each| {
-                let _ = each.take_if(|filling| filling.window == window.label());
+            filling(|map| {
+                map.remove(window.label());
             });
             return;
         }
@@ -606,15 +610,14 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         _ => return,
     }
     let fullscreen = window.is_fullscreen().unwrap_or(false);
-    let ended = filling(|each| match each {
-        Some(filling) if filling.window == window.label() => {
-            filling.entered |= fullscreen;
-            each.take_if(|filling| filling.entered && !fullscreen)
-        }
-        _ => None,
+    let label = window.label();
+    let ended = filling(|map| {
+        let entry = map.get_mut(label)?;
+        entry.entered |= fullscreen;
+        if entry.entered && !fullscreen { map.remove(label) } else { None }
     });
     if let Some(each) = ended {
-        left(window.app_handle(), each, false);
+        left(window.app_handle(), label, each, false);
     }
 }
 
@@ -622,25 +625,29 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 /// when Escape belongs to another window, or while Pointer Lock is active (so Escape releases Pointer Lock first).
 #[cfg(target_os = "macos")]
 fn escape(app: &tauri::AppHandle, event_window: *mut std::ffi::c_void) -> bool {
-    let Some(window_label) = filling(|each| each.as_ref().map(|filling| filling.window.clone())) else {
+    let candidates: Vec<String> = filling(|map| map.keys().cloned().collect());
+    if candidates.is_empty() {
+        return false;
+    }
+    let target_label = if event_window.is_null() {
+        candidates.into_iter().find(|label| app.get_window(label).is_some_and(|w| w.is_focused().unwrap_or(false)))
+    } else {
+        candidates.into_iter().find(|label| {
+            app.get_window(label)
+                .and_then(|window| window.ns_window().ok())
+                .is_some_and(|ns_window| ns_window == event_window)
+        })
+    };
+    let Some(window_label) = target_label else {
         return false;
     };
-    if !event_window.is_null() {
-        if let Some(window) = app.get_window(&window_label) {
-            if let Ok(ns_window) = window.ns_window() {
-                if ns_window != event_window {
-                    return false;
-                }
-            }
-        }
-    }
     if mac::pointer_locked(&window_label) {
         return false;
     }
-    let Some(each) = filling(|each| each.take_if(|filling| filling.window == window_label)) else {
+    let Some(each) = filling(|map| map.remove(&window_label)) else {
         return false;
     };
-    left(app, each, true);
+    left(app, &window_label, each, true);
     true
 }
 

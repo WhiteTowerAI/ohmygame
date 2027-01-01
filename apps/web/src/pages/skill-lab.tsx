@@ -455,19 +455,20 @@ function AddLabCaseDialog({
       size="sm"
       title={t("skillLab.addCaseTitle")}
       description={t("skillLab.addCaseHint")}
-      onClose={onClose}
+      onClose={() => !saving && onClose()}
       footer={
         <>
           <Button variant="ghost" disabled={saving} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button variant="primary" disabled={saving || !prompt.trim()} icon={saving ? <Spinner size="xs" /> : undefined} onClick={submit}>
+          <Button variant="primary" type="submit" form="skill-lab-add-case" disabled={saving || !prompt.trim()} icon={saving ? <Spinner size="xs" /> : undefined}>
             {t("skillLab.saveCase")}
           </Button>
         </>
       }
     >
       <form
+        id="skill-lab-add-case"
         className="skill-builder-dialog"
         onSubmit={(event) => {
           event.preventDefault();

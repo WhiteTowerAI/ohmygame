@@ -286,8 +286,34 @@ describe("chats", () => {
     expect(starredSaid).toContain("- @kit is the plugin kit (use Skill: kit-maps)");
     writeFileSync(path.join(project, "ohmygame.json"), "{}");
     expect(said.split("(The person names")[1]).not.toMatch(/nobody|example/);
-    // Quoted or in code, it's what was said, not asked for.
-    expect(texts((await send("> try @level-tips\nwhat does `@preview` do?")).items)[1]).not.toContain("(The person names");
+    // CJK-adjacent and bracketed mentions resolve cleanly, while emails (including ASCII `s`/`k` endings and
+    // accented European locals), scoped packages, domain continuations, and homoglyphs stay ignored.
+    const cjkSaid = texts(
+      (
+        await send(
+          "帮我用@kit-maps做地图，参考（@preview）和(@level-tips)。" +
+            "忽略 docs@kit.com work@kit.io ops@ohmygame.ai feedback@ohmygame.ai josé@kit.com café@kit @Kit " +
+            "请安装@ohmygame/game-sdk 帮我用@kit/foo 帮我用@kit.com @kit@preview",
+        )
+      ).items,
+    )[1]!;
+    expect(cjkSaid).toContain("- @kit-maps is the Skill kit-maps (from plugin kit; read it with `omg skill show kit-maps --plugin kit`): use it");
+    expect(cjkSaid).toContain("- @preview is the plugin preview;");
+    expect(cjkSaid).toContain("- @level-tips is the Skill level-tips: use it");
+    expect(cjkSaid).not.toContain("- @kit is the plugin kit");
+    expect(cjkSaid).not.toContain("- @ohmygame is the Skill ohmygame");
+    // Sentence-final punctuation still resolves a valid mention.
+    expect(texts((await send("try @kit.")).items)[1]).toContain("- @kit is the plugin kit");
+    // Quoted, inline code (including adjacent `@` without gluing), and multiline fenced code blocks are ignored.
+    expect(
+      texts(
+        (
+          await send(
+            "> try @level-tips\nwhat does `@preview` do?\n用`code`@kit 和 @ki`x`t\n```js\nconst a = 1;\n// @kit\n```",
+          )
+        ).items,
+      )[1],
+    ).not.toContain("(The person names");
   });
 
   test("tool calls show as items, and a question waits for whoever answers first", async () => {
@@ -3609,10 +3635,104 @@ describe("chats", () => {
     try {
       const address = catalog.address() as { port: number };
       process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${address.port}/api.json`;
-      await client.run("project_init", { path: project });
-      const stats = (await client.run("usage_stats", { timeZone: "UTC", days: 0 })).data as { rows: { date: string; model: string; costUsd: number; turns: number }[] };
+      await client.run("project_init", {});
+      // Add an unpriced default-model turn and a cost-only turn in project, plus a second project, an unregistered folder,
+      // a missing registered project, and a Skill Studio with legacy sandbox media attribution.
+      createChat(project, { id: "cov1", agent: "fake", title: "Coverage", createdAt: "2026-12-10T10:00:00.000Z" });
+      appendItem(project, "cov1", { id: "1", at: "2026-12-10T10:00:00.000Z", kind: "usage", agent: "fake", usage: { input: 2000, output: 100, cacheRead: 0, cacheWrite: 0 } });
+      appendItem(project, "cov1", { id: "2", at: "2026-12-10T10:01:00.000Z", kind: "usage", agent: "fake", model: "cost-only", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.05 } });
+      const projectB = path.join(temp, "other-game");
+      mkdirSync(projectB, { recursive: true });
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: projectB }).run("project_init", {});
+      createChat(projectB, { id: "b1", agent: "fake", model: "claude-sonnet-4-5", title: "Other", createdAt: "2026-12-10T11:00:00.000Z" });
+      appendItem(projectB, "b1", { id: "1", at: "2026-12-10T11:00:00.000Z", kind: "usage", agent: "fake", model: "claude-sonnet-4-5", usage: { input: 10_000, output: 500, cacheRead: 0, cacheWrite: 0, costUsd: 0.25 } });
+      const studio = path.join(temp, "my-skill-studio");
+      const sandbox = path.join(studio, "sandbox");
+      mkdirSync(path.join(studio, "skills"), { recursive: true });
+      mkdirSync(sandbox, { recursive: true });
+      writeFileSync(path.join(studio, "ohmygame.json"), `${JSON.stringify({ skill: "skills", title: "Studio Demo" })}\n`);
+      writeFileSync(path.join(sandbox, "ohmygame.json"), `${JSON.stringify({ sandbox: true })}\n`);
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: studio }).run("project_init", {});
+      const homeDir = path.join(temp, "home");
+      recordMediaUsage(homeDir, { at: "2026-12-10T12:00:00.000Z", project, media: "image", model: "openai/gpt-image-1", durationMs: 2500 });
+      recordMediaUsage(homeDir, { at: "2026-12-10T12:05:00.000Z", project: projectB, media: "audio", model: "elevenlabs/sfx", durationMs: 1200 });
+      recordMediaUsage(homeDir, { at: "2026-12-10T12:10:00.000Z", project: sandbox, media: "image", model: "openai/gpt-image-1", durationMs: 3100 });
+
+      type StatsData = {
+        rows: { date: string; project: string; model: string; costUsd: number; turns: number; pricing: { reportedTurns: number; estimatedTurns: number; unpricedTurns: number } }[];
+        mediaRows: { date: string; project: string; media: string; model: string; count: number }[];
+        projects: { root: string; name: string }[];
+      };
+      const globalResult = await client.run("usage_stats", { timeZone: "UTC", days: 0 });
+      const stats = globalResult.data as StatsData;
       const mixedRow = stats.rows.find((row) => row.date === "2026-12-09" && row.model === "claude-sonnet-4-5");
-      expect(mixedRow).toMatchObject({ turns: 3, costUsd: 3.5 });
+      expect(mixedRow).toMatchObject({ turns: 3, costUsd: 3.5, pricing: { reportedTurns: 2, estimatedTurns: 1, unpricedTurns: 0 } });
+      expect(stats.rows.find((row) => row.date === "2026-12-10" && row.project === project && row.model === "")?.pricing).toEqual({
+        reportedTurns: 0,
+        estimatedTurns: 0,
+        unpricedTurns: 1,
+      });
+      expect(stats.rows.find((row) => row.date === "2026-12-10" && row.project === project && row.model === "cost-only")).toMatchObject({
+        turns: 1,
+        costUsd: 0.05,
+        pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 },
+      });
+      // Every row preserves the pricing coverage invariant.
+      for (const row of stats.rows) {
+        expect(row.pricing.reportedTurns + row.pricing.estimatedTurns + row.pricing.unpricedTurns).toBe(row.turns);
+      }
+
+      // Scoped query via relative `.` inside a subdirectory matches global filtered to `project`, and omits `By project:` in text.
+      const subDir = path.join(project, "src", "nested");
+      mkdirSync(subDir, { recursive: true });
+      const subClient = new EngineClient({ url: engine.url, token: engine.token, cwd: subDir });
+      const scopedResult = await subClient.run("usage_stats", { project: ".", timeZone: "UTC", days: 0 });
+      const scoped = scopedResult.data as StatsData;
+      expect(scoped.projects).toEqual([{ root: project, name: "game" }]);
+      expect(scoped.rows).toEqual(stats.rows.filter((row) => row.project === project));
+      expect(scoped.mediaRows).toEqual(stats.mediaRows.filter((row) => row.project === project));
+      expect(scopedResult.text).toContain("game · All time:");
+      expect(scopedResult.text).toContain("turns priced)");
+      expect(scopedResult.text).not.toContain("By project:");
+
+      // Skill Studio sandbox media normalizes onto the parent Studio both globally and when querying studio or sandbox directly.
+      expect(stats.mediaRows.find((row) => row.project === studio)).toMatchObject({ media: "image", count: 1 });
+      expect(stats.mediaRows.some((row) => row.project === sandbox)).toBe(false);
+      const studioFromSandbox = (await client.run("usage_stats", { project: sandbox, timeZone: "UTC", days: 0 })).data as StatsData;
+      expect(studioFromSandbox.projects).toEqual([{ root: studio, name: "Studio Demo" }]);
+      expect(studioFromSandbox.mediaRows).toEqual([{ date: "2026-12-10", project: studio, media: "image", model: "openai/gpt-image-1", count: 1, durationMs: 3100 }]);
+
+      // Unregistered, missing, and missing nested projects fail closed instead of falling back to global or a parent project.
+      const unregistered = path.join(temp, "not-registered");
+      mkdirSync(unregistered, { recursive: true });
+      await expect(client.run("usage_stats", { project: unregistered })).rejects.toThrow(/isn't on the projects list/);
+      const gone = path.join(temp, "gone-game");
+      mkdirSync(gone, { recursive: true });
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: gone }).run("project_init", {});
+      rmSync(gone, { recursive: true, force: true });
+      await expect(client.run("usage_stats", { project: gone })).rejects.toThrow(/isn't on disk anymore/);
+      const nestedGone = path.join(project, "nested-gone");
+      mkdirSync(nestedGone, { recursive: true });
+      writeFileSync(path.join(nestedGone, "ohmygame.json"), "{}\n");
+      await new EngineClient({ url: engine.url, token: engine.token, cwd: nestedGone }).run("project_init", {});
+      rmSync(path.join(nestedGone, "ohmygame.json"));
+      await expect(client.run("usage_stats", { project: nestedGone })).rejects.toThrow(/isn't on disk anymore/);
+      rmSync(nestedGone, { recursive: true, force: true });
+
+      // Cost-only dates count as active days consistently in describeUsageRows.
+      const costOnlyDayText = describeUsageRows(
+        [
+          { date: "2026-12-01", project, agent: "fake", model: "m1", input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, costUsd: 0.01, turns: 1, durationMs: 60_000, pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 } },
+          { date: "2026-12-02", project, agent: "fake", model: "cost-only", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.05, turns: 1, durationMs: 60_000, pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 } },
+        ],
+        0,
+        "2026-12-02",
+        { [project]: "game" },
+        { fake: "Fake" },
+        [],
+        { projectName: "game" },
+      );
+      expect(costOnlyDayText).toContain("on 2 days;");
     } finally {
       if (prevUrl === undefined) delete process.env.OMG_MODELS_DEV_URL;
       else process.env.OMG_MODELS_DEV_URL = prevUrl;
@@ -3685,5 +3805,304 @@ describe("chats", () => {
     expect(crashed.items.some((item) => item.kind === "note" && item.about === "error")).toBe(true);
     const afterExit = (await client.run("chat_show", { chat: partialChat })).data as { items: ChatItem[] };
     expect(afterExit.items.filter((item) => item.kind === "usage")).toHaveLength(3);
+  });
+
+  test("chat_start persists initial effort/speed and chat.changed tracks live effort/model/speed updates without premature queued mutation", async () => {
+    // Prime cached models so checkTurnOptions validates effort/speed on chat_start.
+    await client.run("chat_models", { agent: "fake" });
+    expect(await failure(client.run("chat_start", { agent: "fake", model: "fake-small", effort: "high" }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("Fake Small has no effort levels"),
+    });
+
+    // Starting a chat with effort persists it immediately in chat_start, chat.changed, chat_show, and chats before any turn runs.
+    const started = (await client.run("chat_start", { agent: "fake", model: "fake-large", effort: "high" })).data as ChatSummary;
+    expect(started).toMatchObject({ agent: "fake", model: "fake-large", effort: "high" });
+    expect(((await client.run("chat_show", { chat: started.id })).data as { chat: ChatSummary }).chat).toMatchObject({
+      model: "fake-large",
+      effort: "high",
+    });
+    expect(((await client.run("chats")).data as { chats: ChatSummary[] }).chats.find((each) => each.id === started.id)).toMatchObject({
+      model: "fake-large",
+      effort: "high",
+    });
+    // Starting with effort="default" normalizes to absent (agent's own default).
+    const defaultStarted = (await client.run("chat_start", { agent: "fake", model: "fake-large", effort: "default" })).data as ChatSummary;
+    expect(defaultStarted.effort).toBeUndefined();
+
+    // First turn on started chat runs at its initial effort without emitting a duplicate chat.changed.
+    const firstTurn = await send("what effort", { chat: started.id });
+    expect(texts(firstTurn.items).at(-1)).toBe("agent:Effort: high");
+
+    // Changing effort emits chat.changed with the new effort, and resetting to "default" emits chat.changed omitting effort.
+    const lowered = await send("what effort", { chat: started.id, effort: "low" });
+    expect(texts(lowered.items).at(-1)).toBe("agent:Effort: low");
+    expect(lowered.chat.effort).toBe("low");
+    const reset = await send("what effort", { chat: started.id, effort: "default" });
+    expect(texts(reset.items).at(-1)).toBe("agent:Effort: its own");
+    expect(reset.chat.effort).toBeUndefined();
+
+    // While a slow turn is running, queuing a second turn with a new effort keeps Turn 1's effort on chat.meta
+    // while carrying the queued override on ChatQueued, and emits chat.changed BEFORE chat.queue clears the item.
+    const slowJob = await sendLater("slow please", { chat: started.id });
+    await slowReplying();
+    const queuedJob = await sendLater("what effort", { chat: started.id, effort: "high" });
+    await eventsUntil((event) => event.type === "chat.queue" && ((event.data as { queued: unknown[] }).queued.length === 1));
+    const whileQueued = ((await client.run("chat_show", { chat: started.id })).data as { chat: ChatSummary }).chat;
+    expect(whileQueued.effort).toBeUndefined();
+    expect(whileQueued.queued).toMatchObject([{ text: "what effort", effort: "high" }]);
+    await client.run("chat_stop", { chat: started.id });
+    await finished(slowJob);
+    const queuedResult = await finished(queuedJob);
+    expect(queuedResult.text).toBe("Fake agent: Effort: high");
+    expect(((await client.run("chat_show", { chat: started.id })).data as { chat: ChatSummary }).chat.effort).toBe("high");
+
+    let seenHigh = 0;
+    const allChatEvents = await eventsUntil((event) => {
+      if (event.type === "chat.changed") {
+        const data = event.data as { chat: string; summary?: ChatSummary };
+        if (data.chat === started.id && data.summary?.effort === "high") seenHigh += 1;
+        return false;
+      }
+      return seenHigh === 2 && event.type === "chat.queue" && (event.data as { chat: string; queued: unknown[] }).chat === started.id && (event.data as { queued: unknown[] }).queued.length === 0;
+    });
+    const changedSummaries = allChatEvents
+      .filter((event) => event.type === "chat.changed" && (event.data as { chat: string }).chat === started.id)
+      .map((event) => ({
+        model: (event.data as { summary?: ChatSummary }).summary?.model,
+        effort: (event.data as { summary?: ChatSummary }).summary?.effort,
+      }));
+    // Sequence: chat_start ("high") -> lowered ("low") -> reset (undefined) -> queued Turn 2 start ("high").
+    expect(changedSummaries).toEqual([
+      { model: "fake-large", effort: "high" },
+      { model: "fake-large", effort: "low" },
+      { model: "fake-large", effort: undefined },
+      { model: "fake-large", effort: "high" },
+    ]);
+    // On queued handoff, chat.changed (effort: "high") must precede chat.queue ([]) so clients never observe a gap.
+    const handoffChangedIdx = allChatEvents.findLastIndex(
+      (event) => event.type === "chat.changed" && (event.data as { chat: string; summary?: ChatSummary }).chat === started.id && (event.data as { summary?: ChatSummary }).summary?.effort === "high",
+    );
+    const handoffQueueClearIdx = allChatEvents.findLastIndex(
+      (event) => event.type === "chat.queue" && (event.data as { chat: string; queued: unknown[] }).chat === started.id && (event.data as { queued: unknown[] }).queued.length === 0,
+    );
+    expect(handoffChangedIdx).toBeGreaterThan(-1);
+    expect(handoffQueueClearIdx).toBeGreaterThan(handoffChangedIdx);
+
+    // Speed tier coverage: chat_start validates & persists initial speed, chat.changed tracks speed set/reset, and ChatQueued carries speed.
+    await engine.close();
+    const speedDriver: AgentDriver = {
+      title: "Speed agent",
+      models: async () => [
+        { id: "fast-model", title: "Fast Model", default: true, efforts: ["low", "high"], defaultEffort: "low", speeds: [{ id: "priority", label: "Fast" }] },
+        { id: "plain-model", title: "Plain Model" },
+      ],
+      start: (_start, sink) => {
+        let turn = 0;
+        return {
+          send: (message) => {
+            sink.text(`t${++turn}`, `effort=${message.effort ?? "own"} speed=${message.speed ?? "own"}`);
+            sink.ended({});
+          },
+          stop: () => {},
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), previewModule(), chatModule({ drivers: { speedy: speedDriver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    await client.run("chat_models", { agent: "speedy" });
+    expect(await failure(client.run("chat_start", { agent: "speedy", model: "plain-model", speed: "priority" }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("Plain Model has no speed tiers"),
+    });
+    const speedChat = (await client.run("chat_start", { agent: "speedy", model: "fast-model", effort: "high", speed: "priority" })).data as ChatSummary;
+    expect(speedChat).toMatchObject({ model: "fast-model", effort: "high", speed: "priority" });
+    const speedTurn1 = await send("go", { chat: speedChat.id });
+    expect(texts(speedTurn1.items).at(-1)).toBe("agent:effort=high speed=priority");
+    const speedReset = await send("reset speed", { chat: speedChat.id, speed: "default" });
+    expect(texts(speedReset.items).at(-1)).toBe("agent:effort=high speed=own");
+    expect(speedReset.chat.speed).toBeUndefined();
+    expect(speedReset.chat.effort).toBe("high");
+    const speedEvents = (
+      await eventsUntil(
+        (event) =>
+          event.type === "chat.changed" &&
+          (event.data as { chat: string; summary?: ChatSummary }).chat === speedChat.id &&
+          (event.data as { summary?: ChatSummary }).summary?.speed === undefined,
+      )
+    )
+      .filter((event) => event.type === "chat.changed" && (event.data as { chat: string }).chat === speedChat.id)
+      .map((event) => ({
+        effort: (event.data as { summary?: ChatSummary }).summary?.effort,
+        speed: (event.data as { summary?: ChatSummary }).summary?.speed,
+      }));
+    expect(speedEvents).toEqual([
+      { effort: "high", speed: "priority" },
+      { effort: "high", speed: undefined },
+    ]);
+  });
+
+  test("all three chat_send paths emit job.progress after persistence and chat_show returns { boot, event }", async () => {
+    await engine.close();
+    let releaseTurn!: () => void;
+    let turnStarted!: () => void;
+    const onTurnStarted = new Promise<void>((resolve) => (turnStarted = resolve));
+    const gate = new Promise<void>((resolve) => (releaseTurn = resolve));
+    const steerDriver: AgentDriver = {
+      title: "Steerable agent",
+      steers: true,
+      models: async () => [{ id: "m1", title: "Model 1", default: true }],
+      start: (_start, sink) => {
+        let turn = 0;
+        return {
+          send: (message) => {
+            const current = ++turn;
+            if (current === 1) {
+              turnStarted();
+              void gate.then(() => {
+                sink.text("r1", `done:${message.text}`);
+                sink.ended({});
+              });
+            } else {
+              sink.text(`r${current}`, `done:${message.text}`);
+              sink.ended({});
+            }
+          },
+          steer: async (_message, onAccepted) => {
+            onAccepted?.();
+            return true;
+          },
+          stop: () => {},
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), previewModule(), chatModule({ drivers: { steerable: steerDriver } })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const allEvents: EngineEvent[] = [];
+    const controller = new AbortController();
+    const listening = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        allEvents.push(event);
+      }
+    })();
+    try {
+      // 1. Idle turn path (`#run`): user item + working status precede `job.progress(job1)`.
+      const job1 = await sendLater("first turn");
+      await onTurnStarted;
+      await expect
+        .poll(() => allEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job1.id), { timeout: 3_000 })
+        .toBe(true);
+      const user1Idx = allEvents.findIndex(
+        (e) => e.type === "chat.item" && (e.data as { item?: ChatItem }).item?.kind === "user" && ((e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.text === "first turn"),
+      );
+      const workingIdx = allEvents.findIndex((e) => e.type === "chat.status" && (e.data as { status?: string }).status === "working");
+      const progress1Idx = allEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job1.id);
+      expect(user1Idx).toBeGreaterThan(-1);
+      expect(workingIdx).toBeGreaterThan(user1Idx);
+      expect(progress1Idx).toBeGreaterThan(workingIdx);
+      expect((allEvents[progress1Idx]!.data as { progress?: { message?: string } }).progress?.message).toBe("Sent.");
+
+      const show1 = (await client.run("chat_show")).data as { chat: ChatSummary; items: ChatItem[]; boot?: string; event?: number };
+      expect(show1.boot).toMatch(/^[0-9a-f]{12}$/);
+      expect(typeof show1.event).toBe("number");
+      expect(show1.event!).toBeGreaterThanOrEqual(allEvents[progress1Idx]!.id);
+      const job1State = await client.job(job1.id, 0);
+      expect("job" in job1State && job1State.job.progress?.message).toBe("Sent.");
+
+      // 2. Queued path (`#wait`): `chat.queue` precedes `job.progress(job2)`.
+      const job2 = await sendLater("queued turn", { chat: show1.chat.id });
+      await expect
+        .poll(() => allEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job2.id), { timeout: 3_000 })
+        .toBe(true);
+      const queueIdx = allEvents.findIndex(
+        (e) => e.type === "chat.queue" && (e.data as { queued?: { text: string }[] }).queued?.some((q) => q.text === "queued turn"),
+      );
+      const progress2Idx = allEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job2.id);
+      expect(queueIdx).toBeGreaterThan(-1);
+      expect(progress2Idx).toBeGreaterThan(queueIdx);
+
+      // 3. Steered path (`#trySteer` via `--now`): steered `chat.item` precedes `job.progress(job3)`.
+      const job3 = await sendLater("steered turn", { chat: show1.chat.id, now: true });
+      await expect
+        .poll(() => allEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job3.id), { timeout: 3_000 })
+        .toBe(true);
+      const steeredIdx = allEvents.findIndex(
+        (e) =>
+          e.type === "chat.item" &&
+          (e.data as { item?: ChatItem }).item?.kind === "user" &&
+          (e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.text === "steered turn" &&
+          (e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.steered === true,
+      );
+      const progress3Idx = allEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === job3.id);
+      expect(steeredIdx).toBeGreaterThan(-1);
+      expect(progress3Idx).toBeGreaterThan(steeredIdx);
+
+      const show2 = (await client.run("chat_show", { chat: show1.chat.id })).data as { boot?: string; event?: number };
+      expect(show2.boot).toBe(show1.boot);
+      expect(show2.event!).toBeGreaterThanOrEqual(allEvents[progress3Idx]!.id);
+
+      releaseTurn();
+      expect((await finished(job1)).status).toBe("succeeded");
+      expect((await finished(job3)).status).toBe("succeeded");
+      expect((await finished(job2)).status).toBe("succeeded");
+
+      // 4. `chat_edit` also flows through `#run` and emits `job.progress("Sent.")` after the edited user item + `working`.
+      const beforeEditLen = allEvents.length;
+      const editResp = await client.call("chat_edit", { chat: show1.chat.id, item: "1", text: "edited turn" }, { wait: 0 });
+      if (!("job" in editResp)) throw new Error(`Expected edit job, got ${JSON.stringify(editResp)}`);
+      await expect
+        .poll(() => allEvents.slice(beforeEditLen).some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === editResp.job.id), { timeout: 3_000 })
+        .toBe(true);
+      const editEvents = allEvents.slice(beforeEditLen);
+      const editedUserIdx = editEvents.findIndex(
+        (e) => e.type === "chat.item" && (e.data as { item?: ChatItem }).item?.kind === "user" && (e.data as { item: Extract<ChatItem, { kind: "user" }> }).item.text === "edited turn",
+      );
+      const editedProgressIdx = editEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === editResp.job.id);
+      expect(editedUserIdx).toBeGreaterThan(-1);
+      expect(editedProgressIdx).toBeGreaterThan(editedUserIdx);
+      expect((await finished(editResp.job)).status).toBe("succeeded");
+
+      // 5. Non-steering `--now` fallback queues at front and emits `job.progress` after `chat.queue`.
+      controller.abort();
+      await listening.catch(() => {});
+      await engine.close();
+      await start();
+      const nonSteerEvents: EngineEvent[] = [];
+      const nonSteerAbort = new AbortController();
+      const nonSteerListening = (async () => {
+        for await (const event of client.events({ signal: nonSteerAbort.signal })) nonSteerEvents.push(event);
+      })();
+      try {
+        const slowJob = await sendLater("slow please", { agent: "fake" });
+        await expect.poll(() => nonSteerEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === slowJob.id), { timeout: 3_000 }).toBe(true);
+        const cutJob = await sendLater("cut in fallback", { now: true });
+        await expect.poll(() => nonSteerEvents.some((e) => e.type === "job.progress" && (e.data as { id?: string }).id === cutJob.id), { timeout: 3_000 }).toBe(true);
+        const cutQueueIdx = nonSteerEvents.findIndex(
+          (e) => e.type === "chat.queue" && (e.data as { queued?: { text: string }[] }).queued?.some((q) => q.text === "cut in fallback"),
+        );
+        const cutProgressIdx = nonSteerEvents.findIndex((e) => e.type === "job.progress" && (e.data as { id?: string }).id === cutJob.id);
+        expect(cutQueueIdx).toBeGreaterThan(-1);
+        expect(cutProgressIdx).toBeGreaterThan(cutQueueIdx);
+        expect((nonSteerEvents[cutProgressIdx]!.data as { progress?: { message?: string } }).progress?.message).toContain("Stopping the turn;");
+        expect((await finished(slowJob)).status).toBe("succeeded");
+        expect((await finished(cutJob)).status).toBe("succeeded");
+      } finally {
+        nonSteerAbort.abort();
+        await nonSteerListening.catch(() => {});
+      }
+    } finally {
+      releaseTurn();
+      controller.abort();
+      await listening.catch(() => {});
+    }
   });
 });

@@ -3,23 +3,23 @@
 // playable Templates shelf (expandable in place until the Templates Market ships), and borderless 2-column
 // Featured Skills and Engines & Plugins shelves. Recent projects live in Sidebar Quick Access and /projects.
 // Recent release highlights sit quietly inside the top-right Updates slide-over drawer.
-import { compareVersion, isReleaseVersion, type ReleaseNoteEntry, type ReleaseNotesResult } from "@omg/protocol";
+import { compareVersion, isReleaseVersion, pluginCategoryGroup, type ReleaseNoteEntry, type ReleaseNotesResult } from "@omg/protocol";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
-import { advanceVersionChoice, useChoice } from "../choices.ts";
+import { advanceVersionChoice, keepChoice, useChoice } from "../choices.ts";
 import { engine, isGameProject, isLocal, onNewEvents, pluginTitle, type Project, projectDisplayName, useCanManageHost } from "../engine.ts";
 import { EXAMPLE_IFRAME_ALLOW, EXAMPLE_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ChevronRight, Download, Maximize, Pencil, Play, Plug, Skill as SkillMark, Sparkles, Spinner, X } from "../icons.ts";
+import { ChevronRight, Download, ExternalLink, EyeOff, Maximize, MoreHorizontal, Pencil, Play, Plug, Skill as SkillMark, Sparkles, Spinner, X } from "../icons.ts";
 import { keep, keepLocal, kept, keptLocal } from "../kept.ts";
 import { pathName } from "../paths.ts";
-import { usePluginPages } from "../plugin-pages.tsx";
+import { type PluginPageInfo, pluginPagePath, usePluginPages } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { SkillCategoryIcon } from "../skill-tile.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
 import { projectPath, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
-import { Alert, Button, Loading, Skeleton, useModal } from "../ui/index.ts";
+import { Alert, Button, DropdownMenu, IconButton, Loading, type MenuEntry, Skeleton, useModal, useToast } from "../ui/index.ts";
 import { compactVersionLabel, HighlightList } from "../whats-new.tsx";
 import { hasReleaseHighlights, WHATS_NEW_KEY } from "../whats-new-state.ts";
 import { KINDS, kindName, openNewGame, startFromTemplate, startProject, usePluginTemplates } from "./new-game.tsx";
@@ -59,7 +59,6 @@ export function Home() {
   // Game projects for the collapsed-sidebar quick-resume fallback pill.
   const live = useMemo(() => projects?.filter((project) => !project.missing && isGameProject(project)) ?? [], [projects]);
   const resumeProject = collapsed ? live[0] : undefined;
-  const homePages = usePluginPages("home") ?? [];
 
   useEffect(() => {
     let active = true;
@@ -238,23 +237,11 @@ export function Home() {
 
         <Examples projects={projects} />
 
+        <HomePluginApps />
+
         <FeaturedSkills />
 
         <FeaturedPlugins />
-
-        {/* Plugins' cards, each under its title. */}
-        {homePages.map((page) => (
-          <section key={`${page.plugin}:${page.id}`} className="home-section home-plugin" aria-label={page.title}>
-            <header className="home-section-head">
-              <h2>{page.title}</h2>
-            </header>
-            <div className="home-plugin-card">
-              <Suspense fallback={<Loading />}>
-                <LazyPluginPanel client={engine} plugin={page.plugin} page={page.id} />
-              </Suspense>
-            </div>
-          </section>
-        ))}
       </div>
 
       {newsOpen ? <HomeNewsDrawer releases={visibleReleases} onClose={() => setNewsOpen(false)} /> : null}
@@ -620,16 +607,17 @@ interface HomePluginItem {
 }
 
 const FEATURED_PLUGIN_ORDER = ["godot", "tiled", "blender", "aseprite", "unity", "unreal", "cocos-creator", "sketchfab", "pixel-sprites", "dora-ssr"];
-// Aligned with KNOWN_PLUGIN_CATEGORIES in plugins.tsx (creator & engine tools, excluding model gateways and agents).
-const ENGINE_TOOL_CATEGORIES = new Set(["engine", "art", "3d", "design", "story", "templates", "publishing"]);
 const MAX_CACHED_PLUGIN_ICON_CHARS = 32_000;
 
 function isEngineOrCreativeTool(plugin: HomePluginItem): boolean {
   if (plugin.provides?.length || plugin.agents?.length) return false;
   const categories = plugin.categories ?? [];
-  if (categories.includes("gateway") || categories.includes("agent")) return false;
+  if (categories.includes("model") || categories.includes("gateway") || categories.includes("agent")) return false;
   if (FEATURED_PLUGIN_ORDER.includes(plugin.name)) return true;
-  return categories.some((category) => ENGINE_TOOL_CATEGORIES.has(category));
+  return categories.some((category) => {
+    const group = pluginCategoryGroup(category);
+    return group !== undefined && group !== "models" && group !== "agents";
+  });
 }
 
 function selectFeaturedPlugins(
@@ -916,5 +904,190 @@ function ExamplePlayer({
       </div>
     </div>,
     document.body,
+  );
+}
+
+const HOME_HIDDEN_PAGES_KEY = "ohmygame:home-hidden-pages";
+const DEFAULT_HOME_APP_CARDS = 4;
+const homePageKey = (page: Pick<PluginPageInfo, "plugin" | "id">) => `${page.plugin}:${page.id}`;
+
+function parseHiddenHomePages(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? [...new Set(parsed.filter((each): each is string => typeof each === "string" && each.length > 0))] : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHiddenHomePages(keys: readonly string[]): void {
+  const unique = [...new Set(keys.filter(Boolean))];
+  keepChoice(HOME_HIDDEN_PAGES_KEY, unique.length ? JSON.stringify(unique) : null);
+}
+
+/** Unified Home section for plugins' `place: "home"` cards: responsive 2-column grid (single card full-width), card chrome, hide/restore, and viewport-lazy iframe mount. */
+function HomePluginApps() {
+  const homePages = usePluginPages("home") ?? [];
+  const sidebarPages = usePluginPages("sidebar") ?? [];
+  const rawHidden = useChoice(HOME_HIDDEN_PAGES_KEY);
+  const [expanded, setExpanded] = useState(false);
+  const toast = useToast();
+
+  const hiddenList = useMemo(() => parseHiddenHomePages(rawHidden), [rawHidden]);
+  const hiddenSet = useMemo(() => new Set(hiddenList), [hiddenList]);
+  const visible = useMemo(() => homePages.filter((page) => !hiddenSet.has(homePageKey(page))), [homePages, hiddenSet]);
+  const hiddenPages = useMemo(() => homePages.filter((page) => hiddenSet.has(homePageKey(page))), [homePages, hiddenSet]);
+
+  if (!homePages.length) return null;
+
+  const hideCard = (page: PluginPageInfo) => {
+    const key = homePageKey(page);
+    const before = hiddenList;
+    writeHiddenHomePages([...before, key]);
+    toast({
+      title: t("home.appCardHidden"),
+      description: page.title,
+      action: { label: t("sidebar.undo"), onClick: () => writeHiddenHomePages(before) },
+    });
+  };
+
+  const restoreCard = (page: PluginPageInfo) => {
+    const key = homePageKey(page);
+    writeHiddenHomePages(hiddenList.filter((each) => each !== key));
+  };
+
+  const hiddenMenu: MenuEntry[] = hiddenPages.map((page) => ({
+    label: page.title,
+    icon: <PluginTile size="xs" slug={page.plugin} name={page.title} icon={page.icon} />,
+    onSelect: () => restoreCard(page),
+  }));
+  const restoreControl = hiddenPages.length ? (
+    hiddenPages.length === 1 ? (
+      <button type="button" className="home-section-link" onClick={() => restoreCard(hiddenPages[0]!)}>
+        <span>{t("home.showHiddenApps", { count: 1 })}</span>
+      </button>
+    ) : (
+      <DropdownMenu
+        placement="bottom-end"
+        items={hiddenMenu}
+        trigger={(props) => (
+          <button {...props} type="button" className="home-section-link">
+            <span>{t("home.showHiddenApps", { count: hiddenPages.length })}</span>
+          </button>
+        )}
+      />
+    )
+  ) : null;
+
+  const shown = expanded ? visible : visible.slice(0, DEFAULT_HOME_APP_CARDS);
+  const hasMore = visible.length > DEFAULT_HOME_APP_CARDS;
+
+  return (
+    <section className="home-section home-plugins" aria-labelledby="home-apps-heading">
+      <header className="home-section-head">
+        <h2 id="home-apps-heading">{t("home.myApps")}</h2>
+        <div className="home-section-head-actions">
+          {restoreControl}
+          {hasMore ? (
+            <button type="button" className="home-section-link" onClick={() => setExpanded((open) => !open)}>
+              <span>{expanded ? t("home.collapseApps") : t("home.allApps", { count: visible.length })}</span>
+              <ChevronRight size="xs" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      </header>
+      {shown.length ? (
+        <div className="home-plugin-grid">
+          {shown.map((page) => {
+            const samePluginSidebar = sidebarPages.filter((each) => each.plugin === page.plugin);
+            const linkedSidebar =
+              samePluginSidebar.find((each) => each.id === page.id) ??
+              (samePluginSidebar.length === 1 ? samePluginSidebar[0] : undefined);
+            const cardMenu: MenuEntry[] = [
+              ...(linkedSidebar
+                ? [
+                    {
+                      label: t("home.openAppPage", { title: linkedSidebar.title }),
+                      icon: <ExternalLink size="sm" />,
+                      onSelect: () => navigate(pluginPagePath(linkedSidebar)),
+                    },
+                  ]
+                : []),
+              {
+                label: t("sidebar.pluginDetails"),
+                icon: <Plug size="sm" />,
+                onSelect: () => navigate(`/plugins/${encodeURIComponent(page.plugin)}`),
+              },
+              "separator",
+              {
+                label: t("home.hideAppCard"),
+                icon: <EyeOff size="sm" />,
+                onSelect: () => hideCard(page),
+              },
+            ];
+            return (
+              <article key={homePageKey(page)} className="home-plugin-card" aria-label={page.title}>
+                <header className="home-plugin-card-head">
+                  <PluginTile size="sidebar" slug={page.plugin} name={page.title} icon={page.icon} />
+                  <strong className="home-plugin-card-title">{page.title}</strong>
+                  <div className="home-plugin-card-actions">
+                    {linkedSidebar ? (
+                      <button type="button" className="home-plugin-card-open" onClick={() => navigate(pluginPagePath(linkedSidebar))}>
+                        <span>{t("home.openApp")}</span>
+                        <ExternalLink size="xs" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                    <DropdownMenu
+                      placement="bottom-end"
+                      items={cardMenu}
+                      trigger={(props) => (
+                        <IconButton {...props} size="sm" label={t("home.appCardMenu")}>
+                          <MoreHorizontal size="sm" />
+                        </IconButton>
+                      )}
+                    />
+                  </div>
+                </header>
+                <LazyHomePluginBody plugin={page.plugin} page={page.id} />
+              </article>
+            );
+          })}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** Defers mounting a Home plugin iframe until its card approaches the viewport, keeping it mounted once revealed. */
+function LazyHomePluginBody({ plugin, page }: { plugin: string; page: string }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (mounted) return;
+    const node = hostRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setMounted(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [mounted]);
+  return (
+    <div ref={hostRef} className="home-plugin-card-body">
+      {mounted ? (
+        <Suspense fallback={<Loading />}>
+          <LazyPluginPanel client={engine} plugin={plugin} page={page} />
+        </Suspense>
+      ) : (
+        <Loading />
+      )}
+    </div>
   );
 }

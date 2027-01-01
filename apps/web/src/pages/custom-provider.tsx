@@ -162,6 +162,7 @@ export interface CustomProviderSummary {
   extraModels?: { models: string[]; modelConfigs?: Record<string, CustomModelConfig> };
   plugin?: string;
   pluginKey?: string;
+  dynamicModels?: true;
   custom?: {
     url: string;
     api: string;
@@ -928,8 +929,6 @@ export function RefreshCustomModelsDialog({
   newModels,
   delistedModels,
   fetchedConfigs,
-  fetchedAll,
-  truncated,
   onClose,
   onApplied,
 }: {
@@ -937,8 +936,6 @@ export function RefreshCustomModelsDialog({
   newModels: readonly string[];
   delistedModels: readonly string[];
   fetchedConfigs: Record<string, CustomModelConfig>;
-  fetchedAll: readonly string[];
-  truncated?: boolean;
   onClose: () => void;
   onApplied: (summary: { added: number; removed: number }) => Promise<void>;
 }) {
@@ -970,10 +967,8 @@ export function RefreshCustomModelsDialog({
         setBusy(false);
         return;
       }
-      const nextDiscovered = [
-        ...(truncated ? (custom.discoveredModels ?? []) : []),
-        ...fetchedAll,
-      ].filter((id) => nextModels.includes(id));
+      // Preserve manual provenance and keep discovery ownership on delisted models the user chose not to prune.
+      const nextDiscovered = [...(custom.discoveredModels ?? []), ...toAdd].filter((id) => nextModels.includes(id));
       const addedConfigs = Object.fromEntries(toAdd.flatMap((id) => (Object.hasOwn(fetchedConfigs, id) ? [[id, fetchedConfigs[id]!]] : [])));
       await engine.run("provider_update", {
         provider: provider.id,
@@ -1227,6 +1222,7 @@ export function CustomModelDialog({
   const [videoProtocol, setVideoProtocol] = useState<CustomVideoProtocol>(initialUsages.video?.protocol ?? "openrouter-videos");
   const [videoBaseUrl, setVideoBaseUrl] = useState(initialUsages.video?.baseUrl ?? "");
   const [videoRefMode, setVideoRefMode] = useState<"frame" | "reference">(initialUsages.video?.referenceMode ?? (videoProtocol === "seedance" ? "frame" : "reference"));
+  const [videoRefModeExplicit, setVideoRefModeExplicit] = useState(Boolean(initialUsages.video?.referenceMode));
 
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
@@ -1253,16 +1249,23 @@ export function CustomModelDialog({
       if (useImage) {
         const refs = Number.parseInt(imageMaxRefs, 10);
         nextUsages.image = {
+          ...(initialUsages.image?.aspectRatios ? { aspectRatios: initialUsages.image.aspectRatios } : {}),
+          ...(initialUsages.image?.resolutions ? { resolutions: initialUsages.image.resolutions } : {}),
           protocol: imageProtocol,
           ...(imageBaseUrl.trim() ? { baseUrl: imageBaseUrl.trim() } : {}),
           ...(Number.isFinite(refs) && refs !== 8 ? { maxReferenceImages: refs } : {}),
         };
       }
       if (useVideo) {
+        const defaultMode = videoProtocol === "seedance" ? "frame" : "reference";
         nextUsages.video = {
+          ...(initialUsages.video?.aspectRatios ? { aspectRatios: initialUsages.video.aspectRatios } : {}),
+          ...(initialUsages.video?.resolutions ? { resolutions: initialUsages.video.resolutions } : {}),
+          ...(initialUsages.video?.durations ? { durations: initialUsages.video.durations } : {}),
+          ...(initialUsages.video?.maxReferenceImages !== undefined ? { maxReferenceImages: initialUsages.video.maxReferenceImages } : {}),
           protocol: videoProtocol,
           ...(videoBaseUrl.trim() ? { baseUrl: videoBaseUrl.trim() } : {}),
-          referenceMode: videoRefMode,
+          ...(videoRefModeExplicit || videoRefMode !== defaultMode ? { referenceMode: videoRefMode } : {}),
         };
       }
       if (JSON.stringify(nextUsages) !== JSON.stringify(initialUsages)) {
@@ -1584,7 +1587,10 @@ export function CustomModelDialog({
                     label={t("settings.providerVideoProtocol")}
                     value={videoProtocol}
                     options={VIDEO_PROTOCOLS.map((p) => ({ value: p.value, label: p.label() }))}
-                    onChange={setVideoProtocol}
+                    onChange={(next) => {
+                      setVideoProtocol(next);
+                      if (!videoRefModeExplicit) setVideoRefMode(next === "seedance" ? "frame" : "reference");
+                    }}
                     disabled={busy}
                   />
                 )}
@@ -1599,7 +1605,10 @@ export function CustomModelDialog({
                       { value: "reference", label: t("settings.providerVideoRefModes.reference") },
                       { value: "frame", label: t("settings.providerVideoRefModes.frame") },
                     ]}
-                    onChange={setVideoRefMode}
+                    onChange={(next) => {
+                      setVideoRefMode(next);
+                      setVideoRefModeExplicit(true);
+                    }}
                     disabled={busy}
                   />
                 )}

@@ -8,6 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 fn action(key: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<&'static str> {
     Some(match (ctrl, shift, key) {
         (false, false, VK_F11) => "fullscreen",
+        (true, true, VK_N) => "new-window",
         (true, false, VK_OEM_COMMA) => "settings",
         (true, false, VK_W) => "close-window",
         (true, false, VK_Q) => "quit",
@@ -70,6 +71,8 @@ mod tests {
     fn menu_chords_leave_game_and_page_keys_alone() {
         assert_eq!(action(VK_OEM_PLUS, true, false), Some("zoom-in"));
         assert_eq!(action(VK_F11, false, false), Some("fullscreen"));
+        assert_eq!(action(VK_N, true, true), Some("new-window"));
+        assert_eq!(action(VK_N, true, false), None);
         assert_eq!(action(VK_W, true, false), Some("close-window"));
         assert_eq!(action(VK_R, true, true), Some("force-reload"));
         assert_eq!(action(VK_W, false, false), None);

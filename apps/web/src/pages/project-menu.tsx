@@ -4,13 +4,13 @@
 // without moving the folder; removing asks first, keeping the folder by default with an opt-in option to move it to the OS Trash.
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { inShell, shellInvoke } from "../appearance.ts";
+import { inShell, openInNewWindow, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { joinPath, pathName, pathParent, windowsPath } from "../paths.ts";
-import { forgetProject } from "../preferences.ts";
-import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Terminal, Trash2 } from "../icons.ts";
+import { forgetProject, forgetWorkspaceRecent } from "../preferences.ts";
+import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, ExternalLink, FolderOpen, History, Image, Pin, Plug, SettingsMinimal, SlidersHorizontal, Terminal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
@@ -21,6 +21,8 @@ import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuE
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
 import { Group, Row } from "./settings-shared.tsx";
+import { setGlobalUsageTarget, type Range } from "./usage-data.ts";
+import { ProjectUsagePanel, useUsageStats } from "./usage-summary.tsx";
 
 const loadMediaPicker = () => import("./media-picker.tsx");
 const MediaPicker = lazy(() => loadMediaPicker().then((mod) => ({ default: mod.MediaPicker })));
@@ -57,6 +59,7 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
     try {
       await engine.run("project_forget", { folder: project.root, ...(canTrash && trash ? { trash: true } : {}) }, { yes: true });
       forgetProject(project.name);
+      forgetWorkspaceRecent(project.root);
       const kind = projectKind(project);
       if (hereAt(project)) navigate(kind === "plugin" ? "/plugins?tab=mine" : kind === "skill" ? "/skills?tab=mine" : "/");
       await refreshProjects();
@@ -99,10 +102,12 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
   );
 }
 
-/** `open` is a card's: its menu opens and pins the project too. */
+type ProjectSettingsTab = "general" | "models" | "usage";
+
+/** `"header"` serves the in-project title dropdown; `"card"` trims `/projects` card/row menus to card-relevant actions. */
 export function useProjectMenu(
   project: Project,
-  open?: () => void,
+  variant: "header" | "card" = "header",
 ): {
   menu: MenuEntry[];
   dialogs: ReactNode;
@@ -112,7 +117,7 @@ export function useProjectMenu(
   openExport: () => void;
   openTerminal: () => Promise<void>;
 } {
-  const [settingsTab, setSettingsTab] = useState<"general" | "models">();
+  const [settingsTab, setSettingsTab] = useState<ProjectSettingsTab>();
   const [extensionsTab, setExtensionsTab] = useState<"plugins" | "skills">();
   const [history, setHistory] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -158,29 +163,42 @@ export function useProjectMenu(
   };
 
   const forgetItem: MenuEntry = { label: t("projectMenu.forget"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => setForgetting(true) };
-  // A project whose folder is gone can only leave the list.
-  const menu: MenuEntry[] = project.missing ? [forgetItem] : [
-    ...(open
-      ? [
-          { label: t("projectMenu.open"), icon: <Play size="sm" />, onSelect: open },
-          { label: pinned ? t("projectMenu.unpin") : t("projectMenu.pin"), icon: <Pin size="sm" />, onSelect: () => void toggleProjectPin(project.root) },
-          "separator" as const,
-        ]
-      : []),
-    { label: t("projectMenu.settings"), icon: <SettingsMinimal size="sm" />, onSelect: () => setSettingsTab("general") },
-    { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, onSelect: () => setExtensionsTab("plugins") },
-    { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
-    "separator",
-    // The folder opens on the computer running the engine: from a phone, its path is what's of use.
+  // The folder opens on the computer running the engine: from a phone, its path is what's of use.
+  const locationItems: MenuEntry[] = [
     isLocal()
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
     ...(inShell() ? [{ label: t("projectMenu.openTerminal"), icon: <Terminal size="sm" />, onSelect: () => void openTerminal() }] : []),
+  ];
+  const duplicateAndExport: MenuEntry[] = [
     { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
     ...(!isGameProject(project) ? [] : [{ label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) }]),
-    "separator",
-    forgetItem,
   ];
+  // A project whose folder is gone can only leave the list.
+  const menu: MenuEntry[] = project.missing
+    ? [forgetItem]
+    : variant === "card"
+      ? [
+          { label: t("projectMenu.openInNewWindow"), icon: <ExternalLink size="sm" />, onSelect: () => void openInNewWindow(projectPath(project)) },
+          { label: pinned ? t("projectMenu.unpin") : t("projectMenu.pin"), icon: <Pin size="sm" />, onSelect: () => void toggleProjectPin(project.root) },
+          "separator",
+          { label: t("projectMenu.settings"), icon: <SettingsMinimal size="sm" />, onSelect: () => setSettingsTab("general") },
+          ...duplicateAndExport,
+          "separator",
+          ...locationItems,
+          "separator",
+          forgetItem,
+        ]
+      : [
+          { label: t("projectMenu.settings"), icon: <SettingsMinimal size="sm" />, onSelect: () => setSettingsTab("general") },
+          { label: t("projectPlugins.menu"), icon: <Plug size="sm" />, onSelect: () => setExtensionsTab("plugins") },
+          { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
+          "separator",
+          ...locationItems,
+          ...duplicateAndExport,
+          "separator",
+          forgetItem,
+        ];
   const dialogs = (
     <>
       {settingsTab ? <ProjectSettingsDialog project={project} initialTab={settingsTab} onClose={() => setSettingsTab(undefined)} /> : null}
@@ -239,9 +257,12 @@ const COMPACT_SYMBOLS = 12;
 /** Initial editable title for rename inputs: blank when still on the default placeholder so typing replaces it cleanly. */
 const editableTitle = (project: Project) => (project.title === UNTITLED_PROJECT ? "" : (project.title ?? project.name));
 
-/** Unified Project Settings dialog: General (name, icon, cover) and Models (per-project media defaults). */
-function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Project; initialTab: "general" | "models"; onClose: () => void }) {
-  const [tab, setTab] = useState<"general" | "models">(initialTab);
+/** Unified Project Settings dialog: General (name, icon, cover), Models (per-project media defaults), and Usage. */
+function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Project; initialTab: ProjectSettingsTab; onClose: () => void }) {
+  const [tab, setTab] = useState<ProjectSettingsTab>(initialTab);
+  const [usageActivated, setUsageActivated] = useState(initialTab === "usage");
+  const [usageRange, setUsageRange] = useState<Range>("all");
+  const usageState = useUsageStats(project.root, usageActivated);
   const [name, setName] = useState(() => editableTitle(project));
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string>();
@@ -371,17 +392,51 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
 
   const visibleSymbols = symbolsExpanded ? PROJECT_SYMBOLS : PROJECT_SYMBOLS.slice(0, COMPACT_SYMBOLS);
 
+  const selectTab = (next: ProjectSettingsTab) => {
+    setTab(next);
+    if (next === "usage") setUsageActivated(true);
+  };
+
   return (
-    <Dialog open onClose={onClose} size="md" title={t("projectMenu.settingsTitle")} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
+    <Dialog
+      open
+      onClose={onClose}
+      size="md"
+      title={t("projectMenu.settingsTitle")}
+      footer={
+        tab === "usage" ? (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="project-usage-full-link"
+              onClick={() => {
+                setGlobalUsageTarget(project.root, usageRange);
+                onClose();
+                navigate("/settings/usage");
+              }}
+            >
+              <span>{t("usage.viewFull")}</span>
+              <ExternalLink size="xs" aria-hidden="true" />
+            </Button>
+            <span className="project-usage-footer-spacer" />
+            <Button onClick={onClose}>{t("common.close")}</Button>
+          </>
+        ) : (
+          <Button onClick={onClose}>{t("common.close")}</Button>
+        )
+      }
+    >
       <div className="project-settings-tabs">
-        <Tabs<"general" | "models">
+        <Tabs<ProjectSettingsTab>
           variant="pills"
           label={t("projectMenu.settingsTitle")}
           value={tab}
-          onChange={setTab}
+          onChange={selectTab}
           tabs={[
             { value: "general", label: t("projectMenu.general") },
             { value: "models", label: t("projectMenu.models") },
+            { value: "usage", label: t("projectMenu.usage") },
           ]}
         />
       </div>
@@ -522,8 +577,10 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
             </div>
           ) : null}
         </div>
-      ) : (
+      ) : tab === "models" ? (
         <ProjectModelsPanel project={project} />
+      ) : (
+        <ProjectUsagePanel projectName={projectDisplayName(project)} range={usageRange} onRangeChange={setUsageRange} state={usageState} />
       )}
     </Dialog>
   );
@@ -727,76 +784,5 @@ export function CanvasModelsButton({ project }: { project: Project }) {
         <ProjectModelsPanel project={project} compact />
       </Popover>
     </>
-  );
-}
-
-export function RenameProjectDialog({ project, onClose }: { project: Project; onClose: () => void }) {
-  const currentTitle = editableTitle(project);
-  const [name, setName] = useState(currentTitle);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  const fieldRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    fieldRef.current?.select();
-  }, []);
-  const typed = name.trim();
-  const save = async () => {
-    setBusy(true);
-    setFailed(undefined);
-    try {
-      await projectClient(project.root).run("project_title", { title: typed });
-      await refreshProjects();
-      onClose();
-    } catch (cause) {
-      setFailed(failure(cause));
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      size="sm"
-      title={t("projectMenu.renameTitle")}
-      footer={
-        <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" type="submit" form="rename-project" disabled={busy}>
-            {t("common.save")}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id="rename-project"
-        onSubmit={(event) => {
-          event.preventDefault();
-          // As OhMyGame's: the same name, or none, just closes.
-          if (!typed || typed === currentTitle) onClose();
-          else void save();
-        }}
-      >
-        {/* As OhMyGame's: the name alone, and why it couldn't be saved. Enter that ends an input method's word picks it. */}
-        <div className="ui-field">
-          <div className="ui-field-control">
-            <Input
-              ref={fieldRef}
-              aria-label={t("projectMenu.name")}
-              aria-describedby={failed ? "rename-project-error" : undefined}
-              aria-invalid={failed ? true : undefined}
-              placeholder={t("projects.untitled")}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              spellCheck={false}
-            />
-            {failed ? (
-              <p id="rename-project-error" className="ui-field-error">
-                {failed}
-              </p>
-            ) : null}
-          </div>
-        </div>
-      </form>
-    </Dialog>
   );
 }

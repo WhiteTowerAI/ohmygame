@@ -4,36 +4,39 @@
 // single-column README-first reader pane with Activation tucked into the underline tabs bar and quiet footer metadata).
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
-import { keepChoice, useChoice } from "../choices.ts";
+import { keepWindowChoice, useWindowChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
-import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
+import { engine, fileUrl, isGameProject, onNewEvents, type Project, projectClient, projectDisplayName, projectKind, skillCoverUrl, useCanManageHost } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { language, t, type Words, wordsIn } from "../i18n.ts";
-import { within } from "../paths.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
+import { allWords, language, t, type Words, wordsIn } from "../i18n.ts";
+import { shortFolderPath, within } from "../paths.ts";
+import { ArrowLeftRight, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
-import { PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
-import { SkillCategoryIcon, SkillTile } from "../skill-tile.tsx";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
+import { aggregateRunStatus, projectRunStatus, studioAttentionTone, useProjectAlerts } from "../run-alerts.ts";
+import { follow, PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { SkillTile } from "../skill-tile.tsx";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Skeleton, Switch, Tabs, Tooltip, useConfirm } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
+import { classifySkillStudioLifecycle } from "./project-refresh.ts";
 import {
   AddSkill,
-  cleanSkillReadme,
+  formatSkillDate,
+  formatSkillVersion,
   localizedText,
   type Market,
   type MarketCollection,
   MarketCover,
   type MarketReadmeTarget,
-  searchableWords,
   SkillDiscover,
   skillRepoLink,
   type Target,
   useMarketReadme,
 } from "./skill-discover.tsx";
+import { cleanSkillReadme, stripSkillFrontmatter } from "./skill-docs.ts";
 import { SkillPublish } from "./skill-publish.tsx";
-import { TryProject } from "./plugin-shared.tsx";
+import { followFromMine, StudioRunActivity, TryProject } from "./plugin-shared.tsx";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 type Scope = "builtin" | "plugin" | "global" | "project";
@@ -44,6 +47,7 @@ interface Skill {
   displayName?: Record<string, string>;
   summary?: Record<string, string>;
   categories?: string[];
+  displayVersion?: string;
   scope: Scope;
   plugin?: string;
   folder: string;
@@ -57,6 +61,10 @@ interface Skill {
   version?: string;
   installedAt?: string;
   update?: string;
+  updateDisplayVersion?: string;
+  updateAt?: string;
+  cover?: string;
+  coverVersion?: string;
   size?: number;
   scripts?: boolean;
 }
@@ -93,9 +101,39 @@ const sameSkill = (skill: Skill, root: string | undefined, chosen: Chosen | unde
   chosen?.kind === "skill" && chosen.name === skill.name && chosen.scope === skill.scope && chosen.plugin === skill.plugin && chosen.root === root;
 const samePack = (pack: InstalledPack, chosen: Chosen | undefined) =>
   chosen?.kind === "pack" && chosen.collectionId === pack.collection.id && chosen.scope === pack.scope && chosen.root === pack.root;
-const isGlobalDisabled = (skill: Skill) => skill.scope === "global" && skill.off === "disabled";
-/** The SKILL.md without its front matter, which the head shows as the name and description. */
-const body = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
+const isGlobalDisabled = (skill: Pick<Skill, "scope" | "off">) => skill.scope === "global" && skill.off === "disabled";
+
+function confirmExternalSkillStudio(
+  confirm: ReturnType<typeof useConfirm>[0],
+  name: string,
+  action: "copy" | "move",
+): Promise<boolean> {
+  return confirm({
+    title: t(action === "copy" ? "skills.copyToStudioTitle" : "skills.moveToStudioTitle", { name }),
+    description: t(action === "copy" ? "skills.copyToStudioHint" : "skills.moveToStudioHint"),
+    confirmLabel: t(action === "copy" ? "skills.copyToStudioAction" : "skills.moveToStudioAction"),
+  });
+}
+
+/** Accurate lifecycle summary for a Skill Studio row in Skills › Mine (count, draft/partial/disabled/activation mode). */
+function skillStudioLifecycleText(totalCount: number, linked: readonly Pick<Skill, "scope" | "off" | "mode">[]): string {
+  const state = classifySkillStudioLifecycle(totalCount, linked);
+  if (state.kind === "partial") return t("skills.linkedPartial", { linked: state.linkedCount, total: state.totalCount });
+  const countLabel = state.totalCount > 1 ? t("skillDiscover.count", { count: state.totalCount }) : undefined;
+  const label =
+    state.kind === "draft"
+      ? t("skills.studioDraft")
+      : state.kind === "disabled"
+        ? t("skills.disabled")
+        : state.kind === "partial-disabled"
+          ? t("skills.disabledPartial", { count: state.disabledCount })
+          : state.kind === "mixed"
+            ? t("skills.modeMixed")
+            : state.kind === "on-demand"
+              ? t("skills.modeOnDemand")
+              : t("skills.modeAlways");
+  return countLabel ? `${countLabel} · ${label}` : label;
+}
 
 type SkillsTab = "discover" | "installed" | "mine";
 
@@ -131,31 +169,58 @@ const DIR_WIDTH_MAX = 460;
 const DIR_WIDTH_KEY = "ohmygame:skills-dir-width";
 const clampDirWidth = (next: number) => Math.round(Math.max(DIR_WIDTH_MIN, Math.min(DIR_WIDTH_MAX, next)));
 
-/** Runs `skill_update` across one or more Skills, prompting once if any target has local edits. */
+/** Runs `skill_update` as one dependency-aware batch per installation scope, binding preview review tokens and naming locally edited targets. */
 async function runSkillUpdates(
-  targets: readonly { name: string; root?: string; project?: boolean }[],
+  targets: readonly { name: string; label?: string; root?: string; project?: boolean }[],
   prompt: { title: string; confirmLabel: string },
   confirm: ReturnType<typeof useConfirm>[0],
 ): Promise<boolean> {
-  let modified = false;
-  const pending: { name: string; root?: string; project?: boolean }[] = [];
+  const groups = new Map<string, { root?: string; project?: boolean; names: string[]; labels: Map<string, string> }>();
   for (const item of targets) {
-    const client = item.root ? projectClient(item.root) : engine;
-    try {
-      await client.run("skill_update", { name: item.name, ...(item.project ? { project: true } : {}) });
-    } catch (cause) {
-      if (!(cause instanceof ConfirmRequired)) throw cause;
-      pending.push(item);
-      const updates = (cause.confirm.data as { updates?: { modified?: boolean }[] }).updates ?? [];
-      if (updates.some((each) => each.modified)) modified = true;
+    const key = item.project ? (item.root ?? "project") : "global";
+    let group = groups.get(key);
+    if (!group) {
+      group = { root: item.root, project: item.project, names: [], labels: new Map() };
+      groups.set(key, group);
+    }
+    if (!group.labels.has(item.name)) {
+      group.names.push(item.name);
+      group.labels.set(item.name, item.label ?? item.name);
     }
   }
-  if (modified && !(await confirm({ title: prompt.title, description: t("skills.updateChanged"), confirmLabel: prompt.confirmLabel }))) {
+  const modifiedNames: string[] = [];
+  const pending: { targetInput: { name: string } | { names: string[] }; root?: string; project?: boolean; reviewId?: string }[] = [];
+  for (const group of groups.values()) {
+    const client = group.root ? projectClient(group.root) : engine;
+    const targetInput = group.names.length === 1 ? { name: group.names[0]! } : { names: group.names };
+    try {
+      await client.run("skill_update", { ...targetInput, ...(group.project ? { project: true } : {}) });
+    } catch (cause) {
+      if (!(cause instanceof ConfirmRequired)) throw cause;
+      const data = cause.confirm.data as { reviewId?: string; updates?: { name?: string; modified?: boolean }[] };
+      pending.push({ targetInput, root: group.root, project: group.project, ...(data.reviewId ? { reviewId: data.reviewId } : {}) });
+      for (const each of data.updates ?? []) {
+        if (each.modified && each.name) modifiedNames.push(group.labels.get(each.name) ?? each.name);
+      }
+    }
+  }
+  if (
+    modifiedNames.length &&
+    !(await confirm({
+      title: prompt.title,
+      description: targets.length > 1 ? t("skills.updateChangedNamed", { names: modifiedNames.join(", ") }) : t("skills.updateChanged"),
+      confirmLabel: prompt.confirmLabel,
+    }))
+  ) {
     return false;
   }
-  for (const item of pending) {
-    const client = item.root ? projectClient(item.root) : engine;
-    await client.run("skill_update", { name: item.name, ...(item.project ? { project: true } : {}) }, { yes: true });
+  for (const batch of pending) {
+    const client = batch.root ? projectClient(batch.root) : engine;
+    await client.run(
+      "skill_update",
+      { ...batch.targetInput, ...(batch.project ? { project: true } : {}), ...(batch.reviewId ? { reviewId: batch.reviewId } : {}) },
+      { yes: true },
+    );
   }
   return true;
 }
@@ -179,14 +244,17 @@ export function Skills() {
   const [updatingAll, setUpdatingAll] = useState(false);
   const [toggling, setToggling] = useState<string>();
   const [creating, setCreating] = useState(false);
-  const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
+  const [externalBusy, setExternalBusy] = useState<string>();
+  const keptDirWidth = Number(useWindowChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [resizingDir, setResizingDir] = useState(false);
   const dragStart = useRef<{ x: number; width: number } | null>(null);
   const [confirm, confirmDialog] = useConfirm();
+  const alerts = useProjectAlerts();
   const allProjects = useProjects();
   const projectList = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && isGameProject(project)), [allProjects]);
   const skillStudios = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && projectKind(project) === "skill"), [allProjects]);
+  const mineActivity = useMemo(() => aggregateRunStatus(alerts, skillStudios.map((studio) => studio.root)), [alerts, skillStudios]);
   const [tab, setTab] = useState<SkillsTab>(() => (chosenSkillFromQuery() ? "installed" : (skillTabFromQuery() ?? "discover")));
   const [discoverOpen, setDiscoverOpen] = useState(discoverOpenFromQuery);
   useEffect(() => {
@@ -211,10 +279,16 @@ export function Skills() {
   const projectsId = useId();
   const bundledId = useId();
   const { narrow } = useSidebarLayout();
+  const mountedRef = useRef(true);
+  const listSeq = useRef(0);
+  const marketSeq = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (active?: () => boolean) => {
+    const seq = ++listSeq.current;
+    const stillCurrent = () => seq === listSeq.current && mountedRef.current && (active ? active() : true);
     try {
       const [skills, installed] = await Promise.all([engine.run("skill_list", { everywhere: true }), engine.run("plugin_list", {}).catch(() => undefined)]);
+      if (!stillCurrent()) return;
       const data = skills.data as { skills: Skill[]; projects?: Listed["projects"] };
       setListed(keep("skills", { skills: data.skills, projects: data.projects ?? [] }));
       const named = ((installed?.data as { plugins?: { name: string; displayName?: Words; icon?: string }[] } | undefined)?.plugins ?? []).map(
@@ -223,15 +297,20 @@ export function Skills() {
       setPlugins(keep("skills:plugins", new Map(named)));
       setFailed(undefined);
     } catch (cause) {
-      setFailed(failure(cause));
+      if (stillCurrent()) setFailed(failure(cause));
     }
   }, []);
-  const loadMarket = useCallback(async (refresh = false) => {
+  const loadMarket = useCallback(async (refresh = false): Promise<boolean> => {
+    const seq = ++marketSeq.current;
     setMarketFailed(undefined);
     try {
-      setMarket(keep("skills:market", (await engine.run("skill_market", refresh ? { refresh: true } : {})).data as Market));
+      const data = (await engine.run("skill_market", refresh ? { refresh: true } : {})).data as Market;
+      if (seq !== marketSeq.current || !mountedRef.current) return false;
+      setMarket(keep("skills:market", data));
+      return true;
     } catch (cause) {
-      setMarketFailed(failure(cause));
+      if (seq === marketSeq.current && mountedRef.current) setMarketFailed(failure(cause));
+      return false;
     }
   }, []);
   const refreshAll = useCallback(async () => {
@@ -246,8 +325,19 @@ export function Skills() {
   }, [load, loadMarket]);
   const scheduleLoad = useCoalescedLoader(load);
   useEffect(() => {
+    mountedRef.current = true;
+    let active = true;
     scheduleLoad();
-    void loadMarket();
+    // Re-read installed update badges once the market index settles so stale disk caches never hide fresh updates.
+    void loadMarket().then((ok) => {
+      if (active && ok) scheduleLoad();
+    });
+    return () => {
+      active = false;
+      mountedRef.current = false;
+      listSeq.current++;
+      marketSeq.current++;
+    };
   }, [scheduleLoad, loadMarket]);
   useEffect(
     () =>
@@ -277,23 +367,25 @@ export function Skills() {
   /** Called by AddSkill (from + Add): installs and opens the new Skill in Installed. */
   const addedHere = async (name: string, target: Target) => {
     setAdding(undefined);
-    await Promise.all([load(), loadMarket()]);
+    await loadMarket();
+    await load();
     setTab("installed");
     setChosen({ kind: "skill", name, scope: target.scope, ...(target.scope === "project" ? { root: target.root } : {}) });
   };
   /** Called by Discover installs: refreshes market & installed state while letting the user keep browsing. */
   const installedFromDiscover = async () => {
-    await Promise.all([load(), loadMarket()]);
+    await loadMarket();
+    await load();
   };
 
   const outdatedAll = useMemo(() => {
-    const items: { skill: Skill; root?: string }[] = [];
+    const items: { skill: Skill; root?: string; projectName?: string }[] = [];
     for (const skill of listed?.skills ?? []) {
       if (skill.scope === "global" && skill.update) items.push({ skill });
     }
     for (const project of listed?.projects ?? []) {
       for (const skill of project.skills) {
-        if (skill.update) items.push({ skill, root: project.root });
+        if (skill.update) items.push({ skill, root: project.root, projectName: projectDisplayName(project) });
       }
     }
     return items;
@@ -306,11 +398,19 @@ export function Skills() {
     setFailed(undefined);
     try {
       const updated = await runSkillUpdates(
-        outdatedAll.map((item) => ({ name: item.skill.name, root: item.root, project: Boolean(item.root) })),
+        outdatedAll.map((item) => ({
+          name: item.skill.name,
+          label: item.projectName ? `${item.skill.name} (${item.projectName})` : item.skill.name,
+          root: item.root,
+          project: Boolean(item.root),
+        })),
         { title: t("skills.updateAllTitle", { count: outdatedAll.length }), confirmLabel: t("skills.updateAll") },
         confirm,
       );
-      if (updated) await Promise.all([load(), loadMarket()]);
+      if (updated) {
+        await loadMarket();
+        await load();
+      }
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -330,7 +430,7 @@ export function Skills() {
     const id = marketIdOf(skill);
     return id ? marketSkillById.get(id) : undefined;
   };
-  const coverOf = (skill: Skill) => marketEntryOf(skill)?.cover;
+  const coverOf = (skill: Skill, root?: string) => skillCoverUrl(skill, root) ?? marketEntryOf(skill)?.cover;
   const motionOf = (skill: Skill) => marketEntryOf(skill)?.motion;
   const marketReadmeTargetOf = (skill: Skill): MarketReadmeTarget | undefined => {
     const entry = marketEntryOf(skill);
@@ -388,7 +488,7 @@ export function Skills() {
   const words = query.trim().toLowerCase();
   const matches = (skill: Skill) =>
     !words ||
-    `${skill.name} ${skill.description} ${searchableWords(displayNameOf(skill))} ${searchableWords(summaryMapOf(skill))} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
+    `${skill.name} ${skill.description} ${allWords(displayNameOf(skill))} ${allWords(summaryMapOf(skill))} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
   const groupEntries = (skills: Skill[], scope: "global" | "project", root?: string): InstalledEntry[] => {
     const byPack = new Map<string, { collection: MarketCollection; skills: Skill[] }>();
     const singles: InstalledSingle[] = [];
@@ -406,7 +506,7 @@ export function Skills() {
     for (const { collection, skills: members } of byPack.values()) {
       const packMatches =
         !words ||
-        `${collection.title} ${collection.description} ${searchableWords(collection.displayName)} ${searchableWords(collection.summary)}`.toLowerCase().includes(words) ||
+        `${collection.title} ${collection.description} ${allWords(collection.displayName)} ${allWords(collection.summary)}`.toLowerCase().includes(words) ||
         members.some(matches);
       if (!packMatches) continue;
       // Lead skill first, then remaining skills in the collection's own order.
@@ -503,7 +603,7 @@ export function Skills() {
           aria-current={active ? "true" : undefined}
           onClick={() => setChosen({ kind: "pack", collectionId: pack.collection.id, scope: pack.scope, ...(pack.root ? { root: pack.root } : {}) })}
         >
-          <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} categories={packCategoriesOf(pack)} />
+          <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} />
           <span className="skills-dir-label">
             <span className="skills-dir-title">
               <span className="skills-dir-name">{packTitle}</span>
@@ -544,7 +644,7 @@ export function Skills() {
     const skillTitle = titleOf(skill);
     const skillDesc = summaryOf(skill);
     const pluginTile = pluginTileOf(skill);
-    const cover = coverOf(skill);
+    const cover = coverOf(skill, root);
     return (
       <li key={rowKey} className={`skills-dir-row${compact ? " is-compact" : ""}${disabled ? " is-disabled" : ""}`}>
         <button
@@ -553,13 +653,7 @@ export function Skills() {
           aria-current={open?.kind === "skill" && open.skill === skill && open.root === root ? "true" : undefined}
           onClick={() => setChosen({ kind: "skill", name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), ...(root ? { root } : {}) })}
         >
-          {compact && !cover && !pluginTile ? (
-            <span className="skills-dir-bare-icon" aria-hidden="true">
-              <SkillCategoryIcon categories={categoriesOf(skill)} size="sm" />
-            </span>
-          ) : (
-            <SkillTile slug={skill.name} name={skillTitle} cover={cover} categories={categoriesOf(skill)} plugin={pluginTile} />
-          )}
+          <SkillTile size={compact ? "sm" : "md"} slug={skill.name} name={skillTitle} cover={cover} plugin={pluginTile} />
           <span className="skills-dir-label">
             <span className="skills-dir-title">
               <span className="skills-dir-name">{skillTitle}</span>
@@ -600,7 +694,7 @@ export function Skills() {
   const saveDirWidth = (next: number) => {
     const clamped = clampDirWidth(next);
     setDirWidth(clamped);
-    keepChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
+    keepWindowChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
   };
   const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -746,16 +840,18 @@ export function Skills() {
                 narrow={narrow}
                 titleOf={titleOf}
                 summaryOf={summaryOf}
-                categoriesOf={categoriesOf}
+                coverOf={(skill) => coverOf(skill, open.pack.root)}
                 toggling={toggling !== undefined}
                 onToggle={(names, enabled) => toggleGlobal(`pack:${open.pack.collection.id}`, names, enabled)}
                 onOpenSkill={(skill) => setChosen({ kind: "skill", name: skill.name, scope: skill.scope, ...(open.pack.root ? { root: open.pack.root } : {}) })}
                 onChanged={async () => {
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
                 onRemoved={async () => {
                   setChosen(undefined);
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
               />
             </div>
@@ -766,7 +862,7 @@ export function Skills() {
                 skill={open.skill}
                 displayTitle={titleOf(open.skill)}
                 displaySummary={summaryOf(open.skill)}
-                cover={coverOf(open.skill)}
+                cover={coverOf(open.skill, open.root)}
                 motion={motionOf(open.skill)}
                 marketReadmeTarget={marketReadmeTargetOf(open.skill)}
                 categories={categoriesOf(open.skill)}
@@ -792,14 +888,16 @@ export function Skills() {
                 onToggleGlobal={open.skill.scope === "global" ? (enabled) => toggleGlobal(`skill:${open.skill.name}`, [open.skill.name], enabled) : undefined}
                 onRemoved={async () => {
                   setChosen(open.fromPack ? { kind: "pack", collectionId: open.fromPack.collection.id, scope: open.fromPack.scope, ...(open.fromPack.root ? { root: open.fromPack.root } : {}) } : undefined);
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
                 onMoved={async (next) => {
                   setChosen(next);
                   await load();
                 }}
                 onUpdated={async () => {
-                  await Promise.all([load(), loadMarket()]);
+                  await loadMarket();
+                  await load();
                 }}
               />
             </div>
@@ -809,46 +907,116 @@ export function Skills() {
     );
   };
 
-  // Mine: Skill Studio projects + external dev-linked Skills, aligned with Plugins › Mine.
+  // Mine: two clear sections — managed Skill Studios and externally dev-linked folders, aligned with Plugins › Mine.
+  const openExternalFolder = async (skill: Skill) => {
+    setFailed(undefined);
+    try {
+      await engine.run("skill_open", { name: skill.name, scope: "global" });
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  const transferExternalSkill = async (skill: Skill, action: "copy" | "move") => {
+    if (!(await confirmExternalSkillStudio(confirm, titleOf(skill), action))) return;
+    setExternalBusy(skill.name);
+    setFailed(undefined);
+    try {
+      const result = await engine.run("skill_studio", { name: skill.name, scope: "global", action });
+      const data = result.data as { projectName: string };
+      await refreshProjects();
+      navigate(projectPath({ name: data.projectName }));
+    } catch (cause) {
+      setFailed(failure(cause));
+      setExternalBusy(undefined);
+    }
+  };
+  const unlinkExternalSkill = async (skill: Skill) => {
+    const confirmed = await confirm({
+      title: t("skills.unlinkTitle", { name: titleOf(skill) }),
+      description: t("skills.unlinkHint"),
+      confirmLabel: t("skills.unlink"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setExternalBusy(skill.name);
+    setFailed(undefined);
+    try {
+      await engine.run("skill_remove", { name: skill.name }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setExternalBusy(undefined);
+    }
+  };
+
   const mine = () => {
     const devSkills = globalSkills.filter((skill) => skill.dev);
     const linkedInStudio = (studio: Project) => devSkills.filter((skill) => skill.source && within(studio.root, skill.source) !== undefined);
-    const studioRows = skillStudios.map((studio) => {
-      const linked = linkedInStudio(studio);
-      const info = studio.skillInfo;
-      const count = info?.skills.length ?? 0;
-      const title = projectDisplayName(studio);
-      const about = (info?.summary ? wordsIn(info.summary) : "") || info?.description || t("skills.studioDefaultAbout");
-      const cover = info?.cover ? fileUrl(studio.root, info.cover, info.coverVersion) : undefined;
-      return {
-        key: studio.root,
-        slug: info?.slug ?? studio.name,
-        title,
-        about,
-        cover,
-        count,
-        status: linked.length ? t("skills.studioInUse") : t("skills.studioDraft"),
-        linked: linked.length > 0,
-        open: () => navigate(projectPath(studio)),
-      };
-    });
+    const studioRows = skillStudios
+      .map((studio) => {
+        const linked = linkedInStudio(studio);
+        const info = studio.skillInfo;
+        const count = info?.skills.length ?? 0;
+        const title = projectDisplayName(studio);
+        const about = (info?.summary ? wordsIn(info.summary) : "") || info?.description || t("skills.studioDefaultAbout");
+        const cover = info?.cover ? fileUrl(studio.root, info.cover, info.coverVersion) : undefined;
+        const searchText = [
+          title,
+          about,
+          studio.name,
+          info?.slug,
+          info?.name,
+          allWords(info?.displayName),
+          allWords(info?.summary),
+          ...(info?.skills ?? []),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return {
+          key: studio.root,
+          slug: info?.slug ?? studio.name,
+          title,
+          about,
+          cover,
+          lifecycle: skillStudioLifecycleText(count, linked),
+          runStatus: projectRunStatus(alerts, studio.root),
+          href: projectPath(studio),
+          searchText,
+        };
+      })
+      .filter((row) => !words || row.searchText.includes(words));
+
     const externalDevRows = devSkills
       .filter((skill) => !skillStudios.some((studio) => skill.source && within(studio.root, skill.source) !== undefined))
-      .map((skill) => ({
-        key: `dev:${skill.name}`,
-        slug: skill.name,
-        title: titleOf(skill),
-        about: summaryOf(skill) || t("skills.noDescription"),
-        cover: coverOf(skill),
-        count: 1,
-        status: t("skills.studioInUse"),
-        linked: true,
-        open: () => {
-          setTab("installed");
-          setChosen({ kind: "skill", name: skill.name, scope: "global" });
-        },
-      }));
-    const rows = [...studioRows, ...externalDevRows].filter((row) => !words || `${row.title} ${row.about}`.toLowerCase().includes(words));
+      .map((skill) => {
+        const title = titleOf(skill);
+        const about = summaryOf(skill) || t("skills.noDescription");
+        const lifecycle = isGlobalDisabled(skill)
+          ? t("skills.disabled")
+          : skill.mode === "on-demand"
+            ? t("skills.modeOnDemand")
+            : t("skills.modeAlways");
+        const searchText = [title, about, skill.name, skill.description, skill.source, allWords(displayNameOf(skill)), allWords(summaryMapOf(skill))]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return {
+          key: `dev:${skill.name}`,
+          skill,
+          slug: skill.name,
+          title,
+          about,
+          cover: coverOf(skill),
+          lifecycle,
+          sourcePath: skill.source ? shortFolderPath(skill.source) : undefined,
+          detailHref: `/skills?${new URLSearchParams({ name: skill.name, scope: "global" })}`,
+          searchText,
+        };
+      })
+      .filter((row) => !words || row.searchText.includes(words));
+
     const createPrimary = (
       <Button variant="primary" icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating || !local} onClick={() => void createWithAi()}>
         {t("skills.makeWithAi")}
@@ -859,7 +1027,7 @@ export function Skills() {
         {t("skills.makeWithAi")}
       </Button>
     );
-    if (!rows.length) {
+    if (!studioRows.length && !externalDevRows.length) {
       return words ? (
         <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} />
       ) : (
@@ -868,34 +1036,103 @@ export function Skills() {
     }
     return (
       <div className="skills-mine">
-        <section className="skills-mine-section" aria-label={t("skills.mineTab")}>
-          <div className="skills-mine-head">
-            <h2>{t("skills.mineTab")}</h2>
-            {local ? createSecondary : null}
-          </div>
-          <div className="skills-store-list" role="list">
-            {rows.map((row) => (
-              <div key={row.key} className="skills-store-row" role="listitem">
-                <button className="skills-row-main" type="button" onClick={row.open}>
-                  <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" preferMonogram />
-                  <span className="skills-row-body">
-                    <span className="skills-row-title-line">
-                      <strong className="skills-row-name">{row.title}</strong>
-                      <span className={`skills-pill${row.linked ? " is-accent" : ""}`}>{row.status}</span>
-                    </span>
-                    <span className="skills-row-desc">{row.about}</span>
-                    {row.count > 1 ? <span className="skills-row-meta">{t("skillDiscover.count", { count: row.count })}</span> : null}
-                  </span>
-                </button>
-                <div className="skills-row-action">
-                  <button type="button" className="skills-action-pill is-open" onClick={row.open}>
-                    {t("skills.open")}
-                  </button>
-                </div>
+        {studioRows.length || !words ? (
+          <section className="skills-mine-section" aria-label={t("skills.mineStudios")}>
+            <div className="skills-mine-head">
+              <h2>{t("skills.mineStudios")}</h2>
+              {local ? createSecondary : null}
+            </div>
+            {studioRows.length ? (
+              <div className="skills-store-list" role="list">
+                {studioRows.map((row) => (
+                  <div key={row.key} className="skills-store-row" role="listitem">
+                    <a className="skills-row-main" href={row.href} onClick={(event) => follow(event, row.href)}>
+                      <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" />
+                      <span className="skills-row-body">
+                        <span className="skills-row-title-line">
+                          <strong className="skills-row-name">{row.title}</strong>
+                        </span>
+                        <span className="skills-row-desc">{row.about}</span>
+                        <span className="skills-row-meta">
+                          {row.runStatus ? (
+                            <>
+                              <StudioRunActivity status={row.runStatus} />
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                            </>
+                          ) : null}
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                        </span>
+                      </span>
+                    </a>
+                    <div className="skills-row-action">
+                      <button type="button" className="skills-action-pill is-open" onClick={() => navigate(row.href)}>
+                        {t("skills.open")}
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
+            ) : null}
+          </section>
+        ) : null}
+        {externalDevRows.length ? (
+          <section className="skills-mine-section" aria-label={t("skills.mineLinked")}>
+            <div className="skills-mine-head">
+              <h2>{t("skills.mineLinked")}</h2>
+            </div>
+            <div className="skills-store-list" role="list">
+              {externalDevRows.map((row) => {
+                const busy = externalBusy === row.skill.name;
+                return (
+                  <div key={row.key} className="skills-store-row" role="listitem">
+                    <a className="skills-row-main" href={row.detailHref} onClick={(event) => followFromMine(row.detailHref, event)}>
+                      <SkillTile slug={row.slug} name={row.title} cover={row.cover} size="lg" />
+                      <span className="skills-row-body">
+                        <span className="skills-row-title-line">
+                          <strong className="skills-row-name">{row.title}</strong>
+                        </span>
+                        <span className="skills-row-desc">{row.about}</span>
+                        <span className="skills-row-meta">
+                          <span className="mine-meta-text">{row.lifecycle}</span>
+                          {row.sourcePath ? (
+                            <>
+                              <span className="mine-meta-sep" aria-hidden="true">·</span>
+                              <span className="mine-meta-path" title={row.skill.source}>
+                                {row.sourcePath}
+                              </span>
+                            </>
+                          ) : null}
+                        </span>
+                      </span>
+                    </a>
+                    <div className="skills-row-action">
+                      <button type="button" className="skills-action-pill is-open" disabled={busy} onClick={() => followFromMine(row.detailHref)}>
+                        {t("skills.view")}
+                      </button>
+                      {local ? (
+                        <DropdownMenu
+                          placement="bottom-end"
+                          items={[
+                            { label: t("skills.showInFolder"), icon: <FolderOpen size="sm" />, disabled: busy, onSelect: () => void openExternalFolder(row.skill) },
+                            { label: t("skills.copyToStudio"), icon: <Copy size="sm" />, disabled: busy, onSelect: () => void transferExternalSkill(row.skill, "copy") },
+                            { label: t("skills.moveToStudio"), icon: <ArrowLeftRight size="sm" />, disabled: busy, onSelect: () => void transferExternalSkill(row.skill, "move") },
+                            "separator",
+                            { label: t("skills.unlink"), icon: <Trash2 size="sm" />, danger: true, disabled: busy, onSelect: () => void unlinkExternalSkill(row.skill) },
+                          ]}
+                          trigger={(props) => (
+                            <IconButton {...props} size="sm" label={t("skills.more", { name: row.title })} disabled={busy}>
+                              {busy ? <Spinner size="xs" /> : <MoreHorizontal size="md" />}
+                            </IconButton>
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
       </div>
     );
   };
@@ -920,7 +1157,12 @@ export function Skills() {
               tabs={[
                 { value: "discover", label: t("skills.discoverTab") },
                 { value: "installed", label: t("skills.installedTab"), attention: hasUpdates ? t("skills.updatesAvailable") : undefined },
-                { value: "mine", label: t("skills.mineTab") },
+                {
+                  value: "mine",
+                  label: t("skills.mineTab"),
+                  attention: mineActivity ? t(`projectCard.${mineActivity}`) : undefined,
+                  attentionTone: studioAttentionTone(mineActivity),
+                },
               ]}
             />
           }
@@ -1010,7 +1252,7 @@ function InstalledCollectionPage({
   narrow,
   titleOf,
   summaryOf,
-  categoriesOf,
+  coverOf,
   toggling,
   onToggle,
   onOpenSkill,
@@ -1023,7 +1265,7 @@ function InstalledCollectionPage({
   narrow: boolean;
   titleOf: (skill: Skill) => string;
   summaryOf: (skill: Skill) => string;
-  categoriesOf: (skill: Skill) => readonly string[] | undefined;
+  coverOf: (skill: Skill) => string | undefined;
   toggling: boolean;
   onToggle: (names: string[], enabled: boolean) => Promise<void>;
   onOpenSkill: (skill: Skill) => void;
@@ -1094,9 +1336,7 @@ function InstalledCollectionPage({
         return (
           <li key={skill.name} className={`skills-open-item${skillDisabled ? " is-disabled" : ""}`}>
             <button type="button" className="skills-open-row" onClick={() => onOpenSkill(skill)}>
-              <span className="skills-open-row-mark" aria-hidden="true">
-                <SkillCategoryIcon categories={categoriesOf(skill)} size="sm" />
-              </span>
+              <SkillTile slug={skill.name} name={memberTitle} cover={coverOf(skill)} />
               <span className="skills-open-row-text">
                 <strong>
                   {memberTitle}
@@ -1127,7 +1367,7 @@ function InstalledCollectionPage({
   return (
     <article className="skills-reader-article">
       <header className="skills-reader-head">
-        <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} categories={categories} size="lg" />
+        <SkillTile slug={pack.collection.id} name={packTitle} cover={pack.collection.cover} size="lg" />
         <div className="skills-reader-head-copy">
           <h1>
             <span>{packTitle}</span>
@@ -1294,7 +1534,7 @@ function SkillPage({
   onMoved: (next: Chosen) => Promise<void>;
   onUpdated: () => Promise<void>;
 }) {
-  const [shown, setShown] = useState<{ skill?: Skill; text: string; readme?: string; readmeFile?: string; files: string[] }>();
+  const [shown, setShown] = useState<{ skill?: Skill; text?: string; readme?: string; readmeFile?: string; files: string[] }>();
   const [failed, setFailed] = useState<string>();
   const [tab, setTab] = useState<"about" | "files">("about");
   const [descExpanded, setDescExpanded] = useState(false);
@@ -1313,7 +1553,8 @@ function SkillPage({
   const removable = manageable && !claudeOnly;
   const detailed = shown?.skill ?? skill;
   const devStudio = skill.scope === "global" && skill.dev && skill.source ? studios.find((each) => within(each.root, skill.source!) !== undefined) : undefined;
-  const canEditOwnGlobal = local && skill.scope === "global" && isOwn(skill);
+  const externalDev = Boolean(local && skill.scope === "global" && skill.dev && !devStudio);
+  const canEditOwnGlobal = local && skill.scope === "global" && isOwn(skill) && !skill.dev;
   const ownBeside = beside.filter((each) => isOwn(each) && each.scope === skill.scope);
   // Drive update availability from the refreshed `skill_list` entry rather than a cached `skill_show` snapshot.
   const availableUpdate = skill.update;
@@ -1336,6 +1577,9 @@ function SkillPage({
       setFailed(failure(cause));
       setStudioBusy(false);
     }
+  };
+  const confirmExternalStudio = async (action: "copy" | "move") => {
+    if (await confirmExternalSkillStudio(confirm, displayTitle, action)) await openInStudio(action);
   };
   const changeGlobalMode = async (mode: "always" | "on-demand") => {
     setModeBusy(true);
@@ -1366,7 +1610,7 @@ function SkillPage({
   useEffect(() => {
     let current = true;
     client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), locale }).then(
-      (result) => current && setShown(result.data as { skill?: Skill; text: string; readme?: string; readmeFile?: string; files: string[] }),
+      (result) => current && setShown(result.data as { skill?: Skill; text?: string; readme?: string; readmeFile?: string; files: string[] }),
       (cause: unknown) => current && setFailed(failure(cause)),
     );
     return () => {
@@ -1376,7 +1620,20 @@ function SkillPage({
 
   const remove = async () => {
     const project = skill.scope === "project";
-    if (!(await confirm({ title: t("skills.removeTitle", { name: skill.name }), description: project ? t("skills.removeFromProject", { project: usedIn }) : t("skills.removeFromEveryProject"), confirmLabel: t("skills.remove"), danger: true }))) return;
+    const confirmed = skill.dev
+      ? await confirm({
+          title: t("skills.unlinkTitle", { name: displayTitle }),
+          description: t("skills.unlinkHint"),
+          confirmLabel: t("skills.unlink"),
+          danger: true,
+        })
+      : await confirm({
+          title: t("skills.removeTitle", { name: skill.name }),
+          description: project ? t("skills.removeFromProject", { project: usedIn }) : t("skills.removeFromEveryProject"),
+          confirmLabel: t("skills.remove"),
+          danger: true,
+        });
+    if (!confirmed) return;
     try {
       await client.run("skill_remove", { name: skill.name, ...(project ? { project: true } : {}) }, { yes: true });
       await onRemoved();
@@ -1432,12 +1689,25 @@ function SkillPage({
   const source = detailed.id ? `${t("skills.sourceMarket")} · ${detailed.id}` : detailed.source;
   const sourceHref = githubRepoUrl(detailed.source);
   const globallyDisabled = isGlobalDisabled(skill);
-  const marketReadme = useMarketReadme(shown && !shown.readme?.trim() ? marketReadmeTarget : undefined);
-  const aboutMarkdown = shown ? cleanSkillReadme(shown.readme?.trim() || marketReadme.text || body(shown.text)) : "";
+  const localReadme = shown?.readme ? cleanSkillReadme(shown.readme) : "";
+  const marketReadme = useMarketReadme(shown && !localReadme ? marketReadmeTarget : undefined);
+  const waitingMarketReadme = Boolean(shown && !localReadme && marketReadme.loading);
+  const aboutMarkdown =
+    shown && !waitingMarketReadme
+      ? localReadme || cleanSkillReadme(marketReadme.text || "") || cleanSkillReadme(stripSkillFrontmatter(shown.text ?? ""))
+      : "";
   const activeMode = skill.mode ?? "always";
 
   const summaryText = displaySummary || t("skills.noDescription");
   const longSummary = summaryText.length > 120;
+  const currentVersion = detailed.displayVersion;
+  const nextVersion = skill.updateDisplayVersion;
+  const updateDate = formatSkillDate(skill.updateAt);
+  const versionMeta = currentVersion
+    ? availableUpdate && nextVersion && nextVersion !== currentVersion
+      ? `${formatSkillVersion(currentVersion)} → ${formatSkillVersion(nextVersion)}`
+      : formatSkillVersion(currentVersion)
+    : undefined;
 
   return (
     <article className="skills-reader-article">
@@ -1448,7 +1718,7 @@ function SkillPage({
         </button>
       ) : null}
       <header className="skills-reader-head">
-        <SkillTile slug={skill.name} name={displayTitle} cover={cover} categories={categories} plugin={pluginTile} size="lg" />
+        <SkillTile slug={skill.name} name={displayTitle} cover={cover} plugin={pluginTile} size="lg" />
         <div className="skills-reader-head-copy">
           <h1>
             <span>{displayTitle}</span>
@@ -1464,6 +1734,12 @@ function SkillPage({
           </div>
           <div className="skills-meta-strip">
             <span>{usedIn}</span>
+            {versionMeta ? <span className="plugins-mono">{versionMeta}</span> : null}
+            {!versionMeta && availableUpdate && updateDate ? (
+              <span>
+                {t("skills.updated")} {updateDate}
+              </span>
+            ) : null}
             {typeof detailed.size === "number" ? <span>{formatBytes(detailed.size)}</span> : null}
             {detailed.scripts ? <span>{t("skills.scriptsHint")}</span> : null}
             {claudeOnly ? <span>{t("skills.claudeOnly")}</span> : null}
@@ -1509,16 +1785,21 @@ function SkillPage({
               items={[
                 ...(devStudio
                   ? [{ label: t("skills.editInStudio"), icon: <Sparkles size="sm" />, onSelect: () => navigate(projectPath(devStudio)) }]
-                  : canEditOwnGlobal
-                    ? [{ label: t("skills.editInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("move") }]
-                    : skill.scope === "project"
-                      ? [{ label: t(claudeOnly ? "skills.importToStudio" : "skills.openInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => setPromoting(true) }]
-                      : [{ label: t("skills.forkToStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("copy") }]),
+                  : externalDev
+                    ? [
+                        { label: t("skills.copyToStudio"), icon: <Copy size="sm" />, disabled: studioBusy, onSelect: () => void confirmExternalStudio("copy") },
+                        { label: t("skills.moveToStudio"), icon: <ArrowLeftRight size="sm" />, disabled: studioBusy, onSelect: () => void confirmExternalStudio("move") },
+                      ]
+                    : canEditOwnGlobal
+                      ? [{ label: t("skills.editInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("move") }]
+                      : skill.scope === "project"
+                        ? [{ label: t(claudeOnly ? "skills.importToStudio" : "skills.openInStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => setPromoting(true) }]
+                        : [{ label: t("skills.forkToStudio"), icon: <Sparkles size="sm" />, disabled: studioBusy, onSelect: () => void openInStudio("copy") }]),
                 ...(manageable && isOwn(skill) ? [{ label: t("skillPublish.action"), onSelect: () => setPublishing(true) }] : []),
                 ...(manageable && !claudeOnly && skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }] : []),
-                ...(manageable && !claudeOnly && skill.scope === "global" && projects.length ? [{ label: t("skills.moveToProject"), onSelect: () => setMoving(true) }] : []),
+                ...(manageable && !claudeOnly && !skill.dev && skill.scope === "global" && projects.length ? [{ label: t("skills.moveToProject"), onSelect: () => setMoving(true) }] : []),
                 ...(manageable ? [{ label: t("skills.showInFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }] : []),
-                ...(removable ? ["separator" as const, { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }] : []),
+                ...(removable ? ["separator" as const, { label: t(skill.dev ? "skills.unlink" : "skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }] : []),
               ]}
               trigger={(props) => (
                 <IconButton {...props} label={t("skills.more", { name: skill.name })}>
@@ -1584,9 +1865,20 @@ function SkillPage({
               <MarketCover cover={cover} motion={motion} categories={categories} large />
             </div>
           ) : null}
-          <div className="skill-markdown">
-            <Markdown text={aboutMarkdown} levels />
-          </div>
+          {waitingMarketReadme ? (
+            <div className="skills-m2-readme-skeleton" aria-hidden="true">
+              <Skeleton width="42%" height={18} />
+              <Skeleton width="100%" height={14} />
+              <Skeleton width="92%" height={14} />
+              <Skeleton width="76%" height={14} />
+            </div>
+          ) : aboutMarkdown ? (
+            <div className="skill-markdown">
+              <Markdown text={aboutMarkdown} levels />
+            </div>
+          ) : (
+            <p className="skill-files-none">{t("skills.noPreview")}</p>
+          )}
         </div>
       ) : null}
       {shown && tab === "files" ? (
@@ -1775,7 +2067,7 @@ function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Sk
           <p className="skill-files-none">{t("skills.noPreview")}</p>
         ) : /\.(?:md|markdown)$/i.test(activeFile) ? (
           <div className="skill-markdown">
-            <Markdown text={activeFile === "SKILL.md" ? body(view.text) : view.text} levels />
+            <Markdown text={activeFile === "SKILL.md" ? stripSkillFrontmatter(view.text) : view.text} levels />
           </div>
         ) : (
           <pre className="skill-files-text">{view.text}</pre>

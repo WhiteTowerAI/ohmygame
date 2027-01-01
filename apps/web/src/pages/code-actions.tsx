@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { ago, isLocal, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Code2, Copy, ExternalLink, FilePlus, FileText, FolderOpen, FolderPlus, Pencil, Play, RotateCcw, Trash2 } from "../icons.ts";
+import { Code2, Copy, ExternalLink, Eye, FilePlus, FileText, FolderOpen, FolderPlus, Pencil, Play, RotateCcw, Trash2 } from "../icons.ts";
 import { Button, Dialog, Empty, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
 
 export interface FileTarget {
@@ -51,6 +51,7 @@ export function useFileActions(
     onRenamed,
     onDeleted,
     previewHtml,
+    previewDocument,
   }: {
     selected: string | undefined;
     onSelect: (path: string | undefined) => void;
@@ -58,6 +59,7 @@ export function useFileActions(
     onRenamed?: (from: string, to: string) => void;
     onDeleted?: (path: string) => void;
     previewHtml?: (path: string) => (() => void) | undefined;
+    previewDocument?: (path: string) => (() => void) | undefined;
   },
 ) {
   const client = useMemo(() => projectClient(root), [root]);
@@ -146,8 +148,12 @@ export function useFileActions(
   const menu = (target?: FileTarget, extra?: MenuEntry[]): MenuEntry[] => {
     const at = target ? (target.folder ? target.path : parentOf(target.path)) : "";
     const opens = target ? openItems(target) : [];
-    const preview = target && !target.folder ? previewHtml?.(target.path) : undefined;
-    const previewItems: MenuEntry[] = preview ? [{ label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: preview }] : [];
+    const previewDoc = target && !target.folder ? previewDocument?.(target.path) : undefined;
+    const previewGame = target && !target.folder ? previewHtml?.(target.path) : undefined;
+    const previewItems: MenuEntry[] = [
+      ...(previewDoc ? [{ label: t("files.preview"), icon: <Eye size="sm" />, onSelect: previewDoc }] : []),
+      ...(previewGame ? [{ label: t("files.previewInGame"), icon: <Play size="sm" />, onSelect: previewGame }] : []),
+    ];
     const protection = target ? fileProtection(target.path) : false;
     if (target && protection === "own") {
       return [...previewItems, ...(previewItems.length ? ["separator" as const] : []), copyPathItem(target), ...(opens.length ? ["separator" as const, ...opens] : [])];
@@ -218,12 +224,12 @@ function NameDialog({ title, initial, onClose, onSave }: { title: string; initia
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
       size="sm"
       title={title}
       footer={
         <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
           <Button variant="primary" type="submit" form="file-name" disabled={busy || !typed}>
             {t("common.save")}
           </Button>

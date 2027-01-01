@@ -4,6 +4,12 @@
 import { isDedicatedAudioRelayModel, type ChatModel, type RelayModel } from "@omg/protocol";
 import { type CustomLanguageApi, type CustomModelConfig, inferModelConfig, type PiModelWireExtras, toPiModel } from "../providers/custom.ts";
 import {
+  CHAT_ENDPOINT_TYPES,
+  DEDICATED_NON_CHAT_ENDPOINT_TYPES,
+  IMAGE_ENDPOINT_TYPES,
+  VIDEO_ENDPOINT_TYPES,
+} from "../providers/endpoint-types.ts";
+import {
   type PiBuiltinModelCompat,
   type PiBuiltinModelIndex,
   type PiThinkingLevel,
@@ -16,33 +22,15 @@ export const GATEWAY_PATH = "/gateway";
 export const GATEWAY_KEY_VARIABLE = "OMG_GATEWAY_KEY";
 const OWN_MODEL_PREFIX = "ohmygame/";
 
-const CHAT_ENDPOINTS = new Set(["openai", "openai-response", "anthropic", "gemini"]);
-const DEDICATED_NON_CHAT_ENDPOINTS = new Set([
-  "image-generation",
-  "openai-video",
-  "video-generation",
-  "embeddings",
-  "rerank",
-  "jina-rerank",
-  "tts",
-  "stt",
-  "audio-generation",
-  "moderation",
-]);
-
 export const isOwnModel = (model: string | undefined): boolean => Boolean(model?.startsWith(OWN_MODEL_PREFIX));
 export const relayModelId = (model: string): string => (isOwnModel(model) ? model.slice(OWN_MODEL_PREFIX.length) : model);
 
 function isImageRelayModel(model: RelayModel): boolean {
-  return model.modalities.output.includes("image") || model.endpoints.includes("image-generation");
+  return model.modalities.output.includes("image") || model.endpoints.some((endpoint) => IMAGE_ENDPOINT_TYPES.has(endpoint));
 }
 
 function isVideoRelayModel(model: RelayModel): boolean {
-  return (
-    model.modalities.output.includes("video") ||
-    model.endpoints.includes("video-generation") ||
-    model.endpoints.includes("openai-video")
-  );
+  return model.modalities.output.includes("video") || model.endpoints.some((endpoint) => VIDEO_ENDPOINT_TYPES.has(endpoint));
 }
 
 function is3DRelayModel(model: RelayModel): boolean {
@@ -60,8 +48,8 @@ function isChatRelayModel(model: RelayModel): boolean {
   if (!model.modalities.output.includes("text")) return false;
   if (!model.endpoints.length) return false;
   return (
-    !model.endpoints.some((endpoint) => DEDICATED_NON_CHAT_ENDPOINTS.has(endpoint)) &&
-    model.endpoints.some((endpoint) => CHAT_ENDPOINTS.has(endpoint))
+    !model.endpoints.some((endpoint) => DEDICATED_NON_CHAT_ENDPOINT_TYPES.has(endpoint)) &&
+    model.endpoints.some((endpoint) => CHAT_ENDPOINT_TYPES.has(endpoint))
   );
 }
 

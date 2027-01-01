@@ -1,10 +1,11 @@
 {
   "name": "meshy",
   "displayName": "Meshy",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": {"en": "Meshy 3D models, retexturing, remeshing, rigging and animation on your Meshy account", "zh-CN": "Meshy 用文字或图片生成 3D 模型，并支持重绘贴图、重构网格、绑定与动画，使用你的 Meshy 账号"},
   "try": [{"en": "Use Meshy to create a 3D wooden barrel model for this level and save it as a GLB.", "zh-CN": "用 Meshy 为当前关卡制作一个木桶 3D 模型，并保存为 GLB 文件。"}],
   "icon": "assets/icon.svg",
+  "categories": ["model", "3d"],
   "secrets": {
     "apiKey": { "about": {"en": "Meshy API key, from meshy.ai/settings/api", "zh-CN": "Meshy API 密钥，在 meshy.ai/settings/api 获取"}, "hosts": ["api.meshy.ai"] }
   },

@@ -8,6 +8,12 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "../core/stored.ts";
+import {
+  CHAT_ENDPOINT_TYPE_TO_API,
+  IMAGE_ENDPOINT_TYPES,
+  UNSUPPORTED_NON_CHAT_ENDPOINT_TYPES,
+  VIDEO_ENDPOINT_TYPES,
+} from "./endpoint-types.ts";
 import type { PiBuiltinModelCompat, PiThinkingLevelMap } from "./pi-runtime.ts";
 
 /** Language model wire APIs Pi speaks for custom providers. */
@@ -236,10 +242,23 @@ function cleanDurations(value: unknown): number[] | undefined {
   return kept.length ? kept : undefined;
 }
 
-function cleanImageUsage(raw: unknown): CustomImageUsage | undefined {
+function resolveMediaProtocol<T extends string>(raw: unknown, allowed: ReadonlySet<string>, fallback: T): { protocol: T; unknown: boolean } | undefined {
+  if (raw === undefined) return { protocol: fallback, unknown: false };
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return { protocol: trimmed as T, unknown: !allowed.has(trimmed) };
+}
+
+function cleanImageUsage(raw: unknown, preserveUnknown = false): CustomImageUsage | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
-  const protocol = typeof value.protocol === "string" && IMAGE_PROTOCOL_SET.has(value.protocol) ? (value.protocol as CustomImageProtocol) : "openai-images";
+  const resolved = resolveMediaProtocol<CustomImageProtocol>(value.protocol, IMAGE_PROTOCOL_SET, "openai-images");
+  if (!resolved) return undefined;
+  if (resolved.unknown) {
+    return preserveUnknown ? ({ ...(value as unknown as CustomImageUsage), protocol: resolved.protocol }) : undefined;
+  }
+  const protocol = resolved.protocol;
   const baseUrl = optionalBaseUrl(value.baseUrl);
   const aspectRatios = cleanStringList(value.aspectRatios, IMAGE_RATIO_SET);
   const resolutions = cleanStringList(value.resolutions, IMAGE_RES_SET);
@@ -253,10 +272,15 @@ function cleanImageUsage(raw: unknown): CustomImageUsage | undefined {
   };
 }
 
-function cleanVideoUsage(raw: unknown): CustomVideoUsage | undefined {
+function cleanVideoUsage(raw: unknown, preserveUnknown = false): CustomVideoUsage | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
-  const protocol = typeof value.protocol === "string" && VIDEO_PROTOCOL_SET.has(value.protocol) ? (value.protocol as CustomVideoProtocol) : "openrouter-videos";
+  const resolved = resolveMediaProtocol<CustomVideoProtocol>(value.protocol, VIDEO_PROTOCOL_SET, "openrouter-videos");
+  if (!resolved) return undefined;
+  if (resolved.unknown) {
+    return preserveUnknown ? ({ ...(value as unknown as CustomVideoUsage), protocol: resolved.protocol }) : undefined;
+  }
+  const protocol = resolved.protocol;
   const baseUrl = optionalBaseUrl(value.baseUrl);
   const aspectRatios = cleanStringList(value.aspectRatios, VIDEO_RATIO_SET);
   const resolutions = cleanStringList(value.resolutions, VIDEO_RES_SET);
@@ -302,8 +326,8 @@ function modelKinds(providerApi: CustomApi, config?: CustomModelConfig): CustomU
   const usages = effectiveUsages(providerApi, config);
   const kinds: CustomUsageKind[] = [];
   if (usages.language) kinds.push("language");
-  if (usages.image) kinds.push("image");
-  if (usages.video) kinds.push("video");
+  if (usages.image && IMAGE_PROTOCOL_SET.has(usages.image.protocol)) kinds.push("image");
+  if (usages.video && VIDEO_PROTOCOL_SET.has(usages.video.protocol)) kinds.push("video");
   return kinds;
 }
 
@@ -328,7 +352,7 @@ export function providerImageModels(provider: Pick<CustomProvider, "api" | "mode
   for (const id of provider.models) {
     const config = own(provider.modelConfigs, id);
     const usage = effectiveUsages(provider.api, config).image;
-    if (usage) list.push({ id, ...(config?.name ? { name: config.name } : {}), usage });
+    if (usage && IMAGE_PROTOCOL_SET.has(usage.protocol)) list.push({ id, ...(config?.name ? { name: config.name } : {}), usage });
   }
   return list;
 }
@@ -339,15 +363,16 @@ export function providerVideoModels(provider: Pick<CustomProvider, "api" | "mode
   for (const id of provider.models) {
     const config = own(provider.modelConfigs, id);
     const usage = effectiveUsages(provider.api, config).video;
-    if (usage) list.push({ id, ...(config?.name ? { name: config.name } : {}), usage });
+    if (usage && VIDEO_PROTOCOL_SET.has(usage.protocol)) list.push({ id, ...(config?.name ? { name: config.name } : {}), usage });
   }
   return list;
 }
 
 /** Sanitizes a per-model override object; returns undefined when empty. */
-export function cleanModelConfig(raw: unknown, api?: CustomApi): CustomModelConfig | undefined {
+export function cleanModelConfig(raw: unknown, api?: CustomApi, options?: { preserveUnknownProtocols?: boolean }): CustomModelConfig | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
+  const preserveUnknown = Boolean(options?.preserveUnknownProtocols);
   const out: CustomModelConfig = {};
   if (typeof value.name === "string" && value.name.trim()) out.name = value.name.trim().slice(0, 80);
 
@@ -356,9 +381,9 @@ export function cleanModelConfig(raw: unknown, api?: CustomApi): CustomModelConf
     const rawUsages = value.usages as Record<string, unknown>;
     const cleaned: CustomModelUsages = {};
     if (rawUsages.language === true) cleaned.language = true;
-    const image = cleanImageUsage(rawUsages.image);
+    const image = cleanImageUsage(rawUsages.image, preserveUnknown);
     if (image) cleaned.image = image;
-    const video = cleanVideoUsage(rawUsages.video);
+    const video = cleanVideoUsage(rawUsages.video, preserveUnknown);
     if (video) cleaned.video = video;
     explicitUsages = cleaned;
     if (!isDefaultUsages(cleaned, api)) out.usages = cleaned;
@@ -411,13 +436,14 @@ export function pruneModelConfigs(
   models: readonly string[],
   api?: CustomApi,
   configs?: Record<string, CustomModelConfig>,
+  options?: { preserveUnknownProtocols?: boolean },
 ): Record<string, CustomModelConfig> | undefined {
   if (!configs) return undefined;
   const allowed = new Set(models);
   const kept: [string, CustomModelConfig][] = [];
   for (const [id, raw] of Object.entries(configs)) {
     if (!allowed.has(id)) continue;
-    const clean = cleanModelConfig(raw, api);
+    const clean = cleanModelConfig(raw, api, options);
     if (clean) kept.push([id, clean]);
   }
   return kept.length ? Object.fromEntries(kept) : undefined;
@@ -460,8 +486,20 @@ export function inferModelConfig(id: string): CustomModelConfig | undefined {
   return undefined;
 }
 
-const isOpenRouterUrl = (url?: string) => Boolean(url && /(?:^|\.)openrouter\.ai\b/i.test(url));
-const isVolcengineUrl = (url?: string) => Boolean(url && /(?:volces\.com|volcengine\.com|bytepluses\.com)\b/i.test(url));
+/** Returns true when `url`'s parsed hostname equals `domain` or is a subdomain of `domain`. */
+export function matchesHostDomain(url: string | undefined, domain: string): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === domain || host.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+}
+
+const isOpenRouterUrl = (url?: string) => matchesHostDomain(url, "openrouter.ai");
+const isVolcengineUrl = (url?: string) =>
+  matchesHostDomain(url, "volces.com") || matchesHostDomain(url, "volcengine.com") || matchesHostDomain(url, "bytepluses.com");
 
 function defaultImageProtocolFor(url?: string, api?: CustomApi): CustomImageProtocol {
   if (api === "google-generative-ai") return "gemini-generate-content";
@@ -517,7 +555,7 @@ function detectVideoProtocol(id: string, url?: string): CustomVideoProtocol | un
  * that cannot be used directly for chat, image, or video generation.
  */
 function namedNotForChat(id: string): boolean {
-  return /(?:^|[/_.:-])(?:(?:embed|embedding|embeddings|rerank|reranker|bge|tts|stt|asr|whisper|transcribe|transcription|moderation|realtime|audio-preview)(?=$|[\d/_.:-])|sensevoice|cosyvoice|fish-speech)/i.test(
+  return /(?:^|[/_.:-])(?:(?:embed|embedding|embeddings|rerank|reranker|bge|tts|stt|asr|whisper|transcribe|transcription|moderation|realtime|audio-preview|seed-audio|stable-audio)(?=$|[\d/_.:-])|sensevoice|cosyvoice|fish-speech)/i.test(
     id,
   );
 }
@@ -755,6 +793,30 @@ export function estimateTokenCost(usage: { input: number; output: number; cacheR
   return Number.isFinite(total) && total > 0 ? Math.round(total * 1e6) / 1e6 : 0;
 }
 
+/**
+ * Combines endpoint-discovered metadata with `models.dev` catalog enrichment while preserving
+ * authoritative endpoint classification precedence (`classified` prevents catalog usages from overriding
+ * a compacted default language usage).
+ */
+export function combineDiscoveredWithCatalog(
+  api: CustomApi,
+  fromEndpoint: CustomModelConfig | undefined,
+  fromCatalog: CustomModelConfig | undefined,
+  classified: boolean,
+  options?: { materializeExplicitLanguage?: boolean },
+): CustomModelConfig | undefined {
+  const catalogBase = classified && fromCatalog ? (({ usages: _ignored, ...rest }) => rest)(fromCatalog) : fromCatalog;
+  const usages = classified ? fromEndpoint?.usages : (fromEndpoint?.usages ?? fromCatalog?.usages);
+  const combined =
+    catalogBase || fromEndpoint
+      ? cleanModelConfig({ ...catalogBase, ...fromEndpoint, ...(usages !== undefined ? { usages } : {}) }, api)
+      : undefined;
+  if (options?.materializeExplicitLanguage && classified && fromEndpoint?.usages === undefined && !isImageApi(api)) {
+    return { ...combined, usages: { language: true } };
+  }
+  return combined;
+}
+
 /** Merges inferred defaults, models.dev metadata, endpoint metadata, and existing user config (existing models keep their current config untouched). */
 export function mergeModelConfigs(
   models: readonly string[],
@@ -764,25 +826,28 @@ export function mergeModelConfigs(
   knownModels?: ReadonlySet<string>,
   catalog: Record<string, CustomModelConfig> = {},
   url?: string,
+  classifiedIds?: ReadonlySet<string>,
 ): Record<string, CustomModelConfig> | undefined {
   const entries: [string, CustomModelConfig][] = [];
   for (const id of models) {
     if (knownModels?.has(id)) {
-      const kept = cleanModelConfig(own(existing, id), api);
+      const kept = cleanModelConfig(own(existing, id), api, { preserveUnknownProtocols: true });
       if (kept) entries.push([id, kept]);
       continue;
     }
     const user = own(existing, id);
     const fromEndpoint = own(discovered, id);
     const fromCatalog = own(catalog, id);
-    let mergedUsages = user?.usages ?? fromEndpoint?.usages ?? fromCatalog?.usages;
-    if (mergedUsages === undefined && url && !isImageApi(api)) {
-      const videoProtocol = detectVideoProtocol(id, url);
-      if (videoProtocol) {
-        mergedUsages = { video: { protocol: videoProtocol } };
+    const endpointClassified = Boolean(classifiedIds?.has(id) || fromEndpoint?.usages !== undefined);
+    const base = combineDiscoveredWithCatalog(api, fromEndpoint, fromCatalog, endpointClassified);
+    let mergedUsages = user?.usages ?? (endpointClassified ? fromEndpoint?.usages : base?.usages);
+    if (mergedUsages === undefined && !endpointClassified && url && !isImageApi(api)) {
+      const imageProtocol = detectImageProtocol(id, url, api);
+      if (imageProtocol) {
+        mergedUsages = { image: { protocol: imageProtocol } };
       } else {
-        const imageProtocol = detectImageProtocol(id, url, api);
-        if (imageProtocol) mergedUsages = { image: { protocol: imageProtocol } };
+        const videoProtocol = detectVideoProtocol(id, url);
+        if (videoProtocol) mergedUsages = { video: { protocol: videoProtocol } };
       }
     }
     const isLanguage = mergedUsages !== undefined ? Boolean(mergedUsages.language) : !isImageApi(api);
@@ -790,8 +855,7 @@ export function mergeModelConfigs(
     const combined = cleanModelConfig(
       {
         ...inferred,
-        ...fromCatalog,
-        ...fromEndpoint,
+        ...base,
         ...user,
         ...(mergedUsages !== undefined ? { usages: mergedUsages } : {}),
       },
@@ -898,7 +962,7 @@ const loadState = (home: string): Stored<ProvidersState> =>
     const custom = (value.custom as CustomProvider[]).map((provider) => {
       const models = Array.isArray(provider.models) ? provider.models : [];
       const discoveredModels = pruneDiscoveredModels(models, provider.discoveredModels);
-      const modelConfigs = pruneModelConfigs(models, provider.api, provider.modelConfigs);
+      const modelConfigs = pruneModelConfigs(models, provider.api, provider.modelConfigs, { preserveUnknownProtocols: true });
       const auth = provider.auth === "api_key" || provider.auth === "none" ? provider.auth : undefined;
       const preset = provider.preset === "ollama" || provider.preset === "lmstudio" ? provider.preset : undefined;
       return {
@@ -963,7 +1027,7 @@ export function saveProvidersState(
   for (const id of options.dropped ?? []) delete providers[id];
   const cleanedCustom = state.custom.map((provider) => {
     const discoveredModels = pruneDiscoveredModels(provider.models, provider.discoveredModels);
-    const modelConfigs = pruneModelConfigs(provider.models, provider.api, provider.modelConfigs);
+    const modelConfigs = pruneModelConfigs(provider.models, provider.api, provider.modelConfigs, { preserveUnknownProtocols: true });
     return {
       id: provider.id,
       name: provider.name,
@@ -1113,10 +1177,46 @@ const CHAT_ENDPOINTS: Partial<Record<CustomApi, string>> = {
   "openai-responses": "/responses",
   "anthropic-messages": "/messages",
 };
-const NOT_CHAT_KINDS = /^(?:embed|embedding|embeddings|rerank|reranker|tts|stt|asr|speech|transcription|moderation|audio)$/;
+const NOT_CHAT_KINDS =
+  /^(?:embed|embedding|embeddings|rerank|reranker|jina-rerank|tts|stt|asr|speech|transcription|text-to-speech|speech-to-text|moderation|audio|audio-gen|audio-generation|text-to-audio|sound-generation|music-generation|3d|3d-generation|text-to-3d|image-to-3d)$/;
 const CHAT_KINDS = /^(?:chat|llm|text|text-generation|completion|vlm|reasoning)$/;
 const IMAGE_KINDS = /^(?:image|image-gen|image-generation|text-to-image|t2i)$/;
 const VIDEO_KINDS = /^(?:video|video-gen|video-generation|text-to-video|t2v|i2v)$/;
+
+type ChatApiResolution = { kind: "compatible" } | { kind: "override"; api: CustomLanguageApi } | { kind: "incompatible" };
+
+/**
+ * Resolves how a model's advertised chat wire APIs match the provider's configured language API and URL.
+ * Deterministic preference order keeps selection independent of upstream array order.
+ */
+function resolveCompatibleChatApi(
+  providerApi: CustomLanguageApi,
+  providerUrl: string,
+  advertised: readonly CustomLanguageApi[],
+): ChatApiResolution {
+  if (!advertised.length || advertised.includes(providerApi)) return { kind: "compatible" };
+  const available = new Set(advertised);
+  const hasV1 = /\/v1$/i.test(providerUrl);
+  const order: readonly CustomLanguageApi[] =
+    providerApi === "openai-completions"
+      ? ["openai-responses", "anthropic-messages", "google-generative-ai"]
+      : providerApi === "openai-responses"
+        ? ["openai-completions", "anthropic-messages", "google-generative-ai"]
+        : ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
+  for (const candidate of order) {
+    if (!available.has(candidate)) continue;
+    if (
+      (candidate === "openai-completions" || candidate === "openai-responses") &&
+      (providerApi === "openai-completions" || providerApi === "openai-responses" || hasV1)
+    ) {
+      return { kind: "override", api: candidate };
+    }
+    if ((candidate === "anthropic-messages" || candidate === "google-generative-ai") && hasV1) {
+      return { kind: "override", api: candidate };
+    }
+  }
+  return { kind: "incompatible" };
+}
 
 function declaredKinds(raw: Record<string, unknown>): string[] {
   const metadata = raw.metadata && typeof raw.metadata === "object" ? (raw.metadata as Record<string, unknown>) : undefined;
@@ -1179,18 +1279,40 @@ function extractModelConfig(raw: Record<string, unknown>, id: string, api: Custo
   // Models explicitly declared as embedding, reranking, speech, or moderation cannot chat or generate images/videos.
   if (kinds.some((kind) => NOT_CHAT_KINDS.test(kind)) && !declaresChat && !declaresImage && !declaresVideo) return undefined;
 
-  // Multi-protocol gateways (e.g. Command Code) list all models and declare which endpoints each serves.
-  const endpoints = Array.isArray(raw.supported_endpoints) ? raw.supported_endpoints.filter((item): item is string => typeof item === "string") : undefined;
+  // Multi-protocol gateways (e.g. Command Code) list all models and declare which endpoints each serves,
+  // while NewAPI / OhMyGame Gateway declare capability names in `supported_endpoint_types`.
+  const rawEndpoints = Array.isArray(raw.supported_endpoints)
+    ? raw.supported_endpoints.filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean)
+    : undefined;
+  const endpoints = rawEndpoints?.length ? rawEndpoints : undefined;
   const endpointImage = Boolean(endpoints?.some((ep) => /\/images(?:\/|$)/i.test(ep)));
   const endpointVideo = Boolean(endpoints?.some((ep) => /\/videos(?:\/|$)/i.test(ep)));
+  const endpointHasAnyChat = Boolean(endpoints && Object.values(CHAT_ENDPOINTS).some((ep) => ep && endpoints.includes(ep)));
   const chatEndpoint = CHAT_ENDPOINTS[api];
+
+  const rawEndpointTypes = Array.isArray(raw.supported_endpoint_types)
+    ? [...new Set(raw.supported_endpoint_types.filter((item): item is string => typeof item === "string").map((item) => item.trim().toLowerCase()).filter(Boolean))]
+    : undefined;
+  const endpointTypes = rawEndpointTypes?.length ? rawEndpointTypes : undefined;
+  const endpointTypeImage = Boolean(endpointTypes?.some((type) => IMAGE_ENDPOINT_TYPES.has(type)));
+  const endpointTypeVideo = Boolean(endpointTypes?.some((type) => VIDEO_ENDPOINT_TYPES.has(type)));
+  const endpointTypeChatApis = endpointTypes
+    ? [...new Set(endpointTypes.flatMap((type) => (Object.hasOwn(CHAT_ENDPOINT_TYPE_TO_API, type) ? [CHAT_ENDPOINT_TYPE_TO_API[type]!] : [])))]
+    : [];
+  const endpointTypeUnsupported = Boolean(endpointTypes?.some((type) => UNSUPPORTED_NON_CHAT_ENDPOINT_TYPES.has(type)));
+  const chatApiResolution: ChatApiResolution | undefined =
+    !isImageApi(api) && endpointTypeChatApis.length > 0 ? resolveCompatibleChatApi(api, url, endpointTypeChatApis) : undefined;
+
   if (
     endpoints &&
     chatEndpoint &&
     !endpoints.includes(chatEndpoint) &&
     !endpointImage &&
     !endpointVideo &&
-    Object.values(CHAT_ENDPOINTS).some((ep) => ep && endpoints.includes(ep))
+    !endpointTypeImage &&
+    !endpointTypeVideo &&
+    endpointHasAnyChat &&
+    chatApiResolution?.kind !== "override"
   ) {
     return undefined;
   }
@@ -1204,6 +1326,7 @@ function extractModelConfig(raw: Record<string, unknown>, id: string, api: Custo
   if (rawName && rawName !== id) out.name = rawName.slice(0, 80);
 
   // Classify usages from endpoint declarations + known media families + non-chat name guard.
+  // Transport endpoint types (`openai`, `gemini`, etc.) describe wire compatibility, never chat purpose by themselves.
   const architecture = raw.architecture && typeof raw.architecture === "object" ? (raw.architecture as Record<string, unknown>) : undefined;
   const modalities = raw.modalities && typeof raw.modalities === "object" ? (raw.modalities as Record<string, unknown>) : undefined;
   const rawOutputs = Array.isArray(architecture?.output_modalities)
@@ -1213,11 +1336,19 @@ function extractModelConfig(raw: Record<string, unknown>, id: string, api: Custo
       : undefined;
   const outputs = new Set<string>(rawOutputs ? rawOutputs.filter((item): item is string => typeof item === "string").map((item) => item.toLowerCase()) : []);
   if (declaresChat) outputs.add("text");
-  if (declaresImage || endpointImage) outputs.add("image");
-  if (declaresVideo || endpointVideo) outputs.add("video");
+  if (declaresImage || endpointImage || endpointTypeImage) outputs.add("image");
+  if (declaresVideo || endpointVideo || endpointTypeVideo) outputs.add("video");
 
-  const detectedImage = detectImageProtocol(id, url, api);
+  const rawDetectedImage = detectImageProtocol(id, url, api);
+  const detectedImage =
+    endpointTypes && endpointTypeImage && !endpointTypes.includes("gemini") && rawDetectedImage === "gemini-generate-content"
+      ? defaultImageProtocolFor(url, api)
+      : rawDetectedImage;
   const detectedVideo = detectVideoProtocol(id, url);
+  // Evaluated only when `outputs` is empty (no explicit text/image/video declaration): dedicated non-chat or
+  // endpoint declarations with zero compatible chat/media entries stay unassigned instead of defaulting to chat.
+  const explicitNonChat = endpointTypeUnsupported || (Boolean(endpointTypes || endpoints) && endpointTypeChatApis.length === 0 && !endpointHasAnyChat);
+
   let explicitUsages = false;
   const usages: CustomModelUsages = {};
 
@@ -1227,6 +1358,9 @@ function extractModelConfig(raw: Record<string, unknown>, id: string, api: Custo
     if (outputs.has("image")) usages.image = { protocol: detectedImage ?? defaultImageProtocolFor(url, api) };
     if (outputs.has("video")) usages.video = { protocol: detectedVideo ?? defaultVideoProtocolFor(url) };
     out.usages = usages;
+  } else if (explicitNonChat) {
+    explicitUsages = true;
+    out.usages = {};
   } else if (isImageApi(api)) {
     usages.image = { protocol: "openai-images" };
     out.usages = usages;
@@ -1246,6 +1380,19 @@ function extractModelConfig(raw: Record<string, unknown>, id: string, api: Custo
     if (methods.length && !methods.includes("generateContent")) {
       explicitUsages = true;
       out.usages = {};
+    }
+  }
+
+  if (chatApiResolution && (out.usages === undefined || Boolean(out.usages.language))) {
+    if (chatApiResolution.kind === "override") {
+      out.api = chatApiResolution.api;
+    } else if (chatApiResolution.kind === "incompatible") {
+      explicitUsages = true;
+      if (out.usages) {
+        delete out.usages.language;
+      } else {
+        out.usages = {};
+      }
     }
   }
 

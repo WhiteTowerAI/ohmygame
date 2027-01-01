@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import type { CallResult, EntryDescriptor } from "@omg/protocol";
+import type { CallResult, CanvasChangedEvent, EntryDescriptor } from "@omg/protocol";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { EntryCatalog } from "../core/catalog.ts";
@@ -14,13 +14,13 @@ import { EngineError } from "../core/errors.ts";
 import { hashFile, mapConcurrent } from "../core/files.ts";
 import { userPathRead } from "../core/process.ts";
 import { readPicture } from "../image/picture.ts";
-import type { EngineModule } from "../core/module.ts";
+import type { EngineModule, ModuleContext } from "../core/module.ts";
 import { antigravityFound, antigravityImageEntry, type AntigravityImageOptions } from "./antigravity-image.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
 import { assetKind } from "../project/contents.ts";
-import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
+import { assertProjectOutput, canonicalCwd, chatOwnerProjectSync } from "../project/paths.ts";
 import { chooseBoard, finishRun, IO_CONCURRENCY, type JobReconcileContext, NODE_TYPE, readAssets, readBoard, readIndex, readJobs, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
@@ -121,7 +121,10 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
       const properties = inputsOf(entry);
       const owner = entry.command[0]!;
       const named = choices(properties.model);
-      const ids = named ?? [entry.command.slice(1).join("-")];
+      const emptyModelList =
+        (Array.isArray(properties.model?.enum) && properties.model.enum.length === 0) ||
+        (Array.isArray(properties.model?.anyOf) && properties.model.anyOf.length === 0);
+      const ids = named ?? (emptyModelList ? [] : [entry.command.slice(1).join("-")]);
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
       if (properties.model?.const !== undefined && typeof (properties.model as { title?: unknown }).title === "string") {
         titles.set(properties.model.const, (properties.model as { title: string }).title);
@@ -424,11 +427,13 @@ async function runOnCanvas(
   call: Record<string, unknown>,
   value: GenInput,
   context: CallContext,
+  publish: ModuleContext["publish"],
   placing: Placing = {},
   reconcile?: JobReconcileContext,
 ): Promise<CallResult> {
   const cwd = context.cwd ?? process.cwd();
   const root = await projectRoot(cwd);
+  const notifyCanvas = (boardId: string) => publish("canvas.changed", { project: root, board: boardId } satisfies CanvasChangedEvent);
   const params = { ...modelSettings(choice, value.options), ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
   const upstream =
@@ -439,6 +444,11 @@ async function runOnCanvas(
     ));
   let run: NodeRun | undefined;
   let note = "";
+  const endRun = async (outcome: Parameters<typeof finishRun>[1]) => {
+    if (!run) return;
+    await finishRun(run, outcome);
+    notifyCanvas(run.boardId);
+  };
   try {
     run = await startRun(
       root,
@@ -463,6 +473,7 @@ async function runOnCanvas(
     if (value.node || value.board) throw cause;
     note = `\nNot put on the canvas: ${message(cause)}`;
   }
+  if (run) notifyCanvas(run.boardId);
   let result: CallResult & { file?: string };
   const startedAt = Date.now();
   try {
@@ -472,20 +483,20 @@ async function runOnCanvas(
     if (context.signal.aborted) throw cancelReason();
     result = await finish(rawResult, value, context);
   } catch (cause) {
-    if (run) await finishRun(run, { error: message(cause), ...extractFailureMeta(cause, context.home), cancelled: context.signal.aborted }).catch(() => {});
+    await endRun({ error: message(cause), ...extractFailureMeta(cause, context.home), cancelled: context.signal.aborted }).catch(() => {});
     throw cause;
   }
   const billed = effectiveModel(choice, call);
-  recordMediaUsage(context.home, { project: root, media, model: billed, durationMs: Date.now() - startedAt });
+  recordMediaUsage(context.home, { project: chatOwnerProjectSync(cwd), media, model: billed, durationMs: Date.now() - startedAt });
   if (run) {
     if (!result.file) {
-      await finishRun(run, { error: "The model named no file" }).catch(() => {});
+      await endRun({ error: "The model named no file" }).catch(() => {});
       if (placing.strictCanvas) throw new EngineError("failed", "The model named no file");
     } else {
       try {
-        await finishRun(run, { file: result.file, prompt: value.prompt ?? "" });
+        await endRun({ file: result.file, prompt: value.prompt ?? "" });
       } catch (cause) {
-        await finishRun(run, { error: `Generated ${relativePath(root, result.file)}, but could not attach it to canvas: ${message(cause)}` }).catch(() => {});
+        await endRun({ error: `Generated ${relativePath(root, result.file)}, but could not attach it to canvas: ${message(cause)}` }).catch(() => {});
         if (placing.strictCanvas) {
           throw new EngineError("failed", `Generated ${relativePath(root, result.file)}, but could not attach it to canvas node ${run.nodeId}: ${message(cause)}`);
         }
@@ -825,7 +836,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       context: CallContext,
       placing: Placing = {},
     ) => {
-      const work = runOnCanvas(media, choice, call, value, context, placing, reconcile);
+      const work = runOnCanvas(media, choice, call, value, context, publish, placing, reconcile);
       const settled = work.catch(() => {}).finally(() => running.delete(settled));
       running.add(settled);
       return work;
@@ -1031,8 +1042,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 } catch (cause) {
                   if (cause instanceof Skipped) throw cause;
                   if (!context.signal.aborted) {
-                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined, { ...extractFailureMeta(cause, home), reconcile }).catch(() => {});
-                    publish("canvas.changed", { project: root, board: boardId });
+                    const recorded = await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined, { ...extractFailureMeta(cause, home), reconcile }).catch(() => false);
+                    if (recorded) publish("canvas.changed", { project: root, board: boardId } satisfies CanvasChangedEvent);
                   }
                   throw cause;
                 }

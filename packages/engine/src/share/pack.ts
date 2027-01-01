@@ -2,13 +2,14 @@
 // folder; a game with package.json shares what its build script puts in
 // dist/, build/ or out/. Never tools, history or OhMyGame's own files. Packed
 // as a zip, as the cloud's deployments take it.
-import { killProcessTree, onPath, refreshUserPath, runnable, spawnProgram, userPathRead } from "../core/process.ts";
+import { killProcessTree, mergeEnv, onPath, refreshUserPath, runnable, spawnProgram, userPathRead } from "../core/process.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, lstatSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createTerminalLineStream, sliceTail } from "../core/redact.ts";
 import { isOsMetadata, isWithinPath, userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
@@ -439,6 +440,68 @@ export async function buildGame(
   });
 }
 
+const MAX_KEPT_BUILD_LINES = 64;
+const MAX_PENDING_BUILD_CHARS = 64_000;
+const MAX_BUILD_ERROR_CHARS = 4_000;
+
+/**
+ * Buffers package-manager stdout/stderr by stream using the shared terminal line stream, preserving cross-stream
+ * chronology when unterminated lines flush at exit and collapsing blank spinner floods.
+ */
+export function createBuildOutputBuffer() {
+  let seq = 0;
+  const entries: Array<{ seq: number; text: string }> = [];
+
+  const record = (text: string, lineSeq: number) => {
+    // Collapse consecutive blank lines (e.g. carriage-return spinner clears) so they cannot evict real error lines.
+    if (!text.trim()) {
+      if (!entries.length || !entries[entries.length - 1]!.text) return;
+      entries.push({ seq: lineSeq, text: "" });
+    } else {
+      entries.push({ seq: lineSeq, text });
+    }
+    if (entries.length > MAX_KEPT_BUILD_LINES) entries.shift();
+  };
+
+  const makeStream = () =>
+    createTerminalLineStream({
+      maxLineChars: MAX_BUILD_ERROR_CHARS,
+      maxPendingChars: MAX_PENDING_BUILD_CHARS,
+      onLine: record,
+    });
+  const streams = { stdout: makeStream(), stderr: makeStream() };
+
+  return {
+    push(stream: "stdout" | "stderr", chunk: Buffer): void {
+      streams[stream].push(chunk, ++seq);
+    },
+    format(maxLines: number): string {
+      const flushed: Array<{ seq: number; text: string }> = [];
+      for (const stream of ["stdout", "stderr"] as const) {
+        streams[stream].flush((text, lineSeq) => {
+          if (text.trim()) flushed.push({ seq: lineSeq, text });
+        });
+      }
+      if (flushed.length) {
+        entries.push(...flushed);
+        entries.sort((a, b) => a.seq - b.seq);
+        if (entries.length > MAX_KEPT_BUILD_LINES) entries.splice(0, entries.length - MAX_KEPT_BUILD_LINES);
+      }
+      const trimmed = entries
+        .map((entry) => entry.text)
+        .join("\n")
+        .trim();
+      if (!trimmed) return "";
+      return sliceTail(trimmed.split("\n").slice(-maxLines).join("\n"), MAX_BUILD_ERROR_CHARS);
+    },
+  };
+}
+
+/** Non-interactive, color-disabled environment for package-manager installs and builds (case-deduplicated on Windows). */
+export function buildEnv(base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  return mergeEnv(base, { BROWSER: "none", CI: "1", NO_COLOR: "1", FORCE_COLOR: undefined, CLICOLOR_FORCE: undefined }, { platform });
+}
+
 async function runIn(
   root: string,
   command: PackageManager,
@@ -451,22 +514,22 @@ async function runIn(
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   // A cancel stops the build with everything it started (on POSIX its process group), not only npm's wrapper, and is
   // reported once the build has ended, so it can't write into a build started again.
-  const child = spawnProgram(executable, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+  const child = spawnProgram(executable, args, { cwd: root, env: buildEnv(), stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   let timedOut = false;
   let killing: Promise<void> | undefined;
   const stop = () => {
     killing ??= killProcessTree(child, { graceMs: 500 });
   };
   signal.addEventListener("abort", stop, { once: true });
-  let output = "";
+  const output = createBuildOutputBuffer();
   const startedAt = Date.now();
   let lastOutputAt = startedAt;
-  const keep = (chunk: Buffer) => {
-    lastOutputAt = Date.now();
-    output = `${output}${String(chunk)}`.slice(-4000);
+  const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
+    if (chunk.length > 0) lastOutputAt = Date.now();
+    output.push(stream, chunk);
   };
-  child.stdout!.on("data", keep);
-  child.stderr!.on("data", keep);
+  child.stdout!.on("data", take("stdout"));
+  child.stderr!.on("data", take("stderr"));
   const timeoutMs = options.timeoutMs ?? BUILD_TIMEOUT_MS;
   const timer = timeoutMs > 0
     ? setTimeout(() => {
@@ -503,14 +566,17 @@ async function runIn(
   if (killing) await killing;
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   if (timedOut) {
-    const tail = output.trim().split("\n").slice(-10).join("\n");
+    const tail = output.format(10);
     throw new EngineError(
       "failed",
       `${shown} timed out after ${Math.round(timeoutMs / 1000)}s in ${root}.${tail ? `\n${tail}` : ""}`,
       { next: `check network/proxy settings or run \`${shown}\` in a terminal` },
     );
   }
-  if (code !== 0) throw new EngineError("failed", `${shown} failed:\n${output.trim().split("\n").slice(-20).join("\n")}`);
+  if (code !== 0) {
+    const tail = output.format(20);
+    throw new EngineError("failed", tail ? `${shown} failed:\n${tail}` : `${shown} failed.`);
+  }
 }
 
 /** Where the game's build script put the game: the first of dist/, build/, out/ with an index.html; undefined without a build script. */

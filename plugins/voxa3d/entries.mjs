@@ -6,6 +6,9 @@ import { randomUUID } from "node:crypto";
 const API = "https://voxa3d.ai/openapi/v1/";
 const KEY = { authorization: "Bearer {{secret:apiKey}}", accept: "application/json" };
 const POLL_MS = 3000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const MAX_SUBMIT_RETRIES = 2;
 const MAX_POLL_FAILURES = 4;
 
@@ -26,6 +29,7 @@ async function call(host, path, init = {}) {
   let response;
   try {
     response = await host.fetch(API + path, {
+      timeoutMs: REQUEST_TIMEOUT_MS,
       ...init,
       redirect: "error",
       headers: { ...KEY, ...init.headers },
@@ -178,7 +182,7 @@ async function readBoundedBytes(response, maxBytes, label) {
 async function downloadGlb(host, url, filename) {
   if (typeof url !== "string" || !url.startsWith("https://")) throw new Error("Voxa3D finished without a GLB link");
   host.progress("Downloading GLB");
-  const response = await host.fetch(url, { signal: host.signal });
+  const response = await host.fetch(url, { ...DOWNLOAD_FETCH, signal: host.signal });
   if (!response.ok) throw new Error(`Could not download Voxa3D's model (HTTP ${response.status})`);
   const bytes = await readBoundedBytes(response, MAX_GLB_BYTES, "Voxa3D's GLB");
   const header = Buffer.from(bytes.subarray(0, 4)).toString("latin1");

@@ -59,8 +59,10 @@ export interface ServerOptions {
   onMcpClient?: (client: string) => void;
   /** Browser sign-in; without it only the bearer token works. */
   web?: WebAccess;
-  /** The built web UI, served outside /v1/. */
-  webDirectory?: string;
+  /** Resolves the built web UI served outside /v1/, letting the engine recover once the UI appears on disk. */
+  webDirectory?: () => string | undefined;
+  /** True when serving from an installed package rather than a source checkout. */
+  packaged?: boolean;
   /** `GET /v1/<name>` routes from modules. */
   routes?: Map<string, RouteHandler>;
   /** `GET /v1/<name>` routes available on this computer's listener only. */
@@ -167,7 +169,7 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       if (request.method === "GET" && (options.web || options.lan)) {
         options.onActivity?.();
-        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""), request);
+        return serveApp(options.webDirectory?.(), url.pathname, response, String(request.headers["accept-encoding"] ?? ""), request, options.packaged);
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
@@ -600,6 +602,7 @@ export function createEngineServer(options: ServerOptions): Server {
       "content-type": "text/event-stream",
       "cache-control": "no-store",
       connection: "keep-alive",
+      "x-accel-buffering": "no",
       [EVENTS_BOOT_HEADER]: options.events.boot,
       [EVENTS_OLDEST_HEADER]: String(options.events.oldest),
       [EVENTS_LATEST_HEADER]: String(options.events.latest),
@@ -689,6 +692,14 @@ export function createEngineServer(options: ServerOptions): Server {
     });
     const history = options.events.since(since);
     void (async () => {
+      // Emit a comment frame on empty replay so proxies and WebViews flush the stream immediately without moving `lastSentId`.
+      if (!history.length) {
+        if (!safeWrite(": connected\n\n")) {
+          if (closed) return;
+          await waitDrain();
+          if (closed) return;
+        }
+      }
       let lastSentId = since;
       const sendBatch = async (batch: readonly { id: number; type: string }[]) => {
         for (const event of batch) {

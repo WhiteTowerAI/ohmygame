@@ -37,6 +37,8 @@ export interface ModuleContext {
   publish(type: EventType, data: unknown): void;
   /** Hears every event put on that stream. */
   subscribe(listener: (event: EngineEvent) => void): void;
+  /** Current engine event-stream cursor (`boot` + latest published event id), for snapshot-vs-SSE reconciliation. */
+  eventCursor?(): { boot: string; latest: number };
   /** Counts as use, so the engine doesn't stop for being idle (e.g. a preview being played). */
   activity(): void;
   /**

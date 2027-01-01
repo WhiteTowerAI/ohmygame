@@ -1,7 +1,7 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ReleaseNoteEntry, ReleaseNotesResult, TelemetryStatus } from "@omg/protocol";
+import { compareVersion, isReleaseVersion, type ReleaseNoteEntry, type ReleaseNotesResult, type TelemetryStatus } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, GripVertical, MessageCircle } from "../icons.ts";
@@ -15,18 +15,20 @@ import {
   macWindow,
   onSystemAppearance,
   paletteChoice,
+  pickDesktopFolder,
   setAppIcon,
   setAppearance,
   setChatFont,
   setPalette,
   setZoom,
-  shellInvoke,
   systemAppearance,
   ZOOMS,
   zoomChoice,
 } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
+import { cleanTypedPath } from "../paths.ts";
+import { noteExternalStarVisit, STAR_REPO_URL } from "../star-prompt.ts";
 import { HighlightList } from "../whats-new.tsx";
 import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
@@ -111,22 +113,38 @@ export function General() {
   const currentFolder = folder ?? config.fallback("projects.folder");
   const local = useCanManageHost();
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [pickerError, setPickerError] = useState<string>();
   const [pickerUnavailable, setPickerUnavailable] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const pickFolder = async () => {
+    if (pickingFolder) return;
     setPickingFolder(true);
+    setPickerError(undefined);
+    let chosen: string | null;
     try {
-      const chosen = (await shellInvoke("pick_folder", { initial: currentFolder })) as string | null;
-      if (chosen) await config.change("projects.folder", chosen);
-    } catch {
-      // Picker unavailable on this OS (e.g. missing zenity): fall back to manual text entry.
-      setPickerUnavailable(true);
+      chosen = await pickDesktopFolder(currentFolder);
+    } catch (cause) {
+      if (mounted.current) {
+        setPickerError(failure(cause));
+        // Fall back to manual text entry if the OS picker failed (e.g. missing zenity).
+        setPickerUnavailable(true);
+      }
+      return;
     } finally {
-      setPickingFolder(false);
+      if (mounted.current) setPickingFolder(false);
     }
+    if (mounted.current && chosen) await config.change("projects.folder", chosen);
   };
   return (
     <>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      {pickerError ? <Alert tone="danger" title={pickerError} /> : null}
       <Group>
         <Row title={t("account.language")} compact>
           <Select
@@ -190,7 +208,10 @@ export function General() {
             editable={local}
             loading={!config.loaded}
             placeholder={currentFolder ?? ""}
-            onSave={(next) => config.change("projects.folder", next)}
+            onSave={(next) => {
+              setPickerError(undefined);
+              return config.change("projects.folder", next ? cleanTypedPath(next) : "");
+            }}
           />
         )}
         <FileHistoryAutoClear />
@@ -373,23 +394,74 @@ export function Appearance() {
   );
 }
 
-/** The sidebar's entries: drag one, or Alt with an arrow key, to move it; the switch shows or hides it. */
+/** The sidebar's entries, split into primary navigation and plugin apps; drag or use Alt+Arrow within each group. */
 function SidebarOrder() {
-  const { entries, customized, save } = useSidebarEntries();
+  const { core, apps, customized, save } = useSidebarEntries();
+  const [failed, setFailed] = useState<string>();
+  const local = useCanManageHost();
+  const keep = (next: Pick<SidebarEntry, "id" | "hidden">[] | undefined) => {
+    setFailed(undefined);
+    return save(next).catch((cause: unknown) => {
+      setFailed(failure(cause));
+    });
+  };
+  const visibleCoreCount = core.filter((entry) => !entry.hidden).length;
+  return (
+    <>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <Group
+        title={t("settings.sidebar")}
+        actions={
+          customized && local ? (
+            <Button size="sm" variant="ghost" onClick={() => void keep(undefined)}>
+              {t("settings.sidebarReset")}
+            </Button>
+          ) : undefined
+        }
+      >
+        {apps.length ? <div className="sidebar-order-subheading">{t("settings.sidebarCore")}</div> : null}
+        <SidebarOrderList
+          label={apps.length ? t("settings.sidebarCore") : t("settings.sidebar")}
+          entries={core}
+          local={local}
+          canHide={(entry) => entry.hidden || visibleCoreCount > 1}
+          onChange={(nextCore) => keep([...nextCore, ...apps])}
+        />
+        {apps.length ? (
+          <>
+            <div className="sidebar-order-subheading">{t("settings.sidebarApps")}</div>
+            <SidebarOrderList
+              label={t("settings.sidebarApps")}
+              entries={apps}
+              local={local}
+              canHide={() => true}
+              onChange={(nextApps) => keep([...core, ...nextApps])}
+            />
+          </>
+        ) : null}
+      </Group>
+    </>
+  );
+}
+
+function SidebarOrderList({
+  label,
+  entries,
+  local,
+  canHide,
+  onChange,
+}: {
+  label: string;
+  entries: SidebarEntry[];
+  local: boolean;
+  canHide: (entry: SidebarEntry) => boolean;
+  onChange: (next: SidebarEntry[]) => Promise<void>;
+}) {
   const [draft, setDraft] = useState<SidebarEntry[]>();
   const [dragged, setDragged] = useState<string>();
-  const [failed, setFailed] = useState<string>();
   const shown = draft ?? entries;
-  const local = useCanManageHost();
-  const keep = (next: SidebarEntry[] | undefined) => {
-    setFailed(undefined);
-    save(next).then(
-      () => setDraft(undefined),
-      (cause: unknown) => {
-        setDraft(undefined);
-        setFailed(failure(cause));
-      },
-    );
+  const commit = (next: SidebarEntry[]) => {
+    void onChange(next).finally(() => setDraft(undefined));
   };
   const listRef = useRef<HTMLDivElement>(null);
   const cancelDrag = useRef<(() => void) | undefined>(undefined);
@@ -400,12 +472,12 @@ function SidebarOrder() {
     return [...rest.slice(0, to), entry, ...rest.slice(to)];
   };
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
-    if (!local || event.button !== 0 || (event.target as Element).closest("button, input, [role='switch']")) return;
+    if (!local || shown.length < 2 || event.button !== 0 || (event.target as Element).closest("button, input, [role='switch']")) return;
     cancelDrag.current?.();
     const startY = event.clientY;
     let active = false;
     let current = shown;
-    const finish = (commit: boolean) => {
+    const finish = (apply: boolean) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -415,7 +487,7 @@ function SidebarOrder() {
       document.body.style.cursor = "";
       if (!active) return;
       setDragged(undefined);
-      if (commit && current.some((each, at) => each.id !== entries[at]?.id)) keep(current);
+      if (apply && current.some((each, at) => each.id !== entries[at]?.id)) commit(current);
       else setDraft(undefined);
     };
     const onMove = (move: PointerEvent) => {
@@ -456,65 +528,51 @@ function SidebarOrder() {
     window.addEventListener("keydown", onKey);
   };
   return (
-    <>
-      {failed ? <Alert tone="danger" title={failed} /> : null}
-      <Group
-        title={t("settings.sidebar")}
-        actions={
-          customized && local ? (
-            <Button size="sm" variant="ghost" onClick={() => keep(undefined)}>
-              {t("settings.sidebarReset")}
-            </Button>
-          ) : undefined
-        }
-      >
-        <div ref={listRef} className="sidebar-order" role="list" aria-label={t("settings.sidebar")}>
-          {shown.map((entry, index) => (
-            <div
-              key={entry.id}
-              role="listitem"
-              data-sidebar-order={entry.id}
-              data-draggable={local || undefined}
-              className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
-              tabIndex={local ? 0 : undefined}
-              aria-label={local ? entry.label : undefined}
-              aria-keyshortcuts={local ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-              onPointerDown={(event) => startDrag(event, entry.id)}
-              onKeyDown={(event) => {
-                if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.target !== event.currentTarget) return;
-                event.preventDefault();
-                const to = index + (event.key === "ArrowUp" ? -1 : 1);
-                if (to < 0 || to >= shown.length) return;
-                const row = event.currentTarget;
-                keep(moved(shown, entry.id, to));
-                // The row keeps focus where it went.
-                requestAnimationFrame(() => (row.parentElement?.children[to] as HTMLElement | undefined)?.focus());
-              }}
-            >
-              <div className="settings-row-text sidebar-order-name">
-                {local ? (
-                  <span className="sidebar-order-grip" aria-hidden="true">
-                    <GripVertical size="sm" />
-                  </span>
-                ) : null}
-                <span className="sidebar-order-icon" aria-hidden="true">
-                  {entry.icon(false)}
-                </span>
-                <strong>{entry.label}</strong>
-              </div>
-              <div className="settings-row-control">
-                <Switch
-                  checked={!entry.hidden}
-                  disabled={!local}
-                  label={t("settings.sidebarShow", { name: entry.label })}
-                  onChange={(on) => keep(shown.map((each) => (each.id === entry.id ? { ...each, hidden: !on } : each)))}
-                />
-              </div>
-            </div>
-          ))}
+    <div ref={listRef} className="sidebar-order" role="list" aria-label={label}>
+      {shown.map((entry, index) => (
+        <div
+          key={entry.id}
+          role="listitem"
+          data-sidebar-order={entry.id}
+          data-draggable={(local && shown.length > 1) || undefined}
+          className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
+          tabIndex={local && shown.length > 1 ? 0 : undefined}
+          aria-label={local ? entry.label : undefined}
+          aria-keyshortcuts={local && shown.length > 1 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+          onPointerDown={(event) => startDrag(event, entry.id)}
+          onKeyDown={(event) => {
+            if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.target !== event.currentTarget) return;
+            event.preventDefault();
+            const to = index + (event.key === "ArrowUp" ? -1 : 1);
+            if (to < 0 || to >= shown.length) return;
+            const row = event.currentTarget;
+            commit(moved(shown, entry.id, to));
+            // The row keeps focus where it went.
+            requestAnimationFrame(() => (row.parentElement?.children[to] as HTMLElement | undefined)?.focus());
+          }}
+        >
+          <div className="settings-row-text sidebar-order-name">
+            {local ? (
+              <span className={`sidebar-order-grip${shown.length <= 1 ? " is-static" : ""}`} aria-hidden="true">
+                <GripVertical size="sm" />
+              </span>
+            ) : null}
+            <span className="sidebar-order-icon" aria-hidden="true">
+              {entry.icon(false)}
+            </span>
+            <strong>{entry.label}</strong>
+          </div>
+          <div className="settings-row-control">
+            <Switch
+              checked={!entry.hidden}
+              disabled={!local || !canHide(entry)}
+              label={t("settings.sidebarShow", { name: entry.label })}
+              onChange={(on) => commit(shown.map((each) => (each.id === entry.id ? { ...each, hidden: !on } : each)))}
+            />
+          </div>
         </div>
-      </Group>
-    </>
+      ))}
+    </div>
   );
 }
 
@@ -649,7 +707,6 @@ export function Network() {
 }
 
 /** Where OhMyGame lives, as OhMyGame's About links to it. */
-const REPO_URL = "https://github.com/WhiteTowerAI/ohmygame";
 const LINKS = [
   { href: "https://ohmygame.ai", title: () => t("settings.about.website"), icon: <Globe2 size="md" /> },
   { href: "https://github.com/WhiteTowerAI/ohmygame/issues", title: () => t("settings.about.reportIssue"), icon: <MessageCircle size="md" /> },
@@ -772,13 +829,14 @@ export function About() {
               <Tooltip content={t("settings.about.github")} placement="bottom">
                 <a
                   className="ui-button ui-button-secondary ui-button-sm settings-star-link"
-                  href={REPO_URL}
+                  href={STAR_REPO_URL}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   onMouseEnter={() => setStarHover(true)}
                   onMouseLeave={() => setStarHover(false)}
                   onFocus={() => setStarHover(true)}
                   onBlur={() => setStarHover(false)}
+                  onClick={() => noteExternalStarVisit("about", "link")}
                 >
                   <GitHubIcon />
                   <span>{t("settings.about.star")}</span>
@@ -820,7 +878,13 @@ export function About() {
         <div ref={changelogRef}>
           <ChangelogPanel
             currentVersion={version}
-            availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined}
+            availableVersion={
+              "version" in update && update.version && isReleaseVersion(update.version) && compareVersion(update.version, version) > 0
+                ? update.version
+                : undefined
+            }
+            readyVersion={update.state === "ready" ? update.version : undefined}
+            checkedAt={updateCheck?.checkedAt}
             preferCurrent={preferCurrentNotes}
             focusNonce={notesFocusNonce}
           />
@@ -877,44 +941,93 @@ const SHOWN_RELEASES = 6;
 function ChangelogPanel({
   currentVersion,
   availableVersion,
+  readyVersion,
+  checkedAt,
   preferCurrent,
   focusNonce,
 }: {
   currentVersion: string;
   availableVersion?: string;
+  readyVersion?: string;
+  checkedAt?: number;
   preferCurrent?: boolean;
   focusNonce: number;
 }) {
-  const [bundle, setBundle] = useState<ReleaseNotesResult | undefined>();
+  const [localBundle, setLocalBundle] = useState<ReleaseNotesResult | undefined>();
+  const [localLoaded, setLocalLoaded] = useState(false);
+  const [remoteState, setRemoteState] = useState<{ target: string; data?: ReleaseNotesResult } | undefined>();
+  const [loadingAvailable, setLoadingAvailable] = useState(false);
+
+  // Load installed release notes immediately without blocking on remote update-source requests.
   useEffect(() => {
     let live = true;
+    setLocalLoaded(false);
     void engine
       .run("release_notes", { limit: SHOWN_RELEASES, details: true })
       .then((res) => {
         if (!live) return;
         const data = res.data as ReleaseNotesResult | undefined;
-        if (data && Array.isArray(data.releases)) setBundle(data);
+        if (data && Array.isArray(data.releases)) setLocalBundle(data);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (live) setLocalLoaded(true);
+      });
     return () => {
       live = false;
     };
   }, [currentVersion]);
 
-  const entries: ReleaseNoteEntry[] = bundle ? [...bundle.releases] : [];
-  if (!entries.some((entry) => entry.version === currentVersion)) {
-    entries.unshift({ version: currentVersion, date: "", highlights: [] });
+  // Lazily hydrate notes for a newer detected update (local staged package first, else update source).
+  useEffect(() => {
+    if (!availableVersion) {
+      setRemoteState(undefined);
+      setLoadingAvailable(false);
+      return;
+    }
+    let live = true;
+    setLoadingAvailable(true);
+    void engine
+      .run("release_notes", { limit: SHOWN_RELEASES, details: true, includeAvailable: true })
+      .then((res) => {
+        if (!live) return;
+        const data = res.data as ReleaseNotesResult | undefined;
+        if (data && Array.isArray(data.releases)) setRemoteState({ target: availableVersion, data });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!live) return;
+        setRemoteState((prev) => (prev?.target === availableVersion ? prev : { target: availableVersion }));
+        setLoadingAvailable(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [currentVersion, availableVersion, readyVersion, checkedAt]);
+
+  const activeRemote = availableVersion && remoteState?.target === availableVersion ? remoteState.data : undefined;
+  const pendingAvailable = Boolean(availableVersion && (loadingAvailable || remoteState?.target !== availableVersion));
+  const byVersion = new Map<string, ReleaseNoteEntry>();
+  for (const entry of localBundle?.releases ?? []) byVersion.set(entry.version, entry);
+  for (const entry of activeRemote?.releases ?? []) {
+    if (!byVersion.has(entry.version)) byVersion.set(entry.version, entry);
   }
-  if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
-    entries.unshift({ version: availableVersion, date: "", highlights: [] });
+  if (!byVersion.has(currentVersion)) {
+    byVersion.set(currentVersion, { version: currentVersion, date: "", highlights: [] });
   }
+  if (availableVersion && !byVersion.has(availableVersion)) {
+    byVersion.set(availableVersion, { version: availableVersion, date: "", highlights: [] });
+  }
+  const entries = [...byVersion.values()].sort((a, b) => compareVersion(b.version, a.version));
   const initialOpen = preferCurrent ? currentVersion : (availableVersion ?? currentVersion);
   const shown = entries.slice(0, SHOWN_RELEASES);
-  if (!shown.some((entry) => entry.version === initialOpen)) {
-    const target = entries.find((entry) => entry.version === initialOpen);
-    if (target) shown.push(target);
+  for (const required of [initialOpen, currentVersion]) {
+    if (!shown.some((entry) => entry.version === required)) {
+      const target = entries.find((entry) => entry.version === required);
+      if (target) shown.push(target);
+    }
   }
-  const hasMore = Boolean(bundle?.truncated) || entries.length > shown.length;
+  const hasMore = Boolean(localBundle?.truncated || activeRemote?.truncated) || entries.length > shown.length;
   const zh = language() === "zh-CN";
   return (
     <Group
@@ -929,6 +1042,9 @@ function ChangelogPanel({
     >
       {shown.map((entry) => {
         const detail = zh && entry.notesZhCN ? entry.notesZhCN : entry.notes;
+        const loading =
+          !detail &&
+          ((entry.version === availableVersion && pendingAvailable) || (entry.version === currentVersion && !localLoaded));
         const key = preferCurrent && entry.version === currentVersion ? `${entry.version}:${focusNonce}` : entry.version;
         return (
           <Collapsible
@@ -941,6 +1057,8 @@ function ChangelogPanel({
               <div className="settings-changelog">
                 <Markdown text={detail} />
               </div>
+            ) : loading ? (
+              <p className="settings-changelog settings-changelog-empty">{t("common.loading")}</p>
             ) : (
               <>
                 <HighlightList entry={entry} className="whats-new-items settings-changelog-highlights" />

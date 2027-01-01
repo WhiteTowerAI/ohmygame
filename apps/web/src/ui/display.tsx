@@ -354,6 +354,8 @@ export function Tabs<T extends string>({
     count?: number;
     /** Something waits there, such as an update: a dot, with this for screen readers. */
     attention?: string;
+    /** Visual tone of the attention dot (defaults to accent blue). */
+    attentionTone?: "accent" | "warning" | "working";
   }[];
   onChange: (value: T) => void;
   variant?: "underline" | "pills";
@@ -398,7 +400,9 @@ export function Tabs<T extends string>({
             <span className="ui-tab-count">{tab.count}</span>
           ) : null}
           {tab.attention ? (
-            <span className="ui-tab-dot"><span className="visually-hidden">{tab.attention}</span></span>
+            <span className={`ui-tab-dot${tab.attentionTone && tab.attentionTone !== "accent" ? ` is-${tab.attentionTone}` : ""}`}>
+              <span className="visually-hidden">{tab.attention}</span>
+            </span>
           ) : null}
         </button>
       ))}

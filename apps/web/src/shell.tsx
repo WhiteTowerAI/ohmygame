@@ -1,13 +1,14 @@
 // The frame of every page outside a project, as OhMyGame's (app-sidebar.tsx, page-frame.tsx, sidebar-page.tsx):
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
-import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
-import { type CSSProperties, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { framelessWindow, inShell, macWindow, openInNewWindow, shellInvoke, windowsWindow } from "./appearance.ts";
+import { type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { copyText } from "./clipboard.ts";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useFaultyGamesCount } from "./community-faults.tsx";
-import { useSidebarEntries } from "./sidebar-entries.tsx";
+import { type SidebarEntry, useSidebarEntries } from "./sidebar-entries.tsx";
+import { visibleSidebarApps } from "./sidebar-order.ts";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
 import { fileUrl, isGameProject, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind, useCanManageHost } from "./engine.ts";
@@ -16,6 +17,7 @@ import { SkillTile } from "./skill-tile.tsx";
 import { t } from "./i18n.ts";
 import { pathName, samePath, within } from "./paths.ts";
 import {
+  ArrowUp,
   Balloon,
   Book,
   Box,
@@ -28,6 +30,8 @@ import {
   Compass,
   Crown,
   CupHot,
+  ExternalLink,
+  EyeOff,
   Fire,
   Gamepad2,
   GhostSmile,
@@ -36,9 +40,12 @@ import {
   Leaf,
   Lightbulb,
   Moon,
+  MoreHorizontal,
   Music2,
   Palette,
   PanelToggle,
+  Plug,
+  Plus,
   Search,
   SlidersHorizontal,
   Planet,
@@ -47,13 +54,16 @@ import {
   Sun,
   Ufo,
   Umbrella,
+  X,
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
+import { openNewGame } from "./pages/new-game.tsx";
 import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
+import { aggregateRunStatus, useProjectAlerts } from "./run-alerts.ts";
 import { UpdatePill } from "./update.tsx";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import { DropdownMenu, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
-import { keepChoice, useChoice } from "./choices.ts";
+import { keepWindowChoice, useWindowChoice } from "./choices.ts";
 import { keepLocal, keptLocal } from "./kept.ts";
 
 const NARROW = "(max-width: 720px)";
@@ -62,8 +72,12 @@ const WIDTH_KEY = "ohmygame:sidebar-width";
 // Quick access, as OhMyGame's: its heading folds it, its menu picks how many projects it lists.
 const QUICK_FOLDED_KEY = "ohmygame:quick-access-folded";
 const QUICK_COUNT_KEY = "ohmygame:quick-access-count";
+const APPS_FOLDED_KEY = "ohmygame:sidebar-apps-folded";
+const APPS_EXPANDED_KEY = "ohmygame:sidebar-apps-expanded";
 const QUICK_COUNTS = [5, 8, 12] as const;
 const DEFAULT_QUICK_COUNT = 8;
+const EXPANDED_APP_PREVIEW = 4;
+const COLLAPSED_APP_PREVIEW = 3;
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 360;
 const DEFAULT_WIDTH = 232;
@@ -77,21 +91,28 @@ function subscribeNarrow(changed: () => void): () => void {
 /** Collapsed by choice, or because the window is narrow; expanded, as wide as it was dragged (as OhMyGame's). */
 export function useSidebarLayout(): { collapsed: boolean; narrow: boolean; width: number } {
   const narrow = useSyncExternalStore(subscribeNarrow, () => matchMedia(NARROW).matches);
-  const chosen = useChoice(COLLAPSED_KEY) === "1";
-  const width = clampWidth(Number(useChoice(WIDTH_KEY)) || DEFAULT_WIDTH);
+  const chosen = useWindowChoice(COLLAPSED_KEY) === "1";
+  const width = clampWidth(Number(useWindowChoice(WIDTH_KEY)) || DEFAULT_WIDTH);
   return { collapsed: chosen || narrow, narrow, width };
 }
 
 /** Whether Quick access is folded, and how many projects it lists (0: all). */
 function useQuickAccess(): { folded: boolean; count: number } {
-  const folded = useChoice(QUICK_FOLDED_KEY) === "1";
-  const kept = Number(useChoice(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
+  const folded = useWindowChoice(QUICK_FOLDED_KEY) === "1";
+  const kept = Number(useWindowChoice(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
   const count = kept === 0 || QUICK_COUNTS.includes(kept as (typeof QUICK_COUNTS)[number]) ? kept : DEFAULT_QUICK_COUNT;
   return { folded, count };
 }
 
+/** Whether the sidebar Apps section is folded or expanded past its default preview cap in this window. */
+function useSidebarAppsState(): { folded: boolean; expanded: boolean } {
+  const folded = useWindowChoice(APPS_FOLDED_KEY) === "1";
+  const expanded = useWindowChoice(APPS_EXPANDED_KEY) === "1";
+  return { folded, expanded };
+}
+
 function setWidth(width: number): void {
-  keepChoice(WIDTH_KEY, String(clampWidth(width)));
+  keepWindowChoice(WIDTH_KEY, String(clampWidth(width)));
 }
 
 /** The expanded sidebar's right edge, as OhMyGame's: drag or use the arrow keys to resize, double-click to go back. */
@@ -150,7 +171,7 @@ function SidebarResizer({ width, frame }: { width: number; frame: RefObject<HTML
 }
 
 function setCollapsed(collapsed: boolean): void {
-  keepChoice(COLLAPSED_KEY, collapsed ? "1" : null);
+  keepWindowChoice(COLLAPSED_KEY, collapsed ? "1" : null);
 }
 
 // The projects, shared by the sidebar and the page that lists them, so one request serves both.
@@ -327,6 +348,11 @@ export function projectPath(project: { name: string }): string {
 
 /** A link inside the page: it navigates in place, unless a modifier asks for a new tab. */
 export function follow(event: React.MouseEvent, to: string): void {
+  if (inShell() && (event.metaKey || event.ctrlKey) && event.button === 0) {
+    event.preventDefault();
+    void openInNewWindow(to === "/" ? "/?home=1" : to, to === "/" ? { forceNew: true } : undefined);
+    return;
+  }
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
   event.preventDefault();
   if (location.pathname + location.search + location.hash === to) return;
@@ -355,23 +381,28 @@ export function PageFrame({
   const { collapsed, narrow, width } = useSidebarLayout();
   const frame = useRef<HTMLDivElement>(null);
   const pageScroll = useRef<HTMLElement>(null);
+  const sidebarBody = useRef<HTMLDivElement>(null);
+  const [bodyScrolled, setBodyScrolled] = useState(false);
   useLayoutEffect(() => {
     if (bare || scrollKey === undefined) return;
     if (pageScroll.current) pageScroll.current.scrollTop = 0;
   }, [bare, scrollKey]);
+  const local = useCanManageHost();
+  const { entries, core, apps, save } = useSidebarEntries();
+  const visibleApps = apps.filter((entry) => !entry.hidden);
   const list = useProjects();
   // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
   const quick = list?.filter((project) => !project.missing && isGameProject(project)) ?? [];
   const mac = macWindow();
   const { folded, count } = useQuickAccess();
-  const fold = () => keepChoice(QUICK_FOLDED_KEY, folded ? "0" : "1");
+  const fold = () => keepWindowChoice(QUICK_FOLDED_KEY, folded ? "0" : "1");
   const countMenu: MenuEntry[] = [
     { heading: t("sidebar.quickAccessShown") },
     ...[...QUICK_COUNTS, 0].map((each): MenuEntry => ({
       label: each ? t("sidebar.quickAccessCount", { count: each }) : t("sidebar.quickAccessAll", { count: quick.length }),
       checked: count === each,
       radio: true,
-      onSelect: () => keepChoice(QUICK_COUNT_KEY, String(each)),
+      onSelect: () => keepWindowChoice(QUICK_COUNT_KEY, String(each)),
     })),
   ];
   const sheetContent = bare ? (
@@ -383,7 +414,7 @@ export function PageFrame({
   );
   return (
     <div ref={frame} className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `var(--drag-sidebar-width, ${width}px)` } as CSSProperties)}>
-      <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
+      <nav className="sidebar" data-tips-right={collapsed ? "" : undefined} aria-label={t("sidebar.mainNavigation")}>
         {/* On macOS the top row is the title bar, as OhMyGame's: the window's controls, then the sidebar toggle at its
             right end; collapsed, it spans the window. It drags the window, except at the toggle. */}
         {mac ? (
@@ -417,41 +448,65 @@ export function PageFrame({
           )}
         </div>
         {collapsed ? (
-          <div className="sidebar-group">
+          <div className="sidebar-group sidebar-collapsed-tools">
             {narrow || mac ? null : <SidebarItem icon={<PanelToggle size="md" />} label={t("sidebar.expand")} onClick={() => setCollapsed(false)} />}
             <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} onClick={openCommandMenu} />
           </div>
         ) : null}
-        <SidebarEntries active={active} />
-        {quick.length ? (
-          <div className={`sidebar-group sidebar-recent${folded ? " is-folded" : ""}`}>
-            {/* The heading folds the list; collapsed, a bare chevron does the same above the icons. */}
-            {collapsed ? (
-              <IconButton size="sm" className="sidebar-recent-fold" label={folded ? t("sidebar.showQuickAccess") : t("sidebar.hideQuickAccess")} aria-expanded={!folded} onClick={fold}>
-                {folded ? <ChevronDown size="sm" /> : <ChevronUp size="sm" />}
-              </IconButton>
-            ) : (
-              <div className="sidebar-label-row">
-                <button type="button" className="sidebar-label sidebar-label-fold" aria-expanded={!folded} onClick={fold}>
-                  {t("sidebar.quickAccess")}
-                  <ChevronRight size="xs" className="sidebar-label-caret" />
-                </button>
-                <DropdownMenu
-                  placement="bottom-end"
-                  items={countMenu}
-                  trigger={(props) => (
-                    <IconButton {...props} size="sm" className="sidebar-project-menu" label={t("sidebar.quickAccessMenu")}>
-                      <SlidersHorizontal size="md" />
-                    </IconButton>
-                  )}
-                />
+        <SidebarCoreEntries active={active} entries={entries} core={core} local={local} save={save} />
+        <div
+          ref={sidebarBody}
+          className={`sidebar-body${bodyScrolled ? " is-scrolled" : ""}`}
+          onScroll={(event) => {
+            const scrolled = event.currentTarget.scrollTop > 2;
+            if (scrolled !== bodyScrolled) setBodyScrolled(scrolled);
+          }}
+        >
+          {visibleApps.length ? <SidebarPluginApps active={active} collapsed={collapsed} entries={entries} apps={visibleApps} local={local} save={save} /> : null}
+          {quick.length ? (
+            <>
+              {collapsed ? <div className="sidebar-rail-divider" role="separator" /> : null}
+              <div className={`sidebar-group sidebar-recent${folded ? " is-folded" : ""}`}>
+                {/* The heading folds the list; collapsed, a bare chevron does the same above the icons. */}
+                {collapsed ? (
+                  <IconButton size="sm" className="sidebar-recent-fold" label={folded ? t("sidebar.showQuickAccess") : t("sidebar.hideQuickAccess")} aria-expanded={!folded} onClick={fold}>
+                    {folded ? <ChevronDown size="sm" /> : <ChevronUp size="sm" />}
+                  </IconButton>
+                ) : (
+                  <div className="sidebar-label-row">
+                    <button type="button" className="sidebar-label sidebar-label-fold" aria-expanded={!folded} onClick={fold}>
+                      {t("sidebar.quickAccess")}
+                      <ChevronRight size="xs" className="sidebar-label-caret" />
+                    </button>
+                    <div className="sidebar-label-actions">
+                      <IconButton size="sm" className="sidebar-project-menu" label={t("sidebar.newProject")} title={`${t("sidebar.newProject")} ${shortcut("n")}`} onClick={() => openNewGame()}>
+                        <Plus size="sm" />
+                      </IconButton>
+                      <DropdownMenu
+                        placement="bottom-end"
+                        items={countMenu}
+                        trigger={(props) => (
+                          <IconButton {...props} size="sm" className="sidebar-project-menu" label={t("sidebar.quickAccessMenu")}>
+                            <SlidersHorizontal size="sm" />
+                          </IconButton>
+                        )}
+                      />
+                    </div>
+                  </div>
+                )}
+                {folded ? null : (
+                  <ProjectNavList
+                    items={quick}
+                    variant={collapsed ? "rail" : "sidebar"}
+                    limit={count}
+                    scrollContainerRef={sidebarBody}
+                  />
+                )}
               </div>
-            )}
-            {folded ? null : <ProjectNavList items={quick} variant={collapsed ? "rail" : "sidebar"} limit={count} />}
-          </div>
-        ) : null}
-        <span className="sidebar-spacer" />
-        <div className="sidebar-group">
+            </>
+          ) : null}
+        </div>
+        <div className="sidebar-group sidebar-footer">
           <div className="sidebar-account-row">
             <AccountMenu avatarSize={collapsed ? 28 : 24} iconOnly={collapsed} />
             <UpdatePill />
@@ -474,47 +529,113 @@ export function PageFrame({
   );
 }
 
-/** The pages' entries, as kept in Settings › Appearance; right-click one to hide it or to arrange them all. */
-function SidebarEntries({ active }: { active: string }) {
-  const local = useCanManageHost();
-  const { entries, save } = useSidebarEntries();
+function hideSidebarEntry(
+  entries: readonly SidebarEntry[],
+  target: SidebarEntry,
+  save: (entries: Pick<SidebarEntry, "id" | "hidden">[] | undefined) => Promise<void>,
+  toast: ReturnType<typeof useToast>,
+): void {
+  const before = entries.map((each) => ({ id: each.id, hidden: each.hidden }));
+  const next = before.map((each) => (each.id === target.id ? { ...each, hidden: true } : each));
+  save(next).then(
+    () =>
+      toast({
+        title: t("sidebar.entryHidden"),
+        description: target.label,
+        action: { label: t("sidebar.undo"), onClick: () => void save(before) },
+      }),
+    (cause: unknown) =>
+      toast({
+        title: t("sidebar.hideFailed"),
+        description: (cause as { body?: { message?: string } }).body?.message ?? String(cause),
+        tone: "danger",
+      }),
+  );
+}
+
+function sidebarEntryFromContextMenu(
+  event: ReactMouseEvent<HTMLElement>,
+  list: readonly SidebarEntry[],
+): { entry: SidebarEntry; x: number; y: number } | undefined {
+  const id = (event.target as HTMLElement).closest<HTMLElement>("[data-sidebar-entry]")?.dataset.sidebarEntry;
+  const found = id ? list.find((entry) => entry.id === id) : undefined;
+  if (!found) return undefined;
+  event.preventDefault();
+  return { entry: found, x: event.clientX, y: event.clientY };
+}
+
+/** Fixed built-in primary destinations (monochrome line icons); right-click to hide or customize in Settings. */
+function SidebarCoreEntries({
+  active,
+  entries,
+  core,
+  local,
+  save,
+}: {
+  active: string;
+  entries: SidebarEntry[];
+  core: SidebarEntry[];
+  local: boolean;
+  save: (entries: Pick<SidebarEntry, "id" | "hidden">[] | undefined) => Promise<void>;
+}) {
   const faultyGamesCount = useFaultyGamesCount();
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
+  const alerts = useProjectAlerts();
+  const projects = useProjects();
+  const studioActivityFor = (kind: "skill" | "plugin") =>
+    aggregateRunStatus(
+      alerts,
+      (projects ?? []).filter((project) => !project.missing && projectKind(project) === kind).map((project) => project.root),
+    );
+  const [menu, setMenu] = useState<{ entry: SidebarEntry; x: number; y: number }>();
   const toast = useToast();
-  const items: MenuEntry[] = [
-    {
-      label: t("sidebar.hideEntry"),
-      // Changing the setting is for this computer; a paired phone only looks.
-      disabled: !local,
-      onSelect: () => {
-        const next = entries.map((entry) => (entry.id === menu?.id ? { ...entry, hidden: true } : entry));
-        save(next).catch((cause: unknown) =>
-          toast({
-            title: t("sidebar.hideFailed"),
-            description: (cause as { body?: { message?: string } }).body?.message ?? String(cause),
-            tone: "danger",
-          }),
-        );
-      },
-    },
-    {
-      label: t("sidebar.customize"),
-      onSelect: () => navigate("/settings/appearance"),
-    },
-  ];
+  const visibleCore = core.filter((entry) => !entry.hidden);
+  const canHide = local && visibleCore.length > 1;
+  const items: MenuEntry[] = menu
+    ? [
+        ...(inShell()
+          ? [
+              {
+                label: t("projectMenu.openInNewWindow"),
+                icon: <ExternalLink size="sm" />,
+                onSelect: () => void openInNewWindow(menu.entry.href === "/" ? "/?home=1" : menu.entry.href, { forceNew: true }),
+              },
+            ]
+          : []),
+        {
+          label: t("sidebar.hideEntry"),
+          icon: <EyeOff size="sm" />,
+          // Changing the setting is for this computer; always leave at least one primary destination visible.
+          disabled: !canHide,
+          onSelect: () => hideSidebarEntry(entries, menu.entry, save, toast),
+        },
+        {
+          label: t("sidebar.customize"),
+          onSelect: () => navigate("/settings/appearance"),
+        },
+      ]
+    : [];
   return (
     <div
-      className="sidebar-group"
+      className="sidebar-group sidebar-core"
       onContextMenu={(event) => {
-        const id = (event.target as HTMLElement).closest<HTMLElement>("[data-sidebar-entry]")?.dataset.sidebarEntry;
-        if (!id) return;
-        event.preventDefault();
-        setMenu({ id, x: event.clientX, y: event.clientY });
+        const hit = sidebarEntryFromContextMenu(event, visibleCore);
+        if (hit) setMenu(hit);
       }}
     >
-      {entries
-        .filter((entry) => !entry.hidden)
-        .map((entry) => (
+      {visibleCore.map((entry) => {
+        const studioActivity = entry.id === "skills" ? studioActivityFor("skill") : entry.id === "plugins" ? studioActivityFor("plugin") : undefined;
+        const communityFault = entry.id === "community" && faultyGamesCount > 0;
+        const alertTone = communityFault
+          ? "warning"
+          : studioActivity === "waiting"
+            ? "warning"
+            : studioActivity;
+        const alertLabel = communityFault
+          ? t("community.faultDotLabel")
+          : studioActivity
+            ? t(`projectCard.${studioActivity}`)
+            : undefined;
+        return (
           <SidebarItem
             key={entry.id}
             entry={entry.id}
@@ -522,11 +643,238 @@ function SidebarEntries({ active }: { active: string }) {
             label={entry.label}
             active={active === entry.id}
             href={entry.href}
-            alertDot={entry.id === "community" && faultyGamesCount > 0}
-            alertLabel={entry.id === "community" && faultyGamesCount > 0 ? t("community.faultDotLabel") : undefined}
+            alertDot={communityFault || Boolean(studioActivity)}
+            alertTone={alertTone}
+            alertLabel={alertLabel}
           />
-        ))}
-      <MenuAtPoint point={menu} items={items} onClose={() => setMenu(undefined)} />
+        );
+      })}
+      <MenuAtPoint point={menu ? { x: menu.x, y: menu.y } : undefined} items={items} onClose={() => setMenu(undefined)} />
+    </div>
+  );
+}
+
+/** Installed plugins' full-page apps (`place: "sidebar"`), separated from fixed monochrome nav and sharing scroll with Quick access. */
+function SidebarPluginApps({
+  active,
+  collapsed,
+  entries,
+  apps,
+  local,
+  save,
+}: {
+  active: string;
+  collapsed: boolean;
+  entries: SidebarEntry[];
+  apps: SidebarEntry[];
+  local: boolean;
+  save: (entries: Pick<SidebarEntry, "id" | "hidden">[] | undefined) => Promise<void>;
+}) {
+  const { folded, expanded } = useSidebarAppsState();
+  const [menu, setMenu] = useState<{ entry: SidebarEntry; x: number; y: number }>();
+  const toast = useToast();
+  const fold = () => keepWindowChoice(APPS_FOLDED_KEY, folded ? "0" : "1");
+  const toggleExpanded = () => keepWindowChoice(APPS_EXPANDED_KEY, expanded ? "0" : "1");
+  const hideApp = (target: SidebarEntry) => hideSidebarEntry(entries, target, save, toast);
+  const openContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    const hit = sidebarEntryFromContextMenu(event, apps);
+    if (hit) setMenu(hit);
+  };
+
+  const moveAppToTop = (target: SidebarEntry) => {
+    const coreList = entries.filter((each) => each.kind === "builtin");
+    const appList = entries.filter((each) => each.kind === "plugin");
+    const reordered = [target, ...appList.filter((each) => each.id !== target.id)];
+    const next = [...coreList, ...reordered].map((each) => ({ id: each.id, hidden: each.hidden }));
+    save(next).catch((cause: unknown) =>
+      toast({
+        title: t("sidebar.reorderFailed"),
+        description: (cause as { body?: { message?: string } }).body?.message ?? String(cause),
+        tone: "danger",
+      }),
+    );
+  };
+
+  const contextItems: MenuEntry[] = menu
+    ? [
+        ...(inShell()
+          ? [
+              {
+                label: t("projectMenu.openInNewWindow"),
+                icon: <ExternalLink size="sm" />,
+                onSelect: () => void openInNewWindow(menu.entry.href, { forceNew: true }),
+              },
+            ]
+          : []),
+        ...(local && apps[0]?.id !== menu.entry.id
+          ? [
+              {
+                label: t("sidebar.moveToTop"),
+                icon: <ArrowUp size="sm" />,
+                onSelect: () => moveAppToTop(menu.entry),
+              },
+            ]
+          : []),
+        ...(menu.entry.plugin
+          ? [
+              {
+                label: t("sidebar.pluginDetails"),
+                icon: <Plug size="sm" />,
+                onSelect: () => navigate(`/plugins/${encodeURIComponent(menu.entry.plugin!)}`),
+              },
+            ]
+          : []),
+        "separator",
+        {
+          label: t("sidebar.hideEntry"),
+          icon: <EyeOff size="sm" />,
+          disabled: !local,
+          onSelect: () => hideApp(menu.entry),
+        },
+        {
+          label: t("sidebar.customize"),
+          onSelect: () => navigate("/settings/appearance"),
+        },
+      ]
+    : [];
+
+  if (collapsed) {
+    const { shown, overflowCount } = visibleSidebarApps(apps, COLLAPSED_APP_PREVIEW, active);
+    const overflowMenu: MenuEntry[] = [
+      { heading: t("sidebar.apps") },
+      ...apps.map(
+        (entry): MenuEntry => ({
+          label: entry.label,
+          icon: <PluginTile size="xs" slug={entry.plugin} name={entry.label} icon={entry.iconUrl} />,
+          checked: active === entry.id,
+          radio: true,
+          onSelect: () => navigate(entry.href),
+        }),
+      ),
+      "separator",
+      {
+        label: t("sidebar.customize"),
+        onSelect: () => navigate("/settings/appearance"),
+      },
+    ];
+    return (
+      <>
+        <div className="sidebar-rail-divider" role="separator" />
+        <div className="sidebar-group sidebar-apps-rail" onContextMenu={openContextMenu}>
+          {shown.map((entry) => {
+            const here = active === entry.id;
+            return (
+              <a
+                key={entry.id}
+                href={entry.href}
+                className={`sidebar-app sidebar-plugin-app${here ? " is-active" : ""}`}
+                aria-label={entry.label}
+                aria-current={here ? "page" : undefined}
+                title={entry.label}
+                data-sidebar-entry={entry.id}
+                onClick={(event) => follow(event, entry.href)}
+              >
+                <span className="sidebar-app-cover">
+                  <PluginTile size="rail" slug={entry.plugin} name={entry.label} icon={entry.iconUrl} />
+                </span>
+              </a>
+            );
+          })}
+          {overflowCount > 0 ? (
+            <DropdownMenu
+              placement="right-start"
+              items={overflowMenu}
+              trigger={(props) => (
+                <button {...props} type="button" className="sidebar-app sidebar-app-more" aria-label={t("sidebar.moreApps")} title={t("sidebar.moreApps")}>
+                  <MoreHorizontal size="md" />
+                </button>
+              )}
+            />
+          ) : null}
+          <MenuAtPoint point={menu ? { x: menu.x, y: menu.y } : undefined} items={contextItems} onClose={() => setMenu(undefined)} />
+        </div>
+      </>
+    );
+  }
+
+  const { shown, overflowCount } = visibleSidebarApps(apps, expanded ? 0 : EXPANDED_APP_PREVIEW, active);
+  const canToggleOverflow = apps.length > EXPANDED_APP_PREVIEW && (overflowCount > 0 || expanded);
+  const headerMenu: MenuEntry[] = [
+    ...(apps.length > EXPANDED_APP_PREVIEW
+      ? [
+          {
+            label: expanded ? t("sidebar.showFewerApps") : t("sidebar.showAllApps"),
+            onSelect: toggleExpanded,
+          },
+        ]
+      : []),
+    {
+      label: t("sidebar.customize"),
+      onSelect: () => navigate("/settings/appearance"),
+    },
+  ];
+  const hasActiveInsideFolded = folded && apps.some((entry) => entry.id === active);
+
+  return (
+    <div className={`sidebar-group sidebar-apps${folded ? " is-folded" : ""}`} onContextMenu={openContextMenu}>
+      <div className="sidebar-label-row">
+        <button type="button" className={`sidebar-label sidebar-label-fold${hasActiveInsideFolded ? " has-active" : ""}`} aria-expanded={!folded} onClick={fold}>
+          {t("sidebar.apps")}
+          <ChevronRight size="xs" className="sidebar-label-caret" />
+        </button>
+        <div className="sidebar-label-actions">
+          <DropdownMenu
+            placement="bottom-end"
+            items={headerMenu}
+            trigger={(props) => (
+              <IconButton {...props} size="sm" className="sidebar-project-menu" label={t("sidebar.appsMenu")}>
+                <MoreHorizontal size="sm" />
+              </IconButton>
+            )}
+          />
+        </div>
+      </div>
+      {folded ? null : (
+        <div className="sidebar-apps-list">
+          {shown.map((entry) => {
+            const here = active === entry.id;
+            return (
+              <div key={entry.id} className="sidebar-item-wrap" data-sidebar-entry={entry.id}>
+                <a href={entry.href} className={`sidebar-item sidebar-app-row${here ? " is-active" : ""}`} aria-current={here ? "page" : undefined} onClick={(event) => follow(event, entry.href)}>
+                  <span className="sidebar-item-icon" aria-hidden="true">
+                    {entry.icon(here)}
+                  </span>
+                  <span className="sidebar-item-label">
+                    <span className="sidebar-item-label-text">{entry.label}</span>
+                  </span>
+                </a>
+                {local ? (
+                  <button
+                    type="button"
+                    className="sidebar-item-hide"
+                    aria-label={`${t("sidebar.hideEntry")}: ${entry.label}`}
+                    title={t("sidebar.hideEntry")}
+                    onClick={() => hideApp(entry)}
+                  >
+                    <X size="xs" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+          {canToggleOverflow ? (
+            <button type="button" className="sidebar-item sidebar-apps-toggle" onClick={toggleExpanded}>
+              <span className="sidebar-item-icon" aria-hidden="true">
+                {expanded ? <ChevronUp size="xs" /> : <MoreHorizontal size="sm" />}
+              </span>
+              <span className="sidebar-item-label">
+                {expanded ? t("sidebar.showFewerApps") : t("sidebar.showMoreApps", { count: overflowCount })}
+              </span>
+            </button>
+          ) : null}
+        </div>
+      )}
+      <MenuAtPoint point={menu ? { x: menu.x, y: menu.y } : undefined} items={contextItems} onClose={() => setMenu(undefined)} />
     </div>
   );
 }
@@ -539,6 +887,7 @@ function SidebarItem({
   onClick,
   entry,
   alertDot = false,
+  alertTone = "warning",
   alertLabel,
 }: {
   icon: ReactNode;
@@ -548,20 +897,22 @@ function SidebarItem({
   onClick?: () => void;
   entry?: string;
   alertDot?: boolean;
+  alertTone?: "warning" | "working" | "unread";
   alertLabel?: string;
 }) {
   // Collapsed, the label is hidden, so it shows on hover; expanded, a tip would repeat it.
   const { collapsed } = useSidebarLayout();
   const title = collapsed ? label : undefined;
+  const dotToneClass = alertTone === "warning" ? "" : ` is-${alertTone}`;
   const content = (
     <>
       <span className="sidebar-item-icon" aria-hidden="true">
         {icon}
-        {alertDot && collapsed ? <span className="sidebar-item-dot is-collapsed" /> : null}
+        {alertDot && collapsed ? <span className={`sidebar-item-dot is-collapsed${dotToneClass}`} /> : null}
       </span>
       <span className="sidebar-item-label">
         <span className="sidebar-item-label-text">{label}</span>
-        {alertDot && !collapsed ? <span className="sidebar-item-dot" aria-hidden="true" /> : null}
+        {alertDot && !collapsed ? <span className={`sidebar-item-dot${dotToneClass}`} aria-hidden="true" /> : null}
       </span>
       {alertDot && alertLabel ? <span className="visually-hidden"> ({alertLabel})</span> : null}
     </>
@@ -655,7 +1006,6 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
         slug={info?.slug ?? project.name}
         name={projectDisplayName(project)}
         cover={cover}
-        preferMonogram
       />
     );
   }

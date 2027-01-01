@@ -16,7 +16,9 @@ const HEADERS = {
 };
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const RECEIPTS_DIR = "pending-tasks";
 const HEX_KEY = /^[0-9a-f]{64}$/;
@@ -169,6 +171,7 @@ export default [
     risk: "paid",
     scope: "project",
     provides: "image",
+    modelSource: "models",
     positional: ["prompt"],
     input: {
       type: "object",
@@ -202,7 +205,7 @@ export default [
       if (typeof result?.b64_json === "string" && result.b64_json) bytes = Buffer.from(result.b64_json, "base64");
       else if (typeof result?.url === "string" && result.url.startsWith("https://")) {
         const sameOrigin = new URL(result.url).hostname === "openrouter.ai";
-        const file = sameOrigin ? await call(host, result.url, POLL_FETCH) : await host.fetch(result.url, { ...POLL_FETCH, signal: host.signal });
+        const file = sameOrigin ? await call(host, result.url, DOWNLOAD_FETCH) : await host.fetch(result.url, { ...DOWNLOAD_FETCH, signal: host.signal });
         if (!file.ok) throw new Error(`Could not download OpenRouter's picture (HTTP ${file.status})`);
         bytes = await file.arrayBuffer();
       }
@@ -219,6 +222,7 @@ export default [
     risk: "paid",
     scope: "project",
     provides: "video",
+    modelSource: "models",
     positional: ["prompt"],
     input: {
       type: "object",
@@ -317,7 +321,7 @@ export default [
           }
           host.progress("Downloading");
           // Always from OpenRouter itself, whatever other address it gives, so the plugin needs no other host.
-          const bytes = await (await call(host, `${job}/content`, POLL_FETCH)).arrayBuffer();
+          const bytes = await (await call(host, `${job}/content`, DOWNLOAD_FETCH)).arrayBuffer();
           await host.save(`${id.split("/").pop()}-${Date.now()}.mp4`, bytes);
           await clearReceipt(host, key);
           return { text: `Made it with ${model.name} on OpenRouter:`, data: { model: id, job: jobId } };
@@ -347,7 +351,30 @@ export default [
       const records = (await json(host, kind === "video" ? "/videos/models" : "/images/models", POLL_FETCH)).data ?? [];
       const models = records
         .filter((record) => typeof record?.id === "string" && (kind === "video" || strings(record.architecture?.output_modalities).includes("image")))
-        .map((record) => (kind === "video" ? videoModel(record) : { id: record.id, name: record.name ?? record.id, references: strings(record.architecture?.input_modalities).includes("image") }))
+        .map((record) => {
+          if (kind === "video") {
+            const info = videoModel(record);
+            const properties = {
+              ...(info.durations.length ? { seconds: { enum: info.durations, default: info.durations[0] } } : {}),
+              ...(info.resolutions.length ? { resolution: { enum: info.resolutions, default: info.resolutions[0] } } : {}),
+              ...(info.aspectRatios.length ? { aspectRatio: { enum: info.aspectRatios, default: info.aspectRatios[0] } } : {}),
+              ...(info.references > 0 ? { images: { maxItems: info.references } } : { images: false }),
+              ...(info.supportsVideo ? {} : { videos: false }),
+              ...(info.supportsAudio ? {} : { audios: false }),
+              ...(info.references > 0 ? {} : { imagesAs: false }),
+            };
+            return { ...info, title: info.name, ...(Object.keys(properties).length ? { properties } : {}) };
+          }
+          const references = strings(record.architecture?.input_modalities).includes("image");
+          const name = record.name ?? record.id;
+          return {
+            id: record.id,
+            name,
+            title: name,
+            references,
+            ...(references ? {} : { properties: { images: false } }),
+          };
+        })
         .sort((left, right) => left.id.localeCompare(right.id));
       const line = (model) =>
         kind === "video" ? `${model.id}  ${model.name}  ${model.durations.join("/")} s, ${model.resolutions.join("/")}${model.references ? `, pictures as ${model.mode}s` : ""}` : `${model.id}  ${model.name}${model.references ? "  takes pictures" : ""}`;

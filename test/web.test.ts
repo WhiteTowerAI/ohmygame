@@ -7,13 +7,35 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, previewPagePath, previewPageUrl, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
+import {
+  appendDocumentSuffix,
+  classifyProjectHtml,
+  cleanTypedPath,
+  formatTargetPath,
+  isAppBundle,
+  isDownloadableArtifact,
+  isInvalidFolderName,
+  isPreviewableHtmlFile,
+  joinPath,
+  pathName,
+  pathParent,
+  previewErrorFile,
+  previewPagePath,
+  previewPageUrl,
+  projectFile,
+  projectFileTarget,
+  samePath,
+  slugOf,
+  stepProjectFile,
+  within,
+} from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { freshId } from "../apps/web/src/fresh-id.ts";
 import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
+import { findMentions, mentionQueryAt } from "../packages/protocol/src/index.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
 import { parseHttpUrl, parseInline, parseLocalUrl, splitPlainTextUrls } from "../apps/web/src/markdown-inline.ts";
@@ -25,17 +47,21 @@ import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, reset
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import { isDedicatedAudioRelayModel, relayModelKind, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatSummary } from "../packages/protocol/src/index.ts";
+import { isDedicatedAudioRelayModel, relayModelKind, toggleCategoryChip, type CanvasBoardData, type CanvasNode, type ChatItem, type ChatModel, type ChatSummary } from "../packages/protocol/src/index.ts";
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, prepareSnapContext, remapNodeRefs, SNAP_THRESHOLD, snapNodeWithContext, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, missingRequiredSettings, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { MAX_PLUGIN_OPEN_URL_CHARS, validatePluginOpenUrl } from "../apps/web/src/pages/plugin-url.ts";
-import { CanvasUiStore, type CanvasTool, type CanvasUiSnapshot, type ModelsClient, nextCanvasZoomTier, NO_TOOLS } from "../apps/web/src/pages/canvas-store.ts";
-import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { CanvasRunTracker, CanvasUiStore, type CanvasRuns, type CanvasTool, type CanvasUiSnapshot, type JobStatusClient, type ModelsClient, nextCanvasZoomTier, NO_TOOLS, type TerminalJobStatus } from "../apps/web/src/pages/canvas-store.ts";
+import { latestWorkspace, revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { arrange, splitSidebarEntries, visibleSidebarApps } from "../apps/web/src/sidebar-order.ts";
+import { keepWindowChoice, readWindowChoice, resetWindowChoicesForTest } from "../apps/web/src/choices.ts";
+import { forgetWorkspaceRecent, recentWorkspaceRoots, rememberWorkspace, renameWorkspaceRecent } from "../apps/web/src/preferences.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
+import { consumeGlobalUsageTarget, hasUsageActivity, pricingCoverage, setGlobalUsageTarget, summarize, summarizeMedia } from "../apps/web/src/pages/usage-data.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
 import { fakeCloud } from "./fakes.ts";
@@ -47,7 +73,7 @@ import { findAppBrowser, homeCookie, installedChromiumPaths, isHeadlessBrowser, 
 import { writeProgram } from "./fakes.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
-import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, readPicture, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
 let home: string;
@@ -122,6 +148,50 @@ describe("web UI", () => {
       writeFileSync(indexPath, savedIndex);
     }
     expect(await (await fetch(`${engine.url}/`)).text()).toBe("<title>app</title>");
+  });
+
+  test("web UI recovers once index.html appears and distinguishes packaged vs checkout 503 copy", async () => {
+    const lateDir = path.join(home, "late-app");
+    mkdirSync(lateDir, { recursive: true });
+    const prevDir = process.env.OMG_WEB_DIR;
+    const prevNoUpdate = process.env.OMG_NO_UPDATE_CHECK;
+    const fakeInstall = path.join(home, "fake-install");
+    mkdirSync(path.join(fakeInstall, "lib", "omg"), { recursive: true });
+    writeFileSync(path.join(fakeInstall, "lib", "omg", "VERSION"), "0.1.0\n");
+
+    const started: RunningEngine[] = [];
+    process.env.OMG_WEB_DIR = lateDir;
+    process.env.OMG_NO_UPDATE_CHECK = "1";
+    try {
+      const checkoutEngine = await startEngine({ home: path.join(home, "checkout-late"), installRoot: undefined });
+      started.push(checkoutEngine);
+      const packagedEngine = await startEngine({ home: path.join(home, "packaged-late"), installRoot: fakeInstall });
+      started.push(packagedEngine);
+
+      const checkoutRes = await fetch(`${checkoutEngine.url}/`);
+      expect(checkoutRes.status).toBe(503);
+      expect(await checkoutRes.text()).toContain("bun run --cwd apps/web build");
+
+      const packagedRes = await fetch(`${packagedEngine.url}/`);
+      expect(packagedRes.status).toBe(503);
+      expect(packagedRes.headers.get("retry-after")).toBe("1");
+      const packagedText = await packagedRes.text();
+      expect(packagedText).not.toContain("bun run --cwd apps/web build");
+      expect(packagedText).toContain("reinstall OhMyGame");
+
+      writeFileSync(path.join(lateDir, "index.html"), "<title>recovered</title>");
+      expect(await (await fetch(`${checkoutEngine.url}/`)).text()).toBe("<title>recovered</title>");
+      expect(await (await fetch(`${packagedEngine.url}/`)).text()).toBe("<title>recovered</title>");
+    } finally {
+      try {
+        await Promise.allSettled(started.map((instance) => instance.close()));
+      } finally {
+        if (prevDir === undefined) delete process.env.OMG_WEB_DIR;
+        else process.env.OMG_WEB_DIR = prevDir;
+        if (prevNoUpdate === undefined) delete process.env.OMG_NO_UPDATE_CHECK;
+        else process.env.OMG_NO_UPDATE_CHECK = prevNoUpdate;
+      }
+    }
   });
 
   test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
@@ -415,6 +485,18 @@ describe("web UI", () => {
     expect(joinPath("~/Games", "my-game")).toBe("~/Games/my-game");
     expect(samePath("C:\\Users\\Pat\\Game", "c:/users/pat/game/")).toBe(true);
     expect(samePath("/games/ship", "/games/Ship")).toBe(false);
+    expect(cleanTypedPath('  "E:\\MyGame\\godot4-project\\3d\\metroidvania_soul"  ')).toBe("E:\\MyGame\\godot4-project\\3d\\metroidvania_soul");
+    expect(cleanTypedPath(" '~/Games/foo' ")).toBe("~/Games/foo");
+    expect(pathName("~\\Games\\my-game")).toBe("my-game");
+    expect(pathParent("~\\Games\\my-game")).toBe("~\\Games");
+    expect(pathParent("\\\\server\\share")).toBe("\\\\server\\share");
+    expect(within("", "/any/path")).toBeUndefined();
+    expect(within("/games/ship", "/games/ship/../other")).toBeUndefined();
+    expect(isInvalidFolderName("../Other/Game")).toBe(true);
+    expect(isInvalidFolderName("sub/game")).toBe(true);
+    expect(isInvalidFolderName("CON")).toBe(true);
+    expect(isInvalidFolderName("game.")).toBe(true);
+    expect(isInvalidFolderName("my-game")).toBe(false);
   });
 
   test("GET /v1/files serves known projects' files only and honors ETag/304 and ?v= immutable caching", async () => {
@@ -904,6 +986,37 @@ describe("web UI", () => {
     expect(previewPageUrl("http://localhost:51234/", undefined)).toBe("http://localhost:51234/");
     expect(previewPageUrl(undefined, "demos/boss.html")).toBeUndefined();
 
+    // Project file targets preserve safe `?query`/`#hash` suffixes and classify HTML / binary deliverables accurately.
+    expect(projectFileTarget("reports/audit.html?tab=2#section-3", "/proj")).toEqual({ file: "reports/audit.html", suffix: "?tab=2#section-3" });
+    expect(projectFileTarget("release/offline.html", "/proj")).toEqual({ file: "release/offline.html" });
+    expect(appendDocumentSuffix("http://localhost:53142/audit.html", "?tab=2#section-3")).toBe("http://localhost:53142/audit.html?tab=2#section-3");
+    expect(appendDocumentSuffix("http://localhost:53142/audit.html", "//evil.test/x")).toBe("http://localhost:53142/audit.html");
+    expect(appendDocumentSuffix("http://localhost:53142/audit.html", "/other.html")).toBe("http://localhost:53142/audit.html");
+
+    expect(isPreviewableHtmlFile("release/offline.html")).toBe(true);
+    expect(isPreviewableHtmlFile("reports/result.HTM")).toBe(true);
+    expect(isPreviewableHtmlFile(".git/index.html")).toBe(false);
+    expect(isPreviewableHtmlFile(".ohmygame/build/web/index.html")).toBe(false);
+    expect(isPreviewableHtmlFile("node_modules/pkg/index.html")).toBe(false);
+    expect(isPreviewableHtmlFile("src/main.ts")).toBe(false);
+    expect(isDownloadableArtifact("release/game-mac.dmg")).toBe(true);
+    expect(isDownloadableArtifact("release/game-win.zip")).toBe(true);
+    expect(isDownloadableArtifact("release/game.html")).toBe(false);
+    expect(isAppBundle("release/MyGame.app")).toBe(true);
+    expect(isAppBundle("release/MyGame.dmg")).toBe(false);
+
+    // Authoritative HTML role classification distinguishes main game entries, bundler templates, and independent documents.
+    expect(classifyProjectHtml("index.html", { previewResolved: true, hasMainPage: true })).toBe("game-entry");
+    expect(classifyProjectHtml("dist/index.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("game-entry");
+    expect(classifyProjectHtml("index.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("source-template");
+    expect(classifyProjectHtml("src/index.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("source-template");
+    expect(classifyProjectHtml("release/offline.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("document");
+    expect(classifyProjectHtml("dist/demo.html", { served: "dist", previewResolved: true, hasMainPage: true })).toBe("document");
+    expect(classifyProjectHtml("reports/audit.html", { pluginProject: true })).toBe("document");
+    expect(classifyProjectHtml("reports/audit.html", { taptapMaker: true })).toBe("document");
+    expect(classifyProjectHtml(".ohmygame/build/web/sub.html", { served: ".ohmygame/build/web", previewResolved: true, hasMainPage: true })).toBe("game-subpage");
+    expect(classifyProjectHtml(".git/index.html", { previewResolved: true, hasMainPage: true })).toBe("unsupported");
+
     // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
     expect(slugOf("我的游戏.zip")).toBe("my-game");
     expect(slugOf("我的游戏")).toBe("my-game");
@@ -1145,6 +1258,46 @@ describe("web UI", () => {
     expect(revealScrollTop(0, 90, 484, 854, 886, 4, 4)).toBe(406);
     expect(revealScrollTop(300, 90, 484, 50, 82, 4, 4)).toBe(256);
     expect(revealScrollTop(20, 90, 484, 50, 82, 4, 4)).toBe(0);
+    // Workspace picker returns the most recently visited workspace of a kind, falling back to the first item.
+    expect(latestWorkspace([alpha, beta, gamma], ["/g/gamma", "/g/alpha"])).toBe(gamma);
+    expect(latestWorkspace([alpha, beta], ["/g/unknown"])).toBe(alpha);
+    expect(latestWorkspace([], ["/g/alpha"])).toBeUndefined();
+
+    // Sidebar entries split cleanly into fixed core navigation and scrollable plugin apps while preserving
+    // each group's saved order and hidden flags from `ui.sidebar`, and overflow previews keep an active app visible.
+    const rawEntries = [
+      { id: "home", kind: "builtin" as const },
+      { id: "projects", kind: "builtin" as const },
+      { id: "plugins", kind: "builtin" as const },
+      { id: "plugin:gpu:main", kind: "plugin" as const },
+      { id: "plugin:fx:main", kind: "plugin" as const },
+      { id: "plugin:audio:main", kind: "plugin" as const },
+      { id: "plugin:assets:main", kind: "plugin" as const },
+      { id: "plugin:shader:main", kind: "plugin" as const },
+    ];
+    const arranged = arrange(rawEntries, "projects,plugin:shader:main,-plugin:fx:main,home");
+    const split = splitSidebarEntries(arranged);
+    expect(split.core.map((entry) => `${entry.hidden ? "-" : ""}${entry.id}`)).toEqual(["projects", "home", "plugins"]);
+    expect(split.apps.map((entry) => `${entry.hidden ? "-" : ""}${entry.id}`)).toEqual([
+      "plugin:shader:main",
+      "-plugin:fx:main",
+      "plugin:gpu:main",
+      "plugin:audio:main",
+      "plugin:assets:main",
+    ]);
+    const visibleApps = split.apps.filter((entry) => !entry.hidden);
+    expect(visibleSidebarApps(visibleApps, 3)).toEqual({
+      shown: visibleApps.slice(0, 3),
+      overflowCount: 1,
+    });
+    expect(visibleSidebarApps(visibleApps, 3, "plugin:assets:main")).toEqual({
+      shown: [...visibleApps.slice(0, 3), visibleApps[3]!],
+      overflowCount: 0,
+    });
+    expect(visibleSidebarApps(visibleApps, 0)).toEqual({
+      shown: visibleApps,
+      overflowCount: 0,
+    });
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
@@ -1194,6 +1347,9 @@ describe("web UI", () => {
   });
 
   test("desktop context-menu guard suppresses blank chrome menus while preserving editable fields, active selections, and custom menus", async () => {
+    const { hasExternalTextSelection } = (await import(path.join(import.meta.dirname, "../apps/web/src/ui/overlay.tsx"))) as {
+      hasExternalTextSelection: (container: EventTarget | null, event: { clientX: number; clientY: number }) => boolean;
+    };
     const html = `<!doctype html>
       <style>body { margin: 0; font: 16px/24px sans-serif; } #blank { width: 200px; height: 60px; } #prose { display: inline-block; margin: 16px; }</style>
       <div id="blank"></div>
@@ -1205,13 +1361,22 @@ describe("web UI", () => {
       <textarea id="area">notes</textarea>
       <div id="editable" contenteditable="true">rich text</div>
       <div id="custom">Custom menu target</div>
+      <p id="link-prose">Click <span id="link-wrap"><a id="file-link" role="button" tabindex="0">offline.html</a></span> or copy this prose.</p>
       <iframe id="child" srcdoc="<div id='inner' style='width:120px;height:60px'>frame</div><script>window.seen=[];window.addEventListener('contextmenu',(e)=>window.seen.push(e.defaultPrevented));</script>"></iframe>
       <script>
         window.customOpened = 0;
+        window.linkMenuOpened = 0;
         window.seen = [];
+        const hasExternalTextSelection = ${hasExternalTextSelection.toString()};
         document.getElementById("custom").addEventListener("contextmenu", (event) => {
           event.preventDefault();
           window.customOpened++;
+        });
+        document.getElementById("link-wrap").addEventListener("contextmenu", (event) => {
+          if (hasExternalTextSelection(event.currentTarget, event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          window.linkMenuOpened++;
         });
         window.addEventListener("contextmenu", (event) => {
           window.seen.push({ target: event.target && event.target.id, prevented: event.defaultPrevented });
@@ -1264,6 +1429,24 @@ describe("web UI", () => {
         // Custom in-app context menus continue to fire normally.
         expect(await rightClickPrevented("#custom")).toBe(true);
         expect(await page.evaluate("window.customOpened")).toBe(1);
+
+        // Non-href inline project links always open their entity menu on first and repeated right-click (even when
+        // selected inside the link by WebKit smart-selection), while a selection spanning surrounding prose keeps
+        // the native selection menu.
+        await page.evaluate("window.getSelection().removeAllRanges()");
+        const linkBox = (await page.locator("#file-link").boundingBox())!;
+        await page.mouse.click(linkBox.x + linkBox.width / 2, linkBox.y + linkBox.height / 2, { button: "right" });
+        await page.mouse.click(linkBox.x + linkBox.width / 2, linkBox.y + linkBox.height / 2, { button: "right" });
+        expect(await page.evaluate("window.linkMenuOpened")).toBe(2);
+        await page.evaluate(`(() => {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById("link-prose"));
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        })()`);
+        expect(await rightClickPrevented("#file-link")).toBe(false);
+        expect(await page.evaluate("window.linkMenuOpened")).toBe(2);
 
         // Subframes are never suppressed even if the script were injected into one.
         const frame = page.frameLocator("#child");
@@ -1553,6 +1736,244 @@ describe("web UI", () => {
     }
   }, 60_000);
 
+  test("plugin Settings views offer host-native sidebar navigation, omg.openPage/openSettings work cleanly, and secret.changed updates subscribed iframes without reload", async () => {
+    buildWeb();
+    await engine.close();
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] });
+    const pluginDir = path.join(home, "nav-demo-src");
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      path.join(pluginDir, "omg-plugin.json"),
+      JSON.stringify({
+        name: "nav-demo",
+        displayName: "Nav Demo",
+        version: "0.1.0",
+        description: "Navigation and secret.changed E2E test",
+        secrets: { apiKey: { about: "Demo key", hosts: ["api.example.test"] } },
+        endpoints: { title: "Demo Servers", about: "Connect your own inference servers." },
+        pages: [
+          { id: "studio", place: "sidebar", file: "studio.html", title: "Demo Studio" },
+          { id: "cfg", place: "settings", file: "cfg.html", title: "Demo Config" },
+        ],
+      }),
+    );
+    writeFileSync(
+      path.join(pluginDir, "studio.html"),
+      `<!doctype html><html><head><link rel="stylesheet" href="/_ohmygame/plugin-ui.css"><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body>
+        <button id="go-settings">Go Settings</button>
+        <button id="go-missing">Go Missing</button>
+        <div id="err"></div>
+        <script type="module">
+          document.getElementById("go-settings").addEventListener("click", () => omg.openSettings());
+          document.getElementById("go-missing").addEventListener("click", async () => {
+            try { await omg.openPage("missing"); } catch (e) { document.getElementById("err").textContent = e.message; }
+          });
+        </script>
+      </body></html>`,
+    );
+    writeFileSync(
+      path.join(pluginDir, "cfg.html"),
+      `<!doctype html><html><head><link rel="stylesheet" href="/_ohmygame/plugin-ui.css"><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body>
+        <button id="go-studio">Go Studio</button>
+        <div id="secret-state">initial</div>
+        <div id="boot-id"></div>
+        <script type="module">
+          document.getElementById("boot-id").textContent = String(Math.random());
+          omg.subscribe(["secret.changed"], ({ data }) => {
+            document.getElementById("secret-state").textContent = data.key + ":" + String(data.configured);
+          });
+          document.getElementById("go-studio").addEventListener("click", () => omg.openPage("studio"));
+        </script>
+      </body></html>`,
+    );
+    await tokenClient().run("plugin_add", { source: pluginDir }, { yes: true });
+    const cookie = await signIn();
+    await fetch(`${engine.url}/v1/ui`, {
+      method: "PUT",
+      headers: { cookie, "x-omg-web": "1", "content-type": "application/json" },
+      body: JSON.stringify({ values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } }),
+    });
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const openUrl = (data as { url: string }).url;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `if (window === window.top) { localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6"); }`,
+      });
+
+      await page.goto(openUrl);
+      await page.waitForSelector(".home-page");
+
+      // 1. Settings › Plugins page natively renders an Open Demo Studio button in the header.
+      await page.evaluate(`history.pushState(null, "", "/settings/plugin:nav-demo:cfg"); dispatchEvent(new PopStateEvent("popstate"));`);
+      const openStudioBtn = page.getByRole("button", { name: "Open Demo Studio" });
+      await openStudioBtn.waitFor();
+      await openStudioBtn.click();
+      await page.waitForURL("**/plugin/nav-demo/studio");
+
+      // 2. Inside sidebar iframe, unknown page rejects cleanly and omg.openSettings() opens /plugins/nav-demo on Settings tab.
+      const studioFrame = page.frameLocator("iframe.plugin-panel");
+      await studioFrame.locator("#go-missing").click();
+      await expect.poll(() => studioFrame.locator("#err").textContent()).toContain("nav-demo has no page missing");
+      await studioFrame.locator("#go-settings").click();
+      await page.waitForURL("**/plugins/nav-demo");
+      await page.getByRole("tabpanel", { name: enLocale.plugins.settings }).waitFor();
+      await page.getByRole("button", { name: "Open Demo Studio" }).waitFor();
+
+      // 2b. Native Endpoints section lets the user add an endpoint through the shared dialog cleanly and rejects duplicate IDs.
+      await page.getByRole("button", { name: enLocale.plugins.endpointsAdd }).click();
+      const epDialog = page.getByRole("dialog");
+      await epDialog.getByLabel(enLocale.plugins.endpointsLabelField).fill("Home GPU");
+      await epDialog.getByLabel(enLocale.plugins.endpointsUrlField).fill("https://gpu.example.test");
+      await epDialog.getByLabel(enLocale.plugins.endpointsSecretField).fill("ep-ui-secret");
+      await epDialog.getByRole("button", { name: enLocale.common.save }).click();
+      await page.getByText("Home GPU").waitFor();
+      await page.getByText(enLocale.plugins.endpointsSecretSaved).waitFor();
+      await page.getByRole("button", { name: enLocale.plugins.endpointsAdd }).click();
+      await epDialog.getByLabel(enLocale.plugins.endpointsLabelField).fill("Home GPU");
+      await epDialog.getByText(enLocale.plugins.endpointsDuplicateId.replace("{{id}}", "home-gpu")).waitFor();
+      await epDialog.getByRole("button", { name: enLocale.common.cancel }).click();
+
+      // 3. Embedded settings iframe receives live secret.changed without reloading when apiKey is configured.
+      const cfgFrame = page.frameLocator("iframe.plugin-panel");
+      await cfgFrame.locator("#secret-state").waitFor();
+      const bootBefore = await cfgFrame.locator("#boot-id").textContent();
+      await tokenClient().run("plugin_config", { plugin: "nav-demo", key: "apiKey", value: "sk-live-nav-secret" });
+      await expect.poll(() => cfgFrame.locator("#secret-state").textContent()).toBe("apiKey:true");
+      expect(await cfgFrame.locator("#boot-id").textContent()).toBe(bootBefore);
+
+      // 4. omg.openPage("studio") navigates cleanly back to the sidebar page.
+      await cfgFrame.locator("#go-studio").click();
+      await page.waitForURL("**/plugin/nav-demo/studio");
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  test("sidebar separates fixed core nav from scrollable plugin apps and Quick access, and Home groups home cards cleanly", async () => {
+    buildWeb();
+    await engine.close();
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    const pluginDir = path.join(home, "suite-src");
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      path.join(pluginDir, "icon.svg"),
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0d7a5f"/><circle cx="32" cy="32" r="14" fill="#9fffe0"/></svg>`,
+    );
+    writeFileSync(
+      path.join(pluginDir, "omg-plugin.json"),
+      JSON.stringify({
+        name: "suite",
+        displayName: "Creator Suite",
+        version: "0.1.0",
+        icon: "icon.svg",
+        description: "Multi-page sidebar and Home card E2E fixture",
+        pages: [
+          { id: "app-1", place: "sidebar", file: "page.html", title: "GPU Workshop" },
+          { id: "app-2", place: "sidebar", file: "page.html", title: "Pixel FX" },
+          { id: "app-3", place: "sidebar", file: "page.html", title: "Audio Lab" },
+          { id: "app-4", place: "sidebar", file: "page.html", title: "Asset Vault" },
+          { id: "app-5", place: "sidebar", file: "page.html", title: "Shader Forge" },
+          { id: "app-6", place: "sidebar", file: "page.html", title: "Publish Desk" },
+          { id: "widget-1", place: "home", file: "card.html", title: "GPU Monitor" },
+          { id: "widget-2", place: "home", file: "card.html", title: "Render Queue" },
+        ],
+      }),
+    );
+    writeFileSync(path.join(pluginDir, "page.html"), `<!doctype html><html><body><p>Sidebar App Page</p></body></html>`);
+    writeFileSync(path.join(pluginDir, "card.html"), `<!doctype html><html><body><p>Home Widget</p></body></html>`);
+    await tokenClient().run("plugin_add", { source: pluginDir }, { yes: true });
+
+    const gameRoot = path.join(home, "games", "star-hopper");
+    await tokenClient().run("project_new", { folder: gameRoot, kind: "web" });
+
+    const cookie = await signIn();
+    await fetch(`${engine.url}/v1/ui`, {
+      method: "PUT",
+      headers: { cookie, "x-omg-web": "1", "content-type": "application/json" },
+      body: JSON.stringify({ values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } }),
+    });
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const openUrl = (data as { url: string }).url;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `if (window === window.top) { localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6"); }`,
+      });
+
+      await page.goto(openUrl);
+      await page.waitForSelector(".home-page");
+
+      // 1. Core nav stays fixed in `.sidebar-core` (5 items only), while plugin apps and Quick access live inside `.sidebar-body`.
+      await page.waitForSelector(".sidebar-body .sidebar-apps");
+      expect(await page.locator(".sidebar-core [data-sidebar-entry]").count()).toBe(5);
+      expect(await page.locator(".sidebar-apps .sidebar-app-row").count()).toBe(4);
+      expect(await page.locator(".sidebar-body .sidebar-recent").count()).toBe(1);
+
+      // 2. Expanding overflow reveals all 6 plugin apps; hiding via inline X removes it from sidebar and Undo restores it.
+      await page.getByRole("button", { name: "Show 2 more" }).click();
+      expect(await page.locator(".sidebar-apps .sidebar-app-row").count()).toBe(6);
+      await page.getByRole("button", { name: "Show less" }).click();
+      expect(await page.locator(".sidebar-apps .sidebar-app-row").count()).toBe(4);
+
+      const firstWrap = page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-1"]');
+      await firstWrap.hover();
+      await firstWrap.locator(".sidebar-item-hide").click();
+      await expect.poll(() => page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-1"]').count()).toBe(0);
+      await page.getByRole("button", { name: enLocale.sidebar.undo }).click();
+      await expect.poll(() => page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-1"]').count()).toBe(1);
+
+      // 3. Navigating directly to an out-of-preview app keeps it visible in Apps and syncs document.title.
+      await page.evaluate(`history.pushState(null, "", "/plugin/suite/app-5"); dispatchEvent(new PopStateEvent("popstate"));`);
+      await page.waitForSelector(".plugin-page-whole");
+      await expect.poll(() => page.title()).toBe("Shader Forge — OhMyGame");
+      expect(await page.locator('.sidebar-apps [data-sidebar-entry="plugin:suite:app-5"]').count()).toBe(1);
+
+      // 4. Collapsed 56px rail separates core nav, up to 3 (+ active) app tiles + overflow trigger, and projects.
+      await page.getByRole("button", { name: enLocale.sidebar.collapse }).click();
+      await page.waitForSelector(".page-frame.is-sidebar-collapsed");
+      expect(await page.locator(".sidebar-apps-rail .sidebar-plugin-app").count()).toBe(4);
+      expect(await page.locator(".sidebar-apps-rail .sidebar-app-more").count()).toBe(1);
+      await page.getByRole("button", { name: enLocale.sidebar.expand }).click();
+
+      // 5. Home groups both `place: "home"` pages under one unified "My apps" grid with card headers and hide/restore.
+      await page.locator('.sidebar-core a[href="/"]').click();
+      await page.waitForSelector(".home-plugins");
+      expect(await page.locator(".home-plugins .home-plugin-card").count()).toBe(2);
+      const firstCard = page.locator(".home-plugins .home-plugin-card").first();
+      await firstCard.hover();
+      await firstCard.getByRole("button", { name: enLocale.home.appCardMenu }).click();
+      await page.getByRole("menuitem", { name: enLocale.home.hideAppCard }).click();
+      await expect.poll(() => page.locator(".home-plugins .home-plugin-card").count()).toBe(1);
+      await page.getByRole("button", { name: "Show 1 hidden" }).click();
+      await expect.poll(() => page.locator(".home-plugins .home-plugin-card").count()).toBe(2);
+
+      // 6. Settings › Appearance › Sidebar groups Navigation and Apps separately.
+      await page.evaluate(`history.pushState(null, "", "/settings/appearance"); dispatchEvent(new PopStateEvent("popstate"));`);
+      await page.waitForSelector(".sidebar-order-subheading");
+      expect(await page.locator(".sidebar-order-subheading").allTextContents()).toEqual([
+        enLocale.settings.sidebarCore,
+        enLocale.settings.sidebarApps,
+      ]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
   test("ErrorBoundary isolates panel failures, recovers on Retry, resets on resetKey change, and omits URL secrets", async () => {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const entry = path.join(home, "boundary-entry.ts");
@@ -1728,11 +2149,14 @@ void initLanguage().then(() => {
       { ...pro, key: "annual", name: "Annual", interval: "year" },
       { ...pro, key: "quarter", name: "Quarter", interval_count: 3 },
       { ...pro, key: "eur", name: "Euro", currency: "EUR" },
+      { ...pro, key: "retired", name: "Retired", available: false },
     );
     writeFileSync(entry, `
 import { createElement, StrictMode } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
 import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
 import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { Account } from ${JSON.stringify(path.join(web, "src/pages/settings-account.tsx"))};
+import { modelVendorLabel } from ${JSON.stringify(path.join(web, "src/providers/vendor.ts"))};
 import { DropdownMenu } from ${JSON.stringify(path.join(web, "src/ui/overlay.tsx"))};
 import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
 import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
@@ -1753,7 +2177,7 @@ function hold(entry) {
 let now = Date.now();
 Date.now = () => now;
 window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
-Object.assign(window, { store, calls, menuChanges, hold, billing, userId: "A", decline: true });
+Object.assign(window, { store, calls, menuChanges, hold, billing, plans, modelVendorLabel, userId: "A", decline: true });
 engine.run = async (entry, input) => {
   calls.push([entry, input]);
   if (held.has(entry)) {
@@ -1761,8 +2185,34 @@ engine.run = async (entry, input) => {
     held.delete(entry);
     await wait;
   }
-  if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
+  if (entry === "account_whoami") return { data: window.userId ? { signedIn: true, user: { id: window.userId } } : { signedIn: false } };
   if (entry === "account_plans") return { data: { plans, freeTier } };
+  if (entry === "gateway_status") return { data: { models: [{ id: "cloud-voxa3d/mesh", name: "Voxa3D Mesh", vendor: "Voxa3D", tags: [], modalities: { input: ["text"], output: ["3d"] }, endpoints: ["cloud-3d"], capabilities: {}, billing_type: "free_daily_credits", routable: true, health: "operational", entitled: true, active_multiplier: null, upgrade_plans: [] }] } };
+  if (entry === "github_status") return { data: {} };
+  if (entry === "account_checkout_preview") {
+    const mode = input.mode ?? (input.method === "card" ? "recurring" : "prepaid");
+    const method = input.method ?? (mode === "prepaid" ? "alipay" : "card");
+    const intent = input.intent ?? "subscribe";
+    const targetPlan = plans.find((p) => p.key === input.plan) ?? plans[0];
+    return { data: {
+      intent, billing_mode: mode, payment_method: method,
+      available_payment_methods: intent === "renew" ? ["alipay", "wechat_pay"] : ["card", "alipay", "wechat_pay"],
+      plan_key: targetPlan.key, plan_name: targetPlan.name,
+      amount_minor: targetPlan.price * 100, amount: targetPlan.price, currency: targetPlan.currency,
+      interval: targetPlan.interval, interval_count: targetPlan.interval_count,
+      quota_usd: targetPlan.quota_usd, resets_cycle: intent === "upgrade",
+      effective_starts_at: "2027-01-01T00:00:00Z", effective_ends_at: "2027-02-01T00:00:00Z",
+      quote_token: "qt_checkout_" + method, expires_at: "2027-01-01T00:10:00Z",
+    } };
+  }
+  if (entry === "account_checkout") {
+    return { data: {
+      checkout_id: "chk_web_1", session_id: "cs_web_1",
+      url: "https://checkout.stripe.com/c/pay/cs_web_1",
+      action: { type: "redirect", url: "https://checkout.stripe.com/c/pay/cs_web_1" },
+      opened: true,
+    } };
+  }
   if (entry === "account_plan_change_preview") return { data: {
     kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
     immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
@@ -1782,12 +2232,13 @@ function App() {
       onOpenChange: (open) => menuChanges.push(open),
       trigger: (props) => createElement("button", { ...props, type: "button", "data-testid": "menu-probe" }, "Menu"),
     }),
+    createElement(Account),
     createElement(PlansDialogHost),
   );
 }
+history.replaceState(null, "", "/settings/account");
 await initLanguage();
 createRoot(document.getElementById("root")).render(createElement(App));
-store.openPlansDialog();
 `);
     execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")], { cwd: web, stdio: "pipe" });
     writeFileSync(path.join(home, "app", "index.html"),
@@ -1800,7 +2251,17 @@ store.openPlansDialog();
       page.on("pageerror", (error) => pageErrors.push(error.message));
       await page.route("**/v1/events*", (route) => route.abort());
       await page.goto(engine.url);
-      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const dialog = page.getByRole("dialog");
+      const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+      // Settings › Account opens the shared Plans dialog in place rather than navigating to a sub-page.
+      await page.getByRole("button", { name: "Change plan", exact: true }).click();
+      await dialog.waitFor();
+      expect(await page.evaluate("location.pathname")).toBe("/settings/account");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Compare plans", exact: true }).click();
+      await dialog.waitFor();
+      expect(await page.evaluate("location.pathname")).toBe("/settings/account");
       const upgrade = button("Upgrade to Pro");
       const confirm = button("Pay $60 and upgrade");
       await upgrade.waitFor();
@@ -1811,6 +2272,18 @@ store.openPlansDialog();
       const proCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Pro$/ }) });
       expect(await proCard.textContent()).toContain("$100 monthly usage");
       expect(await proCard.textContent()).toContain("Daily free 3D model generation");
+      const annualCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Annual$/ }) });
+      expect(await annualCard.textContent()).toContain("$100 usage / year");
+      expect(await annualCard.textContent()).toContain("Different billing cycle");
+      expect(await annualCard.textContent()).not.toContain("Unavailable");
+      const quarterCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Quarter$/ }) });
+      expect(await quarterCard.textContent()).toContain("$100 usage / 3 months");
+      const eurCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Euro$/ }) });
+      expect(await eurCard.textContent()).toContain("Different currency");
+      const retiredCard = page.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Retired$/ }) });
+      expect(await retiredCard.textContent()).toContain("Unavailable");
+      expect(await proCard.getAttribute("class")).toContain("is-featured");
+      expect(await page.evaluate('[modelVendorLabel("ohmygame", "nano-banana-3", "Unknown"), modelVendorLabel("ohmygame", "mystery-model", "Unknown")]')).toEqual(["Google", undefined]);
       expect(await page.evaluate('store.includedQuotaMeter({ totalUsd: 100, usedUsd: 80, reservedUsd: 10, remainingUsd: 10 })')).toEqual({
         usedPct: 90,
         settledPct: 80,
@@ -1828,7 +2301,13 @@ store.openPlansDialog();
       expect(await page.evaluate("menuChanges")).toEqual([true, false]);
       await page.evaluate("resume(); store.openPlansDialog()");
       await upgrade.click();
+      await confirm.waitFor();
+      expect(await page.evaluate('document.querySelector(\'[role="dialog"]\')?.contains(document.activeElement) ?? false')).toBe(true);
+      await page.evaluate('window.resumeApply = hold("account_plan_change"); void 0');
       await confirm.click();
+      await page.keyboard.press("Escape");
+      expect(await dialog.isVisible()).toBe(true);
+      await page.evaluate("resumeApply()");
       await button("Manage billing").click();
       expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_subscription" && input.refresh)')).toBe(true);
       await page.evaluate("returnFromStripe()");
@@ -1836,6 +2315,8 @@ store.openPlansDialog();
       await page.evaluate("returnFromStripe()");
       expect(await page.evaluate('calls.filter(([entry]) => entry === "account_reconcile").length')).toBe(1);
       await button("Back").click();
+      await upgrade.waitFor();
+      expect(await page.evaluate('document.querySelector(\'[role="dialog"]\')?.contains(document.activeElement) ?? false')).toBe(true);
 
       for (const [entryName, change] of [["account_plan_change", 'store.applyPlanChange("pro", "quote")'], ["account_plan_change_cancel", "store.cancelPlanChange()"]]) {
         await page.evaluate(`(async () => {
@@ -1859,11 +2340,92 @@ store.openPlansDialog();
       `);
       await upgrade.click();
       await page.evaluate('window.userId = "B"; billing.state = "activating"; billing.fulfillment.state = "failed"; window.dispatchEvent(new Event("focus"))');
-      await page.getByText("Subscription sync failed", { exact: true }).waitFor();
+      await dialog.getByText("Subscription sync failed", { exact: true }).waitFor();
       await page.evaluate('resume(); releaseChange(); changing');
       await page.evaluate("returnFromStripe()");
       expect(await page.evaluate('[snapshot.userId, snapshot.billing.catalog_revision, calls.filter(([entry]) => entry === "account_reconcile").length]')).toEqual(["B", "read", 1]);
       expect(await confirm.count()).toBe(0);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      // Granted plans show their end date without "won't renew", and available sibling plans never show "Unavailable".
+      await page.evaluate(`
+        window.userId = "C";
+        billing.state = "active";
+        billing.fulfillment.state = "synced";
+        billing.current = { ...billing.current, plan_key: "pro", plan_name: "Pro", managed_by: "admin", period: { started_at: "2026-12-01T00:00:00Z", ends_at: "2027-01-17T00:00:00Z", renews_at: null } };
+        window.dispatchEvent(new Event("focus"));
+      `);
+      const viewPlansBtn = page.getByRole("button", { name: "View plans", exact: true });
+      await viewPlansBtn.waitFor();
+      expect(await page.locator(".studio-pass-sub").textContent()).toContain("Ends ");
+      expect(await page.locator(".studio-pass-sub").textContent()).not.toContain("won't renew");
+      await viewPlansBtn.click();
+      await dialog.waitFor();
+      const plusCard = dialog.locator(".settings-plan-card", { has: page.locator(".settings-plan-name", { hasText: /^Plus$/ }) });
+      expect(await plusCard.textContent()).not.toContain("Unavailable");
+      expect(await dialog.locator(".settings-plan-card.is-current").textContent()).toContain("Granted by OhMyGame");
+      expect(await retiredCard.textContent()).toContain("Unavailable");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+
+      // Prepaid subscription: Studio Pass shows One-time pass + Renew CTA (never Manage billing),
+      // and PlansDialog transitions in place to Step 2 payment-method selection for Renew and Upgrade.
+      await page.evaluate(`
+        window.userId = "D";
+        for (const p of plans) {
+          if (p.key === "plus" || p.key === "pro") {
+            p.purchase_options = [
+              { billing_mode: "recurring", payment_methods: ["card"], price_minor: p.price * 100, price: p.price, currency: p.currency, interval: p.interval, interval_count: p.interval_count },
+              { billing_mode: "prepaid", payment_methods: ["alipay", "wechat_pay"], price_minor: p.price * 100, price: p.price, currency: p.currency, interval: p.interval, interval_count: p.interval_count },
+            ];
+          }
+        }
+        billing.state = "active";
+        billing.fulfillment.state = "synced";
+        billing.has_billing_portal = true;
+        billing.allowed_actions = ["renew", "upgrade"];
+        billing.current = {
+          ...billing.current,
+          plan_key: "plus",
+          plan_name: "Plus",
+          managed_by: "prepaid",
+          renewal_mode: "manual",
+          payment_method: "alipay",
+          queued_cycles: 0,
+          price: 20,
+          price_minor: 2000,
+          period: { started_at: "2026-12-01T00:00:00Z", current_cycle_ends_at: "2027-01-01T00:00:00Z", ends_at: "2027-01-01T00:00:00Z", renews_at: null },
+        };
+        store.loadPublicPlans(true);
+        window.dispatchEvent(new Event("focus"));
+      `);
+      await page.getByRole("button", { name: "Renew", exact: true }).waitFor();
+      expect(await page.locator(".studio-pass").textContent()).toContain("Expires");
+      expect(await page.locator(".studio-pass").textContent()).not.toContain("One-time pass");
+      expect(await page.getByRole("button", { name: "Change plan", exact: true }).count()).toBe(1);
+      expect(await page.getByRole("button", { name: "Manage billing", exact: true }).count()).toBe(0);
+      await page.getByRole("button", { name: "Renew", exact: true }).click();
+      await dialog.waitFor();
+      await dialog.getByRole("radio", { name: /Alipay/ }).waitFor();
+      expect(await dialog.getByRole("radio", { name: /WeChat Pay/ }).count()).toBe(1);
+      expect(await dialog.getByRole("radio", { name: /Card/ }).count()).toBe(0);
+      await dialog.getByRole("radio", { name: /WeChat Pay/ }).click();
+      await dialog.getByRole("button", { name: "Pay $80 with WeChat Pay", exact: true }).waitFor();
+      await button("Back").click();
+      await dialog.getByRole("button", { name: "Renew Plus", exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "Upgrade to Pro", exact: true }).click();
+      await dialog.getByRole("radio", { name: /Card/ }).waitFor();
+      expect(await dialog.getByRole("radio", { name: /Alipay/ }).count()).toBe(1);
+      await dialog.getByRole("button", { name: "Pay $60 and upgrade", exact: true }).click();
+      await dialog.getByRole("button", { name: "Renew Plus", exact: true }).waitFor();
+      expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_checkout" && input.plan === "pro" && input.intent === "upgrade" && input.quoteToken === "qt_checkout_card")')).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+
+      await page.evaluate('window.userId = null; window.dispatchEvent(new Event("focus"))');
+      await page.getByRole("button", { name: "View plans", exact: true }).click();
+      await dialog.waitFor();
+      expect(await page.evaluate("location.pathname")).toBe("/settings/account");
       expect(await page.evaluate('store.classifyRelayError("personal_exhausted", 429, undefined, "ohmygame/cloud-voxa3d/mesh")')).toEqual({ kind: "personal_exhausted" });
       expect(pageErrors).toEqual([]);
     } finally {
@@ -2051,6 +2613,72 @@ void initLanguage().then(() => {
 
       await page.getByRole("button", { name: enLocale.share.again }).click();
       await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+
+      // Published view offers Link & QR alongside the Launch Poster tab (true 3:4 / 16:9, Dark / Light, restrained OhMyGame signature, real 2x PNG export).
+      await page.getByRole("radio", { name: enLocale.share.tabPoster }).click();
+      const posterSvg = page.locator("svg.publication-poster-svg");
+      await posterSvg.waitFor();
+      const portraitWidth = Number(await posterSvg.getAttribute("width"));
+      const portraitHeight = Number(await posterSvg.getAttribute("height"));
+      expect(portraitWidth * 4).toBe(portraitHeight * 3);
+      const portraitText = (await posterSvg.textContent()) ?? "";
+      expect(portraitText).toContain("Fly v2");
+      expect(portraitText).toContain("OhMyGame");
+      expect(portraitText).not.toContain("Made with");
+
+      await page.getByRole("radio", { name: enLocale.share.poster.landscape }).click();
+      expect(await posterSvg.getAttribute("width")).toBe("560");
+      expect(await posterSvg.getAttribute("height")).toBe("315");
+
+      await page.getByRole("radio", { name: enLocale.share.poster.light }).click();
+      expect(await posterSvg.locator(":scope > rect").first().getAttribute("fill")).toBe("#FFFFFF");
+
+      // Switching away to Link & QR and back preserves chosen poster ratio and theme.
+      await page.getByRole("radio", { name: enLocale.share.tabLink }).click();
+      await page.getByRole("radio", { name: enLocale.share.tabPoster }).click();
+      expect(await posterSvg.getAttribute("width")).toBe("560");
+      expect(await posterSvg.locator(":scope > rect").first().getAttribute("fill")).toBe("#FFFFFF");
+
+      // Real 2x PNG download produces a valid 1120x630 opaque PNG with light background pixels.
+      const saveBtn = page.getByRole("button", { name: enLocale.share.poster.save });
+      await expect.poll(() => saveBtn.isDisabled()).toBe(false);
+      const [downloaded] = await Promise.all([
+        page.waitForEvent("download"),
+        saveBtn.click(),
+      ]);
+      expect(downloaded.suggestedFilename()).toBe("fly-landscape.png");
+      const downloadPath = await downloaded.path();
+      expect(downloadPath).toBeTruthy();
+      const decoded = await readPicture(downloadPath!);
+      expect(decoded.width).toBe(1120);
+      expect(decoded.height).toBe(630);
+      // Sample an interior light-card pixel near the right margin (outside the rounded corner and cover).
+      const sampleOffset = (60 * decoded.width + 1090) * 4;
+      expect(decoded.data[sampleOffset]).toBe(255);
+      expect(decoded.data[sampleOffset + 1]).toBe(255);
+      expect(decoded.data[sampleOffset + 2]).toBe(255);
+      expect(decoded.data[sampleOffset + 3]).toBe(255);
+
+      // Long Chinese title and emoji author name stay within landscape width bounds and export cleanly without surrogate errors.
+      currentUserName = "🎮 Games";
+      await refocus();
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+      await page.getByLabel(enLocale.share.name).fill("一个非常非常非常长的中文游戏标题需要正确截断");
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+      await page.getByRole("radio", { name: enLocale.share.tabPoster }).click();
+      await page.getByRole("radio", { name: enLocale.share.poster.portrait }).click();
+      const emojiPosterText = (await posterSvg.textContent()) ?? "";
+      expect(emojiPosterText).toContain("🎮G");
+      await page.getByRole("radio", { name: enLocale.share.poster.landscape }).click();
+      const titleBoxWidth = await posterSvg.locator("text").first().evaluate((el) => (el as unknown as { getComputedTextLength(): number }).getComputedTextLength());
+      expect(titleBoxWidth).toBeLessThanOrEqual(188);
+      const [emojiDownload] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: enLocale.share.poster.save }).click(),
+      ]);
+      const emojiPng = await readPicture((await emojiDownload.path())!);
+      expect(emojiPng.width).toBe(1120);
+      expect(emojiPng.height).toBe(630);
     } finally {
       await browser.close();
     }
@@ -2309,6 +2937,123 @@ void initLanguage().then(() => {
       await page.getByRole("button", { name: "Continue" }).click();
       await page.getByText("GitHub answered 403 for acme/private").waitFor({ timeout: 5_000 });
       expect(await page.locator(".github-rate-limit").count()).toBe(0);
+    } finally { await browser.close(); }
+  });
+
+  test("NewProject separates source from destination, supports pasted local paths, deduplicates copy names, and preserves destination parent", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "import-dialog-entry.ts");
+    const bundleDir = path.join(home, "app/assets");
+    mkdirSync(bundleDir, { recursive: true });
+    writeFileSync(entry, [
+      `import { createElement as h, useState } from ${JSON.stringify(path.join(webRoot, "node_modules/react/index.js"))};`,
+      `import { createRoot } from ${JSON.stringify(path.join(webRoot, "node_modules/react-dom/client.js"))};`,
+      `import { NewProject } from ${JSON.stringify(path.join(webRoot, "src/pages/projects.tsx"))};`,
+      `import { ToastProvider } from ${JSON.stringify(path.join(webRoot, "src/ui/index.ts"))};`,
+      `import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/ohmygame.css"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/app.css"))};`,
+      `const projects = [{ root: "C:\\\\Games\\\\metroidvania_soul", name: "metroidvania_soul", title: "Soul Demo", kind: "game", addedAt: "2026-12-01T00:00:00Z", lastUsedAt: "2026-12-01T00:00:00Z", missing: false }];`,
+      `function Harness() {`,
+      `  const [key, setKey] = useState(0);`,
+      `  window.__reopenImport = () => setKey((n) => n + 1);`,
+      `  return h(ToastProvider, null, h(NewProject, { key, projects, projectsFolder: "C:\\\\Games", onClose: () => {} }));`,
+      `}`,
+      `initLanguage("en"); createRoot(document.getElementById("root")).render(h(Harness));`,
+    ].join("\n"));
+    execFileSync(process.env.OMG_BUN || "bun", ["build", entry, "--outdir", bundleDir, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui"], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(path.join(home, "app/index.html"), `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/import-dialog-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/import-dialog-entry.js"></script></body></html>`);
+
+    const calls: { entry: string; cwd?: string; body: Record<string, unknown> }[] = [];
+    const browser = await launchBrowser();
+    try {
+      const page = await (await browser.newContext({ locale: "en-US" })).newPage();
+      await page.addInitScript(`
+        window.__pickFolderResult = "D:\\\\Projects";
+        window.__pickFoldersResult = ["C:\\\\Games\\\\metroidvania_soul", "E:\\\\Other\\\\alpha"];
+        window.__TAURI_INTERNALS__ = {
+          invoke: async (cmd) => {
+            if (cmd === "pick_folder") return window.__pickFolderResult;
+            if (cmd === "pick_folders") return window.__pickFoldersResult;
+            return null;
+          },
+        };
+      `);
+      await page.route("**/v1/call/**", async (route) => {
+        const entryName = decodeURIComponent(new URL(route.request().url()).pathname.slice("/v1/call/".length));
+        const rawCwd = route.request().headers()["x-omg-cwd"];
+        const cwd = rawCwd ? decodeURIComponent(rawCwd) : undefined;
+        const body = route.request().postDataJSON() as Record<string, unknown>;
+        calls.push({ entry: entryName, ...(cwd ? { cwd } : {}), body });
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (entryName === "project_init") return ok({ root: cwd ?? "E:\\MyGame\\godot4-project\\3d\\metroidvania_soul", created: true });
+        if (entryName === "project_new") return ok({ root: String(body.folder ?? ""), from: String(body.from ?? ""), files: 1 });
+        if (entryName === "project_list") return ok({ projects: [] });
+        return ok({});
+      });
+
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.goto(`${engine.url}/`);
+
+      // 1. Empty state hides destination controls, has only one Choose folder button, focuses Local folder path, and disables Import.
+      const pathInput = page.getByLabel(enLocale.newProject.localPath);
+      await pathInput.waitFor({ timeout: 5_000 });
+      expect(pageErrors).toEqual([]);
+      expect(await page.evaluate("document.activeElement?.tagName")).toBe("INPUT");
+      expect(await page.getByLabel(enLocale.newProject.saveTo).count()).toBe(0);
+      expect(await page.getByLabel(enLocale.newProject.folderName).count()).toBe(0);
+      expect(await page.getByRole("button", { name: enLocale.newProject.chooseFolder }).count()).toBe(1);
+      expect(await page.getByRole("button", { name: enLocale.newProject.import }).isDisabled()).toBe(true);
+
+      // 2. Pasting a quoted Windows folder path immediately enables "Open folder" and runs project_init without needing the picker.
+      await pathInput.fill('"E:\\MyGame\\godot4-project\\3d\\metroidvania_soul"');
+      const openBtn = page.getByRole("button", { name: enLocale.newProject.openFolder });
+      expect(await openBtn.isDisabled()).toBe(false);
+      await openBtn.click();
+      await expect.poll(() => calls.some((call) => call.entry === "project_init")).toBe(true);
+      expect(calls.find((call) => call.entry === "project_init")?.cwd).toBe("E:\\MyGame\\godot4-project\\3d\\metroidvania_soul");
+
+      // 3. Reopen, paste colliding folder name, toggle Copy -> deduplicated Folder name, traversal rejected, and WYSIWYG Browse (no appended \my-game).
+      await page.evaluate("window.__reopenImport()");
+      await page.getByLabel(enLocale.newProject.localPath).fill("E:\\Backup\\metroidvania_soul");
+      await page.getByText(enLocale.newProject.copyInstead).click();
+      expect(await page.getByLabel(enLocale.newProject.saveTo).inputValue()).toBe("C:\\Games");
+      expect(await page.getByLabel(enLocale.newProject.folderName).inputValue()).toBe("metroidvania_soul-2");
+      await page.getByLabel(enLocale.newProject.folderName).fill("../Other/Game");
+      await page.getByText(enLocale.newProject.invalidFolderName).waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.newProject.copyAndImport }).isDisabled()).toBe(true);
+      await page.getByLabel(enLocale.newProject.folderName).fill("metroidvania_soul-2");
+      await page.getByRole("button", { name: enLocale.newProject.browse }).click();
+      expect(await page.getByLabel(enLocale.newProject.saveTo).inputValue()).toBe("D:\\Projects");
+      expect(await page.getByLabel(enLocale.newProject.folderName).inputValue()).toBe("metroidvania_soul-2");
+      await page.getByRole("button", { name: enLocale.newProject.copyAndImport }).click();
+      await expect.poll(() => calls.some((call) => call.entry === "project_new")).toBe(true);
+      expect(calls.find((call) => call.entry === "project_new")?.body).toEqual({
+        folder: "D:\\Projects\\metroidvania_soul-2",
+        from: "E:\\Backup\\metroidvania_soul",
+      });
+
+      // 4. Exact registered root shows display title + "Open project", whereas nested subfolder keeps "Open folder".
+      await page.evaluate("window.__reopenImport()");
+      await page.getByLabel(enLocale.newProject.localPath).fill("C:\\Games\\metroidvania_soul");
+      await page.getByText("Soul Demo").waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.newProject.openExisting }).isVisible()).toBe(true);
+      await page.getByLabel(enLocale.newProject.localPath).fill("C:\\Games\\metroidvania_soul\\subgame");
+      expect(await page.getByRole("button", { name: enLocale.newProject.openFolder }).isVisible()).toBe(true);
+
+      // 5. Batch -> single transition preserves user-chosen destination parent, and singular pending count uses "Open folder".
+      await page.evaluate("window.__reopenImport()");
+      await page.getByRole("button", { name: enLocale.newProject.chooseFolder }).click();
+      await page.getByText("2 selected").waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.newProject.openFolder }).isVisible()).toBe(true);
+      await page.getByText(enLocale.newProject.copyInsteadMany).click();
+      await page.evaluate('window.__pickFolderResult = "D:\\\\BatchDest"');
+      await page.getByRole("button", { name: enLocale.newProject.browse }).click();
+      expect(await page.getByLabel(enLocale.newProject.destinationFolder).inputValue()).toBe("D:\\BatchDest");
+      await page.getByRole("button", { name: "Remove alpha" }).click();
+      expect(await page.getByLabel(enLocale.newProject.saveTo).inputValue()).toBe("D:\\BatchDest");
+      expect(pageErrors).toEqual([]);
     } finally { await browser.close(); }
   });
 
@@ -3452,6 +4197,197 @@ test("canvas UI store preserves model catalog loading, invalidation, stale answe
   expect(racing.calls).toHaveLength(2);
 });
 
+test("CanvasRunTracker guards rapid duplicate clicks, batches, stale reads, foreign completions, fast-finishes, resync probes, and board isolation", async () => {
+  const tracker = new CanvasRunTracker();
+
+  // 1. Stale pre-ack read & unowned terminal changes never clear an active reservation; overlayRuns never mutates serverRuns.
+  const initialRuns: CanvasRuns = { n1: { status: "failed", at: "2026-01-01T00:00:00.000Z", error: "old" } };
+  expect(tracker.overlayRuns("b1", initialRuns)).toBe(initialRuns);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(false);
+
+  const t1 = tracker.begin("b1", ["n1"], "2026-01-01T00:01:00.000Z");
+  expect(tracker.has(t1)).toBe(true);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(true);
+  const submittingOverlay = tracker.overlayRuns("b1", initialRuns);
+  expect(submittingOverlay).not.toBe(initialRuns);
+  expect(initialRuns.n1?.status).toBe("failed");
+  expect(submittingOverlay.n1).toEqual({ status: "running", at: "2026-01-01T00:01:00.000Z" });
+
+  // Stale reads before ack (including while still "submitting" and readSeq <= ackLoadSeq) are ignored.
+  tracker.reconcileBoard("b1", { n1: { status: "succeeded", at: "2026-01-01T00:00:30.000Z" } }, 5);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(true);
+  expect(tracker.accept(t1, "job-1", 5)).toEqual({ boardId: "b1", crossedResync: false });
+  expect(tracker.overlayRuns("b1", initialRuns).n1).toEqual({ status: "running", at: "2026-01-01T00:01:00.000Z", jobId: "job-1" });
+  tracker.reconcileBoard("b1", { n1: { status: "running", at: "2026-01-01T00:01:01.000Z", jobId: "job-1" } }, 4);
+  tracker.reconcileBoard("b1", { n1: { status: "succeeded", at: "2026-01-01T00:01:02.000Z" } }, 5);
+  expect(tracker.isBusy("b1", "n1", initialRuns)).toBe(true);
+
+  // Post-ack read showing own job running, then terminal failure: releases node early while keeping jobId for late job.finished(failed).
+  tracker.reconcileBoard("b1", { n1: { status: "running", at: "2026-01-01T00:01:03.000Z", jobId: "job-1" } }, 6);
+  const failedNew: CanvasRuns = { n1: { status: "failed", at: "2026-01-01T00:01:03.000Z", error: "boom" } };
+  tracker.reconcileBoard("b1", failedNew, 7);
+  expect(tracker.isBusy("b1", "n1", failedNew)).toBe(false);
+  expect(tracker.overlayRuns("b1", failedNew)).toBe(failedNew);
+  expect(tracker.hasJob("job-1")).toBe(true);
+  expect(tracker.finishJob("job-1", "failed")).toEqual({ tracked: true, boardId: "b1", hadNodes: false });
+  expect(tracker.hasJob("job-1")).toBe(false);
+  expect(tracker.finishJob("job-1", "failed")).toEqual({ tracked: false });
+
+  // 2. Batch A -> B reservation, server-running handoff (including pre-ack running read), foreign fast-finish isolation,
+  //    progressive reveal, and skipped cleanup.
+  const batchBase: CanvasRuns = { A: { status: "failed", at: "2026-01-01T00:02:00.000Z", error: "prev" } };
+  const tBatch = tracker.begin("b1", ["A", "B"], "2026-01-01T00:02:01.000Z");
+  const aAlreadyRunningBeforeAck: CanvasRuns = {
+    A: { status: "running", at: "2026-01-01T00:02:02.000Z", jobId: "job-batch" },
+  };
+  expect(tracker.accept(tBatch, "job-batch", 10, aAlreadyRunningBeforeAck)).toEqual({ boardId: "b1", crossedResync: false });
+  expect(["A", "B"].some((id) => tracker.isBusy("b1", id, batchBase))).toBe(true);
+  expect(tracker.isBusy("b1", "B", batchBase)).toBe(true);
+
+  // Unrelated foreign job completes B without its running state ever being observed: B stays reserved for job-batch!
+  const foreignFastDone: CanvasRuns = {
+    A: { status: "running", at: "2026-01-01T00:02:02.000Z", jobId: "job-batch" },
+    B: { status: "failed", at: "2026-01-01T00:02:03.000Z", error: "other client" },
+  };
+  tracker.reconcileBoard("b1", foreignFastDone, 11);
+  expect(tracker.isBusy("b1", "B", foreignFastDone)).toBe(true);
+  const overlaidWhileA = tracker.overlayRuns("b1", foreignFastDone);
+  expect(overlaidWhileA.A).toBe(foreignFastDone.A);
+  expect(overlaidWhileA.B).toEqual({ status: "running", at: "2026-01-01T00:02:01.000Z", jobId: "job-batch" });
+
+  // A was observed running (even via accept's serverRuns snapshot), so A reveals progressively while B stays reserved.
+  tracker.reconcileBoard("b1", batchBase, 12);
+  expect(tracker.isBusy("b1", "A", batchBase)).toBe(false);
+  expect(tracker.isBusy("b1", "B", batchBase)).toBe(true);
+  const overlaidAfterA = tracker.overlayRuns("b1", batchBase);
+  expect(overlaidAfterA.A).toBe(batchBase.A);
+  expect(overlaidAfterA.B).toEqual({ status: "running", at: "2026-01-01T00:02:01.000Z", jobId: "job-batch" });
+
+  // When B is skipped because A failed, job.finished clears B immediately (hadNodes: true).
+  expect(tracker.finishJob("job-batch", "failed")).toEqual({ tracked: true, boardId: "b1", hadNodes: true });
+  expect(tracker.isBusy("b1", "B", batchBase)).toBe(false);
+  expect(tracker.overlayRuns("b1", batchBase)).toBe(batchBase);
+
+  // 3. Board isolation: reservations on board-1 do not affect board-2 (and board-2 gets zero-alloc fast path).
+  const tIso = tracker.begin("board-1", ["shared-id"], "2026-01-01T00:03:00.000Z");
+  expect(tracker.accept(tIso, "job-iso", 20)).toEqual({ boardId: "board-1", crossedResync: false });
+  const emptyRuns: CanvasRuns = {};
+  expect(tracker.isBusy("board-1", "shared-id", emptyRuns)).toBe(true);
+  expect(tracker.isBusy("board-2", "shared-id", emptyRuns)).toBe(false);
+  expect(tracker.overlayRuns("board-2", emptyRuns)).toBe(emptyRuns);
+  tracker.reconcileBoard("board-2", { "shared-id": { status: "running", at: "2026-01-01T00:03:04.000Z", jobId: "job-iso" } }, 21);
+  tracker.reconcileBoard("board-2", { "shared-id": { status: "succeeded", at: "2026-01-01T00:03:05.000Z" } }, 22);
+  expect(tracker.isBusy("board-1", "shared-id", emptyRuns)).toBe(true);
+  expect(tracker.release(tIso)).toBe(true);
+  expect(tracker.isBusy("board-1", "shared-id", emptyRuns)).toBe(false);
+  expect(tracker.finishJob("job-iso", "succeeded")).toEqual({ tracked: false });
+
+  // 4. Fast-finish before HTTP 202 ack for all 3 terminal statuses ("succeeded", "failed", "cancelled").
+  for (const status of ["succeeded", "failed", "cancelled"] satisfies TerminalJobStatus[]) {
+    const jobId = `fast-${status}`;
+    const tok = tracker.begin("b1", ["n-fast"], "2026-01-01T00:04:00.000Z");
+    expect(tracker.finishJob(jobId, status)).toEqual({ tracked: false });
+    expect(tracker.accept(tok, jobId, 30)).toEqual({ boardId: "b1", alreadyFinished: status, crossedResync: false });
+    expect(tracker.has(tok)).toBe(false);
+    expect(tracker.isBusy("b1", "n-fast", emptyRuns)).toBe(false);
+    expect(tracker.overlayRuns("b1", emptyRuns)).toBe(emptyRuns);
+  }
+
+  // Bounded LRU cap (64) evicts oldest untracked finished jobs without dropping recent ones.
+  for (let i = 0; i < 65; i++) tracker.finishJob(`lru-${i}`, "succeeded");
+  const tokEvicted = tracker.begin("b1", ["n-evict"], "2026-01-01T00:05:00.000Z");
+  expect(tracker.accept(tokEvicted, "lru-0", 40)).toEqual({ boardId: "b1", crossedResync: false });
+  tracker.release(tokEvicted);
+  const tokKept = tracker.begin("b1", ["n-kept"], "2026-01-01T00:05:01.000Z");
+  expect(tracker.accept(tokKept, "lru-64", 40)).toEqual({ boardId: "b1", alreadyFinished: "succeeded", crossedResync: false });
+
+  // 5. release() clears error/confirm/throw submissions immediately without needing reconcileBoard.
+  const tErr = tracker.begin("b1", ["e1", "e2"], "2026-01-01T00:06:00.000Z");
+  expect(tracker.isBusy("b1", "e1", initialRuns)).toBe(true);
+  expect(tracker.release(tErr)).toBe(true);
+  expect(tracker.release(tErr)).toBe(false);
+  expect(tracker.isBusy("b1", "e1", initialRuns)).toBe(false);
+  expect(tracker.overlayRuns("b1", initialRuns)).toBe(initialRuns);
+
+  // 6. Async resync reconciliation: preserves running batches across transport failures and overlapping resyncs,
+  //    re-probes when a second resync arrives mid-flight, and settles missed finishes (including crossedResync acks).
+  const tActive = tracker.begin("b1", ["A", "B"], "2026-01-01T00:07:00.000Z");
+  expect(tracker.accept(tActive, "job-active", 50)).toEqual({ boardId: "b1", crossedResync: false });
+  const tSubmitting = tracker.begin("b1", ["sub-a", "sub-b"], "2026-01-01T00:07:01.000Z");
+  expect(tracker.markResync()).toEqual(["job-active"]);
+
+  // 6a. Transport failures AND structured pre-lookup failures (`unauthorized` / `unavailable`) return "retry"
+  //     WITHOUT discarding the active batch reservation (recovering cleanly on a subsequent successful probe).
+  const failingClient: JobStatusClient = { job: async () => { throw new Error("network down"); } };
+  expect(await tracker.reconcileJob(failingClient, "job-active")).toEqual({ kind: "retry" });
+  const unauthorizedClient: JobStatusClient = { job: async () => ({ ok: false, error: { code: "unauthorized", message: "Missing token", retryable: true } }) };
+  expect(await tracker.reconcileJob(unauthorizedClient, "job-active")).toEqual({ kind: "retry" });
+  const unavailableClient: JobStatusClient = { job: async () => ({ ok: false, error: { code: "unavailable", message: "Restarting", retryable: true } }) };
+  expect(await tracker.reconcileJob(unavailableClient, "job-active")).toEqual({ kind: "retry" });
+  expect(tracker.has(tActive)).toBe(true);
+  expect(tracker.hasJob("job-active")).toBe(true);
+  expect(tracker.isBusy("b1", "B", emptyRuns)).toBe(true);
+
+  // 6b. Overlapping probes deduplicate, and a second resync arriving mid-flight triggers an immediate re-probe.
+  const probes: { resolve: (res: Awaited<ReturnType<JobStatusClient["job"]>>) => void }[] = [];
+  const deferredClient: JobStatusClient = {
+    job: () => new Promise((resolve) => probes.push({ resolve })),
+  };
+  const firstProbe = tracker.reconcileJob(deferredClient, "job-active");
+  expect(await tracker.reconcileJob(deferredClient, "job-active")).toEqual({ kind: "ignored" });
+  expect(probes).toHaveLength(1);
+  // A second resync lands while the first probe is in flight; when probe 1 reports still-running, it re-probes once.
+  expect(tracker.markResync()).toEqual(["job-active"]);
+  probes[0]!.resolve({ ok: true, job: { id: "job-active", entry: "canvas_gen", status: "running", startedAt: "2026-01-01T00:07:00.000Z" } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(probes).toHaveLength(2);
+  probes[1]!.resolve({ ok: false, error: { code: "failed", message: "upstream boom", retryable: false } });
+  expect(await firstProbe).toEqual({
+    kind: "settled",
+    boardId: "b1",
+    hadNodes: true,
+    status: "failed",
+    errorMessage: "upstream boom",
+  });
+  expect(tracker.isBusy("b1", "B", emptyRuns)).toBe(false);
+
+  // 6c. In-flight "submitting" call crossed resync -> accept flags crossedResync=true -> reconcileJob settles missed result.
+  expect(tracker.accept(tSubmitting, "job-sub", 51)).toEqual({ boardId: "b1", crossedResync: true });
+  const doneClient: JobStatusClient = { job: async () => ({ ok: true, result: { text: "done" } }) };
+  expect(await tracker.reconcileJob(doneClient, "job-sub")).toEqual({
+    kind: "settled",
+    boardId: "b1",
+    hadNodes: true,
+    status: "succeeded",
+  });
+  expect(tracker.isBusy("b1", "sub-a", emptyRuns)).toBe(false);
+  expect(tracker.isBusy("b1", "sub-b", emptyRuns)).toBe(false);
+
+  // 6d. Engine restart (`not_found`) settles silently without an error message.
+  const tRestart = tracker.begin("b1", ["r1"], "2026-01-01T00:07:10.000Z");
+  tracker.accept(tRestart, "job-restart", 52);
+  const notFoundClient: JobStatusClient = { job: async () => ({ ok: false, error: { code: "not_found", message: "No such job", retryable: false } }) };
+  expect(await tracker.reconcileJob(notFoundClient, "job-restart")).toEqual({
+    kind: "settled",
+    boardId: "b1",
+    hadNodes: true,
+    status: "cancelled",
+  });
+
+  // 7. reset() on root switch clears everything and keeps tokens monotonic so stale responses cannot collide.
+  const beforeReset = tracker.begin("b1", ["x"], "2026-01-01T00:08:00.000Z");
+  tracker.reset();
+  expect(tracker.has(beforeReset)).toBe(false);
+  expect(tracker.has(tSubmitting)).toBe(false);
+  const afterReset = tracker.begin("b1", ["x"], "2026-01-01T00:08:01.000Z");
+  expect(afterReset).toBeGreaterThan(beforeReset);
+  expect(tracker.accept(beforeReset, "stale-job", 60)).toBeUndefined();
+  expect(tracker.release(beforeReset)).toBe(false);
+  expect(tracker.has(afterReset)).toBe(true);
+  // Server-reported running status also marks isBusy=true even when tracker has no local reservation.
+  expect(tracker.isBusy("b1", "remote", { remote: { status: "running", at: "2026-01-01T00:08:02.000Z" } })).toBe(true);
+});
+
 test("newDocumentPath names a canvas document as typed, and keeps the default names when nothing was typed", () => {
   expect(newDocumentPath("战斗设计", false)).toBe("docs/战斗设计.md");
   expect(newDocumentPath(" Combat Design.md ", false)).toBe("docs/Combat Design.md");
@@ -3941,6 +4877,41 @@ test("chat drafts persist text + planning per chat across reloads and guard asyn
     expect(readChatDraft(labNew)).toEqual({ text: "Candidate prompt", planning: false });
     expect(readChatDraft(baselineNew)).toEqual({ text: "Baseline prompt", planning: false });
 
+    // Cross-window write isolation: a sibling window updating another chat's draft in localStorage must survive
+    // subsequent edits in this window without being overwritten by stale in-memory state.
+    const keyWinA = chatDraftKey("/proj-a", "chat-1");
+    const keyWinB = chatDraftKey("/proj-b", "chat-2");
+    writeChatDraft(keyWinA, { text: "Window A initial" });
+    const rawFromSibling = JSON.parse(fakeStorage.getItem("ohmygame:chat-drafts") ?? "[]") as [string, unknown][];
+    rawFromSibling.push([keyWinB, { text: "Window B concurrent draft", planning: true }]);
+    fakeStorage.setItem("ohmygame:chat-drafts", JSON.stringify(rawFromSibling));
+    writeChatDraft(keyWinA, { text: "Window A follow-up" });
+    expect(readChatDraft(keyWinA)).toEqual({ text: "Window A follow-up", planning: false });
+    expect(readChatDraft(keyWinB)).toEqual({ text: "Window B concurrent draft", planning: true });
+
+    // Window-scoped chrome choices keep each open window independent while updating the default for new windows.
+    resetWindowChoicesForTest();
+    fakeStorage.setItem("ohmygame:project-rail-hidden", "1");
+    expect(readWindowChoice("ohmygame:project-rail-hidden")).toBe("1");
+    // A sibling window changes localStorage directly; this already-open window keeps its own state.
+    fakeStorage.removeItem("ohmygame:project-rail-hidden");
+    expect(readWindowChoice("ohmygame:project-rail-hidden")).toBe("1");
+    // Mutating in this window updates both this window and the persisted default for newly opened windows.
+    keepWindowChoice("ohmygame:project-rail-hidden", null);
+    expect(readWindowChoice("ohmygame:project-rail-hidden")).toBeNull();
+    expect(fakeStorage.getItem("ohmygame:project-rail-hidden")).toBeNull();
+    resetWindowChoicesForTest();
+
+    // Cross-kind recent workspaces track visits, renames, and removals cleanly.
+    rememberWorkspace("/games/cat");
+    rememberWorkspace("/skills/inc");
+    rememberWorkspace("/games/cat");
+    expect(recentWorkspaceRoots()).toEqual(["/games/cat", "/skills/inc"]);
+    renameWorkspaceRecent("/games/cat", "/games/cat-v2");
+    expect(recentWorkspaceRoots()).toEqual(["/games/cat-v2", "/skills/inc"]);
+    forgetWorkspaceRecent("/skills/inc");
+    expect(recentWorkspaceRoots()).toEqual(["/games/cat-v2"]);
+
     // Bounded LRU keeps at most 50 drafts.
     for (let i = 0; i < 60; i++) writeChatDraft(chatDraftKey("/proj", `c${i}`), { text: `msg ${i}` });
     resetChatDraftsForTest();
@@ -4159,14 +5130,16 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }>("../apps/web/src/markdown.tsx");
     const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
     const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
-    const { isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+    const { formatSkillDate, formatSkillVersion, isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+      formatSkillDate: (iso: string | undefined) => string | undefined;
+      formatSkillVersion: (version: string) => string;
       isMotionVideo: (url: string) => boolean;
       MarketCover: (props: { cover?: string; motion?: string; large?: boolean }) => unknown;
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
       SkillThumb: (props: { cover?: string; motion?: string; categories?: readonly string[]; variant?: "wide" | "square" }) => unknown;
     }>("../apps/web/src/pages/skill-discover.tsx");
-    const { resolvePublishCategories, togglePublishCategory } = await loadTsx<{
+    const { resolvePublishCategories } = await loadTsx<{
       resolvePublishCategories: (args: {
         chosen: readonly string[];
         categoriesBySkill?: Record<string, readonly string[] | undefined>;
@@ -4178,7 +5151,6 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         override?: string[];
         valid: boolean;
       };
-      togglePublishCategory: (selected: readonly string[], id: string, max?: number) => string[];
     }>("../apps/web/src/pages/skill-publish.tsx");
     const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
@@ -4233,7 +5205,8 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(rendered).toContain("![tracker](https://example.test/pixel.png)");
     expect(rendered).not.toContain('href="javascript:');
     expect(rendered).toContain("[xss](javascript:alert(1))");
-    expect(rendered).toContain('<a href="#docs/design.md" title="docs/design.md"><img src="/v1/files?');
+    expect(rendered).not.toContain('href="#docs/design.md"');
+    expect(rendered).toContain('<a role="button" tabindex="0" class="markdown-file-link" title="docs/design.md"><img src="/v1/files?');
     expect(rendered).not.toContain("<button");
 
     // Chat Markdown maps h1–h2 to h3 and h3+ to h4; document mode (`levels`) keeps h1–h4 distinct.
@@ -4263,6 +5236,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
     expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
     expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+    expect(formatSkillVersion("1.2.0")).toBe("v1.2.0");
+    expect(formatSkillVersion("v2.0.0")).toBe("v2.0.0");
+    expect(formatSkillVersion("beta-1")).toBe("beta-1");
+    expect(formatSkillDate("2026-12-30T10:00:00Z")).toBeTruthy();
+    expect(formatSkillDate("not-a-date")).toBeUndefined();
+    expect(formatSkillDate(undefined)).toBeUndefined();
 
     // SkillPublish falls back to canonical Discover categories when offline, preserves per-skill collection tags unless edited, and requires >= 1 valid category.
     const uncategorized = resolvePublishCategories({ chosen: ["solo"], categoriesBySkill: { solo: ["audio"] } });
@@ -4290,11 +5269,11 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(mergedMarket.options.map((each) => each.id)).toContain("audio");
     expect(mergedMarket.options.find((each) => each.id === "feel")?.name.en).toBe("Feel Custom");
     expect(mergedMarket.selected).toEqual(["genres", "assets", "feel"]);
-    expect(togglePublishCategory(mergedMarket.selected, "audio")).toEqual(["genres", "assets", "feel"]);
-    expect(togglePublishCategory(mergedMarket.selected, "feel")).toEqual(["genres", "assets"]);
+    expect(toggleCategoryChip(mergedMarket.selected, "audio")).toEqual(["genres", "assets", "feel"]);
+    expect(toggleCategoryChip(mergedMarket.selected, "feel")).toEqual(["genres", "assets"]);
     const afterMarketDrop = resolvePublishCategories({ chosen: ["solo"], customCategories: ["removed-a", "removed-b", "removed-c"] });
     expect(afterMarketDrop.selected).toEqual([]);
-    expect(togglePublishCategory(afterMarketDrop.selected, "feel")).toEqual(["feel"]);
+    expect(toggleCategoryChip(afterMarketDrop.selected, "feel")).toEqual(["feel"]);
 
     // Four inherited categories stay visible without silent truncation until explicitly edited.
     const fourInherited = resolvePublishCategories({
@@ -4304,7 +5283,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(fourInherited.selected).toEqual(["feel", "levels", "story", "testing"]);
     expect(fourInherited.valid).toBe(true);
     expect(fourInherited.override).toBeUndefined();
-    expect(togglePublishCategory(fourInherited.selected, "testing")).toEqual(["feel", "levels", "story"]);
+    expect(toggleCategoryChip(fourInherited.selected, "testing")).toEqual(["feel", "levels", "story"]);
 
     const collectionInherited = resolvePublishCategories({
       chosen: ["a", "b"],
@@ -4360,7 +5339,113 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "3d")).toBe(true);
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
+    expect(matchesPluginQuery({ name: "volcengine", categories: ["model"], provides: ["image", "video", "audio"] }, "video")).toBe(true);
+    expect(matchesPluginQuery({ name: "fal", categories: ["gateway"], provides: ["image", "video", "audio", "3d"] }, "video")).toBe(true);
+    expect(matchesPluginQuery({ name: "openrouter", categories: ["gateway"], provides: ["image", "video"] }, "image")).toBe(true);
+    expect(matchesPluginQuery({ name: "openai", categories: ["model", "art"] }, "image")).toBe(true);
+    expect(matchesPluginQuery({ name: "godot", categories: ["engine"] }, "游戏引擎")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Multi-category Discover helpers: primary-first grouping, section order, InformationRail dedup, and overlap-ranked Related plugins.
+    const pluginsMod = await loadTsx<{
+      groupsOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string[];
+      primaryGroupOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string;
+      sectionsOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }, group: string) => string[];
+      informationCategoriesOf: (p: { categories?: string[]; keys: number; provides?: string[]; agents?: string[] }) => string[];
+      rankRelatedPlugins: <T extends { name: string; categories?: string[]; keys: number; provides?: string[]; agents?: string[] }>(viewing: T, candidates: readonly T[], limit?: number) => T[];
+    }>("../apps/web/src/pages/plugins.tsx");
+    const pluginBuilderMod = await loadTsx<{
+      resolvePluginPublishCategories: (args: { manifestCategories?: readonly string[]; customCategories?: readonly string[] }) => {
+        selected: string[];
+        override?: string[];
+        valid: boolean;
+      };
+    }>("../apps/web/src/pages/plugin-builder.tsx");
+    const refreshMod = await loadTsx<{
+      shouldReloadPluginStudio: (changed: { files?: string[]; truncated?: boolean }, pluginRelative: string | undefined) => boolean;
+    }>("../apps/web/src/pages/project-refresh.ts");
+
+    const galgame = { name: "galgame", categories: ["engine", "story"], keys: 0 };
+    const roblox = { name: "roblox", categories: ["engine", "testing"], keys: 0 };
+    const maker = { name: "taptap-maker", categories: ["publishing", "engine"], keys: 0 };
+    const polypizza = { name: "polypizza", categories: ["3d", "art"], keys: 1 };
+    const excalidraw = { name: "excalidraw", categories: ["design", "workflow"], keys: 0 };
+    const mdReader = { name: "md-reader", categories: ["workflow"], keys: 0 };
+    const elevenlabs = { name: "elevenlabs", categories: ["model", "audio"], keys: 1 };
+    const hybridModel = { name: "ai-level", categories: ["model", "art", "design"], keys: 1 };
+    const volcengine = { name: "volcengine", categories: ["model"], keys: 3, provides: ["image", "video", "audio"] };
+    const hybridMediaModel = { name: "hybrid-media", categories: ["model", "art"], keys: 1, provides: ["video"] };
+    const fal = { name: "fal", categories: ["gateway"], keys: 1, provides: ["image", "video", "audio", "3d"] };
+    const openrouter = { name: "openrouter", categories: ["gateway"], keys: 1, provides: ["image", "video"] };
+    const uninstalledGateway = { name: "router-x", categories: ["gateway"], keys: 1 };
+    const imageGateway = { name: "img-router", categories: ["gateway", "art"], keys: 1, provides: ["image", "video"] };
+    const cfWorkers = { name: "cloudflare-workers-ai", categories: [], keys: 2 };
+
+    expect(pluginsMod.groupsOf(galgame)).toEqual(["engine", "create"]);
+    expect(pluginsMod.primaryGroupOf(galgame)).toBe("engine");
+    expect(pluginsMod.sectionsOf(galgame, "create")).toEqual(["story"]);
+    expect(pluginsMod.groupsOf(roblox)).toEqual(["engine", "connect"]);
+    expect(pluginsMod.primaryGroupOf(roblox)).toBe("engine");
+    expect(pluginsMod.sectionsOf(roblox, "connect")).toEqual(["testing"]);
+    expect(pluginsMod.groupsOf(maker)).toEqual(["ship", "engine"]);
+    expect(pluginsMod.primaryGroupOf(maker)).toBe("ship");
+    expect(pluginsMod.groupsOf(polypizza)).toEqual(["create"]);
+    expect(pluginsMod.sectionsOf(polypizza, "create")).toEqual(["3d", "art"]);
+    expect(pluginsMod.groupsOf(excalidraw)).toEqual(["create", "connect"]);
+    expect(pluginsMod.groupsOf(elevenlabs)).toEqual(["models"]);
+    expect(pluginsMod.sectionsOf(elevenlabs, "models")).toEqual(["audio"]);
+    expect(pluginsMod.sectionsOf(elevenlabs, "create")).toEqual([]);
+    expect(pluginsMod.groupsOf(hybridModel)).toEqual(["models", "create"]);
+    expect(pluginsMod.sectionsOf(hybridModel, "models")).toEqual(["image"]);
+    expect(pluginsMod.sectionsOf(hybridModel, "create")).toEqual(["design"]);
+    expect(pluginsMod.groupsOf(volcengine)).toEqual(["models"]);
+    expect(pluginsMod.sectionsOf(volcengine, "models")).toEqual(["image", "video", "audio"]);
+    expect(pluginsMod.sectionsOf(hybridMediaModel, "models")).toEqual(["image", "video"]);
+    expect(pluginsMod.sectionsOf(fal, "models")).toEqual(["gateway"]);
+    expect(pluginsMod.sectionsOf(openrouter, "models")).toEqual(["gateway"]);
+    expect(pluginsMod.sectionsOf(uninstalledGateway, "models")).toEqual(["gateway"]);
+    expect(pluginsMod.sectionsOf(imageGateway, "models")).toEqual(["gateway", "image"]);
+    expect(pluginsMod.groupsOf(cfWorkers)).toEqual(["models"]);
+
+    expect(pluginsMod.informationCategoriesOf(galgame)).toEqual(["Game engines", "Story & text"]);
+    expect(pluginsMod.informationCategoriesOf(mdReader)).toEqual(["Workflow"]);
+    expect(pluginsMod.informationCategoriesOf(polypizza)).toEqual(["3D", "Art"]);
+    expect(pluginsMod.informationCategoriesOf(elevenlabs)).toEqual(["AI models", "settings.providerKinds.audio"]);
+    expect(pluginsMod.informationCategoriesOf(hybridMediaModel)).toEqual(["AI models", "settings.providerKinds.image", "settings.providerKinds.video"]);
+    expect(pluginsMod.informationCategoriesOf(fal)).toEqual(["Model gateways", "settings.providerKinds.image", "settings.providerKinds.video", "settings.providerKinds.audio", "settings.providerKinds.3d"]);
+    expect(pluginsMod.informationCategoriesOf(openrouter)).toEqual(["Model gateways", "settings.providerKinds.image", "settings.providerKinds.video"]);
+    expect(pluginsMod.informationCategoriesOf(imageGateway)).toEqual(["Model gateways", "settings.providerKinds.image", "settings.providerKinds.video"]);
+
+    expect(pluginsMod.rankRelatedPlugins(galgame, [mdReader, roblox, maker, polypizza], 3).map((each) => each.name)).toEqual(["roblox", "taptap-maker", "polypizza"]);
+
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: [] })).toEqual({ selected: [], override: undefined, valid: false });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: ["engine", "story"] })).toEqual({
+      selected: ["engine", "story"],
+      override: undefined,
+      valid: true,
+    });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: ["engine", "story", "theme"] })).toEqual({
+      selected: ["engine", "story"],
+      override: ["engine", "story"],
+      valid: true,
+    });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: ["engine", "story", "art", "workflow"] })).toEqual({
+      selected: ["engine", "story", "art"],
+      override: ["engine", "story", "art"],
+      valid: true,
+    });
+    expect(pluginBuilderMod.resolvePluginPublishCategories({ manifestCategories: [], customCategories: ["3d", "art", "workflow", "testing"] })).toEqual({
+      selected: ["3d", "art", "workflow"],
+      override: ["3d", "art", "workflow"],
+      valid: true,
+    });
+
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["plugin/pages/panel.html"] }, "plugin")).toBe(false);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["plugin/omg-plugin.json"] }, "plugin")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["ohmygame.json"] }, "plugin")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["plugin"] }, "plugin")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ files: ["omg-plugin.json"] }, ".")).toBe(true);
+    expect(refreshMod.shouldReloadPluginStudio({ truncated: true }, "plugin")).toBe(true);
 
     // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
     const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;
@@ -4403,6 +5488,75 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.parseAssetSort(choices.readChoice(panels.ASSETS_SORT_KEY))).toBe("largest");
     choices.keepChoice(panels.ASSETS_SORT_KEY, null);
     expect(panels.parseAssetSort(choices.readChoice(panels.ASSETS_SORT_KEY))).toBe("newest");
+
+    // Missing-plugins header pill pure helpers: persistent dismiss set, pill copy state, batch action selection, and project rename choice migration.
+    const projectPluginsMod = await loadTsx<{
+      parseDismissedPlugins: (raw: string | null | undefined) => ReadonlySet<string>;
+      serializeDismissedPlugins: (names: Iterable<string>) => string | null;
+      hasUndismissedPlugins: (needed: readonly { name: string }[], dismissed: ReadonlySet<string>) => boolean;
+      pluginPillSummary: (needed: readonly { kind: "missing" | "disabled"; title: string }[]) => { mode: "missing" | "disabled"; count: number; singleName?: string } | undefined;
+      batchActionKind: (needed: readonly { kind: "missing" | "disabled"; source?: string }[]) => "install" | "enable" | "both" | undefined;
+      resolveNeededPlugins: (
+        starred: readonly string[],
+        installedByName: ReadonlyMap<string, { name: string; disabled?: boolean; displayName?: string; description?: string; icon?: string }>,
+        availableByName: ReadonlyMap<string, { name: string; source?: string; displayName?: string; description?: string; icon?: string }>,
+        marketByName: ReadonlyMap<string, { id: string; name: string; displayName?: string; description?: string; icon?: string }>,
+      ) => { kind: "missing" | "disabled"; name: string; title: string; description?: string; icon?: string; source?: string }[];
+    }>("../apps/web/src/pages/project-plugins-dialog.tsx");
+    const choicesFull = await loadTsx<{
+      PLUGIN_NOTICE_DISMISSED_PREFIX: string;
+      keepChoice: (key: string, value: string | null) => void;
+      readChoice: (key: string) => string | null;
+    }>("../apps/web/src/choices.ts");
+    const projectListMod = await loadTsx<{
+      renameProjectChoices: (from: string, to: string) => void;
+    }>("../apps/web/src/project-list.tsx");
+
+    expect(projectPluginsMod.serializeDismissedPlugins([])).toBeNull();
+    const serialized = projectPluginsMod.serializeDismissedPlugins(["tiled", "galgame", "tiled"]);
+    expect(serialized).toBe("galgame,tiled");
+    const dismissedSet = projectPluginsMod.parseDismissedPlugins(serialized);
+    expect(projectPluginsMod.hasUndismissedPlugins([{ name: "galgame" }, { name: "tiled" }], dismissedSet)).toBe(false);
+    // Installing one previously dismissed plugin never re-surfaces the remaining dismissed plugin, while a brand-new plugin does.
+    expect(projectPluginsMod.hasUndismissedPlugins([{ name: "tiled" }], dismissedSet)).toBe(false);
+    expect(projectPluginsMod.hasUndismissedPlugins([{ name: "tiled" }, { name: "blender" }], dismissedSet)).toBe(true);
+
+    expect(projectPluginsMod.pluginPillSummary([])).toBeUndefined();
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "missing", title: "Galgame" }])).toEqual({ mode: "missing", count: 1, singleName: "Galgame" });
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "disabled", title: "Pixel Sprites" }])).toEqual({ mode: "disabled", count: 1, singleName: "Pixel Sprites" });
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "missing", title: "Galgame" }, { kind: "disabled", title: "Pixel Sprites" }])).toEqual({ mode: "missing", count: 2 });
+    expect(projectPluginsMod.pluginPillSummary([{ kind: "disabled", title: "A" }, { kind: "disabled", title: "B" }])).toEqual({ mode: "disabled", count: 2 });
+
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing", source: "galgame" }])).toBeUndefined();
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing", source: "galgame" }, { kind: "missing", source: "market:ohmygame/tiled" }])).toBe("install");
+    expect(projectPluginsMod.batchActionKind([{ kind: "disabled" }, { kind: "disabled" }])).toBe("enable");
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing", source: "galgame" }, { kind: "disabled" }])).toBe("both");
+    expect(projectPluginsMod.batchActionKind([{ kind: "missing" }, { kind: "missing", source: "galgame" }])).toBeUndefined();
+
+    expect(
+      projectPluginsMod.resolveNeededPlugins(
+        ["installed-ok", "disabled-one", "bundled-one", "market-one", "ghost-one"],
+        new Map([
+          ["installed-ok", { name: "installed-ok" }],
+          ["disabled-one", { name: "disabled-one", disabled: true, displayName: "Disabled One", description: "Paused tool" }],
+        ]),
+        new Map([["bundled-one", { name: "bundled-one", displayName: "Galgame", description: "VN studio" }]]),
+        new Map([["market-one", { id: "ohmygame/market-one", name: "market-one", displayName: "Tiled", description: "Map editor" }]]),
+      ),
+    ).toEqual([
+      { kind: "disabled", name: "disabled-one", title: "Disabled One", description: "Paused tool", icon: undefined },
+      { kind: "missing", name: "bundled-one", title: "Galgame", description: "VN studio", icon: undefined, source: "bundled-one" },
+      { kind: "missing", name: "market-one", title: "Tiled", description: "Map editor", icon: undefined, source: "market:ohmygame/market-one" },
+      { kind: "missing", name: "ghost-one", title: "ghost-one" },
+    ]);
+
+    const oldRoot = "/tmp/old-project";
+    const newRoot = "/tmp/new-project";
+    choicesFull.keepChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${oldRoot}`, "galgame");
+    projectListMod.renameProjectChoices(oldRoot, newRoot);
+    expect(choicesFull.readChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${oldRoot}`)).toBeNull();
+    expect(choicesFull.readChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${newRoot}`)).toBe("galgame");
+    choicesFull.keepChoice(`${choicesFull.PLUGIN_NOTICE_DISMISSED_PREFIX}${newRoot}`, null);
 
     const sameTime = "2026-12-10T12:00:00.000Z";
     const assetItems: AssetLike[] = [
@@ -4494,12 +5648,46 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
 
-    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins.
+    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins,
+    // resolves local Skill covers via `/v1/skill-cover` for both global and project Skills, searches localized titles
+    // across locales, and shares one canonical mention scanner/query parser with the engine.
+    const { allWords, wordValues } = await loadTsx<{
+      allWords: (value: string | Record<string, string> | undefined) => string;
+      wordValues: (value: string | Record<string, string> | undefined) => string[];
+    }>("../apps/web/src/i18n.ts");
+    expect(wordValues(undefined)).toEqual([]);
+    expect(wordValues("Solo")).toEqual(["Solo"]);
+    expect(wordValues({ en: "Pixel Art", "zh-CN": "像素美术", "zh-TW": "像素美术", empty: "" })).toEqual(["Pixel Art", "像素美术"]);
+    expect(allWords({ en: "Pixel Art", "zh-CN": "像素美术" })).toBe("Pixel Art 像素美术");
+
     const { fetchMentions } = await loadTsx<{
-      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{
+        kind: string;
+        name: string;
+        displayName?: string | Record<string, string>;
+        cover?: string;
+        starred?: boolean;
+      }[]>;
     }>("../apps/web/src/pages/chat.tsx");
-    const { mentionMenuRows } = await loadTsx<{
-      mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
+    const { isComposerMenuOpen, mentionMenuRows, renderMentions } = await loadTsx<{
+      isComposerMenuOpen: (state: {
+        suppress?: boolean;
+        triggerKey?: string;
+        closedTrigger?: string;
+        query: string;
+        loading: boolean;
+        rowCount: number;
+      }) => boolean;
+      mentionMenuRows: (
+        mentions: { kind: string; name: string; displayName?: string | Record<string, string>; cover?: string; starred?: boolean }[],
+        query: string,
+        onPick: (name: string) => void,
+      ) => { key: string; label: string; pick: () => void }[];
+      renderMentions: (
+        text: string,
+        mentions: { kind: string; name: string; displayName?: string | Record<string, string> }[],
+        as: "mirror" | "message",
+      ) => unknown;
     }>("../apps/web/src/pages/chat-composer.tsx");
     const fakeClient = {
       run: async (name: string) => ({
@@ -4509,13 +5697,21 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
                 plugins: [
                   { name: "skill-kit", hasCommands: false, skills: ["level-design"] },
                   { name: "starred-kit", starred: true, hasCommands: false, skills: ["shader"] },
-                  { name: "cli-tool", hasCommands: true },
+                  { name: "cli-tool", displayName: { en: "TapTap Developer", "zh-CN": "TapTap 开发者" }, hasCommands: true },
                   { name: "media-only", provides: ["image"], hasCommands: false, skills: ["prompting"] },
                   { name: "ui-only", hasCommands: false, skills: [] },
                   { name: "off-tool", disabled: true, hasCommands: true },
                 ],
               }
-            : { skills: [{ name: "pixel", description: "Pixel art", on: true }] },
+            : {
+                project: "/games/demo",
+                skills: [
+                  { name: "pixel", description: "Pixel art", displayName: { en: "Pixel Art", "zh-CN": "像素美术" }, scope: "global", cover: "cover.png", coverVersion: "123-45", on: true },
+                  { name: "waves", description: "Wave pacing", scope: "project", cover: "cover.webp", coverVersion: "678-90", on: true },
+                  { name: "plain", description: "Plain skill", scope: "global", on: true },
+                  { name: "incremental-game", description: "Active incrementals", displayName: { en: "Indie Incremental Game", "zh-CN": "独立增量游戏设计" }, scope: "global", on: false, off: "on-demand" },
+                ],
+              },
       }),
     };
     const projectMentions = await fetchMentions(fakeClient);
@@ -4523,7 +5719,108 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       "plugin:starred-kit",
       "plugin:cli-tool",
       "skill:pixel",
+      "skill:waves",
+      "skill:plain",
+      "skill:incremental-game",
     ]);
+    expect(projectMentions.find((m) => m.name === "pixel")?.cover).toBe("/v1/skill-cover?name=pixel&scope=global&v=123-45");
+    expect(projectMentions.find((m) => m.name === "waves")?.cover).toBe("/v1/skill-cover?name=waves&scope=project&root=%2Fgames%2Fdemo&v=678-90");
+    expect(projectMentions.find((m) => m.name === "plain")?.cover).toBeUndefined();
+    const { skillCoverUrl } = await loadTsx<{
+      skillCoverUrl: (skill: { name: string; scope?: string; cover?: string; coverVersion?: string }, root?: string) => string | undefined;
+    }>("../apps/web/src/engine.ts");
+    expect(skillCoverUrl({ name: "waves", scope: "project", cover: "cover.webp", coverVersion: "678-90" })).toBeUndefined();
+
+    // Cross-locale search matches localized titles (and ranks prefix matches ahead of substring matches) while picking the canonical slug.
+    let pickedMention = "";
+    const zhRows = mentionMenuRows(projectMentions, "独立增量", (name) => {
+      pickedMention = name;
+    });
+    expect(zhRows.map((row) => row.key)).toEqual(["skill:incremental-game"]);
+    zhRows[0]!.pick();
+    expect(pickedMention).toBe("incremental-game");
+    expect(mentionMenuRows(projectMentions, "像素", () => {}).map((row) => row.key)).toEqual(["skill:pixel"]);
+    expect(mentionMenuRows(projectMentions, "indie", () => {}).map((row) => row.key)).toEqual(["skill:incremental-game"]);
+    expect(mentionMenuRows(projectMentions, "开发者", () => {}).map((row) => row.key)).toEqual(["plugin:cli-tool"]);
+    expect(
+      mentionMenuRows(
+        [
+          { kind: "skill", name: "sub-match", displayName: { en: "Sub", "zh-CN": "核心设计指南" }, starred: true },
+          { kind: "skill", name: "prefix-match", displayName: { en: "Prefix", "zh-CN": "设计系统" } },
+        ],
+        "设计",
+        () => {},
+      ).map((row) => row.key),
+    ).toEqual(["skill:prefix-match", "skill:sub-match"]);
+
+    // Shared `mentionQueryAt` supports Unicode queries, CJK-adjacent & bracketed `@`, surrogate pairs,
+    // closes on prose punctuation/paths/emails/double `@`, and stays inactive inside code or quote lines.
+    expect(mentionQueryAt("@", 1)).toEqual({ from: 0, query: "" });
+    expect(mentionQueryAt("@独立增量", 5)).toEqual({ from: 0, query: "独立增量" });
+    expect(mentionQueryAt("@日本語", 4)).toEqual({ from: 0, query: "日本語" });
+    expect(mentionQueryAt("@한국어", 4)).toEqual({ from: 0, query: "한국어" });
+    expect(mentionQueryAt("@café", 5)).toEqual({ from: 0, query: "café" });
+    expect(mentionQueryAt("请用 @独立", 6)).toEqual({ from: 3, query: "独立" });
+    expect(mentionQueryAt("请用@独立", 5)).toEqual({ from: 2, query: "独立" });
+    expect(mentionQueryAt("请用@独立 做一个游戏", 5)).toEqual({ from: 2, query: "独立" });
+    expect(mentionQueryAt("（@独立", 4)).toEqual({ from: 1, query: "独立" });
+    expect(mentionQueryAt("(@独立", 4)).toEqual({ from: 1, query: "独立" });
+    expect(mentionQueryAt("😀 @独立", 6)).toEqual({ from: 3, query: "独立" });
+    expect(mentionQueryAt("请用@incremental-game ", 20)).toBeUndefined();
+    expect(mentionQueryAt("请安装@types/react，然后帮我写游戏", 23)).toBeUndefined();
+    expect(mentionQueryAt("联系@张三，帮我写代码", 11)).toBeUndefined();
+    expect(mentionQueryAt("@pixel.", 7)).toBeUndefined();
+    expect(mentionQueryAt("@独立。", 4)).toBeUndefined();
+    expect(mentionQueryAt("user@example", 12)).toBeUndefined();
+    expect(mentionQueryAt("docs@kit", 8)).toBeUndefined();
+    expect(mentionQueryAt("work@kit", 8)).toBeUndefined();
+    expect(mentionQueryAt("josé@kit", 8)).toBeUndefined();
+    expect(mentionQueryAt("foo@独立", 6)).toBeUndefined();
+    expect(mentionQueryAt("@foo@bar", 8)).toBeUndefined();
+    expect(mentionQueryAt("@@bar", 5)).toBeUndefined();
+    expect(mentionQueryAt("```js\n@kit", 10)).toBeUndefined();
+    expect(mentionQueryAt("use `@kit", 9)).toBeUndefined();
+    expect(mentionQueryAt("> @kit", 6)).toBeUndefined();
+    expect(mentionQueryAt("use `code` and @kit", 19)).toEqual({ from: 15, query: "kit" });
+    expect(mentionQueryAt("> quote\n@kit", 12)).toEqual({ from: 8, query: "kit" });
+
+    // Shared `findMentions` aligns engine and web highlighting across CJK, emails (including `s`/`k` endings & accented),
+    // scoped packages, domains, multiline fences, inline code without gluing, and quote lines.
+    expect(findMentions("帮我用@incremental-game和（@pixel）及(@waves).").map((span) => span.name)).toEqual([
+      "incremental-game",
+      "pixel",
+      "waves",
+    ]);
+    expect(
+      findMentions(
+        "docs@kit.com work@kit.io ops@ohmygame.ai feedback@ohmygame.ai josé@kit.com café@kit привет@kit @Kit " +
+          "请安装@ohmygame/game-sdk 帮我用@kit/foo 帮我用@kit.com @kit@pixel @@kit " +
+          "用`code`@kit @ki`x`t\n> @kit\n```js\nconst a = 1;\n// @kit\n```",
+      ),
+    ).toEqual([]);
+    expect(findMentions("```js\n// @kit\n```\n@pixel").map((span) => span.name)).toEqual(["pixel"]);
+
+    // Composer menu auto-hides unmatched non-empty inline `@` queries (so prose like `请用@kit-maps做地图` never traps
+    // the user), stays dismissed per trigger after Esc, keeps `/` empty-state visible, and reopens on a new trigger.
+    expect(isComposerMenuOpen({ triggerKey: "@:0", query: "", loading: false, rowCount: 0 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "@:0", query: "独立", loading: true, rowCount: 0 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "@:2", query: "独立", loading: false, rowCount: 1 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "@:2", query: "kit-maps做地图", loading: false, rowCount: 0 })).toBe(false);
+    expect(isComposerMenuOpen({ triggerKey: "@:2", closedTrigger: "@:2", query: "kit", loading: false, rowCount: 1 })).toBe(false);
+    expect(isComposerMenuOpen({ triggerKey: "@:9", closedTrigger: "@:2", query: "kit", loading: false, rowCount: 1 })).toBe(true);
+    expect(isComposerMenuOpen({ triggerKey: "/", query: "unknown", loading: false, rowCount: 0 })).toBe(true);
+
+    // Mention highlighting recognizes CJK-adjacent `@slug` while ignoring emails, scoped packages, and multiline code fences.
+    const renderedMentions = renderMentions(
+      "帮我用@incremental-game和docs@pixel.com及josé@pixel.com和@pixel/sub\n```js\n// @pixel\n```",
+      projectMentions,
+      "message",
+    );
+    expect(Array.isArray(renderedMentions)).toBe(true);
+    expect((renderedMentions as unknown[]).length).toBe(3);
+    expect((renderedMentions as unknown[])[0]).toBe("帮我用");
+    expect(((renderedMentions as { props?: { children?: string } }[])[1])?.props?.children).toBe("@incremental-game");
+    expect((renderedMentions as unknown[])[2]).toBe("和docs@pixel.com及josé@pixel.com和@pixel/sub\n```js\n// @pixel\n```");
 
     // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
     // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, inspect image headers,
@@ -5092,6 +6389,11 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         mergeFromServer(serverItems: ChatItem[], sinceEpoch?: number): void;
         getSnapshot(): ChatItem[];
         applyHelperProgress(event: { chat: string; project: string; item: string; progress: unknown }, activeChat: string | undefined): void;
+        applyDeltas(
+          batch: { chat: string; project: string; item: string; offset: number; text: string }[],
+          activeChat: string | undefined,
+          onMissing: (chatId: string) => void,
+        ): void;
       };
     }>("../apps/web/src/pages/chat.tsx");
     const store = new ChatItemsStoreImpl();
@@ -5126,6 +6428,17 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       retryEpoch,
     );
     expect(store.getSnapshot().some((item) => item.id === "retry-1")).toBe(false);
+
+    // applyDeltas enforces offset monotonicity: covered deltas skip without truncating, partial overlaps append only the suffix, gaps request resync.
+    const deltaStore = new ChatItemsStoreImpl();
+    const missingChats: string[] = [];
+    deltaStore.upsert({ id: "a1", at: "2026-12-20T00:00:12Z", kind: "agent", text: "Hello world" });
+    deltaStore.applyDeltas([{ chat: "c1", project: "/p", item: "a1", offset: 0, text: "Hello" }], "c1", (id) => missingChats.push(id));
+    expect((deltaStore.getSnapshot()[0] as ChatItem & { kind: "agent" }).text).toBe("Hello world");
+    deltaStore.applyDeltas([{ chat: "c1", project: "/p", item: "a1", offset: 6, text: "world!!!" }], "c1", (id) => missingChats.push(id));
+    expect((deltaStore.getSnapshot()[0] as ChatItem & { kind: "agent" }).text).toBe("Hello world!!!");
+    deltaStore.applyDeltas([{ chat: "c1", project: "/p", item: "a1", offset: 99, text: "gap" }], "c1", (id) => missingChats.push(id));
+    expect(missingChats).toEqual(["c1"]);
 
     const steeredTurns = chatTurns(
       [
@@ -5447,6 +6760,30 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.queued).toHaveLength(1);
     chatCacheMod.applyChatCacheEvent({ type: "chat.later", data: { project: "/proj-a", chat: "c2", later: [{ id: "l1", text: "later", at: "2026-12-29T01:00:00Z" }] } });
     expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")?.later).toHaveLength(1);
+    // chat.changed updates agent/model/effort/speed in both listCache and snapshotCache, and clears omitted optional fields.
+    chatCacheMod.applyChatCacheEvent({
+      type: "chat.changed",
+      data: { project: "/proj-a", chat: "c1", summary: { ...sumA, agent: "pi", model: "openai/gpt-5", effort: "xhigh", speed: "priority" } },
+    });
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")).toMatchObject({
+      agent: "pi",
+      model: "openai/gpt-5",
+      effort: "xhigh",
+      speed: "priority",
+    });
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.chat).toMatchObject({
+      agent: "pi",
+      model: "openai/gpt-5",
+      effort: "xhigh",
+      speed: "priority",
+    });
+    chatCacheMod.applyChatCacheEvent({
+      type: "chat.changed",
+      data: { project: "/proj-a", chat: "c1", summary: { ...sumA, agent: "pi", model: "openai/gpt-5" } },
+    });
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")?.effort).toBeUndefined();
+    expect(chatCacheMod.cachedChatList("/proj-a")?.chats.find((c) => c.id === "c1")?.speed).toBeUndefined();
+    expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c1")?.chat?.effort).toBeUndefined();
     chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-a", chat: "c2", item: { id: "2", at: "2026-12-29T00:04:00Z", kind: "agent", text: "updated" } } });
     expect(chatCacheMod.cachedChatSnapshot("/proj-a", "c2")).toBeUndefined();
     chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-a", chat: "c1", summary: { ...sumA, archivedAt: "2026-12-29T00:05:00Z" } } });
@@ -5468,6 +6805,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const p2 = chatCacheMod.loadProjectChatList("/proj-race", undefined, { client: listClient, force: true });
     expect(listCalls).toBe(1);
     chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-race", chat: "r1", summary: { ...sumA, id: "r1", project: "/proj-race", archivedAt: "2026-12-29T00:06:00Z" } } });
+    chatCacheMod.applyChatCacheEvent({ type: "chat.changed", data: { project: "/proj-race", chat: "r2", summary: { ...sumB, id: "r2", project: "/proj-race", title: "", effort: "xhigh", speed: "priority" } } });
     chatCacheMod.applyChatCacheEvent({ type: "chat.item", data: { project: "/proj-race", chat: "r2", item: { id: "1", at: "2026-12-29T00:07:00Z", kind: "user", text: "Fresh title" } } });
     resolveList({
       data: {
@@ -5482,6 +6820,8 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(loaded1).toBe(loaded2);
     expect(loaded1.chats.map((c) => c.id)).toEqual(["r2"]);
     expect(loaded1.chats[0]?.title).toBe("Fresh title");
+    expect(loaded1.chats[0]?.effort).toBe("xhigh");
+    expect(loaded1.chats[0]?.speed).toBe("priority");
     expect(chatCacheMod.cachedChatList("/proj-race")?.chats.map((c) => c.id)).toEqual(["r2"]);
     // Prefetch deduplicates in-flight calls and discards results invalidated by an SSE event mid-flight.
     let resolvePrefetch!: (data: { chat: ChatSummary; items: ChatItem[]; later: [] }) => void;
@@ -6026,8 +7366,35 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   background.onStatus({ chat: "c1", project, status: "working" });
   const focusedDone = focused.onStatus({ chat: "c1", project, status: "idle" }, { eventId: 42, lookingAt: `${route}/` });
   expect(focusedDone.kind).toBeUndefined();
+  expect(focusedDone.completed).toBe(true);
   expect(focusedDone.readBroadcast).toEqual({ where: route, id: 42 });
   expect(focused.badgeCount()).toBe(0);
+
+  // Historical replays, failed turns, and stopped turns must not count as clean completed turns.
+  focused.onStatus({ chat: "c-hist", project, status: "working" }, { historical: true });
+  expect(focused.onStatus({ chat: "c-hist", project, status: "idle" }, { historical: true }).completed).toBeUndefined();
+  focused.onStatus({ chat: "c-fail", project, status: "working" });
+  focused.onItem({ chat: "c-fail", project, item: { id: "e1", kind: "note", about: "error", text: "boom", at: "2026-12-30T00:00:00Z" } });
+  expect(focused.onStatus({ chat: "c-fail", project, status: "idle" }, { eventId: 43, lookingAt: route }).completed).toBeUndefined();
+  focused.onStatus({ chat: "c-stop", project, status: "working" });
+  focused.onItem({ chat: "c-stop", project, item: { id: "s1", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:00Z" } });
+  expect(focused.onStatus({ chat: "c-stop", project, status: "idle" }, { eventId: 44, lookingAt: route }).completed).toBeUndefined();
+
+  // `stopped` follows project renames, clears on resync, and resets on clearAll so stale stop flags never misclassify later turns.
+  focused.onStatus({ chat: "c-stop-rename", project, status: "working" });
+  focused.onItem({ chat: "c-stop-rename", project, item: { id: "s2", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:01Z" } });
+  focused.onProjectRenamed(project, "/work/My Game Renamed");
+  expect(focused.onStatus({ chat: "c-stop-rename", project: "/work/My Game Renamed", status: "idle" }, { eventId: 45, lookingAt: routeOf("/work/My Game Renamed") }).completed).toBeUndefined();
+  focused.onStatus({ chat: "c-stop-resync", project, status: "working" });
+  focused.onItem({ chat: "c-stop-resync", project, item: { id: "s3", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:02Z" } });
+  focused.onResync();
+  focused.onStatus({ chat: "c-stop-resync", project, status: "working" });
+  expect(focused.onStatus({ chat: "c-stop-resync", project, status: "idle" }, { eventId: 1, lookingAt: route }).completed).toBe(true);
+  focused.onStatus({ chat: "c-stop-clear", project, status: "working" });
+  focused.onItem({ chat: "c-stop-clear", project, item: { id: "s4", kind: "note", about: "stopped", text: "Stopped", at: "2026-12-30T00:00:03Z" } });
+  focused.clearAll();
+  focused.onStatus({ chat: "c-stop-clear", project, status: "working" });
+  expect(focused.onStatus({ chat: "c-stop-clear", project, status: "idle" }, { eventId: 2, lookingAt: route }).completed).toBe(true);
 
   // Storage broadcast arrives BEFORE SSE in background window:
   background.clearPath(focusedDone.readBroadcast!.where, focusedDone.readBroadcast!.id);
@@ -6056,6 +7423,7 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   background.onStatus({ chat: "c2", project, status: "working" }, { eventId: 48 });
   const unreadDone = background.onStatus({ chat: "c2", project, status: "idle" }, { eventId: 49, lookingAt: "/" });
   expect(unreadDone.kind).toBe("finished");
+  expect(unreadDone.completed).toBe(true);
   expect(background.badgeCount()).toBe(1);
   background.onStatus({ chat: "c2", project, status: "off" }, { eventId: 50, lookingAt: "/" });
   expect(background.badgeCount()).toBe(1);
@@ -6312,10 +7680,15 @@ test("projectClient caches per root, canManageHost follows x-omg-access, sameUse
       isLocal: () => boolean;
       projectClient: (root: string) => unknown;
     }>("../apps/web/src/engine.ts");
-    const { followChoices, keepChoice, keepChoicesHere } = await loadWeb<{
-      followChoices: (onEvents: (listener: (event: unknown) => void) => () => void, onSettled?: (state: string) => void) => () => void;
+    const { followChoices, keepChoice, keepChoicesHere, readChoice } = await loadWeb<{
+      followChoices: (
+        onEvents: (listener: (event: unknown) => void) => () => void,
+        onSettled?: (state: string) => void,
+        onResync?: (listener: () => void) => () => void,
+      ) => () => void;
       keepChoice: (key: string, value: string | null) => void;
       keepChoicesHere: () => void;
+      readChoice: (key: string) => string | null;
     }>("../apps/web/src/choices.ts");
     const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
     const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
@@ -6345,20 +7718,69 @@ test("projectClient caches per root, canManageHost follows x-omg-access, sameUse
       removeItem: (k: string) => { uiStore.delete(k); },
     });
     vi.stubGlobal("dispatchEvent", () => true);
+    let uiEventId = 50;
+    let failUiGet = false;
+    let holdUiGet: (() => void) | undefined;
+    let uiEventListener: ((event: unknown) => void) | undefined;
+    let resyncListener: (() => void) | undefined;
     vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
       if (String(url) === "/v1/ui" && init?.method === "PUT") {
         uiPuts.push((JSON.parse(String(init.body)) as { values: Record<string, string | null> }).values);
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
       }
-      return new Response(JSON.stringify({ values: { "omg.choicesMoved": "1" }, event: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+      if (holdUiGet) {
+        const release = holdUiGet;
+        holdUiGet = undefined;
+        await new Promise<void>((resolve) => {
+          holdUiGet = () => {
+            release();
+            resolve();
+          };
+        });
+      }
+      if (failUiGet) return new Response("unavailable", { status: 503 });
+      return new Response(JSON.stringify({ values: { "omg.choicesMoved": "1" }, event: uiEventId }), { status: 200, headers: { "content-type": "application/json" } });
     });
     keepChoicesHere();
     let settled = "";
-    const stopFollow = followChoices(() => () => {}, (state) => { settled = state; });
+    const stopFollow = followChoices(
+      (listener) => {
+        uiEventListener = listener;
+        return () => { uiEventListener = undefined; };
+      },
+      (state) => { settled = state; },
+      (listener) => {
+        resyncListener = listener;
+        return () => { resyncListener = undefined; };
+      },
+    );
     await new Promise((r) => setTimeout(r, 20));
     expect(settled).toBe("synced");
     keepChoice("omg.onboarding", "done");
     await new Promise((r) => setTimeout(r, 250));
+    // After an engine restart (resync), event IDs restart from 1; followChoices must reset its watermark and apply new ui.changed events.
+    uiEventId = 1;
+    resyncListener?.();
+    await new Promise((r) => setTimeout(r, 20));
+    uiEventListener?.({ id: 2, type: "ui.changed", data: { values: { "omg.starPromptDismissed": "1" } } });
+    expect(readChoice("omg.starPromptDismissed")).toBe("1");
+    // Overlapping resyncs where the latest resync fails after an engine restart must never stall or drop restarted low event IDs.
+    uiEventId = 500;
+    resyncListener?.();
+    await new Promise((r) => setTimeout(r, 20));
+    holdUiGet = () => {};
+    resyncListener?.();
+    const releaseFirstResync = holdUiGet;
+    holdUiGet = undefined;
+    failUiGet = true;
+    resyncListener?.();
+    uiEventListener?.({ id: 1, type: "ui.changed", data: { values: { "omg.starPromptDismissed": null } } });
+    await new Promise((r) => setTimeout(r, 20));
+    releaseFirstResync?.();
+    failUiGet = false;
+    expect(readChoice("omg.starPromptDismissed")).toBeNull();
+    uiEventListener?.({ id: 2, type: "ui.changed", data: { values: { "omg.starPromptDismissed": "1" } } });
+    expect(readChoice("omg.starPromptDismissed")).toBe("1");
     stopFollow();
     expect(uiPuts).toContainEqual({ "omg.onboarding": "done" });
 
@@ -6601,7 +8023,119 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(shouldReloadSkillContent({ files: ["sandbox/index.html"] }, "skills/demo/SKILL.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/other/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/README.zh-CN.md"] }, "skills/demo/README.zh-CN.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/README.zh-CN.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/demo"] }, "skills/demo/SKILL.md")).toBe(true);
+
+  // Skill Studio document discovery, locale-first default selection, and per-document unsaved draft reconciliation.
+  const { isSkillReadmeFile, skillReadmeLocale } = await import("../packages/protocol/src/index.ts");
+  const { mergeLines } = await import("../packages/engine/src/core/line-diff.ts");
+  const {
+    cleanSkillReadme,
+    clearDocDraft,
+    defaultSkillStudioDocument,
+    finishDocSave,
+    isDocDraftDirty,
+    marketReadmeCacheKey,
+    reconcileDocDraft,
+    skillLocaleDisplayName,
+    skillStudioDocuments,
+    stripSkillFrontmatter,
+    updateDocDraft,
+  } = await import("../apps/web/src/pages/skill-docs.ts");
+  expect(skillStudioDocuments(["SKILL.md", "cover.webp", "references/README.md"], "zh-CN")).toEqual(["SKILL.md"]);
+  expect(
+    skillStudioDocuments(
+      [
+        "SKILL.md",
+        "README.zh-CN.md",
+        "README.md",
+        "README.ja.md",
+        "README.draft.md",
+        "README.foo.bar.md",
+        "references/README.md",
+      ],
+      "zh-CN",
+      ["README.ko.md", "README.zh-CN.md"],
+    ),
+  ).toEqual(["README.zh-CN.md", "README.md", "README.ja.md", "README.ko.md", "SKILL.md"]);
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.md", "README.zh-CN.md"], "zh-CN")).toBe("README.zh-CN.md");
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.md", "README.zh-CN.md"], "en")).toBe("README.md");
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.zh-CN.md"], "en")).toBe("SKILL.md");
+  // Empty / unreadable READMEs are skipped in favor of the next readable README or SKILL.md.
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.md", "README.zh-CN.md"], "zh-CN", ["README.md"])).toBe("README.md");
+  expect(defaultSkillStudioDocument(["SKILL.md", "README.zh-CN.md"], "zh-CN", [])).toBe("SKILL.md");
+  expect(skillLocaleDisplayName("zh-CN", "zh-CN")).toBe("简体中文");
+  expect(skillLocaleDisplayName("zh-CN", "en")).toBe("Simplified Chinese");
+  expect(skillLocaleDisplayName("ja", "zh-CN")).toBe("日语");
+  expect(skillReadmeLocale("README.zh-CN.md")).toBe("zh-CN");
+  expect(skillReadmeLocale("README.md")).toBeUndefined();
+  expect(skillReadmeLocale("SKILL.md")).toBeUndefined();
+  expect(isSkillReadmeFile("README.en.md")).toBe(true);
+  expect(isSkillReadmeFile("README.draft.md")).toBe(false);
+  expect(stripSkillFrontmatter("\uFEFF---\nname: demo\n---\n\n# Body\n")).toBe("\n# Body\n");
+  expect(cleanSkillReadme("![Cover](cover.webp)\n\nSee [guide](references/a.md) and [web](https://ohmygame.ai).")).toBe(
+    "See guide and [web](https://ohmygame.ai).",
+  );
+  // Drafts track each document independently with its original merge base and survive concurrent typing during save.
+  const keySkill = "/studio\0skills/demo/SKILL.md";
+  const keyZh = "/studio\0skills/demo/README.zh-CN.md";
+  let drafts = updateDocDraft({}, keySkill, "v1-edit", "v1");
+  drafts = updateDocDraft(drafts, keyZh, "中文修改", "中文原文");
+  expect(drafts[keySkill]).toEqual({ content: "v1-edit", base: "v1" });
+  expect(drafts[keyZh]).toEqual({ content: "中文修改", base: "中文原文" });
+  expect(isDocDraftDirty(drafts[keySkill], "v1")).toBe(true);
+  expect(isDocDraftDirty(drafts[keySkill], "v1-edit")).toBe(false);
+  expect(isDocDraftDirty(drafts[keyZh], undefined)).toBe(true);
+  // Typing more while saving keeps `base` at `savedContent` (the exact snapshot post-save typing branched from) so
+  // concurrent AI edits merged into `writtenContent` are 3-way-merged or surfaced as conflicts instead of deleted.
+  const origDoc = "line1\nline2\nline3\n";
+  const userSave1 = "line1\nline2\nline3-user\n";
+  const aiDisk = "line1-ai\nline2\nline3\n";
+  const mergedWrite = mergeLines(origDoc, aiDisk, userSave1)!;
+  expect(mergedWrite).toBe("line1-ai\nline2\nline3-user\n");
+  let mergedDrafts = updateDocDraft({}, keyZh, userSave1, origDoc);
+  // Author keeps typing line 4 while the merged save is in flight.
+  const userExtra = "line1\nline2\nline3-user\nline4-more\n";
+  mergedDrafts = updateDocDraft(mergedDrafts, keyZh, userExtra, origDoc, true);
+  mergedDrafts = finishDocSave(mergedDrafts, keyZh, userSave1, mergedWrite);
+  expect(mergedDrafts[keyZh]).toEqual({ content: userExtra, base: userSave1 });
+  expect(mergeLines(mergedDrafts[keyZh]!.base, mergedWrite, mergedDrafts[keyZh]!.content)).toBe(
+    "line1-ai\nline2\nline3-user\nline4-more\n",
+  );
+  // If post-save typing instead touches the same line AI edited, the next save conflicts instead of silently overwriting.
+  const userConflictingExtra = "line1-user\nline2\nline3-user\n";
+  expect(mergeLines(mergedDrafts[keyZh]!.base, mergedWrite, userConflictingExtra)).toBeUndefined();
+  // When untouched during a merged save, the draft clears cleanly so the editor adopts the merged result.
+  expect(finishDocSave(updateDocDraft({}, keyZh, userSave1, origDoc), keyZh, userSave1, mergedWrite)).toEqual({});
+  // External convergence clears a matching draft when idle, and never clears while a save is in flight.
+  expect(reconcileDocDraft(drafts, keySkill, "v1-edit")).toEqual({ [keyZh]: { content: "中文修改", base: "中文原文" } });
+  expect(reconcileDocDraft(drafts, keySkill, "v1-edit", true)).toBe(drafts);
+  // Editing back to a newer disk version while idle clears the draft even when disk diverged from the original base.
+  expect(updateDocDraft(drafts, keySkill, "v2-disk", "v2-disk")).toEqual({ [keyZh]: { content: "中文修改", base: "中文原文" } });
+  // Undoing back to original content while a save is in flight preserves the undo and rebases it onto the saved snapshot.
+  let undoDrafts = updateDocDraft({}, keyZh, "B", "A");
+  undoDrafts = updateDocDraft(undoDrafts, keyZh, "A", "A", true);
+  expect(undoDrafts[keyZh]).toEqual({ content: "A", base: "A" });
+  undoDrafts = finishDocSave(undoDrafts, keyZh, "B");
+  expect(undoDrafts[keyZh]).toEqual({ content: "A", base: "B" });
+  expect(isDocDraftDirty(undoDrafts[keyZh], "B")).toBe(true);
+  expect(clearDocDraft(drafts, keySkill)).toEqual({ [keyZh]: { content: "中文修改", base: "中文原文" } });
+  // Reverting edits back to original disk & base while idle clears the draft automatically.
+  expect(updateDocDraft(updateDocDraft({}, keySkill, "temp", "orig"), keySkill, "orig", "orig")).toEqual({});
+
+  // Market README cache keys stay isolated per entry & full candidate list even when two entries share a missing locale URL.
+  const keyA = marketReadmeCacheKey(
+    { kind: "skill", id: "pub/a", readme: "https://cdn.example/a.md", readmes: { "zh-CN": "https://cdn.example/missing.zh.md" } },
+    "zh-CN",
+  );
+  const keyB = marketReadmeCacheKey(
+    { kind: "skill", id: "pub/b", readme: "https://cdn.example/b.md", readmes: { "zh-CN": "https://cdn.example/missing.zh.md" } },
+    "zh-CN",
+  );
+  expect(keyA).toBeTruthy();
+  expect(keyB).toBeTruthy();
+  expect(keyA).not.toBe(keyB);
 
   expect(shouldReloadPluginBuilder({ startup: true, name: "demo" }, "demo", "demo", false)).toBe(false);
   expect(shouldReloadPluginBuilder({ name: "other" }, "demo", "demo", false)).toBe(false);
@@ -7499,3 +9033,2140 @@ test("validatePluginOpenUrl accepts https and local loopback URLs while rejectin
   expect(validatePluginOpenUrl("http://[::1]:43123/settings", local)).toMatchObject({ ok: false });
   expect(validatePluginOpenUrl("http://192.168.1.20:43123/settings", remote)).toMatchObject({ ok: false });
 });
+
+test("useChat + ModelPicker keeps thinking depth flicker-free across new chats, stale list races, queued turns, agent switches, and mid-flight edits", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-effort-flicker-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  const sseClients = new Set<import("node:http").ServerResponse>();
+  let eventSeq = 0;
+  let markSseConnected!: () => void;
+  const sseConnected = new Promise<void>((resolve) => (markSseConnected = resolve));
+  const publishEvent = (type: string, data: unknown) => {
+    const id = ++eventSeq;
+    const payload = `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify({ id, type, at: new Date().toISOString(), data })}\n\n`;
+    for (const res of sseClients) res.write(payload);
+  };
+  try {
+    mkdirSync(path.join(home, "app"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "effort-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const chatPath = path.join(webRoot, "src/pages/chat.tsx");
+    const modelPickerPath = path.join(webRoot, "src/pages/model-picker.tsx");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    const tokensCssPath = path.join(webRoot, "src/ui/tokens.css");
+    const ohmygameCssPath = path.join(webRoot, "src/ohmygame.css");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useLayoutEffect, useRef } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import ${JSON.stringify(tokensCssPath)};
+import ${JSON.stringify(ohmygameCssPath)};
+import ${JSON.stringify(appCssPath)};
+import { useChat } from ${JSON.stringify(chatPath)};
+import { ModelPicker } from ${JSON.stringify(modelPickerPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+const ROOT = "/tmp/effort-project";
+const client = projectClient(ROOT);
+window.__effortFrames = [];
+window.__clearFrames = () => { window.__effortFrames = []; };
+
+function Harness() {
+  const state = useChat(client, ROOT, { fresh: true });
+  const containerRef = useRef(null);
+  window.__chat = state;
+
+  useLayoutEffect(() => {
+    const label = containerRef.current?.querySelector(".model-selector-reasoning-value")?.textContent ?? "";
+    window.__effortFrames.push({
+      current: state.current ?? null,
+      agent: state.agent ?? null,
+      model: state.model ?? null,
+      effort: state.effort ?? null,
+      label,
+    });
+  });
+
+  return h(
+    "div",
+    { ref: containerRef, "data-testid": "harness" },
+    h(ModelPicker, {
+      models: state.picker.models,
+      failed: state.picker.failed,
+      value: state.picker.value,
+      valueAgentListed: state.picker.valueAgentListed,
+      effort: state.effort,
+      speed: state.speed,
+      onOpen: state.loadModels,
+      onPick: state.pick,
+      onEffort: (level) => state.chooseEffort(level === state.picker.value?.defaultEffort ? "default" : level),
+      onSpeed: state.chooseSpeed,
+    }),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/effort-entry.js"></script></body></html>`,
+    );
+
+    const ROOT = "/tmp/effort-project";
+    const agents = [
+      { name: "antigravity", title: "Antigravity", installed: true, default: true },
+      { name: "pi", title: "OhMyGame", installed: true },
+    ];
+    const modelsByAgent: Record<string, ChatModel[]> = {
+      antigravity: [
+        { id: "gemini-neon", title: "Gemini Neon", default: true, efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+        { id: "ohmygame/shared", title: "Shared Model", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+      ],
+      pi: [
+        { id: "ohmygame/shared", title: "Shared Model", default: true, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+      ],
+    };
+    const chatsMap = new Map<string, ChatSummary>();
+    const startCalls: Record<string, unknown>[] = [];
+    const sendCalls: Record<string, unknown>[] = [];
+    let holdNextSend: { resolve: () => void; started: Promise<void>; markStarted: () => void } | undefined;
+    let holdNextChatsList: { resolve: (chats: ChatSummary[]) => void; started: Promise<void>; markStarted: () => void } | undefined;
+    let holdModels = false;
+    let releaseModels: (() => void) | undefined;
+    let jobSeq = 0;
+
+    const readBody = (req: import("node:http").IncomingMessage) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+          try {
+            resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    server = createHttpServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/events") {
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+          connection: "keep-alive",
+          "x-omg-events-boot": "test-boot",
+          "x-omg-events-oldest": "0",
+          "x-omg-events-latest": String(eventSeq),
+        });
+        res.flushHeaders?.();
+        sseClients.add(res);
+        markSseConnected();
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/ui")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ values: {} }));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/call/")) {
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const input = await readBody(req);
+        const ok = (data: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "", data } }));
+        };
+        if (entryName === "account_whoami") return ok({ user: null });
+        if (entryName === "chat_commands") return ok({ commands: [] });
+        if (entryName === "chat_limits") return ok({ agents: [{ limits: [] }] });
+        if (entryName === "chat_models") {
+          const agent = String(input.agent ?? "antigravity");
+          if (holdModels) await new Promise<void>((resolve) => (releaseModels = resolve));
+          return ok({ agent, models: modelsByAgent[agent] ?? [] });
+        }
+        if (entryName === "chats") {
+          if (holdNextChatsList) {
+            const gate = holdNextChatsList;
+            holdNextChatsList = undefined;
+            const snapshot = [...chatsMap.values()].map((c) => ({ ...c }));
+            gate.markStarted();
+            const override = await new Promise<ChatSummary[]>((resolve) => (gate.resolve = resolve));
+            return ok({ chats: override.length ? override : snapshot, agents, defaultPermission: "auto" });
+          }
+          return ok({ chats: [...chatsMap.values()], agents, defaultPermission: "auto" });
+        }
+        if (entryName === "chat_show") {
+          const chat = chatsMap.get(String(input.chat));
+          return ok({ chat, items: [], later: [] });
+        }
+        if (entryName === "chat_start") {
+          startCalls.push(input);
+          const id = `c${chatsMap.size + 1}`;
+          const now = new Date().toISOString();
+          const summary: ChatSummary = {
+            id,
+            project: ROOT,
+            agent: String(input.agent ?? "antigravity"),
+            ...(typeof input.model === "string" ? { model: input.model } : {}),
+            ...(typeof input.effort === "string" && input.effort !== "default" ? { effort: input.effort } : {}),
+            ...(typeof input.speed === "string" && input.speed !== "default" ? { speed: input.speed } : {}),
+            title: "",
+            createdAt: now,
+            updatedAt: now,
+            status: "idle",
+            permission: "auto",
+            auto: true,
+          };
+          chatsMap.set(id, summary);
+          publishEvent("chat.changed", { project: ROOT, chat: id, summary });
+          publishEvent("chat.status", { project: ROOT, chat: id, status: "idle" });
+          return ok(summary);
+        }
+        if (entryName === "chat_send") {
+          sendCalls.push(input);
+          const id = String(input.chat);
+          const jobId = `job-${++jobSeq}`;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, job: { id: jobId, entry: "chat_send", status: "running", createdAt: new Date().toISOString() } }));
+          const chat = chatsMap.get(id)!;
+          if (holdNextSend) {
+            const gate = holdNextSend;
+            holdNextSend = undefined;
+            gate.markStarted();
+            await new Promise<void>((resolve) => (gate.resolve = resolve));
+          }
+          const isBusy = chat.status === "working";
+          if (isBusy) {
+            if (input.now && !input.agent && !input.model && !input.effort && !input.speed) {
+              publishEvent("chat.item", { project: ROOT, chat: id, item: { id: String(jobSeq), kind: "user", text: String(input.text), steered: true, at: new Date().toISOString() } });
+              publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: "Sent into the turn: the agent reads it after its current step." } });
+              return;
+            }
+            const nextQueued = [
+              ...(chat.queued ?? []),
+              {
+                id: `q${jobSeq}`,
+                text: String(input.text),
+                ...(typeof input.agent === "string" ? { agent: input.agent } : {}),
+                ...(typeof input.model === "string" ? { model: input.model } : {}),
+                ...(typeof input.effort === "string" ? { effort: input.effort } : {}),
+                ...(typeof input.speed === "string" ? { speed: input.speed } : {}),
+                at: new Date().toISOString(),
+              },
+            ];
+            chatsMap.set(id, { ...chat, queued: nextQueued });
+            publishEvent("chat.queue", { project: ROOT, chat: id, queued: nextQueued });
+            publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: `Queued as q${jobSeq}.` } });
+            return;
+          }
+          const prevKey = `${chat.agent}\0${chat.model ?? ""}\0${chat.effort ?? ""}\0${chat.speed ?? ""}`;
+          const nextAgent = typeof input.agent === "string" ? input.agent : chat.agent;
+          const nextModel = typeof input.model === "string" ? input.model : typeof input.agent === "string" ? undefined : chat.model;
+          const nextEffort = input.effort === "default" ? undefined : typeof input.effort === "string" ? input.effort : (nextModel !== chat.model || nextAgent !== chat.agent ? undefined : chat.effort);
+          const nextSpeed = input.speed === "default" ? undefined : typeof input.speed === "string" ? input.speed : (nextModel !== chat.model || nextAgent !== chat.agent ? undefined : chat.speed);
+          const updated: ChatSummary = {
+            ...chat,
+            agent: nextAgent,
+            ...(nextModel !== undefined ? { model: nextModel } : {}),
+            ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
+            ...(nextSpeed !== undefined ? { speed: nextSpeed } : {}),
+            status: "working",
+          };
+          if (nextModel === undefined) delete updated.model;
+          if (nextEffort === undefined) delete updated.effort;
+          if (nextSpeed === undefined) delete updated.speed;
+          chatsMap.set(id, updated);
+          const nextKey = `${updated.agent}\0${updated.model ?? ""}\0${updated.effort ?? ""}\0${updated.speed ?? ""}`;
+          if (nextKey !== prevKey) publishEvent("chat.changed", { project: ROOT, chat: id, summary: updated });
+          publishEvent("chat.item", { project: ROOT, chat: id, item: { id: String(jobSeq), kind: "user", text: String(input.text), at: new Date().toISOString() } });
+          publishEvent("chat.status", { project: ROOT, chat: id, status: "working" });
+          publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: "Sent." } });
+          return;
+        }
+        return ok({});
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const assetPath = path.join(home, "app", url.pathname);
+        if (existsSync(assetPath)) {
+          res.writeHead(200, { "content-type": assetPath.endsWith(".css") ? "text/css" : "text/javascript" });
+          res.end(readFileSync(assetPath));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    // 7a. Cold start with models held pending: pickerFallback still renders an active remembered effort immediately.
+    holdModels = true;
+    await page.addInitScript({
+      content: `localStorage.setItem("ohmygame:model-recents", JSON.stringify([{ agent: "antigravity", id: "gemini-neon", effort: "xhigh" }]));`,
+    });
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector(".model-selector-trigger");
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    holdModels = false;
+    releaseModels?.();
+    await expect.poll(() => page.locator(".model-selector-name").textContent()).toBe("Gemini Neon");
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    // Wait until `engine.ts`'s deferred `pageSettled` SSE stream has connected before driving live SSE races.
+    await sseConnected;
+
+    // 1. New chat with non-default effort ("xhigh"): sending delays chat_send while chat_start emits chat.status: "idle" + chat_show runs.
+    // Every single React render frame must keep "xHigh" (never flicker to default "High" or blank).
+    let markSendStarted!: () => void;
+    const sendGate1 = {
+      resolve: () => {},
+      started: new Promise<void>((resolve) => (markSendStarted = resolve)),
+      markStarted: () => markSendStarted(),
+    };
+    holdNextSend = sendGate1;
+    await page.evaluate("window.__clearFrames()");
+    const firstSend = page.evaluate(`window.__chat.send("hello from new chat")`);
+    await sendGate1.started;
+    await page.waitForTimeout(40);
+    sendGate1.resolve();
+    const chatId = (await firstSend) as string;
+    expect(startCalls[0]).toMatchObject({ agent: "antigravity", model: "gemini-neon", effort: "xhigh" });
+    const frames1 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames1.length).toBeGreaterThan(0);
+    expect(frames1.every((frame) => frame.label === "xHigh")).toBe(true);
+
+    // Finish Turn 1 while holding the `chats` refresh so we can simulate a stale pre-change `loadList()` resolving after Turn 2 starts.
+    let markListStarted!: () => void;
+    const listGate = {
+      resolve: (_chats: ChatSummary[]) => {},
+      started: new Promise<void>((resolve) => (markListStarted = resolve)),
+      markStarted: () => markListStarted(),
+    };
+    holdNextChatsList = listGate;
+    chatsMap.set(chatId, { ...chatsMap.get(chatId)!, status: "idle" });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await listGate.started;
+
+    // 2. Existing chat resetting effort from "xhigh" back to default ("high") while stale loadList() (`effort: "xhigh"`) is in flight.
+    // Also verifies ModelPicker.selectLevel normalizes defaultEffort in localStorage recents (no explicit "high" pinned).
+    await page.locator(".model-selector-trigger").click();
+    await page.locator('.model-picker-thinking button[role="radio"]', { hasText: /^High$/ }).click();
+    const recentsAfterDefault = JSON.parse((await page.evaluate(`localStorage.getItem("ohmygame:model-recents")`)) as string) as { effort?: string }[];
+    expect(recentsAfterDefault[0]?.effort).toBeUndefined();
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("High");
+
+    await page.evaluate("window.__clearFrames()");
+    await page.evaluate(`window.__chat.send("back to default effort")`);
+    // Now resolve the stale pre-send loadList() (which still had effort: "xhigh"). Replayed chat.changed must prevent flicker back to "xHigh".
+    listGate.resolve([{ ...chatsMap.get(chatId)!, effort: "xhigh", status: "idle" }]);
+    await page.waitForTimeout(40);
+    const frames2 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames2.every((frame) => frame.label === "High")).toBe(true);
+
+    // 3. Queued message while Turn 2 is "working" (at default "High"): pick "xHigh", queue Message 3, then verify:
+    //    (a) a subsequent Send Now (steer) does NOT inherit Message 3's effort override (picked was cleared cleanly),
+    //    (b) Turn 2 ending (`idle` + `loadList` with Turn 2's effort + queued q) stays "xHigh",
+    //    (c) Turn 3 handoff (`chat.changed` before `chat.queue: []`) keeps every single frame on "xHigh".
+    await page.evaluate(`window.__chat.chooseEffort("xhigh")`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    await page.evaluate("window.__clearFrames()");
+    await page.evaluate(`window.__chat.send("queued at xhigh")`);
+    await page.evaluate(`window.__chat.send("steered follow-up", [], undefined, [], false, false, [], { now: true })`);
+    expect(sendCalls.at(-1)).toMatchObject({ text: "steered follow-up", now: true });
+    expect(sendCalls.at(-1)?.effort).toBeUndefined();
+    // Queueing a second override ("low") and unqueuing it cleanly reverts back to Message 3's queued "xHigh".
+    const prevQueue = chatsMap.get(chatId)!.queued ?? [];
+    await page.evaluate(`window.__chat.chooseEffort("low")`);
+    await page.evaluate(`window.__chat.send("queued temp low")`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("Low");
+    chatsMap.set(chatId, { ...chatsMap.get(chatId)!, queued: prevQueue });
+    publishEvent("chat.queue", { project: ROOT, chat: chatId, queued: prevQueue });
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
+    await page.evaluate("window.__clearFrames()");
+    // Turn 2 finishes while Message 3 sits queued; loadList() returns Turn 2's effort (undefined) alongside queued effort "xhigh". Display must stay "xHigh".
+    chatsMap.set(chatId, { ...chatsMap.get(chatId)!, status: "idle" });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await page.waitForTimeout(40);
+    // Turn 3 starts: engine emits chat.changed with effort: "xhigh" FIRST, then clears chat.queue, then working.
+    const { queued: _droppedQ, ...turn3Base } = chatsMap.get(chatId)!;
+    const turn3Chat: ChatSummary = { ...turn3Base, effort: "xhigh", status: "working" };
+    chatsMap.set(chatId, turn3Chat);
+    publishEvent("chat.changed", { project: ROOT, chat: chatId, summary: turn3Chat });
+    publishEvent("chat.queue", { project: ROOT, chat: chatId, queued: [] });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "working" });
+    await page.waitForTimeout(40);
+    const frames3 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames3.every((frame) => frame.label === "xHigh")).toBe(true);
+
+    // Finish Turn 3 so chat is idle at effort: "xhigh".
+    chatsMap.set(chatId, { ...turn3Chat, status: "idle" });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await page.waitForTimeout(30);
+
+    // 4. Mid-flight user effort change while send() is awaiting admission must not be clobbered when send() settles.
+    await page.evaluate(`window.__chat.chooseEffort("low")`);
+    let markMidSendStarted!: () => void;
+    const midSendGate = {
+      resolve: () => {},
+      started: new Promise<void>((resolve) => (markMidSendStarted = resolve)),
+      markStarted: () => markMidSendStarted(),
+    };
+    holdNextSend = midSendGate;
+    const midSend = page.evaluate(`window.__chat.send("sent at low")`);
+    await midSendGate.started;
+    // User changes mind to "medium" for the NEXT message before admission completes.
+    await page.evaluate(`window.__chat.chooseEffort("medium")`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("Medium");
+    midSendGate.resolve();
+    await midSend;
+    await page.waitForTimeout(30);
+    expect(await page.locator(".model-selector-reasoning-value").textContent()).toBe("Medium");
+
+    // 5. Cross-agent switch to the SAME model ID (`antigravity` "ohmygame/shared" at "xhigh" -> `pi` "ohmygame/shared" default "medium"):
+    // Must NOT leak old agent's effort before send, and must pass effort: "default" to reset any stored agent stay.
+    const sharedChat: ChatSummary = { ...chatsMap.get(chatId)!, agent: "antigravity", model: "ohmygame/shared", effort: "xhigh", status: "idle" };
+    chatsMap.set(chatId, sharedChat);
+    publishEvent("chat.changed", { project: ROOT, chat: chatId, summary: sharedChat });
+    publishEvent("chat.status", { project: ROOT, chat: chatId, status: "idle" });
+    await page.evaluate(`window.__chat.chooseEffort("xhigh")`);
+    await page.evaluate(`window.__chat.loadModels()`);
+    await expect.poll(() => page.evaluate(`Boolean(window.__chat.picker.models?.some((m) => m.agent === "pi" && m.id === "ohmygame/shared"))`)).toBe(true);
+    await page.evaluate(`window.__chat.pick(window.__chat.picker.models.find((m) => m.agent === "pi" && m.id === "ohmygame/shared"))`);
+    await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("Medium");
+    await page.evaluate("window.__clearFrames()");
+    await page.evaluate(`window.__chat.send("move to pi on shared model")`);
+    expect(sendCalls.at(-1)).toMatchObject({ agent: "pi", model: "ohmygame/shared", effort: "default" });
+    const frames5 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
+    expect(frames5.every((frame) => frame.label === "Medium")).toBe(true);
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    for (const res of sseClients) res.end();
+    sseClients.clear();
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("StarCap syncs eligibility across origins, gates on /v1/ui, deduplicates out-of-order and rebooted events, snoozes unverified fallback visits, transfers focus, and isolates publish inline prompts", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-star-cap-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    mkdirSync(path.join(home, "app"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "star-cap-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useEffect, useRef, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import ${JSON.stringify(path.join(webRoot, "src/ui/tokens.css"))};
+import ${JSON.stringify(path.join(webRoot, "src/ui/overlay.css"))};
+import ${JSON.stringify(path.join(webRoot, "src/app.css"))};
+import { followChoices } from ${JSON.stringify(path.join(webRoot, "src/choices.ts"))};
+import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};
+import { StarCap, StarPromptInline } from ${JSON.stringify(path.join(webRoot, "src/pages/star-cap.tsx"))};
+import { noteCleanChatTurn } from ${JSON.stringify(path.join(webRoot, "src/star-prompt.ts"))};
+import { ToastProvider } from ${JSON.stringify(path.join(webRoot, "src/ui/index.ts"))};
+
+(window as any).__noteTurn = noteCleanChatTurn;
+function App() {
+  const [mounted, setMounted] = useState(true);
+  const [canShow, setCanShow] = useState(true);
+  const [occupied, setOccupied] = useState(false);
+  const [showPublishInline, setShowPublishInline] = useState(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  (window as any).__setMounted = setMounted;
+  (window as any).__setCanShow = setCanShow;
+  (window as any).__setOccupied = setOccupied;
+  (window as any).__setShowPublishInline = setShowPublishInline;
+  useEffect(() => followChoices(() => () => {}), []);
+  return h(
+    ToastProvider,
+    null,
+    h(
+      "div",
+      { className: "composer" },
+      mounted ? h(StarCap, { canShow, occupied, onRestoreFocus: () => editor.current?.focus() }) : null,
+      h("textarea", { ref: editor, className: "prompt-editor" }),
+    ),
+    showPublishInline ? h("div", { className: "publish-host" }, h(StarPromptInline, { surface: "skill_publish" })) : null,
+  );
+}
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(App));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/star-cap-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/star-cap-entry.js"></script></body></html>`,
+    );
+
+    const readJsonBody = (req: import("node:http").IncomingMessage) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+          try {
+            resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    let starOutcome: { starred: boolean; via?: string; url: string } = { starred: true, via: "oauth", url: "https://github.com/WhiteTowerAI/ohmygame" };
+    let holdStar: (() => void) | undefined;
+    let holdUiGet: (() => void) | undefined;
+    let starCalls = 0;
+    const uiValues: Record<string, string> = { "omg.choicesMoved": "1" };
+    server = createHttpServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/ui") {
+        if (req.method === "GET" && holdUiGet) {
+          await new Promise<void>((resolve) => {
+            const release = holdUiGet!;
+            holdUiGet = () => {
+              release();
+              resolve();
+            };
+          });
+        }
+        if (req.method === "PUT") {
+          const body = (await readJsonBody(req)) as { values?: Record<string, string | null> };
+          for (const [k, v] of Object.entries(body.values ?? {})) {
+            if (v === null) delete uiValues[k];
+            else uiValues[k] = v;
+          }
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ values: uiValues, event: 1 }));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/call/")) {
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        await readJsonBody(req);
+        if (entryName === "github_star") {
+          starCalls++;
+          if (holdStar) {
+            await new Promise<void>((resolve) => {
+              const release = holdStar!;
+              holdStar = () => {
+                release();
+                resolve();
+              };
+            });
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "", data: starOutcome } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: { text: "", data: {} } }));
+        return;
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const file = path.join(home, "app", url.pathname);
+        if (existsSync(file)) {
+          res.writeHead(200, { "content-type": file.endsWith(".css") ? "text/css" : "text/javascript" });
+          res.end(readFileSync(file));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`http://127.0.0.1:${port}/`);
+    // 1. Out-of-order duplicate events on the same boot (`101`, `102`, `101`) count as only 2 turns -> still hidden.
+    await page.evaluate(`window.__noteTurn(101, "boot-a"); window.__noteTurn(102, "boot-a"); window.__noteTurn(101, "boot-a");`);
+    await page.waitForTimeout(1400);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+
+    // 2. Engine reboot reusing numeric event ID `101` on `boot-b` counts as the 3rd turn and syncs eligibility to /v1/ui.
+    await page.evaluate(`window.__noteTurn(101, "boot-b");`);
+    await page.waitForSelector(".composer .star-cap");
+    expect(await page.locator(".composer .star-cap-title").textContent()).toContain("open-source");
+    await expect.poll(() => uiValues["omg.starPromptEligible"]).toBe("1");
+
+    // 3. Reloading on a cold origin (empty localStorage) re-hydrates eligibility from /v1/ui so closing the page never loses the prompt.
+    await page.evaluate("localStorage.clear();");
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+
+    // 4. Once shown, typing (`canShow=false`) does not unmount or jump the cap.
+    await page.evaluate("window.__setCanShow(false);");
+    expect(await page.locator(".composer .star-cap").count()).toBe(1);
+    await page.evaluate("window.__setCanShow(true);");
+
+    // 5. Clicking the inline Shiba pup shows bark without remounting the cap or SVG, and hovering `?` opens the tooltip.
+    await page.evaluate(`window.__capEl = document.querySelector(".composer .star-cap"); window.__pupSvg = document.querySelector(".inline-pup svg");`);
+    await page.locator(".inline-pup").click();
+    await page.waitForSelector(".inline-pup-bubble");
+    expect(await page.evaluate(`document.querySelector(".composer .star-cap") === window.__capEl && document.querySelector(".inline-pup svg") === window.__pupSvg`)).toBe(true);
+    await page.locator(".star-cap-help-btn").hover();
+    await page.waitForSelector(".ui-tooltip");
+    expect(await page.locator(".ui-tooltip").textContent()).toContain("open source");
+
+    // 6. Delayed /v1/ui response carrying remote dismissal prevents a stale local cache from flashing the prompt.
+    uiValues["omg.starPromptDismissed"] = "1";
+    holdUiGet = () => {};
+    await page.evaluate(`localStorage.removeItem("omg.starPromptDismissed"); localStorage.setItem("omg.starPromptTurns", "3");`);
+    await page.reload();
+    await page.waitForTimeout(1400);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+    holdUiGet?.();
+    holdUiGet = undefined;
+    await page.waitForTimeout(200);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+
+    // 7. Clicking Star calls github_star, shows the done banner, syncs /v1/ui dismissal, and restores composer focus.
+    delete uiValues["omg.starPromptDismissed"];
+    uiValues["omg.starPromptEligible"] = "1";
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+    await page.locator(".composer .star-cap-action").click();
+    await expect.poll(() => starCalls).toBe(1);
+    await expect.poll(() => page.locator(".composer .star-cap.is-done").textContent()).toContain("Starred — thank you!");
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+    expect(await page.evaluate(`document.activeElement?.classList.contains("prompt-editor")`)).toBe(true);
+
+    // 8. Browser fallback explains the second step, transfers keyboard focus onto the <a> link, and snoozes (not permanently dismisses) on 1st click,
+    // then permanently dismisses on a 2nd unverified external click after the snooze expires.
+    delete uiValues["omg.starPromptDismissed"];
+    delete uiValues["omg.starPromptSnoozeUntil"];
+    starOutcome = { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.evaluate(`window.__opened = 0; window.open = () => { window.__opened++; return null; };`);
+    await page.waitForSelector(".composer .star-cap");
+    await page.locator(".composer .star-cap-action").focus();
+    await page.keyboard.press("Enter");
+    const link = page.locator(".composer a.star-cap-action");
+    await link.waitFor();
+    expect(await link.textContent()).toBe("Open GitHub");
+    expect(await page.locator(".composer .star-cap-title").textContent()).toContain("Finish starring on GitHub");
+    expect(await link.getAttribute("href")).toBe("https://github.com/WhiteTowerAI/ohmygame");
+    expect(await link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(await page.evaluate("window.__opened")).toBe(0);
+    expect(await page.evaluate(`document.activeElement === document.querySelector(".composer a.star-cap-action")`)).toBe(true);
+    // Prevent real navigation while clicking the fallback link.
+    await page.evaluate(`document.querySelector(".composer a.star-cap-action").addEventListener("click", (e) => e.preventDefault());`);
+    await link.click();
+    await expect.poll(() => page.locator(".composer .star-cap").count()).toBe(0);
+    await expect.poll(() => Number(uiValues["omg.starPromptSnoozeUntil"])).toBeGreaterThan(Date.now());
+    expect(uiValues["omg.starPromptDismissed"]).toBeUndefined();
+    // Simulate snooze expiration -> prompt returns once, and a 2nd unverified visit promotes to permanent dismissal.
+    uiValues["omg.starPromptSnoozeUntil"] = String(Date.now() - 1000);
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+    await page.locator(".composer .star-cap-action").click();
+    await link.waitFor();
+    await page.evaluate(`document.querySelector(".composer a.star-cap-action").addEventListener("click", (e) => e.preventDefault());`);
+    await link.click();
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+
+    // 9. Dismissing with X while busy stays enabled, persists dismissal, and drops late fallback results cleanly.
+    delete uiValues["omg.starPromptDismissed"];
+    delete uiValues["omg.starPromptSnoozeUntil"];
+    starOutcome = { starred: false, url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+    holdStar = () => {};
+    await page.locator(".composer .star-cap-action").click();
+    await expect.poll(() => starCalls).toBe(4);
+    expect(await page.locator(".composer .star-cap-dismiss").isDisabled()).toBe(false);
+    await page.locator(".composer .star-cap-dismiss").click();
+    await expect.poll(() => page.locator(".composer .star-cap").count()).toBe(0);
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+    expect(await page.evaluate(`document.activeElement?.classList.contains("prompt-editor")`)).toBe(true);
+    holdStar?.();
+    holdStar = undefined;
+    await page.waitForTimeout(150);
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+
+    // 10. Publish inline prompt (`StarPromptInline`) scopes busy/done state to itself without popping up a hidden composer StarCap.
+    delete uiValues["omg.starPromptDismissed"];
+    delete uiValues["omg.starPromptEligible"];
+    starOutcome = { starred: true, via: "oauth", url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.evaluate(`window.__setCanShow(false); window.__setShowPublishInline(true);`);
+    await page.waitForSelector(".publish-host .star-cap.is-inline");
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+    await page.locator(".publish-host .star-cap-action").click();
+    await expect.poll(() => page.locator(".publish-host .star-cap.is-done").textContent()).toContain("Starred — thank you!");
+    expect(await page.locator(".composer .star-cap").count()).toBe(0);
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+
+    // 11. Module-owned star survives component unmount mid-request and still persists dismissal to /v1/ui.
+    delete uiValues["omg.starPromptDismissed"];
+    uiValues["omg.starPromptEligible"] = "1";
+    starOutcome = { starred: true, via: "oauth", url: "https://github.com/WhiteTowerAI/ohmygame" };
+    await page.evaluate(`localStorage.clear();`);
+    await page.reload();
+    await page.waitForSelector(".composer .star-cap");
+    holdStar = () => {};
+    await page.locator(".composer .star-cap-action").click();
+    await expect.poll(() => starCalls).toBe(6);
+    await page.evaluate("window.__setMounted(false);");
+    holdStar?.();
+    holdStar = undefined;
+    await expect.poll(() => uiValues["omg.starPromptDismissed"]).toBe("1");
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("SkillBuilder previews locale-matched README first, pins scrolling/editing safely, recovers from save conflicts, and handles cross-doc saves", async () => {
+  const studioHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-skill-builder-")));
+  const appDir = path.join(studioHome, "app");
+  mkdirSync(path.join(appDir, "assets"), { recursive: true });
+  writeFileSync(
+    path.join(appDir, "index.html"),
+    `<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}.skill-builder{height:100%;overflow:auto}</style><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/skill-builder-entry.js"></script></body></html>`,
+  );
+  const prevWeb = process.env.OMG_WEB_DIR;
+  process.env.OMG_WEB_DIR = appDir;
+  const studioEngine = await startEngine({ home: studioHome, modules: [projectModule(), skillsModule()] });
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    const api = new EngineClient({ url: studioEngine.url, token: studioEngine.token });
+    const created = (await api.run("project_new", { kind: "skill" })).data as { root: string };
+    const skillDir = path.join(created.root, "skills", "my-skill");
+    writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      '---\nname: my-skill\ndescription: "Voiceover pipeline for expressive trailers."\nmetadata:\n  ohmygame-title: Voiceover Director\n  ohmygame-title-zh-CN: 高表现力配音导演\n  ohmygame-description-zh-CN: 为宣传片打造高情绪配音。\n  ohmygame-categories: assets feel\n---\n\n# Voiceover Agent Contract\n\nAgent-only operational rule.\n',
+    );
+    writeFileSync(path.join(skillDir, "README.md"), "# Voiceover Director\n\nDefault English human overview.\n");
+    // Start with an empty Chinese README so automatic Preview skips it and falls back cleanly to README.md.
+    writeFileSync(path.join(skillDir, "README.zh-CN.md"), "  \n");
+    mkdirSync(path.join(skillDir, "references"), { recursive: true });
+    writeFileSync(path.join(skillDir, "references", "guide.md"), "# Deep Reference\n");
+
+    // Second collection Skill starts with only a tall SKILL.md to verify first-README scroll pinning and Edit-tab switch pinning.
+    const scrollSkillDir = path.join(created.root, "skills", "scroll-skill");
+    mkdirSync(scrollSkillDir, { recursive: true });
+    const tallBody = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: Scrollable SKILL.md body content.\n`).join("\n");
+    writeFileSync(
+      path.join(scrollSkillDir, "SKILL.md"),
+      `---\nname: scroll-skill\ndescription: "Tall skill for scroll pinning test."\n---\n\n# Scroll Contract\n\n${tallBody}`,
+    );
+    const editPinDir = path.join(created.root, "skills", "edit-pin-skill");
+    mkdirSync(editPinDir, { recursive: true });
+    writeFileSync(
+      path.join(editPinDir, "SKILL.md"),
+      '---\nname: edit-pin-skill\ndescription: "Skill for Edit-tab switch pinning."\n---\n\n# Edit Pin Contract\n\nOriginal edit-pin body.\n',
+    );
+
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(studioHome, "skill-builder-entry.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useMemo, useState } from ${JSON.stringify(path.join(webRoot, "node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(path.join(webRoot, "node_modules/react-dom/client.js"))};
+import { projectClient } from ${JSON.stringify(path.join(webRoot, "src/engine.ts"))};
+import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};
+import { ToastProvider } from ${JSON.stringify(path.join(webRoot, "src/ui/index.ts"))};
+import { SkillBuilder } from ${JSON.stringify(path.join(webRoot, "src/pages/skill-builder.tsx"))};
+import { useProjectSkill } from ${JSON.stringify(path.join(webRoot, "src/pages/studio-hooks.ts"))};
+
+const root = ${JSON.stringify(created.root)};
+
+function Harness() {
+  const client = useMemo(() => projectClient(root), []);
+  const state = useProjectSkill(client, root, true);
+  const [opened, setOpened] = useState<string[]>([]);
+  (window as unknown as { __reloadStudio?: () => Promise<unknown> }).__reloadStudio = () => state.reload();
+  return h(
+    ToastProvider,
+    null,
+    h("div", { "data-testid": "external-opens" }, opened.join(",")),
+    h(SkillBuilder, {
+      client,
+      root,
+      state,
+      onOpenFile: (rel: string) => setOpened((prev) => [...prev, rel]),
+    }),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(appDir, "assets")], { cwd: webRoot, stdio: "pipe" });
+
+    const { data: openData } = await api.run("web_open", { browser: false });
+    const loginCode = new URL((openData as { url: string }).url).hash.slice(1);
+    const loginRes = await fetch(`${studioEngine.url}/v1/login`, {
+      method: "POST",
+      headers: { "x-omg-web": "1" },
+      body: JSON.stringify({ code: loginCode }),
+    });
+    const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+    const [cookieName, cookieVal] = cookie.split("=");
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1000, height: 480 } });
+    await context.addCookies([{ name: cookieName!, value: cookieVal!, url: studioEngine.url }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const eventsConnected = page.waitForResponse((res) => res.url().includes("/v1/events"));
+    await page.goto(`${studioEngine.url}/`);
+    await page.waitForSelector(".skill-builder");
+    // Activate ProjectWatch on the Studio folder just like ProjectPage does so disk edits emit live `project.changed` SSE events.
+    const studioApi = new EngineClient({ url: studioEngine.url, token: studioEngine.token, cwd: created.root });
+    await studioApi.run("project_files", {});
+    // Select `my-skill` explicitly (collection skills are sorted alphabetically so `edit-pin-skill` may appear first).
+    await page.getByRole("tab", { name: "my-skill" }).click();
+
+    // 1. Empty README.zh-CN.md is skipped automatically; untouched Preview falls back to README.md.
+    const picker = page.getByRole("combobox", { name: zhCNLocale.skillBuilder.documentLabel });
+    await expect.poll(() => picker.textContent()).toContain("说明 · 默认");
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Default English human overview.");
+
+    // 2. Once AI writes non-empty Chinese README content, untouched Preview automatically upgrades to README.zh-CN.md.
+    writeFileSync(path.join(skillDir, "README.zh-CN.md"), "# 高表现力配音导演\n\n中文用户说明正文。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("说明 · 简体中文");
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("中文用户说明正文。");
+
+    // 3. First-README scroll pinning: scrolling a single-doc SKILL.md pins it so AI adding the first README doesn't hijack Preview.
+    await page.getByRole("tab", { name: "scroll-skill" }).click();
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Paragraph 40:");
+    await page.evaluate("(() => { const el = document.querySelector('.skill-builder'); if (el) { el.scrollTop = 120; el.dispatchEvent(new Event('scroll')); } })()");
+    writeFileSync(path.join(scrollSkillDir, "README.zh-CN.md"), "# 滚动技能\n\n新建的中文说明。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("Agent 指令");
+    expect(await page.locator(".skill-markdown").textContent()).toContain("Paragraph 1:");
+
+    // 4. Switching collection Skills while already on Edit tab pins the target Skill's document before the first keystroke.
+    await page.getByRole("tab", { name: "my-skill" }).click();
+    await picker.click();
+    await page.getByRole("option", { name: /Agent 指令/ }).click();
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Agent-only operational rule.");
+    expect(await page.locator(".skill-markdown").textContent()).not.toContain("ohmygame-categories");
+
+    await page.getByRole("tab", { name: zhCNLocale.skillBuilder.tabEdit }).click();
+    const editor = page.locator("textarea.skill-builder-textarea");
+    await editor.waitFor();
+    await page.getByRole("tab", { name: "edit-pin-skill" }).click();
+    await expect.poll(() => editor.inputValue()).toContain("Original edit-pin body.");
+    writeFileSync(path.join(editPinDir, "README.zh-CN.md"), "# 编辑锁定技能\n\n不应抢占编辑器焦点。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("Agent 指令");
+    expect(await editor.inputValue()).toContain("Original edit-pin body.");
+
+    // 5. Return to my-skill: editing SKILL.md stays pinned, tracks aggregate `*`, converges conflicts cleanly, and supports Overwrite & save.
+    await page.getByRole("tab", { name: "my-skill" }).click();
+    await expect.poll(() => editor.inputValue()).toContain("Agent-only operational rule.");
+    const editedSkill = (await editor.inputValue()).replace("Agent-only operational rule.", "Author edited rule.");
+    await editor.fill(editedSkill);
+
+    writeFileSync(path.join(skillDir, "README.zh-CN.md"), "# 高表现力配音导演\n\n二次更新后的中文说明。\n");
+    await page.evaluate("window.__reloadStudio?.()");
+    await expect.poll(() => picker.textContent()).toContain("Agent 指令 *");
+    expect(await editor.inputValue()).toContain("Author edited rule.");
+
+    // Switching to README.zh-CN.md keeps the aggregate dirty asterisk on the Edit tab.
+    await picker.click();
+    await page.getByRole("option", { name: /说明 · 简体中文/ }).click();
+    await expect.poll(() => page.getByRole("tab", { name: /编辑/ }).textContent()).toContain("*");
+
+    // Trigger conflict on SKILL.md, verify external disk convergence automatically clears the conflict banner.
+    await picker.click();
+    await page.getByRole("option", { name: /Agent 指令/ }).click();
+    writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      readFileSync(path.join(skillDir, "SKILL.md"), "utf8").replace("Agent-only operational rule.", "Conflicting AI edit."),
+    );
+    await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.useDiskVersion }).waitFor();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).waitFor();
+    await eventsConnected;
+    writeFileSync(path.join(skillDir, "SKILL.md"), editedSkill);
+    await expect.poll(() => page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).count(), { timeout: 5_000 }).toBe(0);
+    await expect.poll(() => page.getByRole("tab", { name: /编辑/ }).textContent(), { timeout: 5_000 }).toBe(zhCNLocale.skillBuilder.tabEdit);
+
+    // Trigger a fresh conflict and resolve via Overwrite & save.
+    const overwrittenSkill = editedSkill.replace("Author edited rule.", "Author final rule.");
+    await editor.fill(overwrittenSkill);
+    writeFileSync(path.join(skillDir, "SKILL.md"), editedSkill.replace("Author edited rule.", "Second conflicting AI edit."));
+    await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.useDiskVersion }).waitFor();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).waitFor();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).click();
+    await expect.poll(() => readFileSync(path.join(skillDir, "SKILL.md"), "utf8")).toContain("Author final rule.");
+    await expect.poll(() => page.getByRole("tab", { name: /编辑/ }).textContent()).toBe(zhCNLocale.skillBuilder.tabEdit);
+
+    // 6. Cross-document save completion must not invalidate or stall another document's pending read.
+    let releaseSave!: () => void;
+    let releaseRead!: () => void;
+    const saveStarted = new Promise<void>((resolve) => {
+      void page.route("**/v1/call/file_write*", async (route) => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseSave = done;
+        });
+        await route.continue();
+      });
+    });
+    const readStarted = new Promise<void>((resolve) => {
+      void page.route("**/v1/files*", async (route) => {
+        if (route.request().url().includes("README.md")) {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseRead = done;
+          });
+        }
+        await route.continue();
+      });
+    });
+    await editor.fill(overwrittenSkill.replace("Author final rule.", "Cross-doc saved rule."));
+    await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await saveStarted;
+    await page.getByRole("tab", { name: /文件/ }).click();
+    const readmeRow = page.locator(".plugin-builder-command", { has: page.locator("code", { hasText: /^README\.md$/ }) });
+    await readmeRow.getByRole("button", { name: zhCNLocale.files.open }).click();
+    await readStarted;
+    // Complete SKILL.md's save BEFORE README.md's read resolves; README.md must still finish loading cleanly.
+    releaseSave();
+    await expect.poll(() => readFileSync(path.join(skillDir, "SKILL.md"), "utf8")).toContain("Cross-doc saved rule.");
+    releaseRead();
+    await expect.poll(() => picker.textContent()).toContain("说明 · 默认");
+    await expect.poll(() => page.locator(".skill-markdown").textContent()).toContain("Default English human overview.");
+    expect(await page.getByTestId("external-opens").textContent()).toBe("");
+    await page.unrouteAll();
+
+    // 7. Opening non-Studio files (references/guide.md) from Files routes to the Code panel.
+    await page.getByRole("tab", { name: /文件/ }).click();
+    const refRow = page.locator(".plugin-builder-command", { has: page.locator("code", { hasText: /^references\/guide\.md$/ }) });
+    await refRow.getByRole("button", { name: zhCNLocale.files.open }).click();
+    expect(await page.getByTestId("external-opens").textContent()).toBe("skills/my-skill/references/guide.md");
+    expect(pageErrors).toEqual([]);
+  } finally {
+    if (browser) await browser.close();
+    await studioEngine.close();
+    rmSync(studioHome, { recursive: true, force: true, maxRetries: 20 });
+    if (prevWeb === undefined) delete process.env.OMG_WEB_DIR;
+    else process.env.OMG_WEB_DIR = prevWeb;
+  }
+}, 60_000);
+
+test("usage-data tracks pricing coverage, preserves cost-only rows, summarizes media, and hands off project filters once", () => {
+  const stats = {
+    today: "2026-12-30",
+    projects: [{ root: "/games/alpha", name: "Alpha" }],
+    agents: { claude: "Claude Code", codex: "Codex" },
+    rows: [
+      {
+        date: "2026-12-30",
+        project: "/games/alpha",
+        agent: "claude",
+        model: "claude-sonnet-4-5",
+        input: 100_000,
+        output: 20_000,
+        cacheRead: 50_000,
+        cacheWrite: 0,
+        costUsd: 1.2,
+        turns: 2,
+        durationMs: 120_000,
+        pricing: { reportedTurns: 2, estimatedTurns: 0, unpricedTurns: 0 },
+      },
+      {
+        date: "2026-12-29",
+        project: "/games/alpha",
+        agent: "codex",
+        model: "",
+        input: 40_000,
+        output: 5_000,
+        cacheRead: 0,
+        cacheWrite: 0,
+        costUsd: 0,
+        turns: 1,
+        durationMs: 60_000,
+        pricing: { reportedTurns: 0, estimatedTurns: 0, unpricedTurns: 1 },
+      },
+      {
+        date: "2026-11-01",
+        project: "/games/alpha",
+        agent: "claude",
+        model: "cost-only",
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        costUsd: 0.08,
+        turns: 1,
+        durationMs: 10_000,
+        pricing: { reportedTurns: 1, estimatedTurns: 0, unpricedTurns: 0 },
+      },
+    ],
+    mediaRows: [
+      { date: "2026-12-30", project: "/games/alpha", media: "image" as const, model: "openai/gpt-image-1", count: 3, durationMs: 9000 },
+      { date: "2026-11-01", project: "/games/alpha", media: "audio" as const, model: "elevenlabs/sfx", count: 2, durationMs: 4000 },
+    ],
+  };
+
+  const all = summarize(stats, "all");
+  expect(hasUsageActivity(all.totals)).toBe(true);
+  expect(all.totals.turns).toBe(4);
+  expect(all.totals.costUsd).toBeCloseTo(1.28);
+  expect(pricingCoverage(all.totals)).toEqual({ state: "partial", pricedTurns: 3, totalTurns: 4, unpricedTurns: 1 });
+  expect(all.models.map((group) => group.key)).toEqual(["claude/claude-sonnet-4-5", "codex/", "claude/cost-only"]);
+
+  const week = summarize(stats, "7d");
+  expect(week.totals.turns).toBe(3);
+  expect(pricingCoverage(week.models[0]!)).toEqual({ state: "complete", pricedTurns: 2, totalTurns: 2, unpricedTurns: 0 });
+  expect(pricingCoverage(week.models[1]!)).toEqual({ state: "unavailable", pricedTurns: 0, totalTurns: 1, unpricedTurns: 1 });
+
+  const mediaAll = summarizeMedia(stats.mediaRows, "all", stats.today);
+  expect(mediaAll.total).toBe(5);
+  expect(mediaAll.byKind).toEqual({ image: 3, video: 0, "3d": 0, audio: 2 });
+  expect(summarizeMedia(stats.mediaRows, "7d", stats.today).total).toBe(3);
+
+  setGlobalUsageTarget("/games/alpha", "all");
+  expect(consumeGlobalUsageTarget()).toEqual({ project: "/games/alpha", range: "all" });
+  expect(consumeGlobalUsageTarget()).toBeUndefined();
+});
+
+test("Mine lifecycle summaries, folder path shortening, and studio run-activity aggregation stay accurate", async () => {
+  const { shortFolderPath } = await import("../apps/web/src/paths.ts");
+  const { aggregateRunStatus, projectRunStatus, studioAttentionTone } = await import("../apps/web/src/run-alert-state.ts");
+  const { classifyPluginStudioLifecycle, classifySkillStudioLifecycle } = await import("../apps/web/src/pages/project-refresh.ts");
+
+  expect(shortFolderPath("/Users/alice/Git/lase")).toBe("~/Git/lase");
+  expect(shortFolderPath("/home/bob/skills/combat/")).toBe("~/skills/combat");
+  expect(shortFolderPath("C:\\Users\\Alice\\dev\\my-plugin")).toBe("~/dev/my-plugin");
+  expect(shortFolderPath("/opt/shared/skills/lase")).toBe("…/skills/lase");
+
+  const alerts = {
+    working: new Set(["/studios/b"]),
+    waiting: new Set(["/studios/a"]),
+    unread: new Set(["/studios/c"]),
+  };
+  expect(projectRunStatus(alerts, "/studios/a")).toBe("waiting");
+  expect(projectRunStatus(alerts, "/studios/b")).toBe("working");
+  expect(projectRunStatus(alerts, "/studios/c")).toBe("unread");
+  expect(projectRunStatus(alerts, "/studios/idle")).toBeUndefined();
+  expect(aggregateRunStatus(alerts, ["/studios/c", "/studios/b", "/studios/a"])).toBe("waiting");
+  expect(aggregateRunStatus(alerts, ["/studios/c", "/studios/b"])).toBe("working");
+  expect(aggregateRunStatus(alerts, ["/studios/c", "/studios/idle"])).toBe("unread");
+  expect(aggregateRunStatus(alerts, ["/studios/idle"])).toBeUndefined();
+  expect(studioAttentionTone("waiting")).toBe("warning");
+  expect(studioAttentionTone("working")).toBe("working");
+  expect(studioAttentionTone("unread")).toBe("accent");
+  expect(studioAttentionTone(undefined)).toBeUndefined();
+
+  expect(classifySkillStudioLifecycle(1, [])).toEqual({ kind: "draft", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(2, [])).toEqual({ kind: "draft", totalCount: 2 });
+  expect(classifySkillStudioLifecycle(1, [{ scope: "global", mode: "on-demand" }])).toEqual({ kind: "on-demand", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(1, [{ scope: "global", mode: "always" }])).toEqual({ kind: "always", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(1, [{ scope: "global", off: "disabled" }])).toEqual({ kind: "disabled", totalCount: 1 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", mode: "always" }])).toEqual({ kind: "partial", linkedCount: 1, totalCount: 2 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", mode: "always" }, { scope: "global", mode: "on-demand" }])).toEqual({ kind: "mixed", totalCount: 2 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", mode: "always" }, { scope: "global", off: "disabled" }])).toEqual({ kind: "partial-disabled", disabledCount: 1, totalCount: 2 });
+  expect(classifySkillStudioLifecycle(2, [{ scope: "global", off: "disabled" }, { scope: "global", off: "disabled" }])).toEqual({ kind: "disabled", totalCount: 2 });
+
+  expect(classifyPluginStudioLifecycle({ disabled: false }, { linkScope: "global" })).toBe("global");
+  expect(classifyPluginStudioLifecycle({ disabled: true }, { linkScope: "global", disabled: true })).toBe("disabled");
+  expect(classifyPluginStudioLifecycle(undefined, { linkScope: "studio" })).toBe("studio");
+  expect(classifyPluginStudioLifecycle(undefined, { linkScope: "none" })).toBe("unlinked");
+  expect(classifyPluginStudioLifecycle(undefined, undefined)).toBe("studio");
+});
+
+test("useChat recovers delayed sends via job-scoped admission, bounded job probes, monotonic cursors, and clean chat-switch/unmount teardown", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-chat-recovery-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  const sseClients = new Set<import("node:http").ServerResponse>();
+  try {
+    mkdirSync(path.join(home, "app", "assets"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "chat-recovery-entry.tsx");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    writeFileSync(
+      entry,
+      `
+import React, { useMemo, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ensureEventStream, projectClient } from ${JSON.stringify(path.join(webRoot, "src/engine.ts"))};
+import { useChat, useChatItems } from ${JSON.stringify(path.join(webRoot, "src/pages/chat.tsx"))};
+
+const ROOT = "/tmp/recovery-project";
+
+function ChatProbe() {
+  const client = useMemo(() => projectClient(ROOT), []);
+  const state = useChat(client, ROOT);
+  const items = useChatItems(state);
+  (window as any).__chat = state;
+  (window as any).__ensure = ensureEventStream;
+  (window as any).__snapshot = () => ({
+    current: state.current,
+    status: state.status,
+    starting: state.starting,
+    model: state.model,
+    queued: state.queued,
+    chats: state.chats,
+    failed: state.failed,
+    items: state.itemsStore.getSnapshot(),
+  });
+  return React.createElement("div", { "data-testid": "probe", "data-status": state.status, "data-items": String(items.length) }, String(items.length));
+}
+
+function App() {
+  const [mounted, setMounted] = useState(true);
+  (window as any).__setMounted = setMounted;
+  return mounted ? React.createElement(ChatProbe) : React.createElement("div", { "data-testid": "unmounted" }, "off");
+}
+
+createRoot(document.getElementById("root")!).render(React.createElement(App));
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/chat-recovery-entry.js"></script></body></html>`,
+    );
+
+    const ROOT = "/tmp/recovery-project";
+    let currentBoot = "boot-rec-01";
+    let sseConnections = 0;
+    let eventSeq = 1;
+    let ssePaused = false;
+    const bufferedFrames: string[] = [];
+    let markSseConnected!: () => void;
+    const sseConnected = new Promise<void>((resolve) => (markSseConnected = resolve));
+
+    const writeSse = (frame: string) => {
+      for (const res of sseClients) res.write(frame);
+    };
+    const publishEvent = (type: string, data: unknown, options: { force?: boolean; id?: number } = {}): number => {
+      const id = options.id ?? ++eventSeq;
+      if (id > eventSeq) eventSeq = id;
+      const frame = `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify({ id, type, at: new Date().toISOString(), data })}\n\n`;
+      if (!ssePaused || options.force) writeSse(frame);
+      else bufferedFrames.push(frame);
+      return id;
+    };
+    const flushSse = () => {
+      ssePaused = false;
+      const pending = bufferedFrames.splice(0, bufferedFrames.length);
+      for (const frame of pending) writeSse(frame);
+    };
+
+    const agents = [{ name: "pi", title: "OhMyGame", installed: true, default: true }];
+    const nowIso = new Date().toISOString();
+    const chatsMap = new Map<string, ChatSummary>([
+      ["c1", { id: "c1", project: ROOT, agent: "pi", title: "Chat 1", createdAt: nowIso, updatedAt: nowIso, status: "idle", permission: "auto", auto: true }],
+      ["c2", { id: "c2", project: ROOT, agent: "pi", title: "Chat 2", createdAt: nowIso, updatedAt: "2026-01-01T00:00:00.000Z", status: "idle", permission: "auto", auto: true }],
+    ]);
+    const itemsMap = new Map<string, ChatItem[]>([
+      ["c1", []],
+      ["c2", []],
+    ]);
+    const jobsMap = new Map<string, { status: "running" | "succeeded" | "failed" | "cancelled"; progress?: { message: string }; error?: { code: string; message: string; retryable: boolean } }>();
+    const chatShowCalls: string[] = [];
+    const jobProbeCalls: string[] = [];
+    let sendCallCount = 0;
+    let nextSendHandler: ((input: Record<string, unknown>, res: import("node:http").ServerResponse) => Promise<void> | void) | undefined;
+    let nextChatShowGate: { started: () => void; aborted?: () => void; release: Promise<void> } | undefined;
+    const chatShowGates: { started: () => void; aborted?: () => void; release: Promise<void> }[] = [];
+    let failChatShowCount = 0;
+    let nextChatStartGate: { started: () => void; release: Promise<void> } | undefined;
+    let nextJobProbeGate: { started: () => void; release: Promise<void> } | undefined;
+    const jobProbeGates: { started: () => void; release: Promise<void> }[] = [];
+    let nextEditHandler: ((input: Record<string, unknown>, res: import("node:http").ServerResponse) => Promise<void> | void) | undefined;
+
+    const readBody = (req: import("node:http").IncomingMessage) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+          try {
+            resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    server = createHttpServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/events") {
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+          "x-omg-boot": currentBoot,
+          "x-omg-oldest": "1",
+          "x-omg-latest": String(eventSeq),
+        });
+        res.flushHeaders?.();
+        res.write(": connected\n\n");
+        sseClients.add(res);
+        sseConnections += 1;
+        markSseConnected();
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/jobs/")) {
+        const jobId = decodeURIComponent(url.pathname.slice("/v1/jobs/".length));
+        jobProbeCalls.push(jobId);
+        const jobGate = nextJobProbeGate ?? jobProbeGates.shift();
+        if (jobGate) {
+          if (jobGate === nextJobProbeGate) nextJobProbeGate = undefined;
+          jobGate.started();
+          await jobGate.release;
+        }
+        const state = jobsMap.get(jobId);
+        res.setHeader("x-omg-boot", currentBoot);
+        res.setHeader("x-omg-latest", String(eventSeq));
+        if (!state) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: { code: "not_found", message: "No job", retryable: false } }));
+          return;
+        }
+        if (state.status === "succeeded") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "ok" } }));
+          return;
+        }
+        if (state.status === "failed" || state.status === "cancelled") {
+          res.writeHead(state.status === "cancelled" ? 409 : 500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: state.error ?? { code: "cancelled", message: "Cancelled", retryable: false } }));
+          return;
+        }
+        res.writeHead(202, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, job: { id: jobId, entry: "chat_send", status: "running", startedAt: nowIso, ...(state.progress ? { progress: state.progress } : {}) } }));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/call/")) {
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const input = await readBody(req);
+        res.setHeader("x-omg-boot", currentBoot);
+        res.setHeader("x-omg-latest", String(eventSeq));
+        const ok = (data: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "", data } }));
+        };
+        if (entryName === "chat_commands") return ok({ commands: [] });
+        if (entryName === "chat_models") return ok({ agent: "pi", models: [{ id: "m1", title: "M1", default: true }] });
+        if (entryName === "chats") return ok({ chats: [...chatsMap.values()], agents, defaultPermission: "auto" });
+        if (entryName === "chat_start") {
+          if (nextChatStartGate) {
+            const gate = nextChatStartGate;
+            nextChatStartGate = undefined;
+            gate.started();
+            await gate.release;
+          }
+          const created: ChatSummary = {
+            id: `c${chatsMap.size + 1}`,
+            project: ROOT,
+            agent: "pi",
+            title: "",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            status: "idle",
+            permission: "auto",
+            auto: true,
+          };
+          chatsMap.set(created.id, created);
+          itemsMap.set(created.id, []);
+          return ok(created);
+        }
+        if (entryName === "chat_show") {
+          const id = String(input.chat);
+          chatShowCalls.push(id);
+          if (failChatShowCount > 0) {
+            failChatShowCount -= 1;
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: { code: "unavailable", message: "transient show failure", retryable: true } }));
+            return;
+          }
+          const showGate = nextChatShowGate ?? chatShowGates.shift();
+          if (showGate) {
+            if (showGate === nextChatShowGate) nextChatShowGate = undefined;
+            if (showGate.aborted) {
+              res.on("close", () => {
+                if (!res.writableEnded) showGate.aborted!();
+              });
+            }
+            showGate.started();
+            await showGate.release;
+            if (res.destroyed || res.writableEnded) return;
+          }
+          return ok({ chat: chatsMap.get(id), items: itemsMap.get(id) ?? [], later: [], boot: currentBoot, event: eventSeq });
+        }
+        if (entryName === "chat_edit" && nextEditHandler) {
+          const handler = nextEditHandler;
+          await handler(input, res);
+          return;
+        }
+        if (entryName === "chat_send") {
+          sendCallCount += 1;
+          if (nextSendHandler) {
+            const handler = nextSendHandler;
+            await handler(input, res);
+            return;
+          }
+        }
+        return ok({});
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const assetPath = path.join(home, "app", url.pathname);
+        if (existsSync(assetPath)) {
+          res.writeHead(200, { "content-type": "text/javascript" });
+          res.end(readFileSync(assetPath));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector('[data-testid="probe"]');
+    await sseConnected;
+    await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+
+    // (a) Delayed SSE + already persisted on HTTP 202: resolves composer immediately, recovers once via chat_show, and deduplicates late SSE replay.
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    ssePaused = true;
+    nextSendHandler = (input, res) => {
+      const id = String(input.chat);
+      const userItem: ChatItem = { id: "1", at: new Date().toISOString(), kind: "user", text: String(input.text) };
+      itemsMap.set(id, [userItem]);
+      chatsMap.set(id, { ...chatsMap.get(id)!, status: "working" });
+      jobsMap.set("job-a", { status: "running", progress: { message: "Sent." } });
+      publishEvent("chat.item", { project: ROOT, chat: id, item: userItem });
+      publishEvent("chat.status", { project: ROOT, chat: id, status: "working" });
+      publishEvent("job.progress", { id: "job-a", entry: "chat_send", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-a", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    const sendAStart = Date.now();
+    await page.evaluate(`window.__chat.send("hello persisted")`);
+    expect(Date.now() - sendAStart).toBeLessThan(200);
+    await expect
+      .poll(() => page.evaluate(`window.__snapshot()`))
+      .toMatchObject({
+        status: "working",
+        items: [{ id: "1", kind: "user", text: "hello persisted" }],
+      });
+    const snapA = (await page.evaluate(`window.__snapshot()`)) as { chats: ChatSummary[] };
+    expect(snapA.chats.find((c) => c.id === "c1")?.status).toBe("working");
+    expect(chatShowCalls).toEqual(["c1"]);
+    // Replaying delayed SSE events must not duplicate item "1" or trigger another chat_show.
+    flushSse();
+    await page.waitForTimeout(60);
+    const afterFlushA = (await page.evaluate(`window.__snapshot()`)) as { items: ChatItem[] };
+    expect(afterFlushA.items).toHaveLength(1);
+    expect(chatShowCalls).toEqual(["c1"]);
+    chatsMap.set("c1", { ...chatsMap.get("c1")!, status: "idle" });
+    jobsMap.set("job-a", { status: "succeeded" });
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "idle" });
+    publishEvent("job.finished", { id: "job-a", entry: "chat_send", status: "succeeded" });
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+
+    // (b) Slow prepare() > 250 ms: does NOT call chat_show at 250 ms while progress is undefined, then recovers right after progress flips truthy.
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    ssePaused = true;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-b", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-b", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("slow prepare")`);
+    await expect.poll(() => jobProbeCalls.includes("job-b")).toBe(true);
+    await page.waitForTimeout(120);
+    expect(chatShowCalls).toEqual([]);
+    // Now prepare() completes and persists the user item + sets job.progress.
+    const item2: ChatItem = { id: "2", at: new Date().toISOString(), kind: "user", text: "slow prepare" };
+    itemsMap.set("c1", [...itemsMap.get("c1")!, item2]);
+    chatsMap.set("c1", { ...chatsMap.get("c1")!, status: "working" });
+    jobsMap.set("job-b", { status: "running", progress: { message: "Sent." } });
+    await expect.poll(() => chatShowCalls.length, { timeout: 2_000 }).toBe(1);
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.map((i) => i.text)`)).toEqual(["hello persisted", "slow prepare"]);
+
+    // (c) Two overlapping sends with identical text: Send A's SSE must NOT cancel Send B's job-scoped admission/recovery.
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    let overlapCount = 0;
+    nextSendHandler = (input, res) => {
+      const n = ++overlapCount;
+      const jobId = n === 1 ? "job-c1" : "job-c2";
+      const id = String(input.chat);
+      jobsMap.set(jobId, { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: jobId, entry: "chat_send", status: "running", startedAt: nowIso } }));
+      if (n === 1) {
+        setTimeout(() => {
+          const q1 = { id: "q1", text: String(input.text), at: new Date().toISOString() };
+          chatsMap.set(id, { ...chatsMap.get(id)!, queued: [q1] });
+          jobsMap.set(jobId, { status: "running", progress: { message: "Queued as q1." } });
+          publishEvent("chat.queue", { project: ROOT, chat: id, queued: [q1] }, { force: true });
+          publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: "Queued as q1." } }, { force: true });
+        }, 30);
+      } else {
+        setTimeout(() => {
+          const existing = chatsMap.get(id)!.queued ?? [];
+          const q2 = { id: "q2", text: String(input.text), at: new Date().toISOString() };
+          chatsMap.set(id, { ...chatsMap.get(id)!, queued: [...existing, q2] });
+          // Deliberately emit NO SSE for job-c2; recovery must probe job-c2 independently of job-c1's SSE.
+          jobsMap.set(jobId, { status: "running", progress: { message: "Queued as q2." } });
+        }, 120);
+      }
+    };
+    await page.evaluate(`Promise.all([window.__chat.send("same text"), window.__chat.send("same text")])`);
+    await expect.poll(() => jobProbeCalls.includes("job-c2"), { timeout: 2_000 }).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().queued.map((q) => q.id)`), { timeout: 2_000 }).toEqual(["q1", "q2"]);
+
+    // (d) Snapshot-ahead-of-delta & stale status/queue protection: stale event ids <= snap.id are ignored, newer partial-overlap deltas extend cleanly.
+    const agentItem: ChatItem = { id: "3", at: new Date().toISOString(), kind: "agent", text: "Hello world" };
+    itemsMap.set("c1", [...itemsMap.get("c1")!, agentItem]);
+    const { queued: _dropQ, ...c1Idle } = chatsMap.get("c1")!;
+    chatsMap.set("c1", { ...c1Idle, status: "idle" });
+    eventSeq += 10;
+    const snapCursor = eventSeq;
+    // Switch c2 -> c1 so chat_show loads the snapshot stamped at `snapCursor`.
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world");
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+
+    // Replay stale events with id <= snapCursor: status, queue, and shorter delta must all be ignored.
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: snapCursor - 3 });
+    publishEvent("chat.queue", { project: ROOT, chat: "c1", queued: [{ id: "q-stale", text: "stale", at: nowIso }] }, { force: true, id: snapCursor - 2 });
+    publishEvent("chat.delta", { project: ROOT, chat: "c1", item: "3", offset: 0, text: "Hel" }, { force: true, id: snapCursor - 1 });
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(`window.__snapshot()`)).toMatchObject({
+      status: "idle",
+      queued: [],
+    });
+    expect(await page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world");
+
+    // Newer event (> snapCursor) with partial overlap extends cleanly; newer covered delta never truncates.
+    publishEvent("chat.delta", { project: ROOT, chat: "c1", item: "3", offset: 6, text: "world!!!" }, { force: true, id: snapCursor + 1 });
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world!!!");
+    publishEvent("chat.delta", { project: ROOT, chat: "c1", item: "3", offset: 0, text: "Hello" }, { force: true, id: snapCursor + 2 });
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world!!!");
+
+    // (d2) Stale SSE arriving DURING an in-flight `chat_show` must NOT override a newer snapshot cursor (nor stick status at "working").
+    const toolDone: ChatItem = { id: "4", at: nowIso, kind: "tool", title: "Build", status: "done", detail: "built" };
+    itemsMap.set("c1", [...itemsMap.get("c1")!, toolDone]);
+    chatsMap.set("c1", { ...chatsMap.get("c1")!, status: "idle" });
+    eventSeq += 10;
+    const midSnapCursor = eventSeq;
+    let releaseMidShow!: () => void;
+    let midShowStarted!: () => void;
+    const onMidShowStarted = new Promise<void>((resolve) => (midShowStarted = resolve));
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await expect.poll(() => chatShowCalls.at(-1)).toBe("c2");
+    // Open c1 (triggers held chat_show at `midSnapCursor`), then deliver delayed SSE events (< midSnapCursor) mid-flight.
+    nextChatShowGate = { started: midShowStarted, release: new Promise<void>((resolve) => (releaseMidShow = resolve)) };
+    const openingC1 = page.evaluate(`window.__chat.open("c1")`);
+    await onMidShowStarted;
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: midSnapCursor - 4 });
+    publishEvent(
+      "chat.item",
+      { project: ROOT, chat: "c1", item: { id: "4", at: nowIso, kind: "tool", title: "Build", status: "running" } },
+      { force: true, id: midSnapCursor - 3 },
+    );
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("working");
+    releaseMidShow();
+    await openingC1;
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+    expect(await page.evaluate(`window.__snapshot().items.find((i) => i.id === "4")?.status`)).toBe("done");
+    // Delayed SSE event <= midSnapCursor arriving right after is skipped; genuinely newer event (> midSnapCursor) applies.
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: midSnapCursor - 1 });
+    await page.waitForTimeout(50);
+    expect(await page.evaluate(`window.__snapshot().status`)).toBe("idle");
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: midSnapCursor + 1 });
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("working");
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "idle" }, { force: true, id: midSnapCursor + 2 });
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+
+    // (d3) Fast `chat_edit` returning `{ ok: true, result }` while SSE is paused still reconciles transcript via `chat_show`.
+    ssePaused = true;
+    chatShowCalls.length = 0;
+    nextEditHandler = (input, res) => {
+      const id = String(input.chat);
+      const editedItem: ChatItem = { id: "5", at: nowIso, kind: "user", text: String(input.text) };
+      itemsMap.set(id, [...itemsMap.get(id)!, editedItem]);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: { text: "edited", data: { chat: chatsMap.get(id), items: [editedItem] } } }));
+    };
+    await page.evaluate(`window.__chat.edit("1", "fast edited prompt")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.some((i) => i.text === "fast edited prompt")`)).toBe(true);
+    expect(chatShowCalls).toEqual(["c1"]);
+    nextEditHandler = undefined;
+
+    // (d4) Late failure on chat c1 must NOT clear `starting` or surface an error on active chat c2.
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-cross-a", { status: "failed", error: { code: "failed", message: "Chat A boom", retryable: false } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-cross-a", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("from chat a")`);
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    let releaseCrossB!: () => void;
+    let crossBStarted!: () => void;
+    const onCrossBStarted = new Promise<void>((resolve) => (crossBStarted = resolve));
+    const crossBGate = new Promise<void>((resolve) => (releaseCrossB = resolve));
+    nextSendHandler = async (_input, res) => {
+      crossBStarted();
+      await crossBGate;
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-cross-b", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    const sendCrossB = page.evaluate(`window.__chat.send("from chat b")`);
+    await onCrossBStarted;
+    await expect.poll(() => page.evaluate(`window.__snapshot().starting`)).toBe(true);
+    publishEvent("job.finished", { id: "job-cross-a", entry: "chat_send", status: "failed" }, { force: true });
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(`window.__snapshot().starting`)).toBe(true);
+    expect(await page.evaluate(`window.__snapshot().failed`)).toBeUndefined();
+    releaseCrossB();
+    await sendCrossB;
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+
+    // (e1) Chat switch during active recovery cancels c1's watcher cleanly.
+    ssePaused = true;
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e1", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e1", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("switch during recovery")`);
+    await expect.poll(() => jobProbeCalls.includes("job-e1")).toBe(true);
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual(["c2"]);
+
+    // (e2) Unmount before unconfirmed chat_send HTTP 202 returns rejects (preserving unsent draft) with zero leaked job probes or chat_show calls.
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    let releaseHttp!: () => void;
+    let httpReceived!: () => void;
+    const onHttpReceived = new Promise<void>((resolve) => (httpReceived = resolve));
+    const httpGate = new Promise<void>((resolve) => (releaseHttp = resolve));
+    nextSendHandler = async (_input, res) => {
+      httpReceived();
+      await httpGate;
+      jobsMap.set("job-e2", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e2", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    const sendE2 = page.evaluate(`window.__chat.send("unmount before http").then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await onHttpReceived;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    releaseHttp();
+    expect(await sendE2).toBe("cancelled");
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual([]);
+
+    const remountOnC1 = async () => {
+      chatShowCalls.length = 0;
+      await page.evaluate(`window.__setMounted(true)`);
+      await page.waitForSelector('[data-testid="probe"]');
+      await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+      await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+      chatShowCalls.length = 0;
+      jobProbeCalls.length = 0;
+    };
+    const reconnectWithBoot = async (nextBoot: string) => {
+      currentBoot = nextBoot;
+      const prev = sseConnections;
+      for (const res of sseClients) res.end();
+      sseClients.clear();
+      await expect
+        .poll(async () => {
+          if (sseConnections === prev) await page.evaluate(`window.__ensure()`);
+          return sseConnections;
+        })
+        .toBeGreaterThan(prev);
+    };
+
+    // (e3) Unmount during 250 ms admission wait rejects immediately (preserving draft) with zero probes or chat_show calls.
+    await remountOnC1();
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e3", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e3", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    const e3Start = Date.now();
+    const sendE3 = page.evaluate(`window.__chat.send("unmount during admission").then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await page.waitForTimeout(40);
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    expect(await sendE3).toBe("cancelled");
+    expect(Date.now() - e3Start).toBeLessThan(220);
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual([]);
+
+    // (e4) Unmount during active recovery probe cancels the watcher immediately with zero follow-up probes.
+    await remountOnC1();
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e4", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e4", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("unmount during recovery")`);
+    await expect.poll(() => jobProbeCalls.includes("job-e4")).toBe(true);
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual([]);
+
+    // (e5) Unmount during `chat_start` rejects without calling `chat_send` (preserving unsent composer draft),
+    // rejected `chat_send` after unmount still rejects, and unmount during failed-admission `readJobError` still settles.
+    await remountOnC1();
+    sendCallCount = 0;
+    let releaseStart!: () => void;
+    let startReceived!: () => void;
+    const onStartReceived = new Promise<void>((resolve) => (startReceived = resolve));
+    nextChatStartGate = { started: startReceived, release: new Promise<void>((resolve) => (releaseStart = resolve)) };
+    const startSend = page.evaluate(`window.__chat.send("unsent draft", [], undefined, [], false, false, [], { chat: null }).then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await onStartReceived;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    releaseStart();
+    expect(await startSend).toBe("cancelled");
+    expect(sendCallCount).toBe(0);
+
+    // Unmount while failed admission's `readJobError` is STALLED (never released) aborts and rejects `send()` immediately without hanging.
+    await remountOnC1();
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    let releaseErrProbe!: () => void;
+    let errProbeStarted!: () => void;
+    const onErrProbeStarted = new Promise<void>((resolve) => (errProbeStarted = resolve));
+    nextJobProbeGate = { started: errProbeStarted, release: new Promise<void>((resolve) => (releaseErrProbe = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e5", { status: "failed", error: { code: "conflict", message: "reserved", retryable: false } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e5", entry: "chat_send", status: "running", startedAt: nowIso } }));
+      setTimeout(() => publishEvent("job.finished", { id: "job-e5", entry: "chat_send", status: "failed" }, { force: true }), 20);
+    };
+    const errSend = page.evaluate(`window.__chat.send("will fail during unmount").then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await onErrProbeStarted;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    // Must reject immediately via unmount abort BEFORE releaseErrProbe() is ever called!
+    expect(await errSend).toBe("failed");
+    releaseErrProbe();
+
+    // (e6) Genuine application `not_found` error (e.g. missing attached document) during recovery probe surfaces as an error instead of being swallowed as a missing job.
+    await remountOnC1();
+    ssePaused = true;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e6", { status: "failed", error: { code: "not_found", message: "There is no document docs/missing.md.", retryable: false } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e6", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("with missing doc")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().failed`)).toBe("There is no document docs/missing.md.");
+    expect(chatShowCalls).toEqual([]);
+
+    // (f) Fast `edit()` whose SSE `job.finished` beats HTTP 202 (succeeded: no `pendingJobs` leak; failed: surfaces rejection).
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    nextEditHandler = async (_input, res) => {
+      publishEvent("job.finished", { id: "job-edit-fast-ok", entry: "chat_edit", status: "succeeded" }, { force: true });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-edit-fast-ok", entry: "chat_edit", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.edit("1", "fast succeeded edit")`);
+    expect(chatShowCalls).toEqual([]);
+    // Force an `onResync` reconnect: if `job-edit-fast-ok` had leaked into `pendingJobs`, `onResync` would probe it.
+    await reconnectWithBoot("boot-rec-02");
+    await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+    await page.waitForTimeout(60);
+    expect(jobProbeCalls).not.toContain("job-edit-fast-ok");
+
+    jobsMap.set("job-edit-fast-fail", { status: "failed", error: { code: "conflict", message: "edit conflict raced", retryable: false } });
+    nextEditHandler = async (_input, res) => {
+      publishEvent("job.finished", { id: "job-edit-fast-fail", entry: "chat_edit", status: "failed" }, { force: true });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-edit-fast-fail", entry: "chat_edit", status: "running", startedAt: nowIso } }));
+    };
+    const fastFailEdit = await page.evaluate(
+      `window.__chat.edit("1", "fast failed edit").then(() => "ok", (err) => err?.body?.message ?? err?.message)`,
+    );
+    expect(fastFailEdit).toBe("edit conflict raced");
+    nextEditHandler = undefined;
+
+    // (g) `onResync` reconciles lingering `pendingJobs` whose `job.finished` was missed during disconnect: probes job, clears `starting`, surfaces error, and removes it.
+    jobProbeCalls.length = 0;
+    chatShowCalls.length = 0;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-resync-missed", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-resync-missed", entry: "chat_send", status: "running", startedAt: nowIso } }));
+      setTimeout(() => {
+        publishEvent("job.progress", { id: "job-resync-missed", entry: "chat_send", progress: { message: "Sent." } }, { force: true });
+      }, 15);
+    };
+    await page.evaluate(`window.__chat.send("will fail during drop")`);
+    expect(await page.evaluate(`window.__snapshot().starting`)).toBe(true);
+    // Drop SSE, mark job failed on the engine without emitting SSE, and bump boot so reconnect triggers `onResync`.
+    jobsMap.set("job-resync-missed", { status: "failed", error: { code: "failed", message: "missed failure during drop", retryable: false } });
+    await reconnectWithBoot("boot-rec-03");
+    await expect.poll(() => jobProbeCalls.includes("job-resync-missed")).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().starting`)).toBe(false);
+    await expect.poll(() => page.evaluate(`window.__snapshot().failed`)).toBe("missed failure during drop");
+    // A subsequent reconnect must not re-probe the already-reconciled job.
+    jobProbeCalls.length = 0;
+    await reconnectWithBoot("boot-rec-04");
+    await page.waitForTimeout(60);
+    expect(jobProbeCalls).not.toContain("job-resync-missed");
+
+    // (g2) `onResync` also reconciles a job that ALREADY has an active persisted `watchJobVisibility` watcher (which otherwise only calls `chat_show`).
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    jobProbeCalls.length = 0;
+    let releaseG2Show!: () => void;
+    let g2ShowStarted!: () => void;
+    const onG2ShowStarted = new Promise<void>((resolve) => (g2ShowStarted = resolve));
+    nextChatShowGate = { started: g2ShowStarted, release: new Promise<void>((resolve) => (releaseG2Show = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-resync-persisted", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-resync-persisted", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("persisted watcher active across drop")`);
+    await onG2ShowStarted;
+    // Job fails while the persisted watcher is active and SSE drops + reconnects.
+    jobsMap.set("job-resync-persisted", { status: "failed", error: { code: "failed", message: "persisted watcher missed failure", retryable: false } });
+    await reconnectWithBoot("boot-rec-05");
+    releaseG2Show();
+    await expect.poll(() => jobProbeCalls.includes("job-resync-persisted")).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().starting`)).toBe(false);
+    await expect.poll(() => page.evaluate(`window.__snapshot().failed`)).toBe("persisted watcher missed failure");
+
+    // (g3) Terminal `succeeded` probe in `watchJobVisibility` releases `pendingJobPicks` even when snapshot resync fails.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    jobProbeCalls.length = 0;
+    await page.evaluate(`window.__chat.chooseModel("m2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().model`)).toBe("m2");
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-pick-term", { status: "succeeded" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-pick-term", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    failChatShowCount = 10;
+    await page.evaluate(`window.__chat.send("terminal probe fails resync")`);
+    await expect.poll(() => jobProbeCalls.includes("job-pick-term")).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().model`)).not.toBe("m2");
+    failChatShowCount = 0;
+    // Cancel the retrying persisted watcher cleanly by switching c2 -> c1 before (g4).
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+
+    // (g4) HTTP `succeeded` without pre-ack SSE clears staged pick immediately so chat-switching before watcher finishes never orphans it.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    await page.evaluate(`window.__chat.chooseModel("m2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().model`)).toBe("m2");
+    nextSendHandler = (_input, res) => {
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-http-ok-pick", entry: "chat_send", status: "succeeded", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("http succeeded clears pick")`);
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    chatShowCalls.length = 0;
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+    await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+    expect(await page.evaluate(`window.__snapshot().model`)).not.toBe("m2");
+
+    // (g5) `onResync` snapshot (`seq N`) still applies when a watcher's `chat_show` (`seq N+1`) supersedes `syncSeq` and is then aborted by terminal reconciliation.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    let releaseWatcherProbe!: () => void;
+    let watcherProbeStarted!: () => void;
+    const onWatcherProbeStarted = new Promise<void>((resolve) => (watcherProbeStarted = resolve));
+    jobProbeGates.push({ started: watcherProbeStarted, release: new Promise<void>((resolve) => (releaseWatcherProbe = resolve)) });
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-g5", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-g5", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    const g5Start = Date.now();
+    await page.evaluate(`window.__chat.send("syncSeq abort ordering")`);
+    await onWatcherProbeStarted;
+
+    // Arm deterministic gates for `onResync`'s `chat_show` (seq N) + probe, and the watcher's `chat_show` (seq N+1).
+    itemsMap.set("c1", [...itemsMap.get("c1")!, { id: "g5-item", at: nowIso, kind: "agent", text: "from onResync snapshot" }]);
+    let releaseResyncShow!: () => void;
+    let resyncShowStarted!: () => void;
+    const onResyncShowStarted = new Promise<void>((resolve) => (resyncShowStarted = resolve));
+    let releaseWatcherShow!: () => void;
+    let watcherShowStarted!: () => void;
+    let watcherShowAborted!: () => void;
+    const onWatcherShowStarted = new Promise<void>((resolve) => (watcherShowStarted = resolve));
+    const onWatcherShowAborted = new Promise<void>((resolve) => (watcherShowAborted = resolve));
+    chatShowGates.push(
+      { started: resyncShowStarted, release: new Promise<void>((resolve) => (releaseResyncShow = resolve)) },
+      { started: watcherShowStarted, aborted: watcherShowAborted, release: new Promise<void>((resolve) => (releaseWatcherShow = resolve)) },
+    );
+    let releaseResyncProbe!: () => void;
+    let resyncProbeStarted!: () => void;
+    const onResyncProbeStarted = new Promise<void>((resolve) => (resyncProbeStarted = resolve));
+    jobProbeGates.push({ started: resyncProbeStarted, release: new Promise<void>((resolve) => (releaseResyncProbe = resolve)) });
+
+    await reconnectWithBoot("boot-rec-06");
+    await onResyncShowStarted;
+    await onResyncProbeStarted;
+
+    // Release watcher's job probe as `running + progress` so watcher starts `chat_show` (seq N+1), superseding `syncSeq`.
+    jobsMap.set("job-g5", { status: "running", progress: { message: "Sent." } });
+    releaseWatcherProbe();
+    await onWatcherShowStarted;
+
+    // Now release `onResync`'s job probe as `succeeded` -> cancels watcher and aborts seq N+1.
+    jobsMap.set("job-g5", { status: "succeeded" });
+    releaseResyncProbe();
+    await onWatcherShowAborted;
+
+    // Releasing `onResync`'s `chat_show` (seq N) MUST still apply its fresh snapshot instead of discarding as stale!
+    releaseResyncShow();
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.some((i) => i.text === "from onResync snapshot")`)).toBe(true);
+    expect(Date.now() - g5Start).toBeLessThan(2_000);
+    releaseWatcherShow();
+
+    // (h) Stalled `resyncChat` (`chat_show`) inside `watchJobVisibility` aborts cleanly on watcher cancel and on unmount.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    let releaseH1!: () => void;
+    let h1Started!: () => void;
+    let h1Aborted!: () => void;
+    const onH1Started = new Promise<void>((resolve) => (h1Started = resolve));
+    const onH1Aborted = new Promise<void>((resolve) => (h1Aborted = resolve));
+    nextChatShowGate = { started: h1Started, aborted: h1Aborted, release: new Promise<void>((resolve) => (releaseH1 = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-h1", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-h1", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("stall resync sse cancel")`);
+    await onH1Started;
+    publishEvent("job.progress", { id: "job-h1", entry: "chat_send", progress: { message: "Sent." } }, { force: true });
+    await onH1Aborted;
+    releaseH1();
+    publishEvent("job.finished", { id: "job-h1", entry: "chat_send", status: "succeeded" }, { force: true });
+
+    let releaseH2!: () => void;
+    let h2Started!: () => void;
+    let h2Aborted!: () => void;
+    const onH2Started = new Promise<void>((resolve) => (h2Started = resolve));
+    const onH2Aborted = new Promise<void>((resolve) => (h2Aborted = resolve));
+    nextChatShowGate = { started: h2Started, aborted: h2Aborted, release: new Promise<void>((resolve) => (releaseH2 = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-h2", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-h2", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("stall resync unmount")`);
+    await onH2Started;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    await onH2Aborted;
+    releaseH2();
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    for (const res of sseClients) res.end();
+    sseClients.clear();
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("ensureEventStream wakes cold-load deferral immediately and skips reconnect backoff without resetting failure count", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-ensure-sse-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  const sseClients = new Set<import("node:http").ServerResponse>();
+  try {
+    mkdirSync(path.join(home, "app", "assets"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "ensure-sse-entry.tsx");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    writeFileSync(
+      entry,
+      `
+import React, { useEffect } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ensureEventStream, onNewEvents, useEngineConnection } from ${JSON.stringify(path.join(webRoot, "src/engine.ts"))};
+
+function Probe() {
+  const conn = useEngineConnection();
+  useEffect(() => onNewEvents(() => {}), []);
+  (window as any).__conn = () => conn;
+  (window as any).__ensure = ensureEventStream;
+  return React.createElement("div", { "data-testid": "conn" }, conn.status);
+}
+
+createRoot(document.getElementById("root")!).render(React.createElement(Probe));
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/ensure-sse-entry.js"></script></body></html>`,
+    );
+
+    const eventRequests: number[] = [];
+    let failRemaining = 2;
+    server = createHttpServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/events") {
+        eventRequests.push(Date.now());
+        if (failRemaining > 0) {
+          failRemaining -= 1;
+          res.writeHead(503, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: { code: "unavailable", message: "temporarily unavailable", retryable: true } }));
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+          "x-omg-boot": "boot-ensure-1",
+          "x-omg-oldest": "1",
+          "x-omg-latest": "1",
+        });
+        res.flushHeaders?.();
+        res.write(": connected\n\n");
+        sseClients.add(res);
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const assetPath = path.join(home, "app", url.pathname);
+        if (existsSync(assetPath)) {
+          res.writeHead(200, { "content-type": "text/javascript" });
+          res.end(readFileSync(assetPath));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector('[data-testid="conn"]');
+    // Passive cold load still honors pageSettled deferral (zero /v1/events requests right after load).
+    await page.waitForTimeout(80);
+    expect(eventRequests).toHaveLength(0);
+
+    // ensureEventStream() wakes cold-load deferral immediately (well before 1000 ms pageSettled).
+    const wake1 = Date.now();
+    await page.evaluate(`window.__ensure()`);
+    await expect.poll(() => eventRequests.length, { timeout: 500 }).toBe(1);
+    expect(Date.now() - wake1).toBeLessThan(400);
+    // Wait until the first 503 response has settled into reconnect backoff (only 1 failure so connection is still "connected").
+    await page.waitForTimeout(80);
+    expect(eventRequests).toHaveLength(1);
+    expect(await page.evaluate(`window.__conn().status`)).toBe("connected");
+
+    // Calling ensureEventStream() during backoff skips remaining backoff immediately WITHOUT resetting failures,
+    // so the 2nd consecutive 503 reaches DISCONNECT_FAILURES (2) and transitions status to "disconnected".
+    const wake2 = Date.now();
+    await page.evaluate(`window.__ensure()`);
+    await expect.poll(() => eventRequests.length, { timeout: 450 }).toBe(2);
+    expect(Date.now() - wake2).toBeLessThan(400);
+    await expect.poll(() => page.evaluate(`window.__conn().status`), { timeout: 1_000 }).toBe("disconnected");
+
+    // Next attempt succeeds (200 SSE) and restores "connected".
+    await page.evaluate(`window.__ensure()`);
+    await expect.poll(() => eventRequests.length, { timeout: 1_000 }).toBe(3);
+    await expect.poll(() => page.evaluate(`window.__conn().status`), { timeout: 1_000 }).toBe("connected");
+    expect(pageErrors).toEqual([]);
+  } finally {
+    for (const res of sseClients) res.end();
+    sseClients.clear();
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);

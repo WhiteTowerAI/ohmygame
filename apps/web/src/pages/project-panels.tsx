@@ -850,11 +850,12 @@ export function useAssetImport(root: string, onImported: () => void) {
   const toast = useToast();
   const [dropping, setDropping] = useState(false);
   const [importing, setImporting] = useState(false);
+  const importingRef = useRef(false);
   const dragDepth = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
 
   const importFiles = async (incoming: (File | { path: string; name: string })[]) => {
-    if (!incoming.length || importing) return;
+    if (!incoming.length || importingRef.current) return;
     const supported = incoming.filter((file) => isSupportedAsset(file.name));
     const skipped = incoming.length - supported.length;
     if (!supported.length) {
@@ -863,6 +864,7 @@ export function useAssetImport(root: string, onImported: () => void) {
     }
     const batch = supported.slice(0, MAX_IMPORT_BATCH);
     const overLimit = supported.length - batch.length;
+    importingRef.current = true;
     setImporting(true);
     const added: string[] = [];
     let firstError: string | undefined;
@@ -876,6 +878,7 @@ export function useAssetImport(root: string, onImported: () => void) {
         }
       }
     } finally {
+      importingRef.current = false;
       setImporting(false);
     }
     if (added.length) {
@@ -895,7 +898,12 @@ export function useAssetImport(root: string, onImported: () => void) {
     }
   };
   const importNative = (entries: DroppedEntry[]) => {
+    if (!entries.length || importingRef.current) return;
     const files = entries.filter((entry) => !entry.dir).map((entry) => ({ path: entry.path, name: entry.name }));
+    if (!files.length) {
+      toast({ title: t("assets.unsupported"), tone: "danger" });
+      return;
+    }
     void importFiles(files);
   };
 
@@ -903,7 +911,7 @@ export function useAssetImport(root: string, onImported: () => void) {
   const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   const dropHandlers = {
     onDragEnter: (event: DragEvent) => {
-      if (!carriesFiles(event)) return;
+      if (!carriesFiles(event) || importingRef.current) return;
       event.preventDefault();
       event.stopPropagation();
       dragDepth.current += 1;
@@ -913,7 +921,7 @@ export function useAssetImport(root: string, onImported: () => void) {
       if (!carriesFiles(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      event.dataTransfer.dropEffect = "copy";
+      event.dataTransfer.dropEffect = importingRef.current ? "none" : "copy";
     },
     onDragLeave: (event: DragEvent) => {
       if (!carriesFiles(event)) return;
@@ -929,6 +937,7 @@ export function useAssetImport(root: string, onImported: () => void) {
       event.stopPropagation();
       dragDepth.current = 0;
       setDropping(false);
+      if (importingRef.current) return;
       // Directory entries must be read synchronously during the drop event before awaiting anything.
       const entries = [...event.dataTransfer.items].flatMap((item): (File | FileSystemDirectoryEntry)[] => {
         const entry = item.webkitGetAsEntry?.();
@@ -946,7 +955,8 @@ export function useAssetImport(root: string, onImported: () => void) {
               const nested = await filesInEntry(item);
               expanded.push(...nested.map((each) => each.file));
             } catch (cause) {
-              toast({ title: t("assets.importFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+              const message = cause instanceof Error && cause.message === "tooMany" ? t("newProject.tooMany") : cause instanceof Error ? cause.message : String(cause);
+              toast({ title: t("assets.importFailed"), description: message, tone: "danger" });
             }
           }
         }
@@ -960,7 +970,9 @@ export function useAssetImport(root: string, onImported: () => void) {
     setDropping,
     importing,
     picker,
-    pick: () => picker.current?.click(),
+    pick: () => {
+      if (!importingRef.current) picker.current?.click();
+    },
     importFiles,
     importNative,
     dropHandlers,

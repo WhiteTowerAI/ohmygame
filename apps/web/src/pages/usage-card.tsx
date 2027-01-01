@@ -1,13 +1,13 @@
 // Usage heatmap colors and shareable vector SVG usage card dialog (landscape, portrait, strip; dark/light; 2x PNG export).
 import { type CSSProperties, type Ref, useEffect, useMemo, useRef, useState } from "react";
 import { BrandLogoArt } from "../brand/brand-logo.tsx";
+import { CARD_FONT, initials, truncate, useCardExport, useImageDataUrl } from "../card-export.ts";
 import { keepChoice, readChoice } from "../choices.ts";
-import { canCopyImage, canvasToPng, writePngClipboard } from "../clipboard.ts";
-import { download } from "../download.ts";
 import { language, t } from "../i18n.ts";
 import { Copy, Download } from "../icons.ts";
-import { Button, Dialog, SegmentedControl, Switch, useToast } from "../ui/index.ts";
-import { compact, heatmap, RANGES, type Range, startOf, type Stats, summarize, tokensOf, type UsageGroup } from "./usage.tsx";
+import { Button, Dialog, SegmentedControl, Switch } from "../ui/index.ts";
+import { heatmap, RANGES, type Range, startOf, type Stats, summarize, tokensOf, type UsageGroup } from "./usage-data.ts";
+import { compact } from "./usage-summary.tsx";
 
 export type UsageColor = "blue" | "green" | "orange" | "purple" | "pink" | "mono";
 type CardLayout = "landscape" | "portrait" | "strip";
@@ -62,8 +62,6 @@ export function ColorSwatches({ value, onChange }: { value: UsageColor; onChange
 
 // ---------- SVG card ----------
 
-const CARD_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
-
 const SIZES: Record<CardLayout, { width: number; height: number }> = {
   landscape: { width: 1200, height: 640 },
   portrait: { width: 1080, height: 1440 },
@@ -114,43 +112,6 @@ function shortDuration(ms: number): string {
   return t("usage.hours", { count: Number((minutes / 60).toFixed(minutes >= 600 ? 0 : 1)) });
 }
 
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
-  return [...(parts[0] ?? "?")].slice(0, 2).join("").toUpperCase();
-}
-
-function truncate(value: string, length: number): string {
-  const chars = [...value];
-  return chars.length <= length ? value : `${chars.slice(0, length - 1).join("")}…`;
-}
-
-/** Fetches a remote avatar as a data URL so an exported SVG never taints the canvas. */
-function useImageDataUrl(url: string | undefined, active: boolean): string | undefined {
-  const [dataUrl, setDataUrl] = useState<string>();
-  useEffect(() => {
-    if (!active || !url) return void setDataUrl(undefined);
-    let live = true;
-    fetch(url)
-      .then((res) => (res.ok ? res.blob() : Promise.reject(new Error("unavailable"))))
-      .then(
-        (blob) =>
-          new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(blob);
-          }),
-      )
-      .then((encoded) => live && setDataUrl(encoded))
-      .catch(() => live && setDataUrl(undefined));
-    return () => {
-      live = false;
-    };
-  }, [url, active]);
-  return dataUrl;
-}
-
 interface CardIdentity {
   name: string;
   avatar?: string;
@@ -188,7 +149,8 @@ function UsageCard({
 }) {
   const { width, height } = SIZES[layout];
   const colors = palette(look, color);
-  const summary = useMemo(() => summarize(stats, range), [stats, range]);
+  const defaultModelLabel = t("usage.defaultModel");
+  const summary = useMemo(() => summarize(stats, range, defaultModelLabel), [stats, range, defaultModelLabel]);
   const weeks = useMemo(() => heatmap(stats.rows, stats.today, 52), [stats]);
   const yearActiveDays = useMemo(() => weeks.reduce((sum, week) => sum + week.filter((cell) => !cell.future && cell.tokens > 0).length, 0), [weeks]);
   const tokens = tokensOf(summary.totals);
@@ -394,7 +356,7 @@ function Models({
   rowHeight?: number;
   size?: number;
 }) {
-  const shown = models.slice(0, count);
+  const shown = models.filter((model) => tokensOf(model) > 0).slice(0, count);
   if (!shown.length) return null;
   const repeated = new Set(shown.map((model) => model.label).filter((label, index, labels) => labels.indexOf(label) !== index));
   const characters = Math.floor(width / (size * 0.62)) - 10;
@@ -471,24 +433,6 @@ function Footer({ colors, identity, x, y, width }: { colors: Palette; identity?:
   );
 }
 
-async function svgToPng(svg: SVGSVGElement, scale: number): Promise<Blob> {
-  const width = Number(svg.getAttribute("width"));
-  const height = Number(svg.getAttribute("height"));
-  const markup = new XMLSerializer().serializeToString(svg);
-  const image = new Image();
-  image.decoding = "async";
-  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
-  await image.decode();
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Canvas is unavailable");
-  context.scale(scale, scale);
-  context.drawImage(image, 0, 0, width, height);
-  return canvasToPng(canvas);
-}
-
 export function UsageShareDialog({
   open,
   onClose,
@@ -506,51 +450,26 @@ export function UsageShareDialog({
   onColor: (next: UsageColor) => void;
   user?: { name?: string; email?: string; avatarUrl?: string } | null;
 }) {
-  const toast = useToast();
   const svgRef = useRef<SVGSVGElement>(null);
   const [range, setRange] = useState<Range>(initialRange);
   const [layout, setLayout] = useState<CardLayout>("landscape");
   const [look, setLook] = useState<CardLook>(() => (document.documentElement.dataset.appearance === "light" ? "light" : "dark"));
   const [showIdentity, setShowIdentity] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const canCopy = canCopyImage();
 
   useEffect(() => {
     if (open) setRange(initialRange);
   }, [open, initialRange]);
 
   const identityName = user?.name?.trim() || user?.email?.split("@")[0]?.trim();
-  const avatarDataUrl = useImageDataUrl(user?.avatarUrl, open && showIdentity && Boolean(identityName));
-  const identity = useMemo<CardIdentity | undefined>(() => (showIdentity && identityName ? { name: identityName, ...(avatarDataUrl ? { avatar: avatarDataUrl } : {}) } : undefined), [showIdentity, identityName, avatarDataUrl]);
-
-  const toPng = (): Promise<Blob> => {
-    if (!svgRef.current) return Promise.reject(new Error("No card"));
-    return svgToPng(svgRef.current, 2);
-  };
-
-  const copyImage = async () => {
-    if (!canCopy) return;
-    setBusy(true);
-    try {
-      await writePngClipboard(toPng());
-      toast({ title: t("usage.share.copied"), tone: "success" });
-    } catch {
-      toast({ title: t("usage.share.failed"), tone: "danger" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveImage = async () => {
-    setBusy(true);
-    try {
-      download(await toPng(), `ohmygame-usage-${range}-${stats.today}.png`);
-    } catch {
-      toast({ title: t("usage.share.failed"), tone: "danger" });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const avatarImage = useImageDataUrl(user?.avatarUrl, open && showIdentity && Boolean(identityName));
+  const identity = useMemo<CardIdentity | undefined>(
+    () => (showIdentity && identityName ? { name: identityName, ...(avatarImage.dataUrl ? { avatar: avatarImage.dataUrl } : {}) } : undefined),
+    [showIdentity, identityName, avatarImage.dataUrl],
+  );
+  const { busy, canCopy, copyImage, saveImage } = useCardExport(svgRef, `ohmygame-usage-${range}-${stats.today}.png`, {
+    copied: t("usage.share.copied"),
+    failed: t("usage.share.failed"),
+  });
 
   return (
     <Dialog

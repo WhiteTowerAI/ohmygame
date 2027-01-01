@@ -51,6 +51,8 @@ export interface EntryDescriptor {
    * command of its own.
    */
   provides?: Provides;
+  /** True when a `provides` entry refreshes its model list dynamically via a declared `modelSource` entry. */
+  dynamicModels?: true;
   tool?: Tool;
   /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
   agents?: false;
@@ -275,10 +277,107 @@ export interface RelayStateSnapshot {
   media: { image: string[]; video: string[]; audio: string[]; "3d": string[] };
 }
 
+export type PaymentMethod = "card" | "alipay" | "wechat_pay";
+export type BillingMode = "recurring" | "prepaid";
+export type CheckoutIntent = "subscribe" | "renew" | "upgrade";
+export type CheckoutAttemptState =
+  | "creating"
+  | "open"
+  | "processing"
+  | "fulfilled"
+  | "conflict"
+  | "compensating"
+  | "compensated"
+  | "expired"
+  | "failed";
+
+export interface PurchaseOption {
+  billing_mode: BillingMode;
+  payment_methods: PaymentMethod[];
+  price_minor: number;
+  price: number;
+  currency: string;
+  interval: string;
+  interval_count: number;
+}
+
+export interface PendingCheckout {
+  id: string;
+  order_id?: string;
+  intent: CheckoutIntent;
+  billing_mode: BillingMode;
+  payment_method: PaymentMethod;
+  plan_key: string;
+  plan_name: string;
+  state: CheckoutAttemptState;
+  url?: string;
+  expires_at: string;
+}
+
+export interface CheckoutProgress {
+  id: string;
+  order_id?: string;
+  state: CheckoutAttemptState;
+  fulfilled_revision: number | null;
+  failure_code?: string;
+}
+
+export interface CheckoutPreviewRequest {
+  plan_key: string;
+  intent?: CheckoutIntent;
+  billing_mode?: BillingMode;
+  payment_method?: PaymentMethod;
+}
+
+export interface CheckoutPreview {
+  intent: CheckoutIntent;
+  billing_mode: BillingMode;
+  payment_method: PaymentMethod;
+  available_payment_methods: PaymentMethod[];
+  plan_key: string;
+  plan_name: string;
+  amount_minor: number;
+  amount: number;
+  currency: string;
+  interval: string;
+  interval_count: number;
+  quota_usd: number;
+  resets_cycle: boolean;
+  effective_starts_at: string;
+  effective_ends_at: string;
+  current_ends_at?: string | null;
+  quote_token: string;
+  expires_at: string;
+}
+
+export interface CheckoutAction {
+  type: "redirect";
+  url: string;
+}
+
+export interface CheckoutRequest extends CheckoutPreviewRequest {
+  quote_token?: string;
+}
+
+export interface ReconcileTarget {
+  checkoutId?: string;
+  sessionId?: string;
+  orderId?: string;
+}
+
+export interface CheckoutResult {
+  checkout_id: string;
+  order_id?: string;
+  session_id: string;
+  url: string;
+  action: CheckoutAction;
+}
+
 export interface AccountBillingPeriod {
   started_at: string | null;
   ends_at: string | null;
   renews_at: string | null;
+  current_cycle_ends_at?: string | null;
 }
 
 export interface AccountBillingPendingChange {
@@ -292,7 +391,10 @@ export interface AccountBillingCurrent {
   id: string;
   plan_key: string;
   plan_name: string;
-  managed_by: "stripe" | "admin";
+  managed_by: "stripe" | "prepaid" | "admin";
+  renewal_mode?: "auto" | "manual" | "none";
+  payment_method?: PaymentMethod;
+  queued_cycles?: number;
   price_minor?: number;
   price?: number;
   interval?: string;
@@ -332,7 +434,24 @@ export interface AccountBilling {
   paused: AccountBillingPaused | null;
   allowed_actions: string[];
   has_billing_portal: boolean;
+  pending_checkout?: PendingCheckout | null;
+  checkout?: CheckoutProgress | null;
   dashboard_url?: string;
+}
+
+const TERMINAL_FAILED_CHECKOUT_STATES = new Set<CheckoutAttemptState>(["failed", "expired", "conflict", "compensated"]);
+
+/** Evaluates whether a tracked checkout attempt has settled cleanly, ended terminally, or is still pending. */
+export function checkoutOutcome(billing: AccountBilling | undefined, checkoutId: string): "settled" | "failed" | "pending" {
+  if (!billing) return "pending";
+  const failed = billing.fulfillment?.state === "failed" || billing.account_status === "suspended";
+  const tracked = billing.checkout?.id === checkoutId ? billing.checkout : undefined;
+  if (failed || (tracked && TERMINAL_FAILED_CHECKOUT_STATES.has(tracked.state))) return "failed";
+  const pending = billing.state === "activating" || billing.fulfillment?.state === "pending";
+  const revisionSynced =
+    tracked?.fulfilled_revision == null || (billing.fulfillment?.applied_revision ?? 0) >= tracked.fulfilled_revision;
+  if (tracked?.state === "fulfilled" && !pending && revisionSynced) return "settled";
+  return "pending";
 }
 
 export interface QuotaBucket {
@@ -366,7 +485,8 @@ export interface AccountQuotas {
 /** Plan charges use the payment currency. Usage and credits are denominated in USD. */
 export function billingMoney(amount: number, currency = "USD"): string {
   const code = currency.toUpperCase();
-  return `${code === "USD" ? "$" : code + " "}${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
+  const prefix = code === "USD" ? "$" : code === "CNY" ? "¥" : `${code} `;
+  return `${prefix}${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
 }
 
 /** Cloud returns one current plan bucket and one bucket per additional grant.
@@ -425,6 +545,7 @@ export interface AccountPlan {
   quota_usd: number;
   cloud_3d_daily_credits: number;
   available: boolean;
+  purchase_options?: PurchaseOption[];
   models: AccountPlanModel[];
 }
 
@@ -639,22 +760,28 @@ export interface ChatFinishedEvent {
   project: string;
 }
 
+/** True when `hostname` addresses this computer directly (`127.0.0.1`, `localhost`, or `[::1]`). */
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "[::1]";
+}
+
 /** The events plugin pages may subscribe to (`{ omg: "subscribe", events }`). */
-export const PLUGIN_EVENTS = ["job.finished", "chat.finished", "process.changed"] as const;
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished", "process.changed", "secret.changed"] as const;
 export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
 
 /**
  * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. Project-scoped
  * events carry `project` (absolute path, with files relative to it); plugin-private events such as `process.changed`
- * also carry `plugin` so only that plugin's pages receive them.
+ * and `secret.changed` also carry `plugin` so only that plugin's pages receive them.
  */
 export interface PluginEventData {
   event: PluginEvent;
-  /** The project's folder, absolute; omitted for global plugin process events. */
+  /** The project's folder, absolute; omitted for global plugin events. */
   project?: string;
   /** Restricts delivery to pages belonging to this plugin. */
   plugin?: string;
-  /** Event payload: job.finished (entry, status, subject?, files), chat.finished (chat), process.changed (id, program, status, pid?, exitCode?, signal?). */
+  /** Event payload: job.finished (entry, status, subject?, files), chat.finished (chat), process.changed (id, program, status, pid?, exitCode?, signal?), secret.changed (key, configured). */
   data: Record<string, unknown>;
 }
 
@@ -716,7 +843,46 @@ export interface ChatQueued {
   files?: string[];
   /** Folders going with it, not copied: relative to the project when inside it, else absolute. */
   folders?: string[];
+  /** Optional agent/model/effort/speed overrides carried by this queued turn (`"default"` resets to the agent's own). */
+  agent?: string;
+  model?: string;
+  effort?: string;
+  speed?: string;
   at: string;
+}
+
+/** Projects queued agent/model/effort/speed overrides onto a chat's active config, matching the engine's `#turn` rules. */
+export function effectiveChatConfig(
+  base: { agent: string; model?: string | null; effort?: string | null; speed?: string | null },
+  queued?: readonly Pick<ChatQueued, "agent" | "model" | "effort" | "speed">[],
+): { agent: string; model?: string; effort?: string; speed?: string } {
+  let agent = base.agent;
+  let model = base.model ?? undefined;
+  let effort = base.effort ?? undefined;
+  let speed = base.speed ?? undefined;
+  if (queued?.length) {
+    for (const item of queued) {
+      if (item.agent && item.agent !== agent) {
+        agent = item.agent;
+        model = undefined;
+        effort = undefined;
+        speed = undefined;
+      }
+      if (item.model && item.model !== model) {
+        model = item.model;
+        if (item.effort === undefined) effort = undefined;
+        if (item.speed === undefined) speed = undefined;
+      }
+      if (item.effort !== undefined) effort = item.effort === "default" ? undefined : item.effort;
+      if (item.speed !== undefined) speed = item.speed === "default" ? undefined : item.speed;
+    }
+  }
+  return {
+    agent,
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+  };
 }
 
 /**
@@ -1019,7 +1185,7 @@ export interface ChatLater {
   missed?: boolean;
   afterLimit?: boolean;
 }
-/** `chat.changed`'s data: a chat was renamed, archived or brought back (its summary as it is now), or deleted. */
+/** `chat.changed`'s data: a chat was created, renamed, updated (mode, agent, model, effort, or speed), archived/restored, or deleted. */
 export interface ChatChangedEvent {
   chat: string;
   project: string;
@@ -1274,6 +1440,148 @@ export const SKILL_CATEGORIES: readonly { id: string; name: LocalizedText }[] = 
 ];
 export const SKILL_CATEGORY_IDS: readonly string[] = SKILL_CATEGORIES.map((category) => category.id);
 
+/** BCP-47-style locale tag accepted on Skill `metadata.ohmygame-*` keys and `README.<locale>.md` filenames. */
+export const SKILL_LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+const SKILL_README_FILE = /^readme(?:\.([^/\\]+))?\.md$/i;
+
+/** Returns the locale tag of a top-level localized Skill README (`README.zh-CN.md` → `"zh-CN"`), or undefined otherwise. */
+export function skillReadmeLocale(file: string): string | undefined {
+  if (file.includes("/") || file.includes("\\")) return undefined;
+  const match = SKILL_README_FILE.exec(file);
+  if (!match?.[1] || !SKILL_LOCALE_TAG.test(match[1])) return undefined;
+  return match[1];
+}
+
+/** True for top-level `README.md` or valid localized `README.<locale>.md` files inside a Skill folder. */
+export function isSkillReadmeFile(file: string): boolean {
+  if (file.includes("/") || file.includes("\\")) return false;
+  return file.toLowerCase() === "readme.md" || skillReadmeLocale(file) !== undefined;
+}
+
+const compareAsciiLower = (left: string, right: string): number => {
+  const a = left.toLowerCase();
+  const b = right.toLowerCase();
+  return a < b ? -1 : a > b ? 1 : left < right ? -1 : left > right ? 1 : 0;
+};
+
+/** Orders `(locale, value)` entries matching `locale`: exact → neutral base → sorted regional siblings. */
+function rankByLocale<T>(items: readonly { locale: string; value: T }[], locale?: string): { locale: string; value: T }[] {
+  const wanted = locale?.trim().toLowerCase();
+  if (!wanted || !items.length) return [];
+  const ordered: { locale: string; value: T }[] = [];
+  const seen = new Set<T>();
+  const push = (entry: { locale: string; value: T } | undefined) => {
+    if (!entry || seen.has(entry.value)) return;
+    seen.add(entry.value);
+    ordered.push(entry);
+  };
+  push(items.find((entry) => entry.locale.toLowerCase() === wanted));
+  const base = wanted.split("-")[0];
+  if (base) {
+    push(items.find((entry) => entry.locale.toLowerCase() === base));
+    for (const entry of items) {
+      if (entry.locale.toLowerCase().startsWith(`${base}-`)) push(entry);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Ranks top-level Skill README files for `locale`: exact locale → neutral base → sorted regional siblings →
+ * default `README.md` → `README.en.md`. When `includeOtherLocales` is true (e.g. Studio document switcher),
+ * remaining localized READMEs are appended in deterministic order; otherwise they are omitted so local readers
+ * fall back to `SKILL.md`.
+ */
+export function rankLocalSkillReadmes(
+  files: readonly string[],
+  locale?: string,
+  options?: { includeOtherLocales?: boolean },
+): string[] {
+  const top = [...new Set(files.filter(isSkillReadmeFile))].sort(compareAsciiLower);
+  if (!top.length) return [];
+  const localized = top.flatMap((file) => {
+    const tag = skillReadmeLocale(file);
+    return tag ? [{ locale: tag, value: file }] : [];
+  });
+  const ordered: string[] = [];
+  const push = (file: string | undefined) => {
+    if (file && !ordered.includes(file)) ordered.push(file);
+  };
+  for (const entry of rankByLocale(localized, locale)) push(entry.value);
+  push(top.find((file) => file.toLowerCase() === "readme.md"));
+  push(top.find((file) => file.toLowerCase() === "readme.en.md"));
+  if (options?.includeOtherLocales) {
+    for (const file of top) push(file);
+  }
+  return ordered;
+}
+
+/**
+ * Ranks marketplace README URLs for `locale`: exact locale → neutral base → sorted regional siblings → default
+ * `readme` → `en`. When none of those exist (a listing that only ships other languages), falls back to the first
+ * sorted locale deterministically because Discover has no local `SKILL.md` archive.
+ */
+export function rankMarketSkillReadmes(
+  entry: { readme?: string; readmes?: Record<string, string> },
+  locale?: string,
+): { file: string; locale?: string }[] {
+  const ordered: { file: string; locale?: string }[] = [];
+  const seen = new Set<string>();
+  const push = (file: string | undefined, tag?: string) => {
+    if (!file || seen.has(file)) return;
+    seen.add(file);
+    ordered.push(tag ? { file, locale: tag } : { file });
+  };
+  const entries = entry.readmes
+    ? Object.entries(entry.readmes)
+        .sort(([left], [right]) => compareAsciiLower(left, right))
+        .map(([tag, file]) => ({ locale: tag, value: file }))
+    : [];
+  for (const match of rankByLocale(entries, locale)) push(match.value, match.locale);
+  push(entry.readme);
+  if (entries.length) {
+    const english = entries.find((each) => each.locale.toLowerCase() === "en");
+    if (english) push(english.value, english.locale);
+    if (!ordered.length) push(entries[0]!.value, entries[0]!.locale);
+  }
+  return ordered;
+}
+
+/** Top-level Discover shelf groups for OhMyGame plugins. */
+export type PluginCategoryGroup = "create" | "engine" | "ship" | "models" | "agents" | "connect";
+
+/** Recommended and publish-enforced maximum number of categories per plugin (primary first). */
+export const MAX_PLUGIN_CATEGORIES = 3;
+
+/** Standard Plugins marketplace categories (primary category first; 1–3 per plugin). */
+export const PLUGIN_CATEGORIES: readonly { id: string; group: PluginCategoryGroup; name: LocalizedText }[] = [
+  { id: "art", group: "create", name: { en: "Art", "zh-CN": "美术" } },
+  { id: "3d", group: "create", name: { en: "3D", "zh-CN": "3D" } },
+  { id: "audio", group: "create", name: { en: "Audio", "zh-CN": "音频" } },
+  { id: "video", group: "create", name: { en: "Video", "zh-CN": "视频" } },
+  { id: "design", group: "create", name: { en: "Game design", "zh-CN": "玩法与关卡" } },
+  { id: "story", group: "create", name: { en: "Story & text", "zh-CN": "剧情与文本" } },
+  { id: "engine", group: "engine", name: { en: "Game engines", "zh-CN": "游戏引擎" } },
+  { id: "publishing", group: "ship", name: { en: "Publishing", "zh-CN": "发布" } },
+  { id: "online", group: "ship", name: { en: "Online & live ops", "zh-CN": "联机和运营" } },
+  { id: "model", group: "models", name: { en: "AI models", "zh-CN": "AI 模型" } },
+  { id: "gateway", group: "models", name: { en: "Model gateways", "zh-CN": "模型网关" } },
+  { id: "agent", group: "agents", name: { en: "Agents", "zh-CN": "Agent" } },
+  { id: "workflow", group: "connect", name: { en: "Workflow", "zh-CN": "工作流" } },
+  { id: "testing", group: "connect", name: { en: "Testing", "zh-CN": "测试" } },
+  { id: "integration", group: "connect", name: { en: "Services", "zh-CN": "服务集成" } },
+];
+export const PLUGIN_CATEGORY_IDS: readonly string[] = PLUGIN_CATEGORIES.map((category) => category.id);
+const PLUGIN_CATEGORY_BY_ID = new Map(PLUGIN_CATEGORIES.map((category) => [category.id, category]));
+export const pluginCategoryGroup = (id: string): PluginCategoryGroup | undefined => PLUGIN_CATEGORY_BY_ID.get(id)?.group;
+export const pluginCategoryName = (id: string): LocalizedText | undefined => PLUGIN_CATEGORY_BY_ID.get(id)?.name;
+
+/** Toggles a Discover category chip against a bounded multi-select list while preserving primary-first order. */
+export function toggleCategoryChip(selected: readonly string[], id: string, max = MAX_PLUGIN_CATEGORIES): string[] {
+  if (selected.includes(id)) return selected.filter((each) => each !== id);
+  return selected.length < max ? [...selected, id] : [...selected];
+}
+
 /** How big a canvas table can be. */
 export const TABLE_LIMITS = { rows: 1000, columns: 100, cell: 10_000 } as const;
 
@@ -1328,4 +1636,69 @@ export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] 
   }
   if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
   return rows;
+}
+
+/** One recognized `@<slug>` mention in chat text (`start` points at `@`; `name` is canonical lowercase ASCII). */
+export interface MentionSpan {
+  start: number;
+  end: number;
+  name: string;
+}
+
+/**
+ * Leading boundary characters allowed immediately before `@` (in addition to start of string):
+ * whitespace, CJK scripts (Han/Hiragana/Katakana/Hangul), CJK/fullwidth punctuation (excluding fullwidth `＠`),
+ * and opening brackets/quotes. Explicitly avoids `\P{ASCII}` so accented Latin/Cyrillic emails (`josé@kit.com`)
+ * and Unicode case folding (`/iu` matching ASCII `s`/`k`) never false-match.
+ */
+const MENTION_LEAD =
+  "\\s\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}" +
+  "\\u3000-\\u303F\\uFF01-\\uFF0F\\uFF1A-\\uFF1F\\uFF3B-\\uFF40\\uFF5B-\\uFF65([{\"“‘";
+
+const MENTION_FENCE = "```[\\s\\S]*?(?:```|(?![\\s\\S]))";
+const MENTION_QUOTE = "^[ \\t]*>.*$";
+
+/**
+ * Single-pass mention scanner: skips fenced code blocks (using `(?![\s\S])` instead of `$` so `/m` never stops a
+ * multiline fence on line 1), single-line inline code, and `>` quote lines without gluing adjacent text together.
+ * Uses explicit ASCII `[A-Za-z0-9]` (no `/i`) and rejects email/domain/path continuations (`@kit.com`, `@kit/foo`,
+ * `@kit@bar`, `@ki`x`t`) while allowing prose punctuation (`@kit.`, `(@kit)`, `帮我用@kit-maps做地图`).
+ */
+const MENTION_SCAN = new RegExp(
+  `(${MENTION_FENCE}|\`[^\`\\n]*\`|${MENTION_QUOTE})|` +
+    `(^|[${MENTION_LEAD}])(@([A-Za-z0-9][A-Za-z0-9_-]*))(?![A-Za-z0-9_/@\`-]|\\.[A-Za-z0-9])`,
+  "gmu",
+);
+
+const MENTION_SKIP = new RegExp(`${MENTION_FENCE}|\`[^\`\\n]*(?:\`|$)|${MENTION_QUOTE}`, "gm");
+const MENTION_QUERY = new RegExp(`(?:^|[${MENTION_LEAD}])@([\\p{L}\\p{N}\\p{M}_-]*)$`, "u");
+
+/** Extracts every `@<slug>` mention in `text` outside fenced code, inline code, and quote lines. */
+export function findMentions(text: string): MentionSpan[] {
+  if (!text.includes("@")) return [];
+  const spans: MentionSpan[] = [];
+  for (const match of text.matchAll(MENTION_SCAN)) {
+    const [, skip, lead, token, rawName] = match;
+    if (skip || !token || !rawName) continue;
+    const start = match.index + (lead?.length ?? 0);
+    spans.push({ start, end: start + token.length, name: rawName.toLowerCase() });
+  }
+  return spans;
+}
+
+/**
+ * Extracts the active `@query` directly before `caret` for composer autocomplete (supports ASCII slugs, localized
+ * Unicode titles like CJK, and CJK-adjacent `@` without spaces), ignoring code blocks, inline code, and quote lines.
+ */
+export function mentionQueryAt(text: string, caret: number): { from: number; query: string } | undefined {
+  const end = Number.isFinite(caret) ? Math.max(0, Math.min(caret, text.length)) : 0;
+  const before = text.slice(0, end);
+  const match = MENTION_QUERY.exec(before);
+  if (!match) return undefined;
+  const query = match[1]!;
+  const from = before.length - query.length - 1;
+  for (const skipped of before.matchAll(MENTION_SKIP)) {
+    if (from >= skipped.index && from < skipped.index + skipped[0].length) return undefined;
+  }
+  return { from, query };
 }

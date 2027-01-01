@@ -23,8 +23,20 @@ const windowKey = (url: string): string => {
 };
 addEventListener("omg-game-window", (event) => {
   const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-  if (!detail.open) poppedOut.delete(windowKey(detail.url));
+  const key = windowKey(detail.url);
+  if (detail.open) poppedOut.set(key, detail.url);
+  else poppedOut.delete(key);
 });
+
+/** Opens a standalone local preview window on desktop (independent of the main Game panel), or a new tab in a browser. */
+export async function openStandaloneWindow(url: string, title: string): Promise<void> {
+  if (!inShell()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+  await invoke("game_window", { url, title, close: false });
+}
 
 /** Tracks whether `url` is playing in a standalone desktop window, and opens, focuses, reloads, or closes it. */
 export function useGameWindow(url: string | undefined) {
@@ -36,7 +48,8 @@ export function useGameWindow(url: string | undefined) {
     const key = windowKey(url);
     const heard = (event: Event) => {
       const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
-      if (windowKey(detail.url) === key && !detail.open) setOpen(false);
+      if (windowKey(detail.url) !== key) return;
+      setOpen(detail.open && detail.url === url);
     };
     addEventListener("omg-game-window", heard);
     return () => removeEventListener("omg-game-window", heard);

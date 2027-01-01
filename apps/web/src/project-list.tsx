@@ -1,18 +1,19 @@
 // Shared project pinning, drag-to-reorder, context menu, and hover conversation popover for the left project rail and
 // Quick access sidebar. Pinning and manual order are pure UI display choices stored via `/v1/ui` (`choices.ts`).
 import type { ChatSummary } from "@omg/protocol";
-import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
-import { inShell } from "./appearance.ts";
-import { keepChoice, readChoice, useChoice } from "./choices.ts";
+import { inShell, openInNewWindow } from "./appearance.ts";
+import { keepChoice, PROJECT_CHOICE_PREFIXES, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
 import { cachedChatList, cancelChatPrefetch, loadProjectChatList, scheduleChatPrefetch, subscribeChatListInvalidation } from "./chat-cache.ts";
-import { ago, isGameProject, isLocal, type Project, projectClient, projectDisplayName } from "./engine.ts";
+import { ago, isLocal, type Project, projectClient, projectDisplayName } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
-import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Terminal, Trash2 } from "./icons.ts";
-import { ForgetProjectDialog, openProjectTerminal, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { Check, Copy, ExternalLink, FolderOpen, Pin, Plus, Spinner, Terminal, Trash2 } from "./icons.ts";
+import { ForgetProjectDialog, openProjectTerminal } from "./pages/project-menu.tsx";
+import { renameWorkspaceRecent } from "./preferences.ts";
 import { alertChatKey } from "./run-alert-state.ts";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
@@ -95,7 +96,8 @@ export function renameProjectChoices(from: string, to: string): void {
       current.map((root) => (root === from ? to : root)),
     );
   }
-  for (const prefix of ["ohmygame:layout:", "design-document:"]) {
+  renameWorkspaceRecent(from, to);
+  for (const prefix of PROJECT_CHOICE_PREFIXES) {
     const saved = readChoice(`${prefix}${from}`);
     if (saved !== null) {
       keepChoice(`${prefix}${to}`, saved);
@@ -159,6 +161,7 @@ export function ProjectNavList({
   activeRoot,
   limit = 0,
   chatContext,
+  scrollContainerRef,
 }: {
   items: readonly Project[];
   variant: "rail" | "sidebar";
@@ -166,6 +169,8 @@ export function ProjectNavList({
   /** Max total items in expanded/collapsed Quick access (0 = all). Pinned and active-attention projects are never truncated. */
   limit?: number;
   chatContext?: ProjectNavChatContext;
+  /** Optional outer scroll container (used when Quick access shares one sidebar scroll area with plugin apps). */
+  scrollContainerRef?: RefObject<HTMLElement | null>;
 }) {
   const pinnedRoots = usePinnedProjects();
   const orderRoots = useProjectOrder();
@@ -200,7 +205,7 @@ export function ProjectNavList({
       return;
     }
     if (scrolledActive.current === activeRoot) return;
-    const container = listRef.current;
+    const container = scrollContainerRef?.current ?? listRef.current;
     const node = itemNodes.current.get(activeRoot);
     if (!container || !node) return;
     scrolledActive.current = activeRoot;
@@ -218,7 +223,7 @@ export function ProjectNavList({
       Number.parseFloat(style.paddingBottom) || 0,
     );
     if (next !== container.scrollTop) container.scrollTop = next;
-  }, [activeRoot, visible]);
+  }, [activeRoot, visible, scrollContainerRef]);
 
   const [dragging, setDragging] = useState<string>();
   const [drop, setDrop] = useState<DropIndicator>();
@@ -500,31 +505,25 @@ export function ProjectNavList({
     [toast],
   );
 
-  const [renaming, setRenaming] = useState<Project>();
   const [forgetting, setForgetting] = useState<Project>();
 
   const menuEntries: MenuEntry[] = menu
     ? [
-        {
-          label: t("chat.newConversation"),
-          icon: <MessageSquarePlus size="sm" />,
-          onSelect: () => openProjectChat(menu.project, undefined, true),
-        },
+        ...(activeRoot && menu.project.root === activeRoot
+          ? []
+          : [
+              {
+                label: t("projectMenu.openInNewWindow"),
+                icon: <ExternalLink size="sm" />,
+                onSelect: () => void openInNewWindow(projectPath(menu.project)),
+              },
+            ]),
         {
           label: isProjectPinned(menu.project.root, pinnedRoots) ? t("projectMenu.unpin") : t("projectMenu.pin"),
           icon: <Pin size="sm" />,
           onSelect: () => void toggleProjectPin(menu.project.root),
         },
         "separator",
-        ...(isGameProject(menu.project)
-          ? [
-              {
-                label: t("projectMenu.rename"),
-                icon: <Pencil size="sm" />,
-                onSelect: () => setRenaming(menu.project),
-              },
-            ]
-          : []),
         ...(isLocal()
           ? [{ label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }]
           : []),
@@ -676,12 +675,18 @@ export function ProjectNavList({
             closeHover();
             navigate(projectPath(hoveredProject));
           }}
-          onSelectChat={(chatId) => openProjectChat(hoveredProject, chatId)}
+          onSelectChat={(chatId, inNewWindow) => {
+            if (inNewWindow) {
+              closeHover();
+              void openInNewWindow(`${projectPath(hoveredProject)}?chat=${encodeURIComponent(chatId)}`);
+            } else {
+              openProjectChat(hoveredProject, chatId);
+            }
+          }}
           onNewChat={() => openProjectChat(hoveredProject, undefined, true)}
         />
       ) : null}
       <MenuAtPoint point={menu ? { x: menu.x, y: menu.y } : undefined} onClose={() => setMenu(undefined)} items={menuEntries} />
-      {renaming ? <RenameProjectDialog project={renaming} onClose={() => setRenaming(undefined)} /> : null}
       {forgetting ? <ForgetProjectDialog project={forgetting} onClose={() => setForgetting(undefined)} /> : null}
     </>
   );
@@ -711,7 +716,7 @@ function ProjectHoverPopover({
   onClose: () => void;
   onTogglePin: () => void;
   onOpenProject: () => void;
-  onSelectChat: (chatId: string) => void;
+  onSelectChat: (chatId: string, inNewWindow?: boolean) => void;
   onNewChat: () => void;
 }) {
   const anchorRef = useRef<HTMLElement | null>(null);
@@ -839,9 +844,9 @@ function ProjectHoverPopover({
                 onPointerLeave={cancelChatPrefetch}
                 onFocus={!active && !running ? () => scheduleChatPrefetch(project.root, chat.id) : undefined}
                 onBlur={cancelChatPrefetch}
-                onClick={() => {
+                onClick={(event) => {
                   cancelChatPrefetch();
-                  onSelectChat(chat.id);
+                  onSelectChat(chat.id, event.metaKey || event.ctrlKey);
                 }}
               >
                 <span className="conversation-option-title">{chat.title || t("chat.newConversation")}</span>

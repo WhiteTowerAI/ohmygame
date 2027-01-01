@@ -142,7 +142,7 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
         };
         let meta = match fs::metadata(raw) {
             Ok(info) => Some(info),
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => None,
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => fs::symlink_metadata(raw).ok(),
             Err(_) => continue,
         };
         let name = raw
@@ -150,7 +150,8 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
             .and_then(|each| each.to_str())
             .filter(|each| !each.is_empty())
             .unwrap_or(path_str);
-        let dir = meta.as_ref().is_none_or(|info| info.is_dir());
+        // Never treat an unreadable entry whose metadata is unavailable as a directory.
+        let dir = meta.as_ref().is_some_and(|info| info.is_dir());
         let (size, count) = if dir {
             let (dir_count, dir_bytes) = summarize_dir_bounded(raw);
             (dir_bytes, Some(dir_count))
@@ -547,5 +548,30 @@ mod tests {
 
         assert_eq!(paths, vec![canonical]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_dropped_entries_does_not_misclassify_unreadable_file_as_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("omg-drop-perm-{}", std::process::id()));
+        let locked_dir = root.join("locked");
+        let file = locked_dir.join("secret.zip");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&locked_dir).unwrap();
+        fs::write(&file, b"zip").unwrap();
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let meta_err = fs::metadata(&file).err().map(|err| err.kind());
+        let entries = collect_dropped_entries(std::slice::from_ref(&file));
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        if std::env::var_os("USER").is_some_and(|u| u != "root") {
+            assert_eq!(meta_err, Some(std::io::ErrorKind::PermissionDenied));
+        }
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["dir"], false);
     }
 }

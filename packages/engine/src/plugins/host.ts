@@ -5,7 +5,7 @@
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { CallResult, Risk } from "@omg/protocol";
+import { isLoopbackHostname, type CallResult, type Risk } from "@omg/protocol";
 import { Default } from "typebox/value";
 import { registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { askFirst } from "../core/consent.ts";
@@ -17,10 +17,11 @@ import type { ModuleContext } from "../core/module.ts";
 import { describeFetchError, netFetch, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS, retryBackoffMs, waitAbortable } from "../core/network.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
-import { allowedHost, checkEntry, entryPrefix, type EntrySpec, type Manifest, type Program, wordsIn } from "./manifest.ts";
+import { allowedHost, checkEntry, ENDPOINT_ID, endpointSecretKey, entryPrefix, type EntrySpec, type Manifest, type Program, wordsIn } from "./manifest.ts";
 import type { ManagedProcessInfo, ManagedProcesses } from "./processes.ts";
 import { environment, findProgram, findPrograms, programOf, runProgram } from "./programs.ts";
-import { type FetchAnswer, type FetchRequest, type PluginProcesses, type SaveCredit, toResult } from "./runner.ts";
+import { type FetchAnswer, type FetchRequest, type PluginProcesses, type RuntimeEndpoint, type SaveCredit, toResult } from "./runner.ts";
+import type { StoredPluginEndpoint } from "./store.ts";
 
 const MAX_RESPONSE = 100 * 1024 * 1024;
 const MIN_FETCH_TIMEOUT_MS = 1_000;
@@ -31,6 +32,9 @@ const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
 const HAS_PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/;
 const URL_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})secret(?::|%3[Aa])([a-zA-Z][a-zA-Z0-9]*)(?:(?:\}|%7[Dd]){2})/g;
 const HAS_URL_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})secret(?::|%3[Aa])([a-zA-Z][a-zA-Z0-9]*)(?:(?:\}|%7[Dd]){2})/;
+const ENDPOINT_PLACEHOLDER = /\{\{endpoint:([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?):secret\}\}/g;
+const HAS_ENDPOINT_PLACEHOLDER = /\{\{endpoint:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?:secret\}\}/;
+const HAS_URL_ENDPOINT_PLACEHOLDER = /(?:(?:\{|%7[Bb]){2})endpoint(?::|%3[Aa])/i;
 export const CREDITS_FILE = "CREDITS.md";
 /** Licenses that ask for no credit. */
 const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
@@ -85,10 +89,38 @@ export async function retryFetch<T extends { status: number; retryAfter?: string
   }
 }
 
-export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries, processes }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; processes: ManagedProcesses }) {
+export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allowsAi, ownEntries, processes, isRefreshingModels }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; readEndpoints?: (plugin: string) => Record<string, StoredPluginEndpoint>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; processes: ManagedProcesses; isRefreshingModels?: (plugin: string) => boolean }) {
+  const configuredEndpointsFor = (
+    name: string,
+    manifest: Manifest,
+    untrusted: boolean,
+    pluginKeys?: Record<string, string>,
+  ): { id: string; label?: string; url: string; origin: string; hasSecret: boolean }[] => {
+    if (untrusted || !manifest.endpoints || !readEndpoints) return [];
+    const saved = readEndpoints(name);
+    const out: { id: string; label?: string; url: string; origin: string; hasSecret: boolean }[] = [];
+    for (const [id, spec] of Object.entries(saved)) {
+      if (!ENDPOINT_ID.test(id)) continue;
+      let origin: string;
+      try {
+        origin = new URL(spec.url).origin;
+      } catch {
+        continue;
+      }
+      out.push({
+        id,
+        ...(spec.label ? { label: spec.label } : {}),
+        url: spec.url,
+        origin,
+        hasSecret: Boolean(pluginKeys?.[endpointSecretKey(id, origin)]),
+      });
+    }
+    return out;
+  };
   /**
-   * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
-   * only ever wrote placeholders, which are filled in here.
+   * Any https site, this computer over http, or exact-origin http for a user-configured endpoint (without credentials);
+   * secrets go only to their declared hosts (or an endpoint's exact https/loopback origin). The plugin only ever wrote
+   * placeholders, which are filled in here.
    */
   const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal, untrusted = false): Promise<FetchAnswer> => {
     let url: URL;
@@ -97,8 +129,16 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     } catch {
       throw new Error(`host.fetch: ${request.url} is not a URL`);
     }
-    const reachable = (target: URL) => target.protocol === "https:" || (target.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname));
+    const configuredEndpoints = configuredEndpointsFor(name, manifest, untrusted);
+    const endpointById = new Map(configuredEndpoints.map((ep) => [ep.id, ep]));
+    const reachable = (target: URL) =>
+      target.protocol === "https:" ||
+      (target.protocol === "http:" &&
+        (isLoopbackHostname(target.hostname) || (!untrusted && configuredEndpoints.some((ep) => ep.origin === target.origin))));
     if (!reachable(url)) throw new Error(`host.fetch only uses https (${url.origin})`);
+    if (HAS_URL_ENDPOINT_PLACEHOLDER.test(url.href)) {
+      throw new Error("host.fetch: endpoint secrets may only appear in request headers");
+    }
     if (
       HAS_URL_PLACEHOLDER.test(url.hash) ||
       HAS_URL_PLACEHOLDER.test(url.username) ||
@@ -111,12 +151,40 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
       ...urlParts.flatMap((text) => [...text.matchAll(URL_PLACEHOLDER)].map((match) => match[1]!)),
       ...Object.values(request.headers).map(String).flatMap((text) => [...text.matchAll(PLACEHOLDER)].map((match) => match[1]!)),
     ]);
+    const usedEndpoints = new Set(
+      Object.values(request.headers)
+        .map(String)
+        .flatMap((text) => [...text.matchAll(ENDPOINT_PLACEHOLDER)].map((match) => match[1]!)),
+    );
     for (const key of used) {
       const secret = manifest.secrets[key];
       if (!secret) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
       if (!allowedHost(secret.hosts, url.hostname)) throw new Error(`host.fetch: ${key} goes only to ${secret.hosts.join(", ")}, not ${url.hostname}`);
+      if (url.protocol !== "https:" && !isLoopbackHostname(url.hostname)) {
+        throw new Error(`host.fetch: secret "${key}" requires https:// or localhost (refusing plain http to ${url.origin})`);
+      }
     }
-    const secrets = untrusted || !used.size ? {} : (readKeys()[name] ?? {});
+    if (usedEndpoints.size > 0 && !manifest.endpoints) {
+      throw new Error(`host.fetch: ${name} does not declare "endpoints" in omg-plugin.json`);
+    }
+    for (const id of usedEndpoints) {
+      if (untrusted) {
+        throw new EngineError("auth_required", `Plugin ${name} cannot read saved endpoint credentials during omg plugin check for an uninstalled folder; link with omg plugin dev first.`);
+      }
+      const ep = endpointById.get(id);
+      if (!ep) {
+        throw new EngineError("auth_required", `Plugin ${name} endpoint "${id}" is not configured.`, {
+          next: `omg plugin endpoint set ${name} ${id} --url https://...`,
+        });
+      }
+      if (url.origin !== ep.origin) {
+        throw new Error(`host.fetch: endpoint "${id}" secret goes only to ${ep.origin}, not ${url.origin}`);
+      }
+      if (url.protocol !== "https:" && !isLoopbackHostname(url.hostname)) {
+        throw new Error(`host.fetch: endpoint "${id}" secret requires https:// or localhost (refusing plain http to ${url.origin})`);
+      }
+    }
+    const secrets = untrusted || (!used.size && !usedEndpoints.size) ? {} : (readKeys()[name] ?? {});
     const fill = (text: string, encode = false, pattern: RegExp = PLACEHOLDER) =>
       text.replace(pattern, (_, key: string) => {
         const value = secrets[key];
@@ -126,10 +194,29 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
         }
         return encode ? encodeURIComponent(value) : value;
       });
-    const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fill(String(value))]));
-    const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !HAS_PLACEHOLDER.test(String(value))));
-    // Redirects are followed here, so every hop is checked and a secret goes on only to its own hosts.
-    const keepsSecrets = (target: URL) => [...used].every((key) => allowedHost(manifest.secrets[key]!.hosts, target.hostname));
+    const fillHeader = (text: string) =>
+      fill(text).replace(ENDPOINT_PLACEHOLDER, (_, id: string) => {
+        const ep = endpointById.get(id);
+        const value = ep ? secrets[endpointSecretKey(id, ep.origin)] : undefined;
+        if (!value) {
+          throw new EngineError("auth_required", `Plugin ${name} endpoint "${id}" has no saved secret.`, {
+            next: `omg plugin endpoint set ${name} ${id} --url ${ep?.url ?? "https://..."} --secret <value>`,
+          });
+        }
+        return value;
+      });
+    const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fillHeader(String(value))]));
+    const plain = Object.fromEntries(
+      Object.entries(request.headers).filter(([, value]) => !HAS_PLACEHOLDER.test(String(value)) && !HAS_ENDPOINT_PLACEHOLDER.test(String(value))),
+    );
+    // Redirects are followed here, so every hop is checked and a secret goes on only to its own hosts/origin without protocol downgrade.
+    const keepsSecrets = (target: URL) =>
+      target.protocol === url.protocol &&
+      [...used].every((key) => allowedHost(manifest.secrets[key]!.hosts, target.hostname)) &&
+      [...usedEndpoints].every((id) => {
+        const ep = endpointById.get(id);
+        return Boolean(ep && target.origin === ep.origin && (target.protocol === "https:" || isLoopbackHostname(target.hostname)));
+      });
     const initialTarget = new URL(url.href);
     const searchEntries = [...initialTarget.searchParams.entries()];
     if (searchEntries.some(([key, value]) => HAS_URL_PLACEHOLDER.test(key) || HAS_URL_PLACEHOLDER.test(value))) {
@@ -147,8 +234,14 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
         let target = new URL(initialTarget.href);
         let method = initialMethod;
         let body = initialBody;
-        const needles = [...new Set([...used].flatMap((key) => {
-          const raw = secrets[key];
+        const usedSecretValues = [
+          ...[...used].map((key) => secrets[key]),
+          ...[...usedEndpoints].map((id) => {
+            const ep = endpointById.get(id);
+            return ep ? secrets[endpointSecretKey(id, ep.origin)] : undefined;
+          }),
+        ];
+        const needles = [...new Set(usedSecretValues.flatMap((raw) => {
           if (!raw || raw.length < 4) return [];
           const encoded = encodeURIComponent(raw);
           return encoded !== raw ? [raw, encoded] : [raw];
@@ -258,15 +351,17 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
    */
   const mayCall = (name: string, manifest: Manifest, wanted: string, agreed: (own: boolean, entry: Entry) => Risk | undefined, how: string, untrusted = false): { entry: Entry; ask?: "public" | "paid" | "ai" } => {
     // Its own: those it loaded, not any with its name's prefix (another plugin's may start the same, "board-x", and
-    // the engine's too, "config").
+    // the engine's too, "config"). `plugin_refresh_models` is also self-scoped so a plugin can refresh its own
+    // declared `modelSource` models without widening global writes.
     const own = (untrusted ? [] : ownEntries(name)).includes(wanted);
-    if (!own && !manifest.uses?.includes(wanted)) throw new EngineError("invalid_input", `${how}: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
+    const selfRefresh = wanted === "plugin_refresh_models";
+    if (!own && !selfRefresh && !manifest.uses?.includes(wanted)) throw new EngineError("invalid_input", `${how}: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
     const entry = catalog.get(wanted);
     if (!entry) throw new EngineError("not_found", `${how}: there is no entry ${wanted} in this engine`);
     const { risk, scope, ai } = entry.descriptor;
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
     if (untrusted && risk !== "read") throw new EngineError("invalid_input", `${how}: ${wanted} cannot run during omg plugin check for an uninstalled folder`);
-    if (!own && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
+    if (!own && !selfRefresh && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
     if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions", "chat_delegate", "panel_state", "plugin_ui"].includes(wanted))
       throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
     const canUseAi = !untrusted && allowsAi(name);
@@ -289,7 +384,18 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     if (context.chat && entry.descriptor.agents === false && entry.descriptor.risk !== "read")
       throw new EngineError("unauthorized", `Only the person can run omg ${command.join(" ")}, not an agent in a chat.`);
     if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
-    const input = Default(entry.schema, given ?? {});
+    let preparedGiven = given ?? {};
+    if (wanted === "plugin_refresh_models") {
+      if (isRefreshingModels?.(name)) {
+        throw new EngineError("conflict", `${name} is already refreshing its models; do not call plugin_refresh_models from inside a modelSource entry.`);
+      }
+      const record = preparedGiven && typeof preparedGiven === "object" && !Array.isArray(preparedGiven) ? (preparedGiven as Record<string, unknown>) : {};
+      if (record.plugin !== undefined && record.plugin !== name) {
+        throw new EngineError("unauthorized", `host.call: ${name} may only refresh its own models, not ${String(record.plugin)}`);
+      }
+      preparedGiven = { ...record, plugin: name };
+    }
+    const input = Default(entry.schema, preparedGiven);
     catalog.validate(entry, input);
     const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress, callDepth: depth + 1 };
     if (why === "ai" && !context.chat)
@@ -347,6 +453,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
           input: spec.input as never,
           ...(spec.positional ? { positional: spec.positional as never[] } : {}),
           ...(spec.provides ? { provides: spec.provides } : {}),
+          ...(spec.modelSource ? { dynamicModels: true as const } : {}),
           ...(spec.tool ? { tool: spec.tool } : {}),
           ...(spec.agents === false ? { agents: false as const } : {}),
           // What the person says yes to before a public entry runs: what it does, and with what.
@@ -378,10 +485,21 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             const realProject = project ? await realpath(project) : undefined;
             const processScope = spec.scope === "project" ? realProject : undefined;
             const ownProcessInfo = ({ plugin: _plugin, ...rest }: ManagedProcessInfo) => rest;
+            const secretNames = Object.keys(manifest.secrets);
+            const pluginKeys = untrusted || (!secretNames.length && !manifest.endpoints) ? {} : (readKeys()[name] ?? {});
+            const configuredSecrets = secretNames.filter((key) => Boolean(pluginKeys[key]));
+            const endpoints: RuntimeEndpoint[] = configuredEndpointsFor(name, manifest, untrusted, pluginKeys).map(({ id, label, url, hasSecret }) => ({
+              id,
+              ...(label ? { label } : {}),
+              url,
+              hasSecret,
+            }));
             try {
               const value = await runner.for(realProject).run(spec.name, withDefaults(spec.input, input), {
                 signal: context.signal,
                 ...(realProject ? { project: realProject } : {}),
+                ...(configuredSecrets.length ? { configuredSecrets } : {}),
+                ...(endpoints.length ? { endpoints } : {}),
                 progress: context.progress,
                 fetch: (request, signal) => pluginFetch(name, manifest, request, signal, untrusted),
                 save: async (file, body, credit) => {
@@ -510,6 +628,37 @@ export function withDefaults(schema: Record<string, unknown>, value: unknown): u
   for (const [key, property] of Object.entries(properties)) {
     const next = withDefaults(property, filled[key]);
     if (next !== undefined) filled[key] = next;
+  }
+  const allOf = schema.allOf;
+  if (Array.isArray(allOf)) {
+    const forbidden = new Set<string>();
+    const branchDefaults: Record<string, Record<string, unknown>> = {};
+    for (const part of allOf) {
+      if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+      const clause = part as {
+        if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }>; required?: string[] };
+        then?: { properties?: Record<string, Record<string, unknown> | false>; not?: { required?: string[] } };
+        else?: { properties?: Record<string, Record<string, unknown> | false>; not?: { required?: string[] } };
+      };
+      const when = clause.if?.properties;
+      if (!when || Object.keys(when).join() !== "model") continue;
+      const model = filled.model;
+      const matches =
+        model !== undefined &&
+        (when.model!.const !== undefined ? when.model!.const === model : Boolean(when.model!.enum?.includes(model)));
+      const branch = matches ? clause.then : clause.else;
+      if (!branch) continue;
+      for (const key of branch.not?.required ?? []) forbidden.add(key);
+      for (const [key, prop] of Object.entries(branch.properties ?? {})) {
+        if (prop === false) forbidden.add(key);
+        else if (prop && typeof prop === "object" && !Array.isArray(prop)) branchDefaults[key] = prop;
+      }
+    }
+    for (const [key, prop] of Object.entries(branchDefaults)) {
+      if (forbidden.has(key) || filled[key] !== undefined) continue;
+      const next = withDefaults(prop, filled[key]);
+      if (next !== undefined) filled[key] = next;
+    }
   }
   return filled;
 }

@@ -24,6 +24,7 @@ import {
   BoxIcon,
   BoxMinimalisticIcon,
   CameraIcon,
+  CardIcon,
   CatIcon,
   ChartIcon,
   ChatRoundLineIcon,
@@ -328,6 +329,7 @@ export const Columns2 = icon(SidebarCodeIcon);
 export const Compass = icon(CompassIcon);
 export const Copy = icon(CopyIcon);
 export const CornerDownRight = icon(ArrowToDownRightIcon);
+export const CreditCard = icon(CardIcon);
 export const Cpu = icon(CpuIcon);
 export const Crown = icon(CrownIcon);
 export const CupHot = icon(CupHotIcon);

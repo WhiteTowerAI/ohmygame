@@ -41,6 +41,7 @@ export interface ChatSnapshot {
 }
 
 interface PendingListLoad {
+  seq: number;
   client: EngineClient;
   resyncGen: number;
   agentGen: number;
@@ -62,7 +63,8 @@ export const chatSnapshotKey = (root: string, chatId: string, panel?: string): s
 const chatEventKey = (root: string, chatId: string): string => `${root}\0${chatId}`;
 
 const listCache = new Map<string, ChatListCacheEntry>();
-const loadingLists = new Map<string, PendingListLoad>();
+const loadingLists = new Map<string, Set<PendingListLoad>>();
+const committedListSeq = new Map<string, number>();
 const listListeners = new Set<(projectRoot?: string) => void>();
 
 const lastChatByScope = new Map<string, string>();
@@ -73,6 +75,7 @@ const inFlightPrefetches = new Map<string, Promise<void>>();
 let lastAgents: { agents: ChatAgentInfo[]; defaultPermission?: ChatPermissionMode } | undefined;
 let resyncGen = 0;
 let agentGen = 0;
+let listLoadSeq = 0;
 let prefetchHoverTimer: ReturnType<typeof setTimeout> | undefined;
 let watching = false;
 
@@ -107,15 +110,68 @@ function hasRelevantList(project: string): boolean {
 }
 
 function pushInFlightListOp(project: string, panel: string | undefined | "all", op: (list: ChatSummary[]) => ChatSummary[]): void {
-  for (const pending of loadingLists.values()) {
-    if (pending.project !== project) continue;
-    if (panel !== "all" && pending.panel !== panel) continue;
-    pending.ops.push(op);
+  for (const group of loadingLists.values()) {
+    for (const pending of group) {
+      if (pending.project !== project) continue;
+      if (panel !== "all" && pending.panel !== panel) continue;
+      pending.ops.push(op);
+    }
   }
 }
 
 function notifyListListeners(project?: string): void {
   for (const listener of listListeners) listener(project);
+}
+
+/** Replaces or removes the optional `queued` list on a `ChatSummary`. */
+export function withChatQueue(chat: ChatSummary, queued: ChatQueued[]): ChatSummary {
+  if (queued.length) return { ...chat, queued };
+  const { queued: _dropped, ...rest } = chat;
+  return rest;
+}
+
+/** Applies authoritative `ChatSummary` metadata from `chat.changed` onto an existing entry, clearing omitted optional fields while preserving live status/queue/timestamps. */
+export function mergeChatSummary(existing: ChatSummary, summary: ChatSummary): ChatSummary {
+  const {
+    model: _model,
+    effort: _effort,
+    speed: _speed,
+    auto: _auto,
+    permission: _permission,
+    parent: _parent,
+    archivedAt: _archivedAt,
+    ...rest
+  } = existing;
+  return {
+    ...rest,
+    agent: summary.agent,
+    title: summary.title,
+    ...(summary.model !== undefined ? { model: summary.model } : {}),
+    ...(summary.effort !== undefined ? { effort: summary.effort } : {}),
+    ...(summary.speed !== undefined ? { speed: summary.speed } : {}),
+    ...(summary.auto !== undefined ? { auto: summary.auto } : {}),
+    ...(summary.permission !== undefined ? { permission: summary.permission } : {}),
+    ...(summary.parent !== undefined ? { parent: summary.parent } : {}),
+    ...(summary.archivedAt !== undefined ? { archivedAt: summary.archivedAt } : {}),
+  };
+}
+
+/** Inserts a newly created chat into the cache without overwriting a fresher entry already delivered over SSE. */
+export function seedStartedChat(root: string, summary: ChatSummary): void {
+  ensureWatcher();
+  const targetPanel = summary.panel ?? undefined;
+  const targetScope = chatScopeKey(root, targetPanel);
+  const insertIfMissing = (list: ChatSummary[]) =>
+    list.some((each) => each.id === summary.id) ? list : [summary, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  pushInFlightListOp(root, targetPanel, insertIfMissing);
+  const existing = listCache.get(targetScope);
+  if (existing) {
+    const nextChats = insertIfMissing(existing.chats);
+    if (nextChats !== existing.chats) {
+      listCache.set(targetScope, { ...existing, chats: nextChats });
+      notifyListListeners(root);
+    }
+  }
 }
 
 /** Handles one engine SSE event to keep cached chat lists, snapshots, and agent readiness coherent. */
@@ -162,11 +218,7 @@ export function applyChatCacheEvent(event: Pick<EngineEvent, "type" | "data">): 
       const targetScope = chatScopeKey(project, targetPanel);
       const upsertSummary = (list: ChatSummary[]) =>
         list.some((each) => each.id === summary.id)
-          ? list.map((each) =>
-              each.id === summary.id
-                ? { ...each, title: summary.title, auto: summary.auto, permission: summary.permission, ...(summary.parent ? { parent: summary.parent } : {}) }
-                : each,
-            )
+          ? list.map((each) => (each.id === summary.id ? mergeChatSummary(each, summary) : each))
           : [summary, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       pushInFlightListOp(project, targetPanel, upsertSummary);
       const existing = listCache.get(targetScope);
@@ -176,9 +228,7 @@ export function applyChatCacheEvent(event: Pick<EngineEvent, "type" | "data">): 
       if (snap) {
         snapshotCache.set(snapKey, {
           ...snap,
-          chat: snap.chat
-            ? { ...snap.chat, title: summary.title, auto: summary.auto, permission: summary.permission, ...(summary.parent ? { parent: summary.parent } : {}) }
-            : summary,
+          chat: snap.chat ? mergeChatSummary(snap.chat, summary) : summary,
         });
       }
     }
@@ -218,9 +268,25 @@ export function applyChatCacheEvent(event: Pick<EngineEvent, "type" | "data">): 
 
   if (event.type === "chat.queue" && chatId) {
     const { queued } = event.data as ChatQueueEvent;
+    const applyQueue = (list: ChatSummary[]) => {
+      let changed = false;
+      const next = list.map((each) => {
+        if (each.id !== chatId) return each;
+        changed = true;
+        return withChatQueue(each, queued);
+      });
+      return changed ? next : list;
+    };
+    pushInFlightListOp(project, "all", applyQueue);
+    for (const [scope, entry] of listCache.entries()) {
+      if (!scopeMatchesProject(scope, project)) continue;
+      const nextChats = applyQueue(entry.chats);
+      if (nextChats !== entry.chats) listCache.set(scope, { ...entry, chats: nextChats });
+    }
     for (const [key, snap] of snapshotCache.entries()) {
       if (!snapshotMatchesChat(key, project, chatId)) continue;
-      snapshotCache.set(key, { ...snap, queued, ...(snap.chat ? { chat: { ...snap.chat, queued } } : {}) });
+      const nextChat = snap.chat ? withChatQueue(snap.chat, queued) : undefined;
+      snapshotCache.set(key, { ...snap, queued, ...(nextChat ? { chat: nextChat } : {}) });
     }
     return;
   }
@@ -359,12 +425,18 @@ export function loadProjectChatList(
   const key = chatScopeKey(root, panel);
   const startResync = resyncGen;
   const client = options.client ?? projectClient(root);
-  const pending = loadingLists.get(key);
-  if (pending && pending.resyncGen === startResync && pending.client === client) return pending.promise;
+  const group = loadingLists.get(key);
+  if (group) {
+    for (const pending of group) {
+      if (pending.resyncGen === startResync && pending.client === client) return pending.promise;
+    }
+  }
 
   const startAgentGen = agentGen;
+  const seq = ++listLoadSeq;
   const ops: Array<(list: ChatSummary[]) => ChatSummary[]> = [];
   const load: PendingListLoad = {
+    seq,
     client,
     resyncGen: startResync,
     agentGen: startAgentGen,
@@ -385,17 +457,22 @@ export function loadProjectChatList(
               ...(data.defaultPermission ? { defaultPermission: data.defaultPermission } : {}),
             }
           : undefined;
-        // If an SSE resync happened mid-flight, return the reconciled result without poisoning the fresh post-resync cache.
-        if (resyncGen !== startResync) {
+        // If an SSE resync happened mid-flight or a newer load already committed, do not overwrite the fresher cache.
+        if (resyncGen !== startResync || seq < (committedListSeq.get(key) ?? 0)) {
           return { chats: merged, ...meta, at: Date.now() };
         }
+        committedListSeq.set(key, seq);
         return rememberChatList(root, panel, merged, meta);
       })
       .finally(() => {
-        if (loadingLists.get(key) === load) loadingLists.delete(key);
+        const active = loadingLists.get(key);
+        if (!active) return;
+        active.delete(load);
+        if (active.size === 0) loadingLists.delete(key);
       }),
   };
-  loadingLists.set(key, load);
+  if (group) group.add(load);
+  else loadingLists.set(key, new Set([load]));
   return load.promise;
 }
 
@@ -509,6 +586,7 @@ export function resetAllChatCachesForTest(): void {
   cancelChatPrefetch();
   listCache.clear();
   loadingLists.clear();
+  committedListSeq.clear();
   listListeners.clear();
   lastChatByScope.clear();
   snapshotCache.clear();
@@ -517,4 +595,5 @@ export function resetAllChatCachesForTest(): void {
   lastAgents = undefined;
   resyncGen = 0;
   agentGen = 0;
+  listLoadSeq = 0;
 }

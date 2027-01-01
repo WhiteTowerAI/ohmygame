@@ -70,3 +70,17 @@ export function revealScrollTop(
   if (itemBottom > viewBottom) return scrollTop + (itemBottom - viewBottom);
   return scrollTop;
 }
+
+/** Picks the most recently visited workspace among `items` (falling back to the first item). */
+export function latestWorkspace<T extends { root: string }>(
+  items: readonly T[],
+  recentRoots: readonly string[],
+): T | undefined {
+  if (!items.length) return undefined;
+  const byRoot = new Map(items.map((item) => [item.root, item] as const));
+  for (const root of recentRoots) {
+    const match = byRoot.get(root);
+    if (match) return match;
+  }
+  return items[0];
+}

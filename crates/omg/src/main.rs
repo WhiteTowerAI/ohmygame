@@ -385,18 +385,36 @@ fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Res
     Ok(Exit::Ok)
 }
 
+/// When `omg serve` is launched without an attached console on Windows (e.g. `detached: true` archive-update
+/// relaunch), gives the engine a hidden console so it and inheriting console children do not pop up a visible
+/// window. Preserves any existing console (interactive terminal, ConPTY, or already-hidden `CREATE_NO_WINDOW`).
+#[cfg(windows)]
+fn configure_serve_console(command: &mut std::process::Command) {
+    if !engine::has_console() {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(engine::CREATE_NO_WINDOW);
+    }
+}
+
 fn serve(home: &Path, rest: &[String]) -> Result<Exit, CliError> {
-    let mut command = engine::engine_command(home)?;
-    command.args(rest);
+    #[cfg(windows)]
+    let lock = engine::acquire_install_lock()?;
+    let mut launch = engine::engine_command(home)?;
+    launch.command.args(rest);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let error = command.exec();
-        Err(CliError::new(Exit::Unavailable, format!("Could not run the engine with {}: {error}", engine::node())))
+        let error = launch.command.exec();
+        Err(launch.spawn_error("run", error))
     }
     #[cfg(not(unix))]
     {
-        let status = command.status().map_err(|error| CliError::new(Exit::Unavailable, format!("Could not run the engine: {error}")))?;
+        #[cfg(windows)]
+        configure_serve_console(&mut launch.command);
+        let mut child = launch.command.spawn().map_err(|error| launch.spawn_error("run", error))?;
+        #[cfg(windows)]
+        drop(lock);
+        let status = child.wait().map_err(|error| launch.spawn_error("run", error))?;
         Ok(if status.success() { Exit::Ok } else { Exit::Failed })
     }
 }
@@ -435,5 +453,96 @@ mod tests {
         let words = vec!["status".to_owned()];
         let entry = resolve_schema(None, || Ok(live.clone()), &words).expect("live schema should succeed");
         assert_eq!(entry["name"], "status");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_serve_console_probe() {
+        let Ok(role) = env::var("OMG_TEST_SERVE_CONSOLE_PROBE") else {
+            return;
+        };
+        let out = std::path::PathBuf::from(env::var_os("OMG_TEST_CONSOLE_OUT").expect("probe output path"));
+        if role == "parent" {
+            let parent_has_console = engine::has_console();
+            let exe = env::current_exe().expect("test binary path");
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(["--exact", "tests::windows_serve_console_probe", "--nocapture"])
+                .env("OMG_TEST_SERVE_CONSOLE_PROBE", "child")
+                .env("OMG_TEST_CONSOLE_PARENT_PID", std::process::id().to_string())
+                .env("OMG_TEST_CONSOLE_PARENT_HAS", if parent_has_console { "1" } else { "0" })
+                .env("OMG_TEST_CONSOLE_OUT", &out);
+            configure_serve_console(&mut cmd);
+            let status = cmd.status().expect("serve child probe should run");
+            assert!(status.success(), "serve child probe failed: {status}");
+            return;
+        }
+        if role == "child" {
+            let parent: u32 = env::var("OMG_TEST_CONSOLE_PARENT_PID").expect("parent pid").parse().expect("u32 pid");
+            let parent_has_console = env::var("OMG_TEST_CONSOLE_PARENT_HAS").as_deref() == Ok("1");
+            let (pids, has_window) = engine::console_state();
+            let payload = serde_json::json!({
+                "parent": parent,
+                "parentHasConsole": parent_has_console,
+                "self": std::process::id(),
+                "hasConsole": engine::has_console(),
+                "hasWindow": has_window,
+                "pids": pids,
+            });
+            fs::write(&out, payload.to_string()).expect("write serve probe output");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_serve_adds_hidden_console_only_when_detached() {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+        let run_case = |label: &str, flags: u32| -> Value {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let out = env::temp_dir().join(format!("omg-serve-console-{label}-{}-{stamp}.json", std::process::id()));
+            let exe = env::current_exe().expect("test binary path");
+            let output = std::process::Command::new(exe)
+                .args(["--exact", "tests::windows_serve_console_probe", "--nocapture"])
+                .env("OMG_TEST_SERVE_CONSOLE_PROBE", "parent")
+                .env("OMG_TEST_CONSOLE_OUT", &out)
+                .creation_flags(flags)
+                .output()
+                .expect("serve parent probe should run");
+            let body = fs::read_to_string(&out);
+            let _ = fs::remove_file(&out);
+            assert!(
+                output.status.success(),
+                "{label} parent failed ({}): stdout={} stderr={}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            serde_json::from_str(&body.expect("serve probe output missing")).expect("valid serve probe json")
+        };
+
+        // Case 1: Detached relaunch (`DETACHED_PROCESS`, no console) -> `configure_serve_console` creates a hidden console.
+        let detached = run_case("detached", DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        let detached_parent = detached["parent"].as_u64().expect("parent pid");
+        let detached_self = detached["self"].as_u64().expect("self pid");
+        let detached_pids: Vec<u64> = detached["pids"].as_array().expect("pids").iter().filter_map(Value::as_u64).collect();
+        assert_eq!(detached["parentHasConsole"].as_bool(), Some(false), "detached parent must have no console: {detached}");
+        assert_eq!(detached["hasConsole"].as_bool(), Some(true), "serve child must receive a console: {detached}");
+        assert_eq!(detached["hasWindow"].as_bool(), Some(false), "serve child console must be windowless: {detached}");
+        assert!(detached_pids.contains(&detached_self), "child PID missing from console list: {detached}");
+        assert!(!detached_pids.contains(&detached_parent), "detached parent should not be in child console: {detached}");
+
+        // Case 2: Already attached to a windowless console (`CREATE_NO_WINDOW`) -> `configure_serve_console` inherits it
+        // instead of allocating a redundant second hidden console (catches `GetConsoleWindow() != NULL` false positives).
+        let hidden = run_case("hidden", engine::CREATE_NO_WINDOW);
+        let hidden_parent = hidden["parent"].as_u64().expect("parent pid");
+        let hidden_self = hidden["self"].as_u64().expect("self pid");
+        let hidden_pids: Vec<u64> = hidden["pids"].as_array().expect("pids").iter().filter_map(Value::as_u64).collect();
+        assert_eq!(hidden["parentHasConsole"].as_bool(), Some(true), "CREATE_NO_WINDOW parent already has a console: {hidden}");
+        assert_eq!(hidden["hasConsole"].as_bool(), Some(true), "serve child must stay attached to console: {hidden}");
+        assert_eq!(hidden["hasWindow"].as_bool(), Some(false), "inherited hidden console must stay windowless: {hidden}");
+        assert!(hidden_pids.contains(&hidden_self), "child PID missing from inherited console: {hidden}");
+        assert!(hidden_pids.contains(&hidden_parent), "serve child should inherit parent's existing hidden console: {hidden}");
     }
 }
