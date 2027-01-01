@@ -6067,6 +6067,11 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         mergeFromServer(serverItems: ChatItem[], sinceEpoch?: number): void;
         getSnapshot(): ChatItem[];
         applyHelperProgress(event: { chat: string; project: string; item: string; progress: unknown }, activeChat: string | undefined): void;
+        applyDeltas(
+          batch: { chat: string; project: string; item: string; offset: number; text: string }[],
+          activeChat: string | undefined,
+          onMissing: (chatId: string) => void,
+        ): void;
       };
     }>("../apps/web/src/pages/chat.tsx");
     const store = new ChatItemsStoreImpl();
@@ -6101,6 +6106,17 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       retryEpoch,
     );
     expect(store.getSnapshot().some((item) => item.id === "retry-1")).toBe(false);
+
+    // applyDeltas enforces offset monotonicity: covered deltas skip without truncating, partial overlaps append only the suffix, gaps request resync.
+    const deltaStore = new ChatItemsStoreImpl();
+    const missingChats: string[] = [];
+    deltaStore.upsert({ id: "a1", at: "2026-12-20T00:00:12Z", kind: "agent", text: "Hello world" });
+    deltaStore.applyDeltas([{ chat: "c1", project: "/p", item: "a1", offset: 0, text: "Hello" }], "c1", (id) => missingChats.push(id));
+    expect((deltaStore.getSnapshot()[0] as ChatItem & { kind: "agent" }).text).toBe("Hello world");
+    deltaStore.applyDeltas([{ chat: "c1", project: "/p", item: "a1", offset: 6, text: "world!!!" }], "c1", (id) => missingChats.push(id));
+    expect((deltaStore.getSnapshot()[0] as ChatItem & { kind: "agent" }).text).toBe("Hello world!!!");
+    deltaStore.applyDeltas([{ chat: "c1", project: "/p", item: "a1", offset: 99, text: "gap" }], "c1", (id) => missingChats.push(id));
+    expect(missingChats).toEqual(["c1"]);
 
     const steeredTurns = chatTurns(
       [
@@ -8930,6 +8946,7 @@ void initLanguage().then(() => {
           if (isBusy) {
             if (input.now && !input.agent && !input.model && !input.effort && !input.speed) {
               publishEvent("chat.item", { project: ROOT, chat: id, item: { id: String(jobSeq), kind: "user", text: String(input.text), steered: true, at: new Date().toISOString() } });
+              publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: "Sent into the turn: the agent reads it after its current step." } });
               return;
             }
             const nextQueued = [
@@ -8946,6 +8963,7 @@ void initLanguage().then(() => {
             ];
             chatsMap.set(id, { ...chat, queued: nextQueued });
             publishEvent("chat.queue", { project: ROOT, chat: id, queued: nextQueued });
+            publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: `Queued as q${jobSeq}.` } });
             return;
           }
           const prevKey = `${chat.agent}\0${chat.model ?? ""}\0${chat.effort ?? ""}\0${chat.speed ?? ""}`;
@@ -8969,6 +8987,7 @@ void initLanguage().then(() => {
           if (nextKey !== prevKey) publishEvent("chat.changed", { project: ROOT, chat: id, summary: updated });
           publishEvent("chat.item", { project: ROOT, chat: id, item: { id: String(jobSeq), kind: "user", text: String(input.text), at: new Date().toISOString() } });
           publishEvent("chat.status", { project: ROOT, chat: id, status: "working" });
+          publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: "Sent." } });
           return;
         }
         return ok({});
@@ -9817,3 +9836,1013 @@ test("Mine lifecycle summaries, folder path shortening, and studio run-activity 
   expect(classifyPluginStudioLifecycle(undefined, { linkScope: "none" })).toBe("unlinked");
   expect(classifyPluginStudioLifecycle(undefined, undefined)).toBe("studio");
 });
+
+test("useChat recovers delayed sends via job-scoped admission, bounded job probes, monotonic cursors, and clean chat-switch/unmount teardown", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-chat-recovery-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  const sseClients = new Set<import("node:http").ServerResponse>();
+  try {
+    mkdirSync(path.join(home, "app", "assets"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "chat-recovery-entry.tsx");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    writeFileSync(
+      entry,
+      `
+import React, { useMemo, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ensureEventStream, projectClient } from ${JSON.stringify(path.join(webRoot, "src/engine.ts"))};
+import { useChat, useChatItems } from ${JSON.stringify(path.join(webRoot, "src/pages/chat.tsx"))};
+
+const ROOT = "/tmp/recovery-project";
+
+function ChatProbe() {
+  const client = useMemo(() => projectClient(ROOT), []);
+  const state = useChat(client, ROOT);
+  const items = useChatItems(state);
+  (window as any).__chat = state;
+  (window as any).__ensure = ensureEventStream;
+  (window as any).__snapshot = () => ({
+    current: state.current,
+    status: state.status,
+    starting: state.starting,
+    model: state.model,
+    queued: state.queued,
+    chats: state.chats,
+    failed: state.failed,
+    items: state.itemsStore.getSnapshot(),
+  });
+  return React.createElement("div", { "data-testid": "probe", "data-status": state.status, "data-items": String(items.length) }, String(items.length));
+}
+
+function App() {
+  const [mounted, setMounted] = useState(true);
+  (window as any).__setMounted = setMounted;
+  return mounted ? React.createElement(ChatProbe) : React.createElement("div", { "data-testid": "unmounted" }, "off");
+}
+
+createRoot(document.getElementById("root")!).render(React.createElement(App));
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/chat-recovery-entry.js"></script></body></html>`,
+    );
+
+    const ROOT = "/tmp/recovery-project";
+    let currentBoot = "boot-rec-01";
+    let sseConnections = 0;
+    let eventSeq = 1;
+    let ssePaused = false;
+    const bufferedFrames: string[] = [];
+    let markSseConnected!: () => void;
+    const sseConnected = new Promise<void>((resolve) => (markSseConnected = resolve));
+
+    const writeSse = (frame: string) => {
+      for (const res of sseClients) res.write(frame);
+    };
+    const publishEvent = (type: string, data: unknown, options: { force?: boolean; id?: number } = {}): number => {
+      const id = options.id ?? ++eventSeq;
+      if (id > eventSeq) eventSeq = id;
+      const frame = `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify({ id, type, at: new Date().toISOString(), data })}\n\n`;
+      if (!ssePaused || options.force) writeSse(frame);
+      else bufferedFrames.push(frame);
+      return id;
+    };
+    const flushSse = () => {
+      ssePaused = false;
+      const pending = bufferedFrames.splice(0, bufferedFrames.length);
+      for (const frame of pending) writeSse(frame);
+    };
+
+    const agents = [{ name: "pi", title: "OhMyGame", installed: true, default: true }];
+    const nowIso = new Date().toISOString();
+    const chatsMap = new Map<string, ChatSummary>([
+      ["c1", { id: "c1", project: ROOT, agent: "pi", title: "Chat 1", createdAt: nowIso, updatedAt: nowIso, status: "idle", permission: "auto", auto: true }],
+      ["c2", { id: "c2", project: ROOT, agent: "pi", title: "Chat 2", createdAt: nowIso, updatedAt: "2026-01-01T00:00:00.000Z", status: "idle", permission: "auto", auto: true }],
+    ]);
+    const itemsMap = new Map<string, ChatItem[]>([
+      ["c1", []],
+      ["c2", []],
+    ]);
+    const jobsMap = new Map<string, { status: "running" | "succeeded" | "failed" | "cancelled"; progress?: { message: string }; error?: { code: string; message: string; retryable: boolean } }>();
+    const chatShowCalls: string[] = [];
+    const jobProbeCalls: string[] = [];
+    let sendCallCount = 0;
+    let nextSendHandler: ((input: Record<string, unknown>, res: import("node:http").ServerResponse) => Promise<void> | void) | undefined;
+    let nextChatShowGate: { started: () => void; aborted?: () => void; release: Promise<void> } | undefined;
+    const chatShowGates: { started: () => void; aborted?: () => void; release: Promise<void> }[] = [];
+    let failChatShowCount = 0;
+    let nextChatStartGate: { started: () => void; release: Promise<void> } | undefined;
+    let nextJobProbeGate: { started: () => void; release: Promise<void> } | undefined;
+    const jobProbeGates: { started: () => void; release: Promise<void> }[] = [];
+    let nextEditHandler: ((input: Record<string, unknown>, res: import("node:http").ServerResponse) => Promise<void> | void) | undefined;
+
+    const readBody = (req: import("node:http").IncomingMessage) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+          try {
+            resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    server = createHttpServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/events") {
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+          "x-omg-boot": currentBoot,
+          "x-omg-oldest": "1",
+          "x-omg-latest": String(eventSeq),
+        });
+        res.flushHeaders?.();
+        res.write(": connected\n\n");
+        sseClients.add(res);
+        sseConnections += 1;
+        markSseConnected();
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/jobs/")) {
+        const jobId = decodeURIComponent(url.pathname.slice("/v1/jobs/".length));
+        jobProbeCalls.push(jobId);
+        const jobGate = nextJobProbeGate ?? jobProbeGates.shift();
+        if (jobGate) {
+          if (jobGate === nextJobProbeGate) nextJobProbeGate = undefined;
+          jobGate.started();
+          await jobGate.release;
+        }
+        const state = jobsMap.get(jobId);
+        res.setHeader("x-omg-boot", currentBoot);
+        res.setHeader("x-omg-latest", String(eventSeq));
+        if (!state) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: { code: "not_found", message: "No job", retryable: false } }));
+          return;
+        }
+        if (state.status === "succeeded") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "ok" } }));
+          return;
+        }
+        if (state.status === "failed" || state.status === "cancelled") {
+          res.writeHead(state.status === "cancelled" ? 409 : 500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: state.error ?? { code: "cancelled", message: "Cancelled", retryable: false } }));
+          return;
+        }
+        res.writeHead(202, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, job: { id: jobId, entry: "chat_send", status: "running", startedAt: nowIso, ...(state.progress ? { progress: state.progress } : {}) } }));
+        return;
+      }
+      if (url.pathname.startsWith("/v1/call/")) {
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const input = await readBody(req);
+        res.setHeader("x-omg-boot", currentBoot);
+        res.setHeader("x-omg-latest", String(eventSeq));
+        const ok = (data: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, result: { text: "", data } }));
+        };
+        if (entryName === "chat_commands") return ok({ commands: [] });
+        if (entryName === "chat_models") return ok({ agent: "pi", models: [{ id: "m1", title: "M1", default: true }] });
+        if (entryName === "chats") return ok({ chats: [...chatsMap.values()], agents, defaultPermission: "auto" });
+        if (entryName === "chat_start") {
+          if (nextChatStartGate) {
+            const gate = nextChatStartGate;
+            nextChatStartGate = undefined;
+            gate.started();
+            await gate.release;
+          }
+          const created: ChatSummary = {
+            id: `c${chatsMap.size + 1}`,
+            project: ROOT,
+            agent: "pi",
+            title: "",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            status: "idle",
+            permission: "auto",
+            auto: true,
+          };
+          chatsMap.set(created.id, created);
+          itemsMap.set(created.id, []);
+          return ok(created);
+        }
+        if (entryName === "chat_show") {
+          const id = String(input.chat);
+          chatShowCalls.push(id);
+          if (failChatShowCount > 0) {
+            failChatShowCount -= 1;
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: { code: "unavailable", message: "transient show failure", retryable: true } }));
+            return;
+          }
+          const showGate = nextChatShowGate ?? chatShowGates.shift();
+          if (showGate) {
+            if (showGate === nextChatShowGate) nextChatShowGate = undefined;
+            if (showGate.aborted) {
+              res.on("close", () => {
+                if (!res.writableEnded) showGate.aborted!();
+              });
+            }
+            showGate.started();
+            await showGate.release;
+            if (res.destroyed || res.writableEnded) return;
+          }
+          return ok({ chat: chatsMap.get(id), items: itemsMap.get(id) ?? [], later: [], boot: currentBoot, event: eventSeq });
+        }
+        if (entryName === "chat_edit" && nextEditHandler) {
+          const handler = nextEditHandler;
+          await handler(input, res);
+          return;
+        }
+        if (entryName === "chat_send") {
+          sendCallCount += 1;
+          if (nextSendHandler) {
+            const handler = nextSendHandler;
+            await handler(input, res);
+            return;
+          }
+        }
+        return ok({});
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const assetPath = path.join(home, "app", url.pathname);
+        if (existsSync(assetPath)) {
+          res.writeHead(200, { "content-type": "text/javascript" });
+          res.end(readFileSync(assetPath));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector('[data-testid="probe"]');
+    await sseConnected;
+    await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+
+    // (a) Delayed SSE + already persisted on HTTP 202: resolves composer immediately, recovers once via chat_show, and deduplicates late SSE replay.
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    ssePaused = true;
+    nextSendHandler = (input, res) => {
+      const id = String(input.chat);
+      const userItem: ChatItem = { id: "1", at: new Date().toISOString(), kind: "user", text: String(input.text) };
+      itemsMap.set(id, [userItem]);
+      chatsMap.set(id, { ...chatsMap.get(id)!, status: "working" });
+      jobsMap.set("job-a", { status: "running", progress: { message: "Sent." } });
+      publishEvent("chat.item", { project: ROOT, chat: id, item: userItem });
+      publishEvent("chat.status", { project: ROOT, chat: id, status: "working" });
+      publishEvent("job.progress", { id: "job-a", entry: "chat_send", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-a", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    const sendAStart = Date.now();
+    await page.evaluate(`window.__chat.send("hello persisted")`);
+    expect(Date.now() - sendAStart).toBeLessThan(200);
+    await expect
+      .poll(() => page.evaluate(`window.__snapshot()`))
+      .toMatchObject({
+        status: "working",
+        items: [{ id: "1", kind: "user", text: "hello persisted" }],
+      });
+    const snapA = (await page.evaluate(`window.__snapshot()`)) as { chats: ChatSummary[] };
+    expect(snapA.chats.find((c) => c.id === "c1")?.status).toBe("working");
+    expect(chatShowCalls).toEqual(["c1"]);
+    // Replaying delayed SSE events must not duplicate item "1" or trigger another chat_show.
+    flushSse();
+    await page.waitForTimeout(60);
+    const afterFlushA = (await page.evaluate(`window.__snapshot()`)) as { items: ChatItem[] };
+    expect(afterFlushA.items).toHaveLength(1);
+    expect(chatShowCalls).toEqual(["c1"]);
+    chatsMap.set("c1", { ...chatsMap.get("c1")!, status: "idle" });
+    jobsMap.set("job-a", { status: "succeeded" });
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "idle" });
+    publishEvent("job.finished", { id: "job-a", entry: "chat_send", status: "succeeded" });
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+
+    // (b) Slow prepare() > 250 ms: does NOT call chat_show at 250 ms while progress is undefined, then recovers right after progress flips truthy.
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    ssePaused = true;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-b", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-b", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("slow prepare")`);
+    await expect.poll(() => jobProbeCalls.includes("job-b")).toBe(true);
+    await page.waitForTimeout(120);
+    expect(chatShowCalls).toEqual([]);
+    // Now prepare() completes and persists the user item + sets job.progress.
+    const item2: ChatItem = { id: "2", at: new Date().toISOString(), kind: "user", text: "slow prepare" };
+    itemsMap.set("c1", [...itemsMap.get("c1")!, item2]);
+    chatsMap.set("c1", { ...chatsMap.get("c1")!, status: "working" });
+    jobsMap.set("job-b", { status: "running", progress: { message: "Sent." } });
+    await expect.poll(() => chatShowCalls.length, { timeout: 2_000 }).toBe(1);
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.map((i) => i.text)`)).toEqual(["hello persisted", "slow prepare"]);
+
+    // (c) Two overlapping sends with identical text: Send A's SSE must NOT cancel Send B's job-scoped admission/recovery.
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    let overlapCount = 0;
+    nextSendHandler = (input, res) => {
+      const n = ++overlapCount;
+      const jobId = n === 1 ? "job-c1" : "job-c2";
+      const id = String(input.chat);
+      jobsMap.set(jobId, { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: jobId, entry: "chat_send", status: "running", startedAt: nowIso } }));
+      if (n === 1) {
+        setTimeout(() => {
+          const q1 = { id: "q1", text: String(input.text), at: new Date().toISOString() };
+          chatsMap.set(id, { ...chatsMap.get(id)!, queued: [q1] });
+          jobsMap.set(jobId, { status: "running", progress: { message: "Queued as q1." } });
+          publishEvent("chat.queue", { project: ROOT, chat: id, queued: [q1] }, { force: true });
+          publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: "Queued as q1." } }, { force: true });
+        }, 30);
+      } else {
+        setTimeout(() => {
+          const existing = chatsMap.get(id)!.queued ?? [];
+          const q2 = { id: "q2", text: String(input.text), at: new Date().toISOString() };
+          chatsMap.set(id, { ...chatsMap.get(id)!, queued: [...existing, q2] });
+          // Deliberately emit NO SSE for job-c2; recovery must probe job-c2 independently of job-c1's SSE.
+          jobsMap.set(jobId, { status: "running", progress: { message: "Queued as q2." } });
+        }, 120);
+      }
+    };
+    await page.evaluate(`Promise.all([window.__chat.send("same text"), window.__chat.send("same text")])`);
+    await expect.poll(() => jobProbeCalls.includes("job-c2"), { timeout: 2_000 }).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().queued.map((q) => q.id)`), { timeout: 2_000 }).toEqual(["q1", "q2"]);
+
+    // (d) Snapshot-ahead-of-delta & stale status/queue protection: stale event ids <= snap.id are ignored, newer partial-overlap deltas extend cleanly.
+    const agentItem: ChatItem = { id: "3", at: new Date().toISOString(), kind: "agent", text: "Hello world" };
+    itemsMap.set("c1", [...itemsMap.get("c1")!, agentItem]);
+    const { queued: _dropQ, ...c1Idle } = chatsMap.get("c1")!;
+    chatsMap.set("c1", { ...c1Idle, status: "idle" });
+    eventSeq += 10;
+    const snapCursor = eventSeq;
+    // Switch c2 -> c1 so chat_show loads the snapshot stamped at `snapCursor`.
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world");
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+
+    // Replay stale events with id <= snapCursor: status, queue, and shorter delta must all be ignored.
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: snapCursor - 3 });
+    publishEvent("chat.queue", { project: ROOT, chat: "c1", queued: [{ id: "q-stale", text: "stale", at: nowIso }] }, { force: true, id: snapCursor - 2 });
+    publishEvent("chat.delta", { project: ROOT, chat: "c1", item: "3", offset: 0, text: "Hel" }, { force: true, id: snapCursor - 1 });
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(`window.__snapshot()`)).toMatchObject({
+      status: "idle",
+      queued: [],
+    });
+    expect(await page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world");
+
+    // Newer event (> snapCursor) with partial overlap extends cleanly; newer covered delta never truncates.
+    publishEvent("chat.delta", { project: ROOT, chat: "c1", item: "3", offset: 6, text: "world!!!" }, { force: true, id: snapCursor + 1 });
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world!!!");
+    publishEvent("chat.delta", { project: ROOT, chat: "c1", item: "3", offset: 0, text: "Hello" }, { force: true, id: snapCursor + 2 });
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(`window.__snapshot().items.find((i) => i.id === "3")?.text`)).toBe("Hello world!!!");
+
+    // (d2) Stale SSE arriving DURING an in-flight `chat_show` must NOT override a newer snapshot cursor (nor stick status at "working").
+    const toolDone: ChatItem = { id: "4", at: nowIso, kind: "tool", title: "Build", status: "done", detail: "built" };
+    itemsMap.set("c1", [...itemsMap.get("c1")!, toolDone]);
+    chatsMap.set("c1", { ...chatsMap.get("c1")!, status: "idle" });
+    eventSeq += 10;
+    const midSnapCursor = eventSeq;
+    let releaseMidShow!: () => void;
+    let midShowStarted!: () => void;
+    const onMidShowStarted = new Promise<void>((resolve) => (midShowStarted = resolve));
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await expect.poll(() => chatShowCalls.at(-1)).toBe("c2");
+    // Open c1 (triggers held chat_show at `midSnapCursor`), then deliver delayed SSE events (< midSnapCursor) mid-flight.
+    nextChatShowGate = { started: midShowStarted, release: new Promise<void>((resolve) => (releaseMidShow = resolve)) };
+    const openingC1 = page.evaluate(`window.__chat.open("c1")`);
+    await onMidShowStarted;
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: midSnapCursor - 4 });
+    publishEvent(
+      "chat.item",
+      { project: ROOT, chat: "c1", item: { id: "4", at: nowIso, kind: "tool", title: "Build", status: "running" } },
+      { force: true, id: midSnapCursor - 3 },
+    );
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("working");
+    releaseMidShow();
+    await openingC1;
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+    expect(await page.evaluate(`window.__snapshot().items.find((i) => i.id === "4")?.status`)).toBe("done");
+    // Delayed SSE event <= midSnapCursor arriving right after is skipped; genuinely newer event (> midSnapCursor) applies.
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: midSnapCursor - 1 });
+    await page.waitForTimeout(50);
+    expect(await page.evaluate(`window.__snapshot().status`)).toBe("idle");
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "working" }, { force: true, id: midSnapCursor + 1 });
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("working");
+    publishEvent("chat.status", { project: ROOT, chat: "c1", status: "idle" }, { force: true, id: midSnapCursor + 2 });
+    await expect.poll(() => page.evaluate(`window.__snapshot().status`)).toBe("idle");
+
+    // (d3) Fast `chat_edit` returning `{ ok: true, result }` while SSE is paused still reconciles transcript via `chat_show`.
+    ssePaused = true;
+    chatShowCalls.length = 0;
+    nextEditHandler = (input, res) => {
+      const id = String(input.chat);
+      const editedItem: ChatItem = { id: "5", at: nowIso, kind: "user", text: String(input.text) };
+      itemsMap.set(id, [...itemsMap.get(id)!, editedItem]);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: { text: "edited", data: { chat: chatsMap.get(id), items: [editedItem] } } }));
+    };
+    await page.evaluate(`window.__chat.edit("1", "fast edited prompt")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.some((i) => i.text === "fast edited prompt")`)).toBe(true);
+    expect(chatShowCalls).toEqual(["c1"]);
+    nextEditHandler = undefined;
+
+    // (d4) Late failure on chat c1 must NOT clear `starting` or surface an error on active chat c2.
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-cross-a", { status: "failed", error: { code: "failed", message: "Chat A boom", retryable: false } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-cross-a", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("from chat a")`);
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    let releaseCrossB!: () => void;
+    let crossBStarted!: () => void;
+    const onCrossBStarted = new Promise<void>((resolve) => (crossBStarted = resolve));
+    const crossBGate = new Promise<void>((resolve) => (releaseCrossB = resolve));
+    nextSendHandler = async (_input, res) => {
+      crossBStarted();
+      await crossBGate;
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-cross-b", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    const sendCrossB = page.evaluate(`window.__chat.send("from chat b")`);
+    await onCrossBStarted;
+    await expect.poll(() => page.evaluate(`window.__snapshot().starting`)).toBe(true);
+    publishEvent("job.finished", { id: "job-cross-a", entry: "chat_send", status: "failed" }, { force: true });
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(`window.__snapshot().starting`)).toBe(true);
+    expect(await page.evaluate(`window.__snapshot().failed`)).toBeUndefined();
+    releaseCrossB();
+    await sendCrossB;
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+
+    // (e1) Chat switch during active recovery cancels c1's watcher cleanly.
+    ssePaused = true;
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e1", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e1", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("switch during recovery")`);
+    await expect.poll(() => jobProbeCalls.includes("job-e1")).toBe(true);
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual(["c2"]);
+
+    // (e2) Unmount before unconfirmed chat_send HTTP 202 returns rejects (preserving unsent draft) with zero leaked job probes or chat_show calls.
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    let releaseHttp!: () => void;
+    let httpReceived!: () => void;
+    const onHttpReceived = new Promise<void>((resolve) => (httpReceived = resolve));
+    const httpGate = new Promise<void>((resolve) => (releaseHttp = resolve));
+    nextSendHandler = async (_input, res) => {
+      httpReceived();
+      await httpGate;
+      jobsMap.set("job-e2", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e2", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    const sendE2 = page.evaluate(`window.__chat.send("unmount before http").then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await onHttpReceived;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    releaseHttp();
+    expect(await sendE2).toBe("cancelled");
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual([]);
+
+    const remountOnC1 = async () => {
+      chatShowCalls.length = 0;
+      await page.evaluate(`window.__setMounted(true)`);
+      await page.waitForSelector('[data-testid="probe"]');
+      await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+      await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+      chatShowCalls.length = 0;
+      jobProbeCalls.length = 0;
+    };
+    const reconnectWithBoot = async (nextBoot: string) => {
+      currentBoot = nextBoot;
+      const prev = sseConnections;
+      for (const res of sseClients) res.end();
+      sseClients.clear();
+      await expect
+        .poll(async () => {
+          if (sseConnections === prev) await page.evaluate(`window.__ensure()`);
+          return sseConnections;
+        })
+        .toBeGreaterThan(prev);
+    };
+
+    // (e3) Unmount during 250 ms admission wait rejects immediately (preserving draft) with zero probes or chat_show calls.
+    await remountOnC1();
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e3", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e3", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    const e3Start = Date.now();
+    const sendE3 = page.evaluate(`window.__chat.send("unmount during admission").then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await page.waitForTimeout(40);
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    expect(await sendE3).toBe("cancelled");
+    expect(Date.now() - e3Start).toBeLessThan(220);
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual([]);
+
+    // (e4) Unmount during active recovery probe cancels the watcher immediately with zero follow-up probes.
+    await remountOnC1();
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e4", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e4", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("unmount during recovery")`);
+    await expect.poll(() => jobProbeCalls.includes("job-e4")).toBe(true);
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    await page.waitForTimeout(350);
+    expect(jobProbeCalls).toEqual([]);
+    expect(chatShowCalls).toEqual([]);
+
+    // (e5) Unmount during `chat_start` rejects without calling `chat_send` (preserving unsent composer draft),
+    // rejected `chat_send` after unmount still rejects, and unmount during failed-admission `readJobError` still settles.
+    await remountOnC1();
+    sendCallCount = 0;
+    let releaseStart!: () => void;
+    let startReceived!: () => void;
+    const onStartReceived = new Promise<void>((resolve) => (startReceived = resolve));
+    nextChatStartGate = { started: startReceived, release: new Promise<void>((resolve) => (releaseStart = resolve)) };
+    const startSend = page.evaluate(`window.__chat.send("unsent draft", [], undefined, [], false, false, [], { chat: null }).then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await onStartReceived;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    releaseStart();
+    expect(await startSend).toBe("cancelled");
+    expect(sendCallCount).toBe(0);
+
+    // Unmount while failed admission's `readJobError` is STALLED (never released) aborts and rejects `send()` immediately without hanging.
+    await remountOnC1();
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    let releaseErrProbe!: () => void;
+    let errProbeStarted!: () => void;
+    const onErrProbeStarted = new Promise<void>((resolve) => (errProbeStarted = resolve));
+    nextJobProbeGate = { started: errProbeStarted, release: new Promise<void>((resolve) => (releaseErrProbe = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e5", { status: "failed", error: { code: "conflict", message: "reserved", retryable: false } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e5", entry: "chat_send", status: "running", startedAt: nowIso } }));
+      setTimeout(() => publishEvent("job.finished", { id: "job-e5", entry: "chat_send", status: "failed" }, { force: true }), 20);
+    };
+    const errSend = page.evaluate(`window.__chat.send("will fail during unmount").then(() => "ok", (err) => err?.body?.code ?? err?.message)`);
+    await onErrProbeStarted;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    // Must reject immediately via unmount abort BEFORE releaseErrProbe() is ever called!
+    expect(await errSend).toBe("failed");
+    releaseErrProbe();
+
+    // (e6) Genuine application `not_found` error (e.g. missing attached document) during recovery probe surfaces as an error instead of being swallowed as a missing job.
+    await remountOnC1();
+    ssePaused = true;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-e6", { status: "failed", error: { code: "not_found", message: "There is no document docs/missing.md.", retryable: false } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-e6", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("with missing doc")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().failed`)).toBe("There is no document docs/missing.md.");
+    expect(chatShowCalls).toEqual([]);
+
+    // (f) Fast `edit()` whose SSE `job.finished` beats HTTP 202 (succeeded: no `pendingJobs` leak; failed: surfaces rejection).
+    ssePaused = false;
+    bufferedFrames.length = 0;
+    chatShowCalls.length = 0;
+    jobProbeCalls.length = 0;
+    nextEditHandler = async (_input, res) => {
+      publishEvent("job.finished", { id: "job-edit-fast-ok", entry: "chat_edit", status: "succeeded" }, { force: true });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-edit-fast-ok", entry: "chat_edit", status: "running", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.edit("1", "fast succeeded edit")`);
+    expect(chatShowCalls).toEqual([]);
+    // Force an `onResync` reconnect: if `job-edit-fast-ok` had leaked into `pendingJobs`, `onResync` would probe it.
+    await reconnectWithBoot("boot-rec-02");
+    await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+    await page.waitForTimeout(60);
+    expect(jobProbeCalls).not.toContain("job-edit-fast-ok");
+
+    jobsMap.set("job-edit-fast-fail", { status: "failed", error: { code: "conflict", message: "edit conflict raced", retryable: false } });
+    nextEditHandler = async (_input, res) => {
+      publishEvent("job.finished", { id: "job-edit-fast-fail", entry: "chat_edit", status: "failed" }, { force: true });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-edit-fast-fail", entry: "chat_edit", status: "running", startedAt: nowIso } }));
+    };
+    const fastFailEdit = await page.evaluate(
+      `window.__chat.edit("1", "fast failed edit").then(() => "ok", (err) => err?.body?.message ?? err?.message)`,
+    );
+    expect(fastFailEdit).toBe("edit conflict raced");
+    nextEditHandler = undefined;
+
+    // (g) `onResync` reconciles lingering `pendingJobs` whose `job.finished` was missed during disconnect: probes job, clears `starting`, surfaces error, and removes it.
+    jobProbeCalls.length = 0;
+    chatShowCalls.length = 0;
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-resync-missed", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-resync-missed", entry: "chat_send", status: "running", startedAt: nowIso } }));
+      setTimeout(() => {
+        publishEvent("job.progress", { id: "job-resync-missed", entry: "chat_send", progress: { message: "Sent." } }, { force: true });
+      }, 15);
+    };
+    await page.evaluate(`window.__chat.send("will fail during drop")`);
+    expect(await page.evaluate(`window.__snapshot().starting`)).toBe(true);
+    // Drop SSE, mark job failed on the engine without emitting SSE, and bump boot so reconnect triggers `onResync`.
+    jobsMap.set("job-resync-missed", { status: "failed", error: { code: "failed", message: "missed failure during drop", retryable: false } });
+    await reconnectWithBoot("boot-rec-03");
+    await expect.poll(() => jobProbeCalls.includes("job-resync-missed")).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().starting`)).toBe(false);
+    await expect.poll(() => page.evaluate(`window.__snapshot().failed`)).toBe("missed failure during drop");
+    // A subsequent reconnect must not re-probe the already-reconciled job.
+    jobProbeCalls.length = 0;
+    await reconnectWithBoot("boot-rec-04");
+    await page.waitForTimeout(60);
+    expect(jobProbeCalls).not.toContain("job-resync-missed");
+
+    // (g2) `onResync` also reconciles a job that ALREADY has an active persisted `watchJobVisibility` watcher (which otherwise only calls `chat_show`).
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    jobProbeCalls.length = 0;
+    let releaseG2Show!: () => void;
+    let g2ShowStarted!: () => void;
+    const onG2ShowStarted = new Promise<void>((resolve) => (g2ShowStarted = resolve));
+    nextChatShowGate = { started: g2ShowStarted, release: new Promise<void>((resolve) => (releaseG2Show = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-resync-persisted", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-resync-persisted", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("persisted watcher active across drop")`);
+    await onG2ShowStarted;
+    // Job fails while the persisted watcher is active and SSE drops + reconnects.
+    jobsMap.set("job-resync-persisted", { status: "failed", error: { code: "failed", message: "persisted watcher missed failure", retryable: false } });
+    await reconnectWithBoot("boot-rec-05");
+    releaseG2Show();
+    await expect.poll(() => jobProbeCalls.includes("job-resync-persisted")).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().starting`)).toBe(false);
+    await expect.poll(() => page.evaluate(`window.__snapshot().failed`)).toBe("persisted watcher missed failure");
+
+    // (g3) Terminal `succeeded` probe in `watchJobVisibility` releases `pendingJobPicks` even when snapshot resync fails.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    jobProbeCalls.length = 0;
+    await page.evaluate(`window.__chat.chooseModel("m2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().model`)).toBe("m2");
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-pick-term", { status: "succeeded" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-pick-term", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    failChatShowCount = 10;
+    await page.evaluate(`window.__chat.send("terminal probe fails resync")`);
+    await expect.poll(() => jobProbeCalls.includes("job-pick-term")).toBe(true);
+    await expect.poll(() => page.evaluate(`window.__snapshot().model`)).not.toBe("m2");
+    failChatShowCount = 0;
+    // Cancel the retrying persisted watcher cleanly by switching c2 -> c1 before (g4).
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+
+    // (g4) HTTP `succeeded` without pre-ack SSE clears staged pick immediately so chat-switching before watcher finishes never orphans it.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    await page.evaluate(`window.__chat.chooseModel("m2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().model`)).toBe("m2");
+    nextSendHandler = (_input, res) => {
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-http-ok-pick", entry: "chat_send", status: "succeeded", startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("http succeeded clears pick")`);
+    await page.evaluate(`window.__chat.open("c2")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c2");
+    chatShowCalls.length = 0;
+    await page.evaluate(`window.__chat.open("c1")`);
+    await expect.poll(() => page.evaluate(`window.__snapshot().current`)).toBe("c1");
+    await expect.poll(() => chatShowCalls.includes("c1")).toBe(true);
+    expect(await page.evaluate(`window.__snapshot().model`)).not.toBe("m2");
+
+    // (g5) `onResync` snapshot (`seq N`) still applies when a watcher's `chat_show` (`seq N+1`) supersedes `syncSeq` and is then aborted by terminal reconciliation.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    let releaseWatcherProbe!: () => void;
+    let watcherProbeStarted!: () => void;
+    const onWatcherProbeStarted = new Promise<void>((resolve) => (watcherProbeStarted = resolve));
+    jobProbeGates.push({ started: watcherProbeStarted, release: new Promise<void>((resolve) => (releaseWatcherProbe = resolve)) });
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-g5", { status: "running" });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-g5", entry: "chat_send", status: "running", startedAt: nowIso } }));
+    };
+    const g5Start = Date.now();
+    await page.evaluate(`window.__chat.send("syncSeq abort ordering")`);
+    await onWatcherProbeStarted;
+
+    // Arm deterministic gates for `onResync`'s `chat_show` (seq N) + probe, and the watcher's `chat_show` (seq N+1).
+    itemsMap.set("c1", [...itemsMap.get("c1")!, { id: "g5-item", at: nowIso, kind: "agent", text: "from onResync snapshot" }]);
+    let releaseResyncShow!: () => void;
+    let resyncShowStarted!: () => void;
+    const onResyncShowStarted = new Promise<void>((resolve) => (resyncShowStarted = resolve));
+    let releaseWatcherShow!: () => void;
+    let watcherShowStarted!: () => void;
+    let watcherShowAborted!: () => void;
+    const onWatcherShowStarted = new Promise<void>((resolve) => (watcherShowStarted = resolve));
+    const onWatcherShowAborted = new Promise<void>((resolve) => (watcherShowAborted = resolve));
+    chatShowGates.push(
+      { started: resyncShowStarted, release: new Promise<void>((resolve) => (releaseResyncShow = resolve)) },
+      { started: watcherShowStarted, aborted: watcherShowAborted, release: new Promise<void>((resolve) => (releaseWatcherShow = resolve)) },
+    );
+    let releaseResyncProbe!: () => void;
+    let resyncProbeStarted!: () => void;
+    const onResyncProbeStarted = new Promise<void>((resolve) => (resyncProbeStarted = resolve));
+    jobProbeGates.push({ started: resyncProbeStarted, release: new Promise<void>((resolve) => (releaseResyncProbe = resolve)) });
+
+    await reconnectWithBoot("boot-rec-06");
+    await onResyncShowStarted;
+    await onResyncProbeStarted;
+
+    // Release watcher's job probe as `running + progress` so watcher starts `chat_show` (seq N+1), superseding `syncSeq`.
+    jobsMap.set("job-g5", { status: "running", progress: { message: "Sent." } });
+    releaseWatcherProbe();
+    await onWatcherShowStarted;
+
+    // Now release `onResync`'s job probe as `succeeded` -> cancels watcher and aborts seq N+1.
+    jobsMap.set("job-g5", { status: "succeeded" });
+    releaseResyncProbe();
+    await onWatcherShowAborted;
+
+    // Releasing `onResync`'s `chat_show` (seq N) MUST still apply its fresh snapshot instead of discarding as stale!
+    releaseResyncShow();
+    await expect.poll(() => page.evaluate(`window.__snapshot().items.some((i) => i.text === "from onResync snapshot")`)).toBe(true);
+    expect(Date.now() - g5Start).toBeLessThan(2_000);
+    releaseWatcherShow();
+
+    // (h) Stalled `resyncChat` (`chat_show`) inside `watchJobVisibility` aborts cleanly on watcher cancel and on unmount.
+    ssePaused = true;
+    bufferedFrames.length = 0;
+    let releaseH1!: () => void;
+    let h1Started!: () => void;
+    let h1Aborted!: () => void;
+    const onH1Started = new Promise<void>((resolve) => (h1Started = resolve));
+    const onH1Aborted = new Promise<void>((resolve) => (h1Aborted = resolve));
+    nextChatShowGate = { started: h1Started, aborted: h1Aborted, release: new Promise<void>((resolve) => (releaseH1 = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-h1", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-h1", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("stall resync sse cancel")`);
+    await onH1Started;
+    publishEvent("job.progress", { id: "job-h1", entry: "chat_send", progress: { message: "Sent." } }, { force: true });
+    await onH1Aborted;
+    releaseH1();
+    publishEvent("job.finished", { id: "job-h1", entry: "chat_send", status: "succeeded" }, { force: true });
+
+    let releaseH2!: () => void;
+    let h2Started!: () => void;
+    let h2Aborted!: () => void;
+    const onH2Started = new Promise<void>((resolve) => (h2Started = resolve));
+    const onH2Aborted = new Promise<void>((resolve) => (h2Aborted = resolve));
+    nextChatShowGate = { started: h2Started, aborted: h2Aborted, release: new Promise<void>((resolve) => (releaseH2 = resolve)) };
+    nextSendHandler = (_input, res) => {
+      jobsMap.set("job-h2", { status: "running", progress: { message: "Sent." } });
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, job: { id: "job-h2", entry: "chat_send", status: "running", progress: { message: "Sent." }, startedAt: nowIso } }));
+    };
+    await page.evaluate(`window.__chat.send("stall resync unmount")`);
+    await onH2Started;
+    await page.evaluate(`window.__setMounted(false)`);
+    await page.waitForSelector('[data-testid="unmounted"]');
+    await onH2Aborted;
+    releaseH2();
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    for (const res of sseClients) res.end();
+    sseClients.clear();
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("ensureEventStream wakes cold-load deferral immediately and skips reconnect backoff without resetting failure count", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "omg-ensure-sse-"));
+  let server: ReturnType<typeof createHttpServer> | undefined;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  const sseClients = new Set<import("node:http").ServerResponse>();
+  try {
+    mkdirSync(path.join(home, "app", "assets"), { recursive: true });
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "ensure-sse-entry.tsx");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    writeFileSync(
+      entry,
+      `
+import React, { useEffect } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ensureEventStream, onNewEvents, useEngineConnection } from ${JSON.stringify(path.join(webRoot, "src/engine.ts"))};
+
+function Probe() {
+  const conn = useEngineConnection();
+  useEffect(() => onNewEvents(() => {}), []);
+  (window as any).__conn = () => conn;
+  (window as any).__ensure = ensureEventStream;
+  return React.createElement("div", { "data-testid": "conn" }, conn.status);
+}
+
+createRoot(document.getElementById("root")!).render(React.createElement(Probe));
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/ensure-sse-entry.js"></script></body></html>`,
+    );
+
+    const eventRequests: number[] = [];
+    let failRemaining = 2;
+    server = createHttpServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/events") {
+        eventRequests.push(Date.now());
+        if (failRemaining > 0) {
+          failRemaining -= 1;
+          res.writeHead(503, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: { code: "unavailable", message: "temporarily unavailable", retryable: true } }));
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+          "x-omg-boot": "boot-ensure-1",
+          "x-omg-oldest": "1",
+          "x-omg-latest": "1",
+        });
+        res.flushHeaders?.();
+        res.write(": connected\n\n");
+        sseClients.add(res);
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname.startsWith("/assets/")) {
+        const assetPath = path.join(home, "app", url.pathname);
+        if (existsSync(assetPath)) {
+          res.writeHead(200, { "content-type": "text/javascript" });
+          res.end(readFileSync(assetPath));
+          return;
+        }
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(readFileSync(path.join(home, "app/index.html")));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    browser = await launchBrowser();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.waitForSelector('[data-testid="conn"]');
+    // Passive cold load still honors pageSettled deferral (zero /v1/events requests right after load).
+    await page.waitForTimeout(80);
+    expect(eventRequests).toHaveLength(0);
+
+    // ensureEventStream() wakes cold-load deferral immediately (well before 1000 ms pageSettled).
+    const wake1 = Date.now();
+    await page.evaluate(`window.__ensure()`);
+    await expect.poll(() => eventRequests.length, { timeout: 500 }).toBe(1);
+    expect(Date.now() - wake1).toBeLessThan(400);
+    // Wait until the first 503 response has settled into reconnect backoff (only 1 failure so connection is still "connected").
+    await page.waitForTimeout(80);
+    expect(eventRequests).toHaveLength(1);
+    expect(await page.evaluate(`window.__conn().status`)).toBe("connected");
+
+    // Calling ensureEventStream() during backoff skips remaining backoff immediately WITHOUT resetting failures,
+    // so the 2nd consecutive 503 reaches DISCONNECT_FAILURES (2) and transitions status to "disconnected".
+    const wake2 = Date.now();
+    await page.evaluate(`window.__ensure()`);
+    await expect.poll(() => eventRequests.length, { timeout: 450 }).toBe(2);
+    expect(Date.now() - wake2).toBeLessThan(400);
+    await expect.poll(() => page.evaluate(`window.__conn().status`), { timeout: 1_000 }).toBe("disconnected");
+
+    // Next attempt succeeds (200 SSE) and restores "connected".
+    await page.evaluate(`window.__ensure()`);
+    await expect.poll(() => eventRequests.length, { timeout: 1_000 }).toBe(3);
+    await expect.poll(() => page.evaluate(`window.__conn().status`), { timeout: 1_000 }).toBe("connected");
+    expect(pageErrors).toEqual([]);
+  } finally {
+    for (const res of sseClients) res.end();
+    sseClients.clear();
+    if (browser) await browser.close();
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);

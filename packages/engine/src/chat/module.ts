@@ -1556,6 +1556,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
           const agent = titleOf(chat.meta.agent);
+          const cursor = context.eventCursor?.();
           const said = speakers(chat.items.values(), chat.meta.agent);
           const items = snapshotChatItems(chat);
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
@@ -1565,7 +1566,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const queued = chat.visibleQueue().map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
           const scheduled = later.list(chat.project, chat.meta.id);
           const foot = [...queued, ...scheduled.map(describeLater), ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
-          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
+          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}), ...(cursor ? { boot: cursor.boot, event: cursor.latest } : {}) } };
         },
       }),
       defineEntry({

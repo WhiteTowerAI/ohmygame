@@ -464,6 +464,83 @@ describe("events", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  test("empty SSE replay flushes an immediate comment frame with x-accel-buffering: no without advancing cursor", async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5_000);
+    try {
+      await call("test_echo", { message: "seed" });
+      const headProbe = await fetch(`${engine.url}/v1/catalog`, { headers: { authorization: `Bearer ${engine.token}` } });
+      const latest = Number(headProbe.headers.get("x-omg-latest"));
+      expect(Number.isInteger(latest) && latest > 0).toBe(true);
+
+      const response = await fetch(`${engine.url}/v1/events?since=${latest}`, {
+        headers: { authorization: `Bearer ${engine.token}` },
+        signal: controller.signal,
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-accel-buffering")).toBe("no");
+      expect(Number(response.headers.get("x-omg-latest"))).toBe(latest);
+
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      const nextFrame = async (): Promise<string> => {
+        for (;;) {
+          const cut = buf.indexOf("\n\n");
+          if (cut !== -1) {
+            const frame = buf.slice(0, cut);
+            buf = buf.slice(cut + 2);
+            return frame;
+          }
+          const { done, value } = await reader.read();
+          if (done) throw new Error("SSE stream closed before next frame");
+          buf += decoder.decode(value, { stream: true });
+        }
+      };
+
+      const firstFrame = await nextFrame();
+      expect(firstFrame.startsWith(":")).toBe(true);
+      expect(firstFrame).not.toContain("id:");
+      expect(firstFrame).not.toContain("event:");
+      expect(firstFrame).not.toContain("data:");
+
+      // Emitting a live event must start cleanly at `latest + 1` (the comment frame did not move the cursor).
+      await call("config_set", { key: "telemetry.enabled", value: "off" });
+      const frames: string[] = [];
+      for (;;) {
+        const frame = await nextFrame();
+        if (frame.startsWith(":")) continue;
+        frames.push(frame);
+        if (frame.includes("event: config.changed")) break;
+      }
+      expect(frames[0]).toContain(`id: ${latest + 1}\n`);
+      expect(frames.some((frame) => frame.includes("event: config.changed"))).toBe(true);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+
+    // Disconnecting immediately after an empty-replay comment frame leaves zero leaked EventLog subscribers.
+    const isolatedEvents = new EventLog();
+    const isolatedServer = createEngineServer({ catalog: new EntryCatalog("test"), jobs: new Jobs(isolatedEvents), events: isolatedEvents, token: "empty-sse", home });
+    await new Promise<void>((resolve) => isolatedServer.listen(0, "127.0.0.1", resolve));
+    const isolatedPort = (isolatedServer.address() as AddressInfo).port;
+    const isolatedAbort = new AbortController();
+    try {
+      const res = await fetch(`http://127.0.0.1:${isolatedPort}/v1/events?since=0`, {
+        headers: { authorization: "Bearer empty-sse" },
+        signal: isolatedAbort.signal,
+      });
+      const firstChunk = new TextDecoder().decode((await res.body!.getReader().read()).value);
+      expect(firstChunk).toContain(": connected\n\n");
+      isolatedAbort.abort();
+      await expect.poll(() => isolatedEvents.subscriberCount, { timeout: 2_000 }).toBe(0);
+    } finally {
+      isolatedAbort.abort();
+      await new Promise<void>((resolve) => isolatedServer.close(() => resolve()));
+    }
+  });
 });
 
 describe("catalog registration", () => {
