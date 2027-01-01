@@ -765,9 +765,9 @@ export async function recordNodeFailure(
   jobId?: string,
   by?: "agent",
   extra?: { errorCode?: string; errorMeta?: ChatErrorDiagnostics["meta"]; reconcile?: JobReconcileContext },
-): Promise<void> {
-  await withCanvasLock(root, async () => {
-    if ((await readJobsLocked(root, extra?.reconcile)).some((job) => isActiveJobStatus(job.status) && job.context.boardId === boardId && job.context.nodeId === node.id)) return;
+): Promise<boolean> {
+  return withCanvasLock(root, async () => {
+    if ((await readJobsLocked(root, extra?.reconcile)).some((job) => isActiveJobStatus(job.status) && job.context.boardId === boardId && job.context.nodeId === node.id)) return false;
     const data = (node.data ?? {}) as Json;
     const model = data.model as JobRecord["model"] | undefined;
     const prompt = typeof data.prompt === "string" ? data.prompt : "";
@@ -786,6 +786,7 @@ export async function recordNodeFailure(
       ...(extra?.errorMeta ? { errorMeta: extra.errorMeta } : {}),
     };
     await writeJob(root, job);
+    return true;
   });
 }
 
