@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, previewModule, projectModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { cleanUserPath, userHome } from "../packages/engine/src/core/relative.ts";
 import { re2PatternProblem, schemaPatternProblem } from "../packages/engine/src/core/catalog.ts";
 import { isValidRepositoryName, REPOSITORY_NAME_PATTERN } from "../packages/engine/src/github/commit.ts";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
@@ -2755,6 +2756,133 @@ setTimeout(() => {
       expect(findPluginPrograms(spec, undefined, process.env, process.platform, { firstOnly: true })).toEqual([binA]);
     } finally {
       rmSync(shortDir, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("project_init and project_new validate paths, strip quotes, preserve case-variant metadata, and roll back cleanly", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-import-hardening-")));
+    const engineHome = path.join(dir, "home");
+    const running = await startEngine({ home: engineHome, modules: [projectModule()] });
+    const client = (cwd?: string) => new EngineClient({ url: running.url, token: running.token, ...(cwd ? { cwd } : {}) });
+    try {
+      // Quoted folder path works for project_init.
+      const game = path.join(dir, "my-game");
+      mkdirSync(game);
+      const initResult = await client(`"${game}"`).run("project_init", {});
+      expect((initResult.data as { root: string; created: boolean }).root).toBe(game);
+
+      // Regular file is rejected with invalid_input instead of ENOTDIR 500.
+      const plainFile = path.join(dir, "not-a-folder.txt");
+      writeFileSync(plainFile, "hi");
+      await expect(client(plainFile).run("project_init", {})).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+      // Filesystem root is rejected for both project_init and project_new.
+      const fsRoot = path.parse(dir).root;
+      await expect(client(fsRoot).run("project_init", {})).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      await expect(client(dir).run("project_new", { folder: fsRoot })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+      // Skill Studio internal sandbox cannot be initialized/opened or copied as a standalone project.
+      const sandbox = path.join(dir, "studio", "sandbox");
+      mkdirSync(sandbox, { recursive: true });
+      writeFileSync(path.join(sandbox, "ohmygame.json"), JSON.stringify({ sandbox: true }));
+      await expect(client(sandbox).run("project_init", {})).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      const sandboxCopy = path.join(dir, "sandbox-copy");
+      await expect(client(dir).run("project_new", { folder: sandboxCopy, from: sandbox })).rejects.toMatchObject({
+        body: { code: "invalid_input" },
+      });
+      expect(existsSync(sandboxCopy)).toBe(false);
+
+      // POSIX directories with trailing spaces are preserved verbatim by cleanUserPath instead of redirecting.
+      if (process.platform !== "win32") {
+        const trimmedDir = path.join(dir, "Game");
+        const trailingDir = path.join(dir, "Game ");
+        mkdirSync(trimmedDir);
+        mkdirSync(trailingDir);
+        expect(cleanUserPath(trailingDir)).toBe(trailingDir);
+        expect(cleanUserPath("Game ", dir)).toBe("Game ");
+      }
+
+      // Windows userHome prefers USERPROFILE over POSIX-style Git Bash HOME while keeping Windows HOME overrides.
+      const prevHome = process.env.HOME;
+      const prevProfile = process.env.USERPROFILE;
+      try {
+        process.env.HOME = "/c/Users/Alice";
+        process.env.USERPROFILE = "C:\\Users\\Alice";
+        expect(userHome("win32")).toBe("C:\\Users\\Alice");
+        process.env.HOME = "C:\\Temp\\TestHome";
+        expect(userHome("win32")).toBe("C:\\Temp\\TestHome");
+      } finally {
+        if (prevHome === undefined) delete process.env.HOME;
+        else process.env.HOME = prevHome;
+        if (prevProfile === undefined) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = prevProfile;
+      }
+
+      // project_new --from strips quotes, skips case-variant .ENV, preserves OhMyGame.json, registers non-missing project, and rolls back cleanly.
+      const src = path.join(dir, "src-game");
+      mkdirSync(src);
+      writeFileSync(path.join(src, "index.html"), "<title>OK</title>");
+      writeFileSync(path.join(src, ".ENV"), "SECRET=1");
+      writeFileSync(path.join(src, "OhMyGame.json"), JSON.stringify({ title: "Preserved" }));
+      const dst = path.join(dir, "dst-game");
+      await client(dir).run("project_new", { folder: `"${dst}"`, from: `"${src}"` });
+      expect(existsSync(path.join(dst, ".ENV"))).toBe(false);
+      expect(existsSync(path.join(dst, "ohmygame.json"))).toBe(true);
+      expect(JSON.parse(readFileSync(path.join(dst, "OhMyGame.json"), "utf8"))).toEqual({ title: "Preserved" });
+      const listed = (await client(dir).run("project_list", {})).data as { projects: { root: string; missing?: boolean }[] };
+      const imported = listed.projects.find((each) => each.root === dst);
+      expect(imported).toBeDefined();
+      expect(imported?.missing).toBeFalsy();
+
+      // Share-state deduplication honors cloud origin + publisherId and handles UTF-8 BOM via core/stored.
+      const published = path.join(dir, "published-game");
+      mkdirSync(path.join(published, ".ohmygame"), { recursive: true });
+      writeFileSync(path.join(published, "index.html"), "<title>Pub</title>");
+      writeFileSync(path.join(published, "ohmygame.json"), "{}\n");
+      const shareRecord = { version: 1, cloud: "https://ohmygame.ai", publisherId: "u1", gameId: "g-shared", title: "Pub", url: "https://ohmygame.ai/g/pub", sharedAt: "2027-01-01T00:00:00Z" };
+      writeFileSync(path.join(published, ".ohmygame", "share.json"), `\uFEFF${JSON.stringify(shareRecord)}`);
+      await client(published).run("project_init", {});
+
+      const sameCloudSrc = path.join(dir, "external-same-cloud");
+      mkdirSync(path.join(sameCloudSrc, ".ohmygame"), { recursive: true });
+      writeFileSync(path.join(sameCloudSrc, "index.html"), "<title>Same</title>");
+      writeFileSync(path.join(sameCloudSrc, ".ohmygame", "share.json"), `\uFEFF${JSON.stringify({ ...shareRecord, cloud: "https://www.ohmygame.ai/" })}`);
+      const sameCloudDst = path.join(dir, "imported-same-cloud");
+      await client(dir).run("project_new", { folder: sameCloudDst, from: sameCloudSrc });
+      expect(existsSync(path.join(sameCloudDst, ".ohmygame", "share.json"))).toBe(false);
+
+      const otherCloudSrc = path.join(dir, "external-other-cloud");
+      mkdirSync(path.join(otherCloudSrc, ".ohmygame"), { recursive: true });
+      writeFileSync(path.join(otherCloudSrc, "index.html"), "<title>Other</title>");
+      writeFileSync(path.join(otherCloudSrc, ".ohmygame", "share.json"), JSON.stringify({ ...shareRecord, cloud: "https://staging.example.com" }));
+      const otherCloudDst = path.join(dir, "imported-other-cloud");
+      await client(dir).run("project_new", { folder: otherCloudDst, from: otherCloudSrc });
+      expect(existsSync(path.join(otherCloudDst, ".ohmygame", "share.json"))).toBe(true);
+
+      // Concurrent imports to the same destination serialize so the losing call never deletes the winner's files.
+      const raceDst = path.join(dir, "race-dst");
+      const raceResults = await Promise.allSettled([
+        client(dir).run("project_new", { folder: raceDst, from: src }),
+        client(dir).run("project_new", { folder: raceDst, from: src }),
+      ]);
+      expect(raceResults.filter((r) => r.status === "fulfilled").length).toBe(1);
+      expect(raceResults.filter((r) => r.status === "rejected").length).toBe(1);
+      expect(existsSync(path.join(raceDst, "index.html"))).toBe(true);
+
+      // Failed import removes a newly created destination folder rather than leaving an empty orphan.
+      const brokenDst = path.join(dir, "broken-dst");
+      await expect(client(dir).run("project_new", { folder: brokenDst, from: path.join(dir, "missing.zip") })).rejects.toThrow();
+      expect(existsSync(brokenDst)).toBe(false);
+
+      // Symlink pointing inside source is still caught by canonical containment check.
+      const alias = path.join(dir, "src-link");
+      symlinkSync(src, alias, "junction");
+      await expect(client(dir).run("project_new", { folder: path.join(alias, "nested"), from: src })).rejects.toMatchObject({
+        body: { code: "invalid_input" },
+      });
+    } finally {
+      await running.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20 });
     }
   });
 });

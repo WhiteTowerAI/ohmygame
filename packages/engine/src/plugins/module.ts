@@ -4,7 +4,7 @@
 // the engine uses them. See docs/plugins.md.
 import { createHash } from "node:crypto";
 import { existsSync, watch } from "node:fs";
-import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -43,7 +43,7 @@ import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { REPOSITORY_NAME_PATTERN } from "../github/commit.ts";
-import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
+import { cleanUserPath, expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
 import { redactSecrets } from "../core/redact.ts";
@@ -853,7 +853,19 @@ export function pluginsModule(): EngineModule {
     };
 
     /** A folder named on the command line, from the caller's folder. */
-    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(given));
+    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(cleanUserPath(given, cwd)));
+
+    /** Resolves `given` to its canonical existing directory for `plugin_dev`, or throws `not_found` / `invalid_input`. */
+    const existingFolder = async (given: string, cwd: string | undefined): Promise<string> => {
+      const target = folderOf(given, cwd);
+      const root = await realpath(target).catch(() => {
+        throw new EngineError("not_found", `No folder ${target}`);
+      });
+      if (!(await stat(root).catch(() => undefined))?.isDirectory()) {
+        throw new EngineError("invalid_input", `${target} is not a folder`);
+      }
+      return root;
+    };
 
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
     const stage = async (
@@ -865,8 +877,9 @@ export function pluginsModule(): EngineModule {
       const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
       const cleanup = () => rm(dir, { recursive: true, force: true });
       try {
-        const trimmed = source.trim();
-        const local = folderOf(trimmed, cwd);
+        const trimmed = cleanUserPath(source, cwd);
+        const local = path.resolve(cwd ?? process.cwd(), expandTilde(trimmed));
+        const isTilde = trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\");
         let root: string;
         let recorded: string;
         // A bundled plugin's name wins over a folder of that name here, and so does OhMyGame's own in the index
@@ -880,11 +893,17 @@ export function pluginsModule(): EngineModule {
         } else if (official) {
           root = await unpack(await downloadPlugin(official, config.get("plugins.download").value), dir, official.id);
           recorded = `market:${official.id}`;
-        } else if (existsSync(local) || trimmed.startsWith(".") || path.isAbsolute(trimmed)) {
-          if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
+        } else if (existsSync(local) || trimmed.startsWith(".") || path.isAbsolute(trimmed) || isTilde) {
+          const info = await stat(local).catch(() => undefined);
+          if (!info) throw new EngineError("not_found", `No folder ${local}`);
+          if (!info.isDirectory()) throw new EngineError("invalid_input", `${local} is not a folder`);
+          const realLocal = await realpath(local);
+          if (!existsSync(path.join(realLocal, MANIFEST))) {
+            throw new EngineError("invalid_input", `No ${MANIFEST} in ${realLocal}`);
+          }
           root = path.join(dir, "plugin");
-          await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
-          recorded = local;
+          await cp(realLocal, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
+          recorded = realLocal;
         } else {
           if (BUNDLED_NAME.test(trimmed))
             throw new EngineError("invalid_input", `${trimmed} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${trimmed} in the plugin index`, { next: "omg plugin list --all" });
@@ -2459,9 +2478,7 @@ export function pluginsModule(): EngineModule {
           reviewId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "Optional review token from the preview step binding approval to the exact reviewed folder" })),
         }),
         preview: async (input, context) => {
-          const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
-            throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
-          });
+          const root = await existingFolder(input.folder, context.cwd);
           const manifest = await readManifest(root);
           runnable(manifest);
           await replaceable(manifest.name, root);
@@ -2498,9 +2515,7 @@ export function pluginsModule(): EngineModule {
           };
         },
         run: async (input, context) => {
-          const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
-            throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
-          });
+          const root = await existingFolder(input.folder, context.cwd);
           let studioRoot: string | undefined;
           if (input.studio) {
             const candidate = await findProject(root);

@@ -9,10 +9,11 @@ import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { pluginCategoryGroup, pluginCategoryName, type PluginCategoryGroup } from "@omg/protocol";
 import { navigate } from "../app.tsx";
-import { inShell, shellInvoke } from "../appearance.ts";
+import { inShell, pickDesktopFolder } from "../appearance.ts";
+import { useFileDrop } from "../file-drop.ts";
 import { engine, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind, useCanManageHost } from "../engine.ts";
 import { allWords, t, type Words, wordsIn } from "../i18n.ts";
-import { shortFolderPath, within } from "../paths.ts";
+import { cleanTypedPath, shortFolderPath, within } from "../paths.ts";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -2939,27 +2940,60 @@ function InstallReviewDialog({
 /** Add a plugin from GitHub or a local folder: what it would reach and keep, then install (or link in dev mode). */
 export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [source, setSource] = useState("");
+  const [sourcePicked, setSourcePicked] = useState(false);
   const [mode, setMode] = useState<"copy" | "dev">("copy");
   const [chosen, setChosen] = useState<{ source: string; dev: boolean }>({ source: "", dev: false });
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState<string>();
+  const [picking, setPicking] = useState(false);
   const [failed, setFailed] = useState<GitHubRetryError>();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
   const desktop = inShell();
   const isFolder = from === "folder";
 
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useFileDrop(dialogRef, {
+    disabled: !isFolder || busy !== undefined || Boolean(preview),
+    onHover: () => {},
+    onDrop: (entries) => {
+      const folder = entries.find((entry) => entry.dir);
+      if (folder) {
+        setSource(folder.path);
+        setSourcePicked(true);
+        setFailed(undefined);
+      }
+    },
+  });
+
   const pickFolder = async () => {
+    if (picking) return;
+    setPicking(true);
     try {
-      const picked = (await shellInvoke("pick_folder", { initial: source.trim() || null })) as string | null;
-      if (picked) { setSource(picked); setFailed(undefined); }
+      const picked = await pickDesktopFolder((sourcePicked ? source : cleanTypedPath(source)) || undefined);
+      if (mounted.current && picked) { setSource(picked); setSourcePicked(true); setFailed(undefined); }
     } catch (cause) {
-      setFailed({ error: cause });
+      if (mounted.current) setFailed({ error: cause });
+    } finally {
+      if (mounted.current) setPicking(false);
     }
   };
   const review = async (target: string, dev: boolean) => {
     setBusy(target);
     setFailed(undefined);
     try {
-      await (dev ? engine.run("plugin_dev", { folder: target }) : engine.run("plugin_add", { source: target }));
+      const result = await (dev ? engine.run("plugin_dev", { folder: target }) : engine.run("plugin_add", { source: target }));
+      const addedName = (result.data as { name?: string } | undefined)?.name;
+      if (addedName) {
+        await onAdded(addedName);
+        return;
+      }
     } catch (cause) {
       if (cause instanceof ConfirmRequired) {
         setChosen({ source: target, dev });
@@ -2984,11 +3018,12 @@ export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder
     }
   };
   const spinner = busy !== undefined ? <Spinner size="md" aria-hidden="true" /> : undefined;
-  const typed = source.trim();
+  const typed = !isFolder ? source.trim() : sourcePicked ? source : cleanTypedPath(source);
   const keys = Object.keys(preview?.keyNotes ?? {});
   return (
     <Dialog
       open
+      panelRef={dialogRef}
       onClose={() => busy === undefined && onClose()}
       size="sm"
       title={preview ? `${titleOf(preview)} ${preview.version}` : t(isFolder ? "plugins.addFolderTitle" : "plugins.addGitHubTitle")}
@@ -3003,7 +3038,7 @@ export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder
               {chosen.dev ? t("plugins.linkDev") : preview.replaces ? t("plugins.replace", { version: preview.replaces }) : t("plugins.install")}
             </Button>
           ) : (
-            <Button variant="primary" type="submit" form="add-plugin" disabled={busy !== undefined || !typed} icon={busy === typed && typed ? spinner : undefined}>
+            <Button variant="primary" type="submit" form="add-plugin" disabled={busy !== undefined || picking || !typed} icon={busy === typed && typed ? spinner : undefined}>
               {t("plugins.review")}
             </Button>
           )}
@@ -3065,9 +3100,9 @@ export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder
           <Field label={t(isFolder ? "plugins.folderPath" : "plugins.githubRepo")} hint={isFolder ? undefined : t("plugins.githubRepoHint")} error={failed && !rateLimitKind(failed.error) ? failure(failed.error) : undefined}>
             {(field) => (
               <div className="plugin-add-source-row">
-                <Input {...field} value={source} onChange={(event) => { setSource(event.target.value); setFailed(undefined); }} placeholder={isFolder ? t("plugins.folderPathPlaceholder") : "https://github.com/owner/repo"} spellCheck={false} disabled={busy !== undefined} />
+                <Input {...field} value={source} onChange={(event) => { setSource(event.target.value); setSourcePicked(false); setFailed(undefined); }} placeholder={isFolder ? t("plugins.folderPathPlaceholder") : "https://github.com/owner/repo"} spellCheck={false} disabled={busy !== undefined} />
                 {isFolder && desktop ? (
-                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy !== undefined} onClick={() => void pickFolder()}>
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy !== undefined || picking} onClick={() => void pickFolder()}>
                     {t("plugins.chooseFolder")}
                   </Button>
                 ) : null}

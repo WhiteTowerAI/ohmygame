@@ -233,22 +233,29 @@ async function fetchExample(home: string, destination: string, base: string, com
 }
 
 /** Copies the example into the empty folder `root`; a built game's output goes into its build folder (defaulting to dist/). */
-export async function copyExample(home: string, base: string, example: Example, root: string, progress: (message: string) => void, fetcher?: typeof fetch): Promise<void> {
+export async function copyExample(home: string, base: string, example: Example, root: string, progress: (message: string) => void, fetcher?: typeof fetch, written?: string[]): Promise<void> {
   const files = await exampleFolder(home, base, example.id, "files", progress, fetcher);
   const built = example.build ? await exampleFolder(home, base, example.id, "play", progress, fetcher) : undefined;
   if (!isExamplesUrl(base)) {
-    await startFrom(files, root, progress, home);
+    await startFrom(files, root, progress, home, undefined, { written });
     if (built && !samePath(built, files)) {
       const relOut = path.relative(files, built);
-      const targetOut = relOut && !relOut.startsWith("..") && !path.isAbsolute(relOut) ? path.join(root, relOut) : path.join(root, "dist");
-      await cp(built, targetOut, { recursive: true });
+      const targetRel = relOut && !relOut.startsWith("..") && !path.isAbsolute(relOut) ? relOut.split(path.sep).join("/") : "dist";
+      await cp(built, path.join(root, ...targetRel.split("/")), { recursive: true, errorOnExist: true, force: false });
+      written?.push(targetRel);
     }
     return;
   }
   await mkdir(root, { recursive: true });
   // Entry by entry: cp counts the folder itself, already there, as a clash.
-  for (const entry of await readdir(files)) await cp(path.join(files, entry), path.join(root, entry), { recursive: true, errorOnExist: true, force: false });
-  if (built) await cp(built, path.join(root, "dist"), { recursive: true });
+  for (const entry of await readdir(files)) {
+    await cp(path.join(files, entry), path.join(root, entry), { recursive: true, errorOnExist: true, force: false });
+    written?.push(entry);
+  }
+  if (built) {
+    await cp(built, path.join(root, "dist"), { recursive: true, errorOnExist: true, force: false });
+    written?.push("dist");
+  }
 }
 
 /**

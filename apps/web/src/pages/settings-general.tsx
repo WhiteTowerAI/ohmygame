@@ -15,18 +15,19 @@ import {
   macWindow,
   onSystemAppearance,
   paletteChoice,
+  pickDesktopFolder,
   setAppIcon,
   setAppearance,
   setChatFont,
   setPalette,
   setZoom,
-  shellInvoke,
   systemAppearance,
   ZOOMS,
   zoomChoice,
 } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
+import { cleanTypedPath } from "../paths.ts";
 import { noteExternalStarVisit, STAR_REPO_URL } from "../star-prompt.ts";
 import { HighlightList } from "../whats-new.tsx";
 import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
@@ -112,22 +113,38 @@ export function General() {
   const currentFolder = folder ?? config.fallback("projects.folder");
   const local = useCanManageHost();
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [pickerError, setPickerError] = useState<string>();
   const [pickerUnavailable, setPickerUnavailable] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const pickFolder = async () => {
+    if (pickingFolder) return;
     setPickingFolder(true);
+    setPickerError(undefined);
+    let chosen: string | null;
     try {
-      const chosen = (await shellInvoke("pick_folder", { initial: currentFolder })) as string | null;
-      if (chosen) await config.change("projects.folder", chosen);
-    } catch {
-      // Picker unavailable on this OS (e.g. missing zenity): fall back to manual text entry.
-      setPickerUnavailable(true);
+      chosen = await pickDesktopFolder(currentFolder);
+    } catch (cause) {
+      if (mounted.current) {
+        setPickerError(failure(cause));
+        // Fall back to manual text entry if the OS picker failed (e.g. missing zenity).
+        setPickerUnavailable(true);
+      }
+      return;
     } finally {
-      setPickingFolder(false);
+      if (mounted.current) setPickingFolder(false);
     }
+    if (mounted.current && chosen) await config.change("projects.folder", chosen);
   };
   return (
     <>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      {pickerError ? <Alert tone="danger" title={pickerError} /> : null}
       <Group>
         <Row title={t("account.language")} compact>
           <Select
@@ -191,7 +208,10 @@ export function General() {
             editable={local}
             loading={!config.loaded}
             placeholder={currentFolder ?? ""}
-            onSave={(next) => config.change("projects.folder", next)}
+            onSave={(next) => {
+              setPickerError(undefined);
+              return config.change("projects.folder", next ? cleanTypedPath(next) : "");
+            }}
           />
         )}
         <FileHistoryAutoClear />

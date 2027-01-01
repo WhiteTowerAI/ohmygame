@@ -732,6 +732,7 @@ export function Dialog({
   nav,
   className,
   backdropClassName,
+  panelRef,
   children,
 }: {
   open: boolean;
@@ -744,9 +745,18 @@ export function Dialog({
   className?: string;
   /** Extra class on the backdrop, e.g. `ui-backdrop-viewer` to stack media viewers above Windows window controls. */
   backdropClassName?: string;
+  /** Optional ref to the dialog panel container (e.g. for dialog-wide native OS file-drop targets). */
+  panelRef?: RefObject<HTMLDivElement | null>;
   children?: ReactNode;
 }) {
   const panel = useModal(open, onClose);
+  const setPanel = useCallback(
+    (node: HTMLDivElement | null) => {
+      panel.current = node;
+      if (panelRef) panelRef.current = node;
+    },
+    [panel, panelRef],
+  );
   const id = useId();
   const hasNav = Boolean(nav && nav.total > 1);
   const onPrev = nav?.onPrev;
@@ -781,7 +791,7 @@ export function Dialog({
       }}
     >
       <div
-        ref={panel}
+        ref={setPanel}
         tabIndex={-1}
         className={`ui-dialog ui-dialog-${size}${className ? ` ${className}` : ""}`}
         role="dialog"

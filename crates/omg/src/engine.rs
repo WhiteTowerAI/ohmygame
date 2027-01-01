@@ -161,9 +161,18 @@ pub fn home() -> PathBuf {
     user_dir().unwrap_or_default().join(".ohmygame")
 }
 
-/// The person's own folder: `HOME`, or `USERPROFILE` on Windows.
+/// The person's own folder: `HOME`, or `USERPROFILE` on Windows (avoiding POSIX-style Git Bash `HOME` like `/c/Users/...`).
 pub fn user_dir() -> Option<PathBuf> {
-    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
+    let home = env::var_os("HOME").filter(|value| !value.is_empty());
+    #[cfg(windows)]
+    if let Some(ref candidate) = home {
+        if candidate.to_string_lossy().starts_with('/') {
+            if let Some(profile) = env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+                return Some(PathBuf::from(profile));
+            }
+        }
+    }
+    home.or_else(|| env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// Writes `text` to `temporary`, then renames it over `file`, on Windows waiting out a program that holds `file` open

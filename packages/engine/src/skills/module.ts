@@ -1,6 +1,6 @@
 // The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts.
 import { createHash } from "node:crypto";
-import { expandTilde, isWithinPath, nameProblem, relativePath, samePath } from "../core/relative.ts";
+import { cleanUserPath, expandTilde, isWithinPath, nameProblem, relativePath, samePath } from "../core/relative.ts";
 import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, watch } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -168,8 +168,10 @@ function claimSkillStudioFolder(home: string, baseSlug: string): Promise<string>
 
 /** Resolves and validates a Skill folder or collection folder for `skill_check` and `skill_dev`. */
 async function checkedSkillTarget(folder: string, cwd: string | undefined) {
-  const target = path.resolve(cwd ?? process.cwd(), expandTilde(folder));
-  if (!existsSync(target)) throw new EngineError("not_found", `No folder ${target}`);
+  const target = path.resolve(cwd ?? process.cwd(), expandTilde(cleanUserPath(folder, cwd)));
+  const info = await stat(target).catch(() => undefined);
+  if (!info) throw new EngineError("not_found", `No folder ${target}`);
+  if (!info.isDirectory()) throw new EngineError("invalid_input", `${target} is not a folder`);
   return { target, result: checkSkillFolder(await realpath(target)) };
 }
 
@@ -919,12 +921,15 @@ export function skillsModule(): EngineModule {
             const { skills } = choose(staged, input.names, home, place);
             const folders = await install(home, place, staged, skills, input.replace ?? false);
             notifyChanged(place.scope === "project" ? place.root : undefined);
+            // A page's uploaded ZIP (PUT /v1/uploads) is removed once installed cleanly, keeping it available for retries on failure.
+            const resolved = path.resolve(context.cwd ?? process.cwd(), expandTilde(cleanUserPath(input.source, context.cwd)));
+            const uploadsDir = path.join(home, UPLOADS);
+            const realResolved = await realpath(resolved).catch(() => resolved);
+            const realUploads = await realpath(uploadsDir).catch(() => uploadsDir);
+            if (samePath(path.dirname(realResolved), realUploads)) rmSync(realResolved, { force: true });
             return { text: `Installed ${skills.map((skill) => skill.name).join(", ")} ${where(place)}`, data: { place: place.scope, skills: skills.map((skill, at) => ({ name: skill.name, folder: folders[at] })) } };
           } finally {
             staged.done();
-            // A page's uploaded ZIP (PUT /v1/uploads) is consumed once when installed.
-            const resolved = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.source));
-            if (path.dirname(resolved) === path.join(home, UPLOADS)) rmSync(resolved, { force: true });
           }
         },
       }),

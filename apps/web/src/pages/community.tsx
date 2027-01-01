@@ -11,7 +11,7 @@ import { inShell, shellInvoke } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
 import { communityInFlight, communityKeptAt, creatorCacheKey, type DeploymentStatus, isFaultyGame, syncMyGamesFaults, useFaultyGamesCount } from "../community-faults.tsx";
 import { isComposing } from "../keys.ts";
-import { engine, projectClient, projectDisplayName } from "../engine.ts";
+import { engine, isGameProject, projectClient, projectDisplayName } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, TriangleAlert, Upload } from "../icons.ts";
@@ -920,7 +920,7 @@ function EditGame({
 }) {
   const form = useId();
   const projects = useProjects();
-  const localProjects = (projects ?? []).filter((each) => !each.missing && !each.plugin);
+  const localProjects = (projects ?? []).filter((each) => !each.missing && isGameProject(each));
   const [pickedProject, setPickedProject] = useState("");
   const [title, setTitle] = useState(game.title);
   const [description, setDescription] = useState(game.description ?? "");

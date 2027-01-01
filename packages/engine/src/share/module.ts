@@ -55,20 +55,44 @@ const PAGE_NAME_RULES = "Use 3 to 32 lowercase letters, digits and hyphens, star
 // compat: since 0.0.0-beta.6.4, remove from 0.0.0-beta.8 and 2027-01-24. Normalizes trailing slashes and accepts 0.0.0-beta.5.15 move-over apex/www cloud origins in share.json.
 const PRODUCTION_CLOUD_ALIASES = new Set(["https://ohmygame.ai", "https://www.ohmygame.ai"]);
 
+function normalizeCloudOrigin(origin: string | undefined): string {
+  if (typeof origin !== "string") return "";
+  const trimmed = origin.trim().replace(/\/+$/, "");
+  return PRODUCTION_CLOUD_ALIASES.has(trimmed) ? PRODUCTION_CLOUD : trimmed;
+}
+
 function matchesCloudOrigin(saved: string | undefined, current: string): boolean {
-  if (typeof saved !== "string") return false;
-  const a = saved.trim().replace(/\/+$/, "");
-  const b = current.trim().replace(/\/+$/, "");
-  return Boolean(a) && (a === b || (b === PRODUCTION_CLOUD && PRODUCTION_CLOUD_ALIASES.has(a)));
+  const a = normalizeCloudOrigin(saved);
+  const b = normalizeCloudOrigin(current);
+  return Boolean(a) && a === b;
 }
 
 const stateFile = (root: string) => path.join(root, ".ohmygame", "share.json");
 
+async function readStoredShare(root: string) {
+  const text = await readFile(stateFile(root), "utf8").catch(() => undefined);
+  return parseStored(text, undefined as Shared | undefined, (value) =>
+    value.version === 1 && typeof value.gameId === "string" && typeof value.url === "string" ? (value as unknown as Shared) : undefined,
+  );
+}
+
+/** Reads a project's `.ohmygame/share.json` via `parseStored` without throwing on unreadable files (for import deduplication). */
+export async function readShareState(root: string): Promise<Shared | undefined> {
+  return (await readStoredShare(root)).value;
+}
+
+/** Whether two share records bind the same game on the same cloud origin and publisher account. */
+export function sameShareBinding(left: Shared, right: Shared): boolean {
+  return (
+    left.gameId === right.gameId &&
+    (left.publisherId ?? "") === (right.publisherId ?? "") &&
+    normalizeCloudOrigin(left.cloud) === normalizeCloudOrigin(right.cloud)
+  );
+}
+
 /** The last share; a share.json this version can't read stops sharing, which would list the game again. */
 async function readShared(root: string): Promise<Shared | undefined> {
-  const text = await readFile(stateFile(root), "utf8").catch(() => undefined);
-  const stored = parseStored(text, undefined as Shared | undefined, (value) =>
-    value.version === 1 && typeof value.gameId === "string" && typeof value.url === "string" ? (value as unknown as Shared) : undefined);
+  const stored = await readStoredShare(root);
   refuseUnreadable(stored, ".ohmygame/share.json");
   return stored.value;
 }
