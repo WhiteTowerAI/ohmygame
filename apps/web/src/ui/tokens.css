@@ -47,6 +47,7 @@
   --color-stage: var(--gray-1);
   --color-surface: var(--gray-2);
   --color-surface-raised: var(--gray-3);
+  --color-float: var(--color-surface-raised);
   --color-fill: var(--gray-3);
   --color-hover: var(--gray-4);
   --color-selected: var(--gray-5);
@@ -242,6 +243,7 @@
   --gray-12: #161616;
 
   --color-canvas: var(--gray-1);
+  --color-float: var(--color-surface);
   --color-hover: rgb(0 0 0 / 4%);
   --color-selected: rgb(0 0 0 / 6%);
   --color-border: rgb(0 0 0 / 10%);

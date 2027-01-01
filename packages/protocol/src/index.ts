@@ -1391,6 +1391,78 @@ export const ENDPOINT_FILE = "run/endpoint.json";
 export const LOCK_FILE = "run/engine.lock";
 export const CATALOG_FILE = "catalog.json";
 
+/** Curated 58 semantic `<omg-icon>` names shipped by `@ohmygame/plugin-ui` v1 (single source of truth for SDK, lint, and Skill). */
+export const PLUGIN_UI_ICONS = [
+  // Basic actions (6)
+  "plus",
+  "minus",
+  "x",
+  "check",
+  "more",
+  "search",
+  // Navigation (7)
+  "chevron-down",
+  "chevron-up",
+  "chevron-left",
+  "chevron-right",
+  "arrow-left",
+  "arrow-right",
+  "swap",
+  // Editing (8)
+  "refresh",
+  "reset",
+  "undo",
+  "redo",
+  "copy",
+  "duplicate",
+  "trash",
+  "pencil",
+  // Files and integration (9)
+  "folder-open",
+  "file-plus",
+  "save",
+  "import",
+  "download",
+  "upload",
+  "external-link",
+  "paperclip",
+  "message-circle",
+  // Creative tools (11)
+  "image",
+  "camera",
+  "pointer",
+  "hand",
+  "move",
+  "grip-vertical",
+  "brush",
+  "palette",
+  "scissors",
+  "layers",
+  "grid-lines",
+  // View controls (8)
+  "eye",
+  "eye-off",
+  "grid",
+  "list",
+  "maximize",
+  "minimize",
+  "sliders",
+  "settings",
+  // Playback (6)
+  "play",
+  "pause",
+  "stop",
+  "repeat",
+  "volume",
+  "mute",
+  // Feedback (3)
+  "info",
+  "warning",
+  "help",
+] as const;
+
+export type PluginUiIconName = (typeof PLUGIN_UI_ICONS)[number];
+
 /** `plugin.changed`: a plugin linked with `omg plugin dev` loaded again after its files changed; its pages show it anew. */
 export interface PluginChangedEvent {
   name: string;

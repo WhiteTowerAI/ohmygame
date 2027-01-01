@@ -95,13 +95,30 @@ export type PageReply =
   /** Something the page subscribed to happened. */
   | ({ omg: "event" } & PageEvent);
 
-/** The runtime host bridge exposed on `window.omg` (and exported from `/_ohmygame/ui/1/index.js`). */
+/** Options for `omg.toast(message, options)`. */
+export interface OmgToastOptions {
+  tone?: "neutral" | "info" | "good" | "warning" | "bad";
+  /** Display duration in milliseconds (clamped to 800–10000; default 2400). */
+  duration?: number;
+}
+
+/** Options for `omg.confirm(options)` (iframe-local confirmation dialog). */
+export interface OmgConfirmOptions {
+  heading: string;
+  description?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  /** Styles the confirm button as danger and focuses Cancel by default. */
+  danger?: boolean;
+}
+
+/** The runtime host bridge exposed on `window.omg` when loading `<script type="module" src="/_ohmygame/ui/1/index.js"></script>`. */
 export interface OmgBridge {
   call<T = CallResult>(entry: string, input?: unknown, options?: ((progress: Progress) => void) | { onProgress?: (progress: Progress) => void }): Promise<T>;
   file(path: string): Promise<ProjectFile>;
   fileUrl(path: string): Promise<string>;
   store: {
-    get<T = unknown>(key: string): Promise<T | undefined>;
+    get<T = unknown>(key: string): Promise<T | null | undefined>;
     get(): Promise<Record<string, unknown>>;
     set<T = unknown>(key: string, value: T): Promise<T>;
     remove(key: string): Promise<void>;
@@ -116,5 +133,7 @@ export interface OmgBridge {
   drag(element: HTMLElement, source: (() => PageDropItem | null | undefined) | PageDropItem): () => void;
   menu(event: MouseEvent, items: ContextMenuItem[]): void;
   menu(x: number, y: number, items: ContextMenuItem[]): void;
+  toast(message: string, options?: OmgToastOptions): void;
+  confirm(options: OmgConfirmOptions): Promise<boolean>;
   closeMenu(): void;
 }

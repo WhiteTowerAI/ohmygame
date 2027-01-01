@@ -6,14 +6,10 @@
   overscroll-behavior: contain;
   padding: var(--space-1);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
+  background: var(--color-float);
   box-shadow: var(--shadow-float);
   font-size: var(--text-md);
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
-}
-
-[data-appearance="light"] .ui-popover {
-  background: var(--color-surface);
 }
 
 /* Menus and popovers grow out of their trigger (useAnchoredPosition sets the
@@ -361,14 +357,10 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   max-width: min(360px, calc(100vw - var(--space-4) * 2));
   padding: 11px 14px;
   border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
+  background: var(--color-float);
   box-shadow: var(--shadow-float);
   pointer-events: auto;
   animation: ui-toast-in 260ms var(--ease-spring);
-}
-
-[data-appearance="light"] .ui-toast {
-  background: var(--color-surface);
 }
 
 .ui-toast.is-leaving {

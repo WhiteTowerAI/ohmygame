@@ -1,6 +1,7 @@
 // Controls: buttons, command buttons, and collapsible content.
 import { OmgElement, css, define, text } from "./base.js";
 import { host } from "./bridge.js";
+import { createIconSvg } from "./icon.js";
 
 const BUTTON = css(`
   :host { display: inline-flex; vertical-align: middle; width: fit-content; max-width: 100%; }
@@ -10,16 +11,21 @@ const BUTTON = css(`
     height: 32px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md);
     background: var(--_button-background, var(--color-hover)); color: var(--color-text);
     font: inherit; font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer;
-    transition: background var(--duration-fast), opacity var(--duration-fast);
+    transition: background var(--duration-fast), color var(--duration-fast), opacity var(--duration-fast), transform var(--duration-fast) var(--ease-out);
   }
   :host([size="sm"]) button { height: 26px; padding: 0 var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-sm); gap: var(--space-1); }
   :host([icon]) button { width: 32px; padding: 0; }
   :host([size="sm"][icon]) button { width: 26px; padding: 0; }
-  button:not(:disabled):hover { background: var(--color-selected); }
+  :host([icon][busy]) .label { display: none; }
+  .label { display: inline-flex; align-items: center; justify-content: center; gap: inherit; min-width: 0; }
+  button:not(:disabled):not([aria-busy="true"]):hover { background: var(--color-selected); }
+  button:not(:disabled):not([aria-busy="true"]):active { transform: scale(0.97); transition-duration: 60ms; }
+  button[aria-pressed="true"] { background: var(--color-selected); color: var(--color-text); }
   :host([variant="primary"]) button { background: var(--color-ink); color: var(--color-on-ink); }
-  :host([variant="primary"]) button:not(:disabled):hover { background: var(--color-ink); opacity: 0.88; }
-  :host([variant="ghost"]) button { background: transparent; }
-  :host([variant="ghost"]) button:not(:disabled):hover { background: var(--color-hover); }
+  :host([variant="primary"]) button:not(:disabled):not([aria-busy="true"]):hover { background: var(--color-ink); opacity: 0.88; }
+  :host([variant="ghost"]) button { background: transparent; color: var(--color-text-secondary); }
+  :host([variant="ghost"]) button:not(:disabled):not([aria-busy="true"]):hover { background: var(--color-hover); color: var(--color-text); }
+  :host([variant="ghost"]) button[aria-pressed="true"] { background: var(--color-selected); color: var(--color-text); }
   :host([variant="danger"]) button { color: var(--color-danger); }
   button:disabled { opacity: 0.4; cursor: default; }
   button[aria-busy="true"] { opacity: 0.7; cursor: progress; }
@@ -28,7 +34,8 @@ const BUTTON = css(`
 /**
  * `<omg-button variant="secondary|primary|ghost|danger" size="md|sm" icon full disabled busy>`:
  * the app's button. Primary is ink; there is one per view. A busy button shows a
- * spinner and takes no clicks.
+ * spinner and takes no clicks. Forward `aria-label` on icon-only buttons and
+ * `aria-pressed` on toggle buttons.
  *
  * @attr {"secondary" | "primary" | "ghost" | "danger"} variant - Secondary by default.
  * @attr {"md" | "sm"} size - Medium (32px) by default; `sm` is 26px for compact toolbars and rows.
@@ -36,17 +43,19 @@ const BUTTON = css(`
  * @attr {boolean} full - Stretches to 100% width of its container.
  * @attr {boolean} disabled - Takes no clicks.
  * @attr {boolean} busy - Shows a spinner and takes no clicks.
+ * @attr {string} aria-label - Accessible name, required for icon-only buttons.
+ * @attr {"true" | "false" | "mixed"} aria-pressed - Toggle state, forwarded to the native button.
  * @prop {boolean} disabled - The `disabled` attribute.
  * @prop {boolean} busy - The `busy` attribute.
- * @slot - The label.
+ * @slot - The label or `<omg-icon>`.
  * @part button - The button.
  * @part spinner - The spinner shown while busy.
  */
 class OmgButton extends OmgElement {
-  static observedAttributes = ["variant", "disabled", "busy"];
+  static observedAttributes = ["disabled", "busy", "aria-label", "aria-pressed"];
   static delegatesFocus = true;
   static styles = [BUTTON];
-  static template = `<button part="button" type="button"><span class="spinner" part="spinner" hidden></span><slot></slot></button>`;
+  static template = `<button part="button" type="button"><span class="spinner" part="spinner" hidden></span><span class="label"><slot></slot></span></button>`;
 
   constructor() {
     super();
@@ -94,6 +103,11 @@ class OmgButton extends OmgElement {
     button.setAttribute("aria-busy", String(this.busy));
     // A busy button keeps its focus, so it stays enabled but inert.
     button.setAttribute("aria-disabled", String(this.#inactive()));
+    for (const attr of ["aria-label", "aria-pressed"]) {
+      const val = this.getAttribute(attr);
+      if (val === null) button.removeAttribute(attr);
+      else button.setAttribute(attr, val);
+    }
     this.part("spinner").hidden = !this.busy;
   }
 }
@@ -131,21 +145,21 @@ class OmgDisclosure extends OmgElement {
       button:not(:disabled):hover { background: color-mix(in srgb, var(--color-hover) 60%, transparent); }
       button:disabled { opacity: 0.4; cursor: default; }
       .heading { min-width: 0; overflow-wrap: anywhere; }
-      /* Centre the SVG's visible strokes in an 8px track, matching the status dot. */
-      .icon { width: 14px; height: 14px; justify-self: center; color: var(--color-text-secondary); transform: rotate(-90deg); transition: transform var(--duration-fast); }
+      .icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; justify-self: center; color: var(--color-text-secondary); transform: rotate(-90deg); transition: transform var(--duration-fast); }
       :host([open]) .icon { transform: rotate(0deg); }
       .body { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; padding-top: var(--space-2); padding-inline-start: var(--space-4); }
     `),
   ];
   static template = `
     <button part="button" type="button" aria-expanded="false" aria-controls="body">
-      <svg class="icon" part="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+      <span class="icon" part="icon" aria-hidden="true"></span>
       <span class="heading" part="heading"></span>
     </button>
     <div id="body" class="body" part="body" hidden><slot></slot></div>`;
 
   constructor() {
     super();
+    this.part("icon").append(createIconSvg(this.ownerDocument, "chevron-down", "sm"));
     this.part("button").addEventListener("click", () => {
       if (this.disabled) return;
       this.open = !this.open;
@@ -218,7 +232,7 @@ class OmgCommandButton extends OmgButton {
     BUTTON,
     css(`
       :host { flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
-      button { width: auto; }
+      :host(:not([full])) button { width: auto; }
       .progress { color: var(--color-text-secondary); }
       .error { color: var(--color-danger); white-space: pre-wrap; overflow-wrap: anywhere; }
     `),

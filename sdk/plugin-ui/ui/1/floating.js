@@ -6,7 +6,7 @@ export const FLOATING = css(`
   .floating {
     position: fixed; inset: auto; margin: 0; border: 0; padding: var(--space-1);
     max-width: calc(100vw - 16px); max-height: min(420px, calc(100dvh - 16px)); overflow: auto;
-    border-radius: var(--radius-lg); background: var(--color-surface-raised);
+    border-radius: var(--radius-lg); background: var(--color-float, var(--color-surface-raised));
     color: var(--color-text); box-shadow: var(--shadow-float); font: inherit;
   }
   .floating:focus { outline: none; }
@@ -30,7 +30,11 @@ export class Floating {
       return;
     }
     this.panel.hidden = false;
-    this.panel.showPopover();
+    try {
+      this.panel.showPopover?.();
+    } catch {
+      this.panel.style.zIndex = "1000";
+    }
     opened.push(this);
     const dismissOutside = (event) => {
       if (opened.at(-1) === this && !event.composedPath().includes(this.host))
@@ -44,12 +48,16 @@ export class Floating {
       }
     };
     const position = () => this.position();
+    const onScroll = (event) => {
+      if (event.target instanceof Node && this.panel.contains(event.target)) return;
+      this.position();
+    };
     const win = this.host.ownerDocument.defaultView;
     const resized = new ResizeObserver(position);
     resized.observe(this.anchor);
     resized.observe(this.panel);
     win.addEventListener("resize", position);
-    win.addEventListener("scroll", position, true);
+    win.addEventListener("scroll", onScroll, true);
     this.host.ownerDocument.addEventListener(
       "pointerdown",
       dismissOutside,
@@ -62,7 +70,7 @@ export class Floating {
     this.stop = () => {
       resized.disconnect();
       win.removeEventListener("resize", position);
-      win.removeEventListener("scroll", position, true);
+      win.removeEventListener("scroll", onScroll, true);
       this.host.ownerDocument.removeEventListener(
         "pointerdown",
         dismissOutside,
@@ -113,7 +121,11 @@ export class Floating {
   hide() {
     this.stop?.();
     this.stop = undefined;
-    if (this.panel.isConnected && !this.panel.hidden) this.panel.hidePopover();
+    if (this.panel.isConnected && !this.panel.hidden) {
+      try {
+        this.panel.hidePopover?.();
+      } catch {}
+    }
     this.panel.hidden = true;
   }
 }

@@ -11,12 +11,26 @@
           "name": "OmgButton",
           "tagName": "omg-button",
           "customElement": true,
-          "description": "`<omg-button variant=\"secondary|primary|ghost|danger\" disabled busy>`: the app's button. Primary is ink; there is one per view. A busy button shows a spinner and takes no clicks.",
+          "description": "`<omg-button variant=\"secondary|primary|ghost|danger\" size=\"md|sm\" icon full disabled busy>`: the app's button. Primary is ink; there is one per view. A busy button shows a spinner and takes no clicks. Forward `aria-label` on icon-only buttons and `aria-pressed` on toggle buttons.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
           },
           "attributes": [
+            {
+              "name": "aria-label",
+              "description": "Accessible name, required for icon-only buttons.",
+              "type": {
+                "text": "string"
+              }
+            },
+            {
+              "name": "aria-pressed",
+              "description": "Toggle state, forwarded to the native button.",
+              "type": {
+                "text": "\"true\" | \"false\" | \"mixed\""
+              }
+            },
             {
               "name": "busy",
               "description": "Shows a spinner and takes no clicks.",
@@ -82,7 +96,7 @@
           "slots": [
             {
               "name": "",
-              "description": "The label."
+              "description": "The label or `<omg-icon>`."
             }
           ],
           "cssParts": [
@@ -188,12 +202,34 @@
           "name": "OmgCommandButton",
           "tagName": "omg-command-button",
           "customElement": true,
-          "description": "`<omg-command-button command input variant concurrent quiet>`: runs one of the plugin's commands, by its manifest id, when clicked. `input` is JSON, or set the `input` property. While it runs, the button is busy and shows the command's progress beside it, and other command buttons wait unless they are `concurrent`. A failure shows beside it unless it is `quiet`, and is its `error` attribute until the next run, so a page that draws the button again can pass it on. Events: `omg-command-start` (cancelable, before it runs), `omg-command-result` with `detail.result`, and `omg-command-error` with `detail.error`, cancelable to show the failure yourself.",
+          "description": "`<omg-command-button command input variant concurrent quiet>`: runs an entry by its full name (`<plugin>_<entry>`, `-` as `_`) when clicked. `input` is JSON, or set the `input` property. While it runs, the button is busy and shows the command's progress beside it, and other command buttons wait unless they are `concurrent`. A failure shows beside it unless it is `quiet`, and is its `error` attribute until the next run, so a page that draws the button again can pass it on. Events: `omg-command-start` (cancelable, before it runs), `omg-command-result` with `detail.result`, and `omg-command-error` with `detail.error`, cancelable to show the failure yourself.",
           "superclass": {
             "name": "OmgButton",
             "module": "ui/1/controls.js"
           },
           "attributes": [
+            {
+              "name": "aria-label",
+              "description": "Accessible name, required for icon-only buttons.",
+              "type": {
+                "text": "string"
+              },
+              "inheritedFrom": {
+                "name": "OmgButton",
+                "module": "ui/1/controls.js"
+              }
+            },
+            {
+              "name": "aria-pressed",
+              "description": "Toggle state, forwarded to the native button.",
+              "type": {
+                "text": "\"true\" | \"false\" | \"mixed\""
+              },
+              "inheritedFrom": {
+                "name": "OmgButton",
+                "module": "ui/1/controls.js"
+              }
+            },
             {
               "name": "busy",
               "description": "Shows a spinner and takes no clicks.",
@@ -207,7 +243,7 @@
             },
             {
               "name": "command",
-              "description": "The command's id in the manifest.",
+              "description": "The entry's full name (`<plugin>_<entry>`, or an entry in `uses`).",
               "type": {
                 "text": "string"
               }
@@ -238,6 +274,28 @@
               }
             },
             {
+              "name": "full",
+              "description": "Stretches to 100% width of its container.",
+              "type": {
+                "text": "boolean"
+              },
+              "inheritedFrom": {
+                "name": "OmgButton",
+                "module": "ui/1/controls.js"
+              }
+            },
+            {
+              "name": "icon",
+              "description": "Square icon button (32×32, or 26×26 when `size=\"sm\"`).",
+              "type": {
+                "text": "boolean"
+              },
+              "inheritedFrom": {
+                "name": "OmgButton",
+                "module": "ui/1/controls.js"
+              }
+            },
+            {
               "name": "input",
               "description": "The command's input, as JSON.",
               "type": {
@@ -249,6 +307,17 @@
               "description": "Doesn't show a failure beside it.",
               "type": {
                 "text": "boolean"
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (32px) by default; `sm` is 26px for compact toolbars and rows.",
+              "type": {
+                "text": "\"md\" | \"sm\""
+              },
+              "inheritedFrom": {
+                "name": "OmgButton",
+                "module": "ui/1/controls.js"
               }
             },
             {
@@ -333,7 +402,7 @@
           "slots": [
             {
               "name": "",
-              "description": "The label."
+              "description": "The label or `<omg-icon>`."
             }
           ],
           "cssParts": [
@@ -656,6 +725,10 @@
             {
               "name": "heading",
               "description": "The title."
+            },
+            {
+              "name": "icon",
+              "description": "The tone's icon; hidden when plain."
             },
             {
               "name": "message",
@@ -1033,6 +1106,13 @@
               }
             },
             {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
               "name": "label",
               "description": "Shown with it.",
               "type": {
@@ -1133,14 +1213,20 @@
               "description": "The label's text."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         },
         {
           "kind": "class",
           "name": "OmgSlider",
           "tagName": "omg-slider",
           "customElement": true,
-          "description": "`<omg-slider label min max step value>`: a native range with a numeric readout. The browser bounds and steps the value. Input fires while adjusting; change fires when committed. Programmatic changes are silent.",
+          "description": "`<omg-slider label min max step value unit>`: a native range with a numeric readout. The browser bounds and steps the value. Input fires while adjusting; change fires when committed. Programmatic changes are silent.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
@@ -1175,6 +1261,13 @@
               }
             },
             {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
               "name": "label",
               "description": "Shown with it.",
               "type": {
@@ -1200,6 +1293,13 @@
               "description": "Increment; defaults to 1.",
               "type": {
                 "text": "number | \"any\""
+              }
+            },
+            {
+              "name": "unit",
+              "description": "Optional suffix appended to the readout and aria-valuetext (e.g. `\"%\"` or `\"px\"`).",
+              "type": {
+                "text": "string"
               }
             },
             {
@@ -1263,7 +1363,13 @@
               "description": "Current numeric value."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         },
         {
           "kind": "class",
@@ -1302,6 +1408,13 @@
               "description": "A line under it; an error takes its place.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
               }
             },
             {
@@ -1372,14 +1485,20 @@
               "description": "The radio group."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         },
         {
           "kind": "class",
           "name": "OmgCombobox",
           "tagName": "omg-combobox",
           "customElement": true,
-          "description": "`<omg-combobox label value>` with `<option>` children: a searchable choice. Query text never changes the committed value until an enabled option is picked. Closing discards the query. Options can be replaced asynchronously; set `manual-filter` when the caller filters them remotely.",
+          "description": "`<omg-combobox label value size>` with `<option>` children: a searchable choice. Query text never changes the committed value until an enabled option is picked. Closing discards the query. Options can be replaced asynchronously; set `manual-filter` when the caller filters them remotely.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
@@ -1421,6 +1540,13 @@
               }
             },
             {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
               "name": "label",
               "description": "Shown with it.",
               "type": {
@@ -1453,6 +1579,13 @@
               "description": "Text shown with no selection.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (32px) by default; `sm` is 26px.",
+              "type": {
+                "text": "\"md\" | \"sm\""
               }
             },
             {
@@ -1540,14 +1673,20 @@
               "description": "Loading or empty message."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         },
         {
           "kind": "class",
           "name": "OmgInput",
           "tagName": "omg-input",
           "customElement": true,
-          "description": "`<omg-input label value type placeholder hint error>`: one line of text.",
+          "description": "`<omg-input label value type size placeholder hint error>`: one line of text.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
@@ -1579,6 +1718,13 @@
               "description": "A line under it; an error takes its place.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
               }
             },
             {
@@ -1614,6 +1760,13 @@
               "description": "Can be read and copied, not changed.",
               "type": {
                 "text": "boolean"
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (32px) by default; `sm` is 26px.",
+              "type": {
+                "text": "\"md\" | \"sm\""
               }
             },
             {
@@ -1697,7 +1850,13 @@
               "description": "The label's text."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         },
         {
           "kind": "class",
@@ -1736,6 +1895,13 @@
               "description": "A line under it; an error takes its place.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
               }
             },
             {
@@ -1823,7 +1989,13 @@
               "description": "The native textarea."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         },
         {
           "kind": "class",
@@ -1869,6 +2041,13 @@
               "description": "A line under it; an error takes its place.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
               }
             },
             {
@@ -1934,6 +2113,11 @@
               "description": "The plugin's brand colour, for the switch when on."
             },
             {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            },
+            {
               "name": "--omg-on-accent",
               "description": "The colour of the thumb when on."
             }
@@ -1983,6 +2167,13 @@
               "description": "A line under it; an error takes its place.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
               }
             },
             {
@@ -2048,6 +2239,11 @@
               "description": "The plugin's brand colour, for the box when checked."
             },
             {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            },
+            {
               "name": "--omg-on-accent",
               "description": "The colour of the check."
             }
@@ -2058,7 +2254,7 @@
           "name": "OmgSelect",
           "tagName": "omg-select",
           "customElement": true,
-          "description": "`<omg-select label value hint error disabled>` with `<option>` children: the app's dropdown. Its list stays inside the panel and scrolls.",
+          "description": "`<omg-select label value size hint error disabled>` with `<option>` children: the app's dropdown. Uses a custom popover listbox so WebKit and Chromium render the same panel-styled menu instead of falling back to OS-native popups.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
@@ -2093,10 +2289,24 @@
               }
             },
             {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
               "name": "label",
               "description": "Shown with it.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (32px) by default; `sm` is 26px.",
+              "type": {
+                "text": "\"md\" | \"sm\""
               }
             },
             {
@@ -2152,18 +2362,36 @@
               "description": "The label's text."
             },
             {
+              "name": "options",
+              "description": "Listbox."
+            },
+            {
+              "name": "panel",
+              "description": "Floating list surface."
+            },
+            {
               "name": "select",
-              "description": "The native select."
+              "description": "The trigger button."
+            },
+            {
+              "name": "value",
+              "description": "The chosen option's label."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         },
         {
           "kind": "class",
           "name": "OmgSegmented",
           "tagName": "omg-segmented",
           "customElement": true,
-          "description": "`<omg-segmented label value hint error disabled>` with `<option>` children: a few choices side by side, all in view. Arrow keys move between them.",
+          "description": "`<omg-segmented label value size hint error disabled>` with `<option>` children: a few choices side by side, all in view. Arrow keys move between them. Put `data-icon=\"<icon-name>\"` on an `<option>` for an icon mode switcher whose text stays the accessible name and tooltip.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
@@ -2198,10 +2426,24 @@
               }
             },
             {
+              "name": "inline",
+              "description": "Places label and control on one compact inspector row.",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
               "name": "label",
               "description": "Shown with it.",
               "type": {
                 "text": "string"
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (26px choices) by default; `sm` is 22px for compact toolbars and inspectors.",
+              "type": {
+                "text": "\"md\" | \"sm\""
               }
             },
             {
@@ -2265,7 +2507,13 @@
               "description": "The row of choices."
             }
           ],
-          "cssProperties": []
+          "cssProperties": [
+            {
+              "name": "--omg-label-width",
+              "default": "82px",
+              "description": "Label column width when `inline` is set."
+            }
+          ]
         }
       ],
       "exports": [
@@ -2353,6 +2601,73 @@
     },
     {
       "kind": "javascript-module",
+      "path": "ui/1/icon.js",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "OmgIcon",
+          "tagName": "omg-icon",
+          "customElement": true,
+          "description": "`<omg-icon name size=\"xs|sm|md|lg\">`: draws one of OhMyGame's native Solar Linear interface icons on a 24×24 grid with optical stroke scaling, inheriting `currentColor`. Decorative (`aria-hidden`) by default; set `label` or `aria-label` when standalone and meaningful.",
+          "superclass": {
+            "name": "HTMLElement",
+            "package": "global:"
+          },
+          "attributes": [
+            {
+              "name": "aria-label",
+              "description": "Optional accessible name for a standalone meaningful icon.",
+              "type": {
+                "text": "string"
+              }
+            },
+            {
+              "name": "label",
+              "description": "Optional accessible name for a standalone meaningful icon.",
+              "type": {
+                "text": "string"
+              }
+            },
+            {
+              "name": "name",
+              "description": "Canonical icon name from OhMyGame's icon catalog.",
+              "type": {
+                "text": "\"plus\" | \"minus\" | \"x\" | \"check\" | \"more\" | \"search\" | \"chevron-down\" | \"chevron-up\" | \"chevron-left\" | \"chevron-right\" | \"arrow-left\" | \"arrow-right\" | \"swap\" | \"refresh\" | \"reset\" | \"undo\" | \"redo\" | \"copy\" | \"duplicate\" | \"trash\" | \"pencil\" | \"folder-open\" | \"file-plus\" | \"save\" | \"import\" | \"download\" | \"upload\" | \"external-link\" | \"paperclip\" | \"message-circle\" | \"image\" | \"camera\" | \"pointer\" | \"hand\" | \"move\" | \"grip-vertical\" | \"brush\" | \"palette\" | \"scissors\" | \"layers\" | \"grid-lines\" | \"eye\" | \"eye-off\" | \"grid\" | \"list\" | \"maximize\" | \"minimize\" | \"sliders\" | \"settings\" | \"play\" | \"pause\" | \"stop\" | \"repeat\" | \"volume\" | \"mute\" | \"info\" | \"warning\" | \"help\""
+              }
+            },
+            {
+              "name": "size",
+              "description": "Glyph size in pixels: `xs` (12), `sm` (14), `md` (16, default), `lg` (20).",
+              "type": {
+                "text": "\"xs\" | \"sm\" | \"md\" | \"lg\""
+              }
+            }
+          ],
+          "members": [],
+          "events": [],
+          "slots": [],
+          "cssParts": [
+            {
+              "name": "svg",
+              "description": "The rendered SVG glyph."
+            }
+          ],
+          "cssProperties": []
+        }
+      ],
+      "exports": [
+        {
+          "kind": "custom-element-definition",
+          "name": "omg-icon",
+          "declaration": {
+            "name": "OmgIcon",
+            "module": "ui/1/icon.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "ui/1/layout.js",
       "declarations": [
         {
@@ -2429,7 +2744,7 @@
           "name": "OmgPanel",
           "tagName": "omg-panel",
           "customElement": true,
-          "description": "`<omg-panel flush>`: a full-height tool or browser panel shell with an edge-to-edge sticky top toolbar (`slot=\"header\"`), an independently scrolling main region, and an optional docked bottom detail/action bar (`slot=\"footer\"`).",
+          "description": "`<omg-panel flush>`: a full-height tool or browser panel shell with an edge-to-edge sticky top toolbar (`slot=\"header\"`), an independently scrolling main region, and an optional docked bottom detail/action bar (`slot=\"footer\"`). Use `<omg-panel>` for interactive project dock panels (400–520px wide) and `<omg-page>` for document or multi-step setup views.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
@@ -2447,23 +2762,19 @@
           "events": [],
           "slots": [
             {
-              "name": "header",
-              "description": "Sticky top toolbar controls."
-            },
-            {
               "name": "",
               "description": "The scrollable main content."
             },
             {
               "name": "footer",
-              "description": "Optional docked bottom detail drawer or status bar; hidden automatically when empty or `[hidden]`."
+              "description": "Optional docked bottom detail drawer or status bar; hidden automatically when empty or when its slotted child is `[hidden]`."
+            },
+            {
+              "name": "header",
+              "description": "Sticky top toolbar controls (`omg-input` grows to fill; selects, segments and buttons keep intrinsic width)."
             }
           ],
           "cssParts": [
-            {
-              "name": "header",
-              "description": "The sticky top toolbar."
-            },
             {
               "name": "body",
               "description": "The scrollable content region."
@@ -2471,6 +2782,10 @@
             {
               "name": "footer",
               "description": "The docked bottom region."
+            },
+            {
+              "name": "header",
+              "description": "The sticky top toolbar."
             }
           ],
           "cssProperties": []
@@ -2680,7 +2995,7 @@
             },
             {
               "name": "min",
-              "description": "The narrowest a column gets, in pixels; 240 by default.",
+              "description": "The narrowest a column gets, in pixels; 150 by default.",
               "type": {
                 "text": "number"
               }
@@ -2982,6 +3297,14 @@
         },
         {
           "kind": "custom-element-definition",
+          "name": "omg-panel",
+          "declaration": {
+            "name": "OmgPanel",
+            "module": "ui/1/layout.js"
+          }
+        },
+        {
+          "kind": "custom-element-definition",
           "name": "omg-section",
           "declaration": {
             "name": "OmgSection",
@@ -3106,6 +3429,13 @@
               }
             },
             {
+              "name": "loading",
+              "description": "Loading strategy; `lazy` by default, `eager` for primary stage artwork.",
+              "type": {
+                "text": "\"lazy\" | \"eager\""
+              }
+            },
+            {
               "name": "pixelated",
               "description": "Scales pixel art without smoothing it.",
               "type": {
@@ -3208,6 +3538,13 @@
             {
               "name": "alt",
               "description": "What the picture shows, when the name doesn't say; empty by default.",
+              "type": {
+                "text": "string"
+              }
+            },
+            {
+              "name": "aria-label",
+              "description": "Accessible name when `heading` is omitted (falls back to `alt`).",
               "type": {
                 "text": "string"
               }
@@ -3586,6 +3923,13 @@
               }
             },
             {
+              "name": "label",
+              "description": "Alias for `heading`.",
+              "type": {
+                "text": "string"
+              }
+            },
+            {
               "name": "name",
               "description": "What `value` on the `omg-tabs` calls it; unique among its tabs.",
               "type": {
@@ -3647,6 +3991,13 @@
               }
             },
             {
+              "name": "icon",
+              "description": "Compact square icon trigger (32×32, or 26×26 when `size=\"sm\"`).",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
               "name": "label",
               "description": "Trigger and panel accessible name.",
               "type": {
@@ -3665,6 +4016,13 @@
               "description": "Preferred placement, bottom-start by default.",
               "type": {
                 "text": "\"bottom-start\" | \"bottom-end\" | \"top-start\" | \"top\" | \"bottom\""
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (30px) trigger by default; `sm` is 26px.",
+              "type": {
+                "text": "\"md\" | \"sm\""
               }
             }
           ],
@@ -3694,7 +4052,7 @@
             },
             {
               "name": "trigger",
-              "description": "Optional text or decorative icon inside the trigger; no interactive children."
+              "description": "Optional text or `<omg-icon>` inside the trigger; no interactive children."
             }
           ],
           "cssParts": [
@@ -3732,6 +4090,13 @@
               }
             },
             {
+              "name": "icon",
+              "description": "Compact square icon trigger (32×32, or 26×26 when `size=\"sm\"`).",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
               "name": "label",
               "description": "Trigger and panel accessible name.",
               "type": {
@@ -3750,6 +4115,13 @@
               "description": "Preferred placement, bottom-start by default.",
               "type": {
                 "text": "\"bottom-start\" | \"bottom-end\" | \"top-start\" | \"top\" | \"bottom\""
+              }
+            },
+            {
+              "name": "size",
+              "description": "Medium (30px) trigger by default; `sm` is 26px.",
+              "type": {
+                "text": "\"md\" | \"sm\""
               }
             }
           ],
@@ -3790,7 +4162,7 @@
           "slots": [
             {
               "name": "trigger",
-              "description": "Optional text or decorative icon inside the trigger; no interactive children."
+              "description": "Optional text or `<omg-icon>` inside the trigger; no interactive children."
             }
           ],
           "cssParts": [
@@ -3814,7 +4186,7 @@
           "name": "OmgTooltip",
           "tagName": "omg-tooltip",
           "customElement": true,
-          "description": "`<omg-tooltip content>` around a focusable control: a brief non-interactive hint immediately on hover or focus. Activation and Esc dismiss it. The text is also attached as aria-description to the actual focused control, across custom-element shadow roots, preserving any existing description.",
+          "description": "`<omg-tooltip content>` around a focusable control: a brief non-interactive hint on hover (warm-grouped across sibling toolbar controls) or keyboard focus. Activation and Esc dismiss it. When the hint adds information beyond the control's accessible name, it is attached as `aria-description`.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
@@ -3856,12 +4228,19 @@
           "name": "OmgDialog",
           "tagName": "omg-dialog",
           "customElement": true,
-          "description": "`<omg-dialog heading open>`: custom modal content inside the plugin iframe. Native dialog owns focus trapping and Escape; content remains mounted. Programmatic open changes are silent. Simple host confirmations still use ui.confirm.",
+          "description": "`<omg-dialog heading size open>`: custom modal content inside the plugin iframe. Native dialog owns focus trapping and Escape; content remains mounted. Programmatic open changes are silent.",
           "superclass": {
             "name": "HTMLElement",
             "package": "global:"
           },
           "attributes": [
+            {
+              "name": "aria-label",
+              "description": "Accessible name when no visible heading is set.",
+              "type": {
+                "text": "string"
+              }
+            },
             {
               "name": "close-label",
               "description": "Close button name; defaults to Close.",
@@ -3888,6 +4267,13 @@
               "description": "Shows the modal.",
               "type": {
                 "text": "boolean"
+              }
+            },
+            {
+              "name": "size",
+              "description": "Max width: `sm` (420px), `md` (520px, default), or `lg` (680px).",
+              "type": {
+                "text": "\"sm\" | \"md\" | \"lg\""
               }
             }
           ],

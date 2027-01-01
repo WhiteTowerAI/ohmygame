@@ -1,7 +1,9 @@
 // How plugin pages and components talk to OhMyGame across the sandboxed iframe boundary (`docs/plugins.md`).
-// `<omg-command-button>` and `<omg-image file>` use `host` below; plugin scripts use `window.omg` (or import `omg`
-// from `/_ohmygame/ui/1/index.js`) so pages don't hand-roll postMessage correlation, pointer-capture dragging, or
-// context-menu positioning.
+// `<omg-command-button>` and `<omg-image file>` use `host` below; plugin scripts use `window.omg` (provided by
+// `<script type="module" src="/_ohmygame/ui/1/index.js"></script>`) so pages don't hand-roll postMessage correlation,
+// pointer-capture dragging, context-menu positioning, transient toasts, or local confirmations.
+import { uiText } from "./base.js";
+import { showToast } from "./feedback.js";
 
 /** @typedef {(progress: { command?: string; message?: string; fraction?: number }) => void} Watcher */
 
@@ -109,7 +111,7 @@ function ensureMenu() {
   ul.className = "omg-menu";
   ul.setAttribute("role", "menu");
   ul.hidden = true;
-  ul.style.cssText = "position:fixed;z-index:1000;min-width:156px;font-size:var(--text-sm,12px);user-select:none;-webkit-user-select:none;";
+  ul.style.cssText = "position:fixed;z-index:1000;min-width:156px;max-height:min(360px,calc(100dvh - 16px));overflow:auto;font-size:var(--text-sm,12px);user-select:none;-webkit-user-select:none;";
   document.body.append(ul);
   contextMenu = ul;
   if (!menuBound) {
@@ -129,15 +131,22 @@ function ensureMenu() {
       const at = items.indexOf(/** @type {Element} */ (document.activeElement));
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
-        const next = items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
-        /** @type {HTMLElement | undefined} */ (next)?.focus();
+        const nextIndex = at < 0 ? (event.key === "ArrowDown" ? 0 : items.length - 1) : (at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        /** @type {HTMLElement | undefined} */ (items[nextIndex])?.focus();
       } else if ((event.key === "Enter" || event.key === " ") && at >= 0) {
         event.preventDefault();
         /** @type {HTMLElement} */ (items[at]).click();
       }
     });
     addEventListener("blur", closeMenu);
-    addEventListener("scroll", closeMenu, true);
+    addEventListener(
+      "scroll",
+      (event) => {
+        if (contextMenu && event.target instanceof Node && contextMenu.contains(event.target)) return;
+        closeMenu();
+      },
+      true,
+    );
   }
   return ul;
 }
@@ -366,6 +375,62 @@ export const omg = {
     const y = Math.min(rawY, Math.max(8, innerHeight - rect.height - 8));
     ul.style.left = `${x}px`;
     ul.style.top = `${y}px`;
+  },
+  /**
+   * Shows a brief, non-blocking toast inside the plugin iframe without stealing focus.
+   * @param {string} message
+   * @param {{ tone?: "neutral" | "info" | "good" | "warning" | "bad"; duration?: number }} [options]
+   */
+  toast(message, options = undefined) {
+    showToast(message, options);
+  },
+  /**
+   * Opens an iframe-local confirmation dialog reusing `<omg-dialog size="sm">`.
+   * Resolves `true` on confirmation and `false` on Cancel, Escape, or backdrop click.
+   * Never replaces OhMyGame's host approval checks for paid, public, or AI operations.
+   * @param {{ heading: string; description?: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean }} options
+   * @returns {Promise<boolean>}
+   */
+  confirm(options) {
+    if (typeof document === "undefined" || !document.body) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      const dialog = document.createElement("omg-dialog");
+      dialog.setAttribute("size", "sm");
+      dialog.setAttribute("heading", String(options?.heading ?? ""));
+      if (options?.description) dialog.setAttribute("description", String(options.description));
+
+      const cancel = document.createElement("omg-button");
+      cancel.setAttribute("slot", "footer");
+      cancel.setAttribute("variant", "secondary");
+      cancel.textContent = options?.cancelLabel || uiText(document, "cancel");
+
+      const confirm = document.createElement("omg-button");
+      confirm.setAttribute("slot", "footer");
+      confirm.setAttribute("variant", options?.danger ? "danger" : "primary");
+      confirm.textContent = options?.confirmLabel || uiText(document, "confirm");
+      // Destructive confirmations default focus to Cancel so Enter cannot delete by accident.
+      if (options?.danger) cancel.setAttribute("autofocus", "");
+      else confirm.setAttribute("autofocus", "");
+
+      const finish = (accepted) => {
+        if (settled) return;
+        settled = true;
+        dialog.removeAttribute("open");
+        dialog.remove();
+        resolve(accepted);
+      };
+      cancel.addEventListener("click", () => finish(false));
+      confirm.addEventListener("click", () => finish(true));
+      dialog.addEventListener("omg-close", (event) => {
+        event.preventDefault();
+        finish(false);
+      });
+
+      dialog.append(cancel, confirm);
+      document.body.append(dialog);
+      dialog.setAttribute("open", "");
+    });
   },
   closeMenu,
 };

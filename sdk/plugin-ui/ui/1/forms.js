@@ -1,7 +1,9 @@
 // Forms: what a person fills in. Each control is a native one in the app's
 // look, and carries its own label, hint and error.
-import { OmgElement, css, define, text, uiText } from "./base.js";
+import { OmgElement, css, define, text, uiText, warnOnce } from "./base.js";
 import { Floating, FLOATING } from "./floating.js";
+import { createIconSvg } from "./icon.js";
+import { ICONS } from "./icon-data.js";
 
 const FIELD = css(`
   :host { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; max-width: 100%; }
@@ -10,6 +12,13 @@ const FIELD = css(`
   .hint, .error { margin: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
   .hint { color: var(--color-text-secondary); }
   .error { color: var(--color-danger); }
+  :host([inline]) .field {
+    display: grid; grid-template-columns: minmax(0, var(--omg-label-width, 82px)) minmax(0, 1fr);
+    align-items: center; column-gap: var(--space-2); row-gap: 0;
+  }
+  :host([inline]) .field:has(.label[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  :host([inline]) .label:not([hidden]) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :host([inline]) .hint, :host([inline]) .error { padding-inline-start: calc(var(--omg-label-width, 82px) + var(--space-2)); }
 `);
 
 /** The surface a person types or chooses on. */
@@ -44,8 +53,10 @@ const field = (control) => `<label class="field" part="field"><span class="label
  * @attr {string} label - Shown with it.
  * @attr {string} hint - A line under it; an error takes its place.
  * @attr {string} error - What's wrong with its value.
+ * @attr {boolean} inline - Places label and control on one compact inspector row.
  * @attr {boolean} disabled - Can't be changed.
  * @attr {string} aria-label - Its name, without a label.
+ * @cssprop [--omg-label-width=82px] - Label column width when `inline` is set.
  * @fires change - The person changed it.
  * @fires input - The person is changing it.
  * @part field - The label around it.
@@ -194,7 +205,9 @@ class OmgToggle extends OmgField {
   static styles = [
     FIELD,
     css(`
-      .field { flex-direction: row; align-items: center; gap: var(--space-2); cursor: pointer; }
+      .field { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); cursor: pointer; }
+      :host([inline]) .field { display: flex; align-items: center; gap: var(--space-2); }
+      :host([inline]) .hint, :host([inline]) .error { padding-inline-start: 0; }
       :host([disabled]) .field { cursor: default; }
       .label { color: var(--color-text); font-size: inherit; }
       input { flex: none; appearance: none; margin: 0; cursor: inherit; }
@@ -263,8 +276,8 @@ class OmgCheckbox extends OmgToggle {
   static styles = [
     ...OmgToggle.styles,
     css(`
-      .field { flex-direction: row-reverse; justify-content: flex-end; }
-      .hint, .error { padding-left: calc(16px + var(--space-2)); }
+      .field, :host([inline]) .field { flex-direction: row-reverse; justify-content: flex-end; }
+      .hint, .error, :host([inline]) .hint, :host([inline]) .error { padding-inline-start: calc(16px + var(--space-2)); }
       input {
         display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px;
         background: var(--color-stage); box-shadow: inset 0 0 0 1px var(--color-border-strong);
@@ -353,7 +366,7 @@ class OmgSelect extends OmgChoice {
       }
       .option.active { background: var(--color-hover); }
       .option[aria-disabled="true"] { color: var(--color-text-tertiary); cursor: default; }
-      .check { color: var(--color-text-secondary); font-size: var(--text-sm); }
+      .check { display: inline-flex; align-items: center; color: var(--color-text-secondary); }
     `),
   ];
   static template =
@@ -400,7 +413,9 @@ class OmgSelect extends OmgChoice {
             ? enabled[0]
             : event.key === "End"
               ? enabled.at(-1)
-              : (enabled[(current + (event.key === "ArrowDown" ? 1 : -1) + enabled.length) % enabled.length] ?? -1);
+              : current === -1
+                ? (event.key === "ArrowDown" ? enabled[0] : enabled.at(-1))
+                : (enabled[(current + (event.key === "ArrowDown" ? 1 : -1) + enabled.length) % enabled.length] ?? -1);
         this.#mark();
         this.part("options").children[this.#active]?.scrollIntoView({ block: "nearest" });
         return;
@@ -503,8 +518,7 @@ class OmgSelect extends OmgChoice {
         if (item.value === current) {
           const check = document.createElement("span");
           check.className = "check";
-          check.textContent = "✓";
-          check.setAttribute("aria-hidden", "true");
+          check.append(createIconSvg(this.ownerDocument, "check", "sm"));
           option.append(check);
         }
         option.addEventListener("click", () => this.#pick(index));
@@ -578,7 +592,8 @@ class OmgRadioChoice extends OmgChoice {
         radio.value = source.value;
         radio.checked = source.value === chosen;
         radio.dataset.disabled = source.disabled ? "true" : "";
-        label.append(radio, this.optionContent(source));
+        radio.addEventListener("focus", () => label.scrollIntoView({ block: "nearest", inline: "nearest" }));
+        label.append(radio, this.optionContent(source, label));
         return label;
       }),
     );
@@ -607,9 +622,12 @@ class OmgRadioChoice extends OmgChoice {
 }
 
 /**
- * `<omg-segmented label value hint error disabled>` with `<option>` children: a
- * few choices side by side, all in view. Arrow keys move between them.
+ * `<omg-segmented label value size hint error disabled>` with `<option>` children: a
+ * few choices side by side, all in view. Arrow keys move between them. Put
+ * `data-icon="<icon-name>"` on an `<option>` for an icon mode switcher whose text
+ * stays the accessible name and tooltip.
  *
+ * @attr {"md" | "sm"} size - Medium (26px choices) by default; `sm` is 22px for compact toolbars and inspectors.
  * @part segments - The row of choices.
  * @part segment - One choice.
  */
@@ -620,12 +638,19 @@ class OmgSegmented extends OmgRadioChoice {
     FIELD,
     css(`
       :host { align-items: flex-start; }
-      .segments { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--color-fill, var(--color-hover)); }
+      :host([inline]) { align-items: stretch; }
+      .segments { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--color-fill, var(--color-hover)); justify-self: start; }
+      :host([size="sm"]) .segments { padding: 2px; border-radius: var(--radius-sm); }
       .segments::-webkit-scrollbar { display: none; }
       label.choice {
-        position: relative; display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
+        position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
         color: var(--color-text-secondary); font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast);
       }
+      :host([size="sm"]) label.choice { height: 22px; padding: 0 8px; font-size: var(--text-sm); border-radius: calc(var(--radius-sm) - 1px); }
+      label.choice:has(.seg-icon) { padding: 0 7px; }
+      :host([size="sm"]) label.choice:has(.seg-icon) { padding: 0 5px; }
+      .seg-icon { display: inline-flex; align-items: center; justify-content: center; }
+      .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
       label.choice:hover { color: var(--color-text); }
       label.choice:has(:checked) { background: var(--color-segment, var(--color-surface)); box-shadow: var(--shadow-segment, var(--shadow-hairline)); color: var(--color-text); }
       label.choice:has(:focus-visible) { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: -2px; }
@@ -635,6 +660,23 @@ class OmgSegmented extends OmgRadioChoice {
   ];
   static template = `<div class="field" part="field"><span class="label" id="label" part="label"></span><div class="segments" part="segments" role="radiogroup"></div></div>${AFTER_FIELD}`;
 
+  optionContent(source, choiceLabel) {
+    const iconName = source.dataset.icon?.trim();
+    if (!iconName) return super.optionContent(source);
+    if (!Object.hasOwn(ICONS, iconName)) {
+      warnOnce(`omg-segmented:icon:${iconName}`, `<omg-segmented>: unknown data-icon "${iconName}".`);
+    }
+    const trimmed = source.textContent.trim();
+    if (choiceLabel && trimmed) choiceLabel.title = trimmed;
+    const wrap = document.createElement("span");
+    wrap.className = "seg-icon";
+    wrap.append(createIconSvg(this.ownerDocument, iconName, "sm"));
+    const label = document.createElement("span");
+    label.className = "sr-only";
+    label.textContent = source.textContent;
+    wrap.append(label);
+    return wrap;
+  }
 }
 
 /**
@@ -674,7 +716,7 @@ class OmgRadioGroup extends OmgRadioChoice {
 }
 
 /**
- * `<omg-slider label min max step value>`: a native range with a numeric readout.
+ * `<omg-slider label min max step value unit>`: a native range with a numeric readout.
  * The browser bounds and steps the value. Input fires while adjusting; change
  * fires when committed. Programmatic changes are silent.
  *
@@ -682,20 +724,23 @@ class OmgRadioGroup extends OmgRadioChoice {
  * @attr {number} max - Range end; defaults to 100.
  * @attr {number | "any"} step - Increment; defaults to 1.
  * @attr {number} value - Current value; defaults to the native range midpoint.
+ * @attr {string} unit - Optional suffix appended to the readout and aria-valuetext (e.g. `"%"` or `"px"`).
  * @prop {number} value - Current bounded numeric value.
  * @part input - Native range control.
  * @part output - Current numeric value.
  */
 class OmgSlider extends OmgField {
-  static observedAttributes = [...OmgField.observedAttributes, "min", "max", "step", "value"];
+  static observedAttributes = [...OmgField.observedAttributes, "min", "max", "step", "value", "unit"];
   static control = "input";
   static styles = [FIELD, css(`
-    .slider { display: flex; align-items: center; gap: var(--space-3); min-height: 28px; }
-    input { flex: 1; min-width: 0; height: 4px; margin: 0; border-radius: 2px; appearance: none; cursor: pointer; background: linear-gradient(to right, var(--omg-accent, var(--color-accent)) var(--fill), var(--color-border-strong) var(--fill)); }
-    input::-webkit-slider-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--omg-accent, var(--color-accent)); box-shadow: 0 0 0 3px var(--color-surface); appearance: none; }
-    input::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--omg-accent, var(--color-accent)); box-shadow: 0 0 0 3px var(--color-surface); }
+    .slider { display: flex; align-items: center; gap: var(--space-2); min-height: 28px; min-width: 0; }
+    input { flex: 1; min-width: 0; height: 26px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
+    input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--omg-accent, var(--color-accent)) var(--fill), var(--color-border-strong) var(--fill)); }
+    input::-moz-range-track { height: 4px; border: 0; border-radius: 2px; background: linear-gradient(to right, var(--omg-accent, var(--color-accent)) var(--fill), var(--color-border-strong) var(--fill)); }
+    input::-webkit-slider-thumb { width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--omg-accent, var(--color-accent)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-app) 30%, transparent), 0 1px 2px rgb(0 0 0 / 24%); appearance: none; }
+    input::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--omg-accent, var(--color-accent)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-app) 30%, transparent), 0 1px 2px rgb(0 0 0 / 24%); }
     input:disabled { cursor: default; opacity: 0.4; }
-    output { min-width: 36px; color: var(--color-text-secondary); font-family: var(--font-mono); font-size: var(--text-sm); text-align: right; }
+    output { min-width: 34px; color: var(--color-text-secondary); font-family: var(--font-mono); font-size: var(--text-sm); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
   `)];
   static template = field(`<span class="slider"><input type="range" id="range" part="input"><output for="range" part="output" aria-hidden="true"></output></span>`);
 
@@ -714,17 +759,22 @@ class OmgSlider extends OmgField {
     const max = input.max.trim() && Number.isFinite(Number(input.max)) ? Number(input.max) : 100;
     const percent = max > min ? Math.max(0, Math.min(100, (this.value - min) / (max - min) * 100)) : 0;
     input.style.setProperty("--fill", `${percent}%`);
-    this.part("output").textContent = input.value;
+    const unit = this.getAttribute("unit") ?? "";
+    const formatted = `${input.value}${unit}`;
+    this.part("output").textContent = formatted;
+    if (unit) input.setAttribute("aria-valuetext", formatted);
+    else input.removeAttribute("aria-valuetext");
   }
 }
 
 
 /**
- * `<omg-combobox label value>` with `<option>` children: a searchable choice.
+ * `<omg-combobox label value size>` with `<option>` children: a searchable choice.
  * Query text never changes the committed value until an enabled option is
  * picked. Closing discards the query. Options can be replaced asynchronously;
  * set `manual-filter` when the caller filters them remotely.
  *
+ * @attr {"md" | "sm"} size - Medium (32px) by default; `sm` is 26px.
  * @attr {string} placeholder - Text shown with no selection.
  * @attr {boolean} loading - Shows loading-label; disables picking stale options.
  * @attr {boolean} manual-filter - The caller filters options using omg-query.
@@ -744,10 +794,13 @@ class OmgCombobox extends OmgChoice {
   static styles = [FIELD, BOX, FLOATING, css(`
     .input-wrap { position: relative; }
     input { height: 32px; padding-inline-end: 28px !important; }
+    :host([size="sm"]) input { height: 26px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
     .caret { position: absolute; right: 11px; top: 12px; width: 6px; height: 6px; rotate: 45deg; border: solid var(--color-text-tertiary); border-width: 0 1.5px 1.5px 0; pointer-events: none; }
+    :host([size="sm"]) .caret { top: 9px; }
     .option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 30px; padding: 5px var(--space-2); border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
     .option.active { background: var(--color-hover); }
     .option[aria-disabled="true"] { color: var(--color-text-tertiary); cursor: default; }
+    .check { display: inline-flex; align-items: center; color: var(--color-text-secondary); }
     .status { padding: var(--space-2); color: var(--color-text-tertiary); font-size: var(--text-sm); }
   `)];
   static template = field(`<span class="input-wrap"><input class="box" part="input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="options" autocomplete="off"><span class="caret" aria-hidden="true"></span></span>`) + `<div class="floating" part="panel" popover="manual" hidden><div id="options" part="options" role="listbox"></div><div class="status" part="status" role="status" hidden></div></div>`;
@@ -781,8 +834,15 @@ class OmgCombobox extends OmgChoice {
       event.preventDefault();
       this.#show();
       const enabled = this.#filtered.map((item, index) => item.disabled ? -1 : index).filter((index) => index !== -1);
+      if (!enabled.length) return;
       const current = enabled.indexOf(this.#active);
-      this.#active = event.key === "Home" ? enabled[0] : event.key === "End" ? enabled.at(-1) : enabled[(current + (event.key === "ArrowDown" ? 1 : -1) + enabled.length) % enabled.length] ?? -1;
+      this.#active = event.key === "Home"
+        ? enabled[0]
+        : event.key === "End"
+          ? enabled.at(-1)
+          : current === -1
+            ? (event.key === "ArrowDown" ? enabled[0] : enabled.at(-1))
+            : (enabled[(current + (event.key === "ArrowDown" ? 1 : -1) + enabled.length) % enabled.length] ?? -1);
       this.#mark();
       this.part("options").children[this.#active]?.scrollIntoView({ block: "nearest" });
     });
@@ -798,12 +858,23 @@ class OmgCombobox extends OmgChoice {
   #display() {
     const selected = this.#sources.find((item) => item.value === this.value);
     if (selected) this.#chosenLabel = { value: selected.value, label: selected.textContent };
-    if (!this.#open) this.control.value = this.#chosenLabel?.value === this.value ? this.#chosenLabel.label : this.value;
+    const committed = this.#chosenLabel?.value === this.value ? this.#chosenLabel.label : this.value;
+    if (!this.#open) {
+      this.control.value = committed;
+      this.control.placeholder = this.getAttribute("placeholder") || "";
+    } else {
+      // Keep the committed choice visibly readable as placeholder while filtering from empty query.
+      this.control.placeholder = committed || this.getAttribute("placeholder") || "";
+    }
   }
   #show() {
     if (this.hasAttribute("disabled")) return;
     const opening = !this.#open;
-    if (opening) { this.#open = true; this.control.value = this.#query; }
+    if (opening) {
+      this.#open = true;
+      this.control.value = this.#query;
+      this.#display();
+    }
     this.control.setAttribute("aria-expanded", "true");
     this.#draw();
     this.floating.show();
@@ -821,10 +892,13 @@ class OmgCombobox extends OmgChoice {
   #pick(index) {
     const option = this.#filtered[index];
     if (!option || option.disabled || this.hasAttribute("disabled") || this.hasAttribute("loading")) return;
+    const changed = this.value !== option.value;
     this.value = option.value;
     this.#close();
-    this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    this.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    if (changed) {
+      this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      this.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    }
   }
   #draw() {
     const oldValue = this.#filtered[this.#active]?.value;
@@ -841,7 +915,12 @@ class OmgCombobox extends OmgChoice {
       const label = document.createElement("span");
       label.textContent = item.textContent;
       option.append(label);
-      if (item.value === this.value) { const check = document.createElement("span"); check.textContent = "✓"; check.setAttribute("aria-hidden", "true"); option.append(check); }
+      if (item.value === this.value) {
+        const check = document.createElement("span");
+        check.className = "check";
+        check.append(createIconSvg(this.ownerDocument, "check", "sm"));
+        option.append(check);
+      }
       option.addEventListener("click", () => this.#pick(index));
       option.addEventListener("pointermove", () => { if (!item.disabled) { this.#active = index; this.#mark(); } });
       return option;
@@ -900,6 +979,7 @@ class OmgFilePicker extends OmgField {
     .drop { color: var(--color-text-tertiary); font-size: var(--text-sm); }
     :host([disabled]) .dropzone { opacity: 0.4; cursor: default; background: transparent; }
     .selection { display: flex; align-items: flex-start; gap: var(--space-2); }
+    :host([inline]) .selection { grid-column: 2; }
     ul { flex: 1; min-width: 0; margin: 0; padding: 0; list-style: none; font-size: var(--text-sm); overflow-wrap: anywhere; }
     button { border: 0; border-radius: var(--radius-md); padding: 3px var(--space-2); background: transparent; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); cursor: pointer; }
     button:hover { background: var(--color-hover); color: var(--color-text); }

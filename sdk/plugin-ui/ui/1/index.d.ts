@@ -2,7 +2,68 @@
 
 import type { OmgBridge } from "../../index.d.ts";
 
-/** `<omg-button variant="secondary|primary|ghost|danger" size="md|sm" icon full disabled busy>`: the app's button. Primary is ink; there is one per view. A busy button shows a spinner and takes no clicks. */
+/** Canonical icon names accepted by `<omg-icon name>` and `<option data-icon>`. */
+export type OmgIconName =
+  | "plus"
+  | "minus"
+  | "x"
+  | "check"
+  | "more"
+  | "search"
+  | "chevron-down"
+  | "chevron-up"
+  | "chevron-left"
+  | "chevron-right"
+  | "arrow-left"
+  | "arrow-right"
+  | "swap"
+  | "refresh"
+  | "reset"
+  | "undo"
+  | "redo"
+  | "copy"
+  | "duplicate"
+  | "trash"
+  | "pencil"
+  | "folder-open"
+  | "file-plus"
+  | "save"
+  | "import"
+  | "download"
+  | "upload"
+  | "external-link"
+  | "paperclip"
+  | "message-circle"
+  | "image"
+  | "camera"
+  | "pointer"
+  | "hand"
+  | "move"
+  | "grip-vertical"
+  | "brush"
+  | "palette"
+  | "scissors"
+  | "layers"
+  | "grid-lines"
+  | "eye"
+  | "eye-off"
+  | "grid"
+  | "list"
+  | "maximize"
+  | "minimize"
+  | "sliders"
+  | "settings"
+  | "play"
+  | "pause"
+  | "stop"
+  | "repeat"
+  | "volume"
+  | "mute"
+  | "info"
+  | "warning"
+  | "help";
+
+/** `<omg-button variant="secondary|primary|ghost|danger" size="md|sm" icon full disabled busy>`: the app's button. Primary is ink; there is one per view. A busy button shows a spinner and takes no clicks. Forward `aria-label` on icon-only buttons and `aria-pressed` on toggle buttons. */
 export interface OmgButtonElement extends HTMLElement {
   /** The `busy` attribute. */
   busy: boolean;
@@ -12,6 +73,10 @@ export interface OmgButtonElement extends HTMLElement {
 
 /** The attributes of `<omg-button>`, as a page writes them. */
 export interface OmgButtonAttributes {
+  /** Accessible name, required for icon-only buttons. */
+  "aria-label"?: string;
+  /** Toggle state, forwarded to the native button. */
+  "aria-pressed"?: "true" | "false" | "mixed";
   /** Shows a spinner and takes no clicks. */
   busy?: boolean;
   /** Takes no clicks. */
@@ -20,7 +85,7 @@ export interface OmgButtonAttributes {
   full?: boolean;
   /** Square icon button (32×32, or 26×26 when `size="sm"`). */
   icon?: boolean;
-  /** Medium (32px) by default; `sm` is 26px. */
+  /** Medium (32px) by default; `sm` is 26px for compact toolbars and rows. */
   size?: "md" | "sm";
   /** Secondary by default. */
   variant?: "secondary" | "primary" | "ghost" | "danger";
@@ -44,7 +109,7 @@ export interface OmgDisclosureAttributes {
   open?: boolean;
 }
 
-/** `<omg-command-button command input variant concurrent quiet>`: runs one of the plugin's commands, by its manifest id, when clicked. `input` is JSON, or set the `input` property. While it runs, the button is busy and shows the command's progress beside it, and other command buttons wait unless they are `concurrent`. A failure shows beside it unless it is `quiet`, and is its `error` attribute until the next run, so a page that draws the button again can pass it on. Events: `omg-command-start` (cancelable, before it runs), `omg-command-result` with `detail.result`, and `omg-command-error` with `detail.error`, cancelable to show the failure yourself. */
+/** `<omg-command-button command input variant concurrent quiet>`: runs an entry by its full name (`<plugin>_<entry>`, `-` as `_`) when clicked. `input` is JSON, or set the `input` property. While it runs, the button is busy and shows the command's progress beside it, and other command buttons wait unless they are `concurrent`. A failure shows beside it unless it is `quiet`, and is its `error` attribute until the next run, so a page that draws the button again can pass it on. Events: `omg-command-start` (cancelable, before it runs), `omg-command-result` with `detail.result`, and `omg-command-error` with `detail.error`, cancelable to show the failure yourself. */
 export interface OmgCommandButtonElement extends OmgButtonElement {
   /** The command's input; it takes the place of the attribute. */
   input: unknown;
@@ -54,9 +119,13 @@ export interface OmgCommandButtonElement extends OmgButtonElement {
 
 /** The attributes of `<omg-command-button>`, as a page writes them. */
 export interface OmgCommandButtonAttributes {
+  /** Accessible name, required for icon-only buttons. */
+  "aria-label"?: string;
+  /** Toggle state, forwarded to the native button. */
+  "aria-pressed"?: "true" | "false" | "mixed";
   /** Shows a spinner and takes no clicks. */
   busy?: boolean;
-  /** The command's id in the manifest. */
+  /** The entry's full name (`<plugin>_<entry>`, or an entry in `uses`). */
   command?: string;
   /** Runs while other command buttons run, and doesn't make them wait. */
   concurrent?: boolean;
@@ -64,10 +133,16 @@ export interface OmgCommandButtonAttributes {
   disabled?: boolean;
   /** The last run's failure, until the next run. */
   error?: string;
+  /** Stretches to 100% width of its container. */
+  full?: boolean;
+  /** Square icon button (32×32, or 26×26 when `size="sm"`). */
+  icon?: boolean;
   /** The command's input, as JSON. */
   input?: string;
   /** Doesn't show a failure beside it. */
   quiet?: boolean;
+  /** Medium (32px) by default; `sm` is 26px for compact toolbars and rows. */
+  size?: "md" | "sm";
   /** Secondary by default. */
   variant?: "secondary" | "primary" | "ghost" | "danger";
 }
@@ -213,6 +288,8 @@ export interface OmgFilePickerAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
   /** Allows more than one file. */
@@ -221,7 +298,7 @@ export interface OmgFilePickerAttributes {
   "rejected-label"?: string;
 }
 
-/** `<omg-slider label min max step value>`: a native range with a numeric readout. The browser bounds and steps the value. Input fires while adjusting; change fires when committed. Programmatic changes are silent. */
+/** `<omg-slider label min max step value unit>`: a native range with a numeric readout. The browser bounds and steps the value. Input fires while adjusting; change fires when committed. Programmatic changes are silent. */
 export interface OmgSliderElement extends HTMLElement {
   /** Current bounded numeric value. */
   value: number;
@@ -237,6 +314,8 @@ export interface OmgSliderAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
   /** Range end; defaults to 100. */
@@ -245,6 +324,8 @@ export interface OmgSliderAttributes {
   min?: number;
   /** Increment; defaults to 1. */
   step?: number | "any";
+  /** Optional suffix appended to the readout and aria-valuetext (e.g. `"%"` or `"px"`). */
+  unit?: string;
   /** Current value; defaults to the native range midpoint. */
   value?: number;
 }
@@ -265,15 +346,15 @@ export interface OmgRadioGroupAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
-  /** Medium (32px) by default; `sm` is 26px. */
-  size?: "md" | "sm";
   /** The chosen option's value. */
   value?: string;
 }
 
-/** `<omg-combobox label value>` with `<option>` children: a searchable choice. Query text never changes the committed value until an enabled option is picked. Closing discards the query. Options can be replaced asynchronously; set `manual-filter` when the caller filters them remotely. */
+/** `<omg-combobox label value size>` with `<option>` children: a searchable choice. Query text never changes the committed value until an enabled option is picked. Closing discards the query. Options can be replaced asynchronously; set `manual-filter` when the caller filters them remotely. */
 export interface OmgComboboxElement extends HTMLElement {
   /** Current uncommitted search text. */
   readonly query: string;
@@ -293,6 +374,8 @@ export interface OmgComboboxAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
   /** Shows loading-label; disables picking stale options. */
@@ -303,11 +386,13 @@ export interface OmgComboboxAttributes {
   "manual-filter"?: boolean;
   /** Text shown with no selection. */
   placeholder?: string;
+  /** Medium (32px) by default; `sm` is 26px. */
+  size?: "md" | "sm";
   /** The chosen option's value. */
   value?: string;
 }
 
-/** `<omg-input label value type placeholder hint error>`: one line of text. */
+/** `<omg-input label value type size placeholder hint error>`: one line of text. */
 export interface OmgInputElement extends HTMLElement {
   /** Whether the native input satisfies its constraints. */
   checkValidity(): boolean;
@@ -325,6 +410,8 @@ export interface OmgInputAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
   /** Maximum for type=number. */
@@ -361,6 +448,8 @@ export interface OmgTextareaAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
   /** Shown while it is empty. */
@@ -391,6 +480,8 @@ export interface OmgSwitchAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
 }
@@ -413,11 +504,13 @@ export interface OmgCheckboxAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
 }
 
-/** `<omg-select label value hint error disabled>` with `<option>` children: the app's dropdown. Its list stays inside the panel and scrolls. */
+/** `<omg-select label value size hint error disabled>` with `<option>` children: the app's dropdown. Uses a custom popover listbox so WebKit and Chromium render the same panel-styled menu instead of falling back to OS-native popups. */
 export interface OmgSelectElement extends HTMLElement {
   /** The chosen option's value. */
   value: string;
@@ -433,6 +526,8 @@ export interface OmgSelectAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
   /** Medium (32px) by default; `sm` is 26px. */
@@ -441,7 +536,7 @@ export interface OmgSelectAttributes {
   value?: string;
 }
 
-/** `<omg-segmented label value hint error disabled>` with `<option>` children: a few choices side by side, all in view. Arrow keys move between them. */
+/** `<omg-segmented label value size hint error disabled>` with `<option>` children: a few choices side by side, all in view. Arrow keys move between them. Put `data-icon="<icon-name>"` on an `<option>` for an icon mode switcher whose text stays the accessible name and tooltip. */
 export interface OmgSegmentedElement extends HTMLElement {
   /** The chosen option's value. */
   value: string;
@@ -457,12 +552,29 @@ export interface OmgSegmentedAttributes {
   error?: string;
   /** A line under it; an error takes its place. */
   hint?: string;
+  /** Places label and control on one compact inspector row. */
+  inline?: boolean;
   /** Shown with it. */
   label?: string;
-  /** Medium (32px) by default; `sm` is 26px. */
+  /** Medium (26px choices) by default; `sm` is 22px for compact toolbars and inspectors. */
   size?: "md" | "sm";
   /** The chosen option's value. */
   value?: string;
+}
+
+/** `<omg-icon name size="xs|sm|md|lg">`: draws one of OhMyGame's native Solar Linear interface icons on a 24×24 grid with optical stroke scaling, inheriting `currentColor`. Decorative (`aria-hidden`) by default; set `label` or `aria-label` when standalone and meaningful. */
+export interface OmgIconElement extends HTMLElement {}
+
+/** The attributes of `<omg-icon>`, as a page writes them. */
+export interface OmgIconAttributes {
+  /** Optional accessible name for a standalone meaningful icon. */
+  "aria-label"?: string;
+  /** Optional accessible name for a standalone meaningful icon. */
+  label?: string;
+  /** Canonical icon name from OhMyGame's icon catalog. */
+  name?: OmgIconName;
+  /** Glyph size in pixels: `xs` (12), `sm` (14), `md` (16, default), `lg` (20). */
+  size?: "xs" | "sm" | "md" | "lg";
 }
 
 /** `<omg-page heading description wide>`: the page's column, centred and at most 720px wide, or the panel's whole width when `wide`. Slots: `brand` (a logo before the heading), `actions`, and the page's sections. */
@@ -478,7 +590,7 @@ export interface OmgPageAttributes {
   wide?: boolean;
 }
 
-/** `<omg-panel flush>`: a full-height tool or browser panel shell with an edge-to-edge sticky top toolbar (`slot="header"`), an independently scrolling main region, and an optional docked bottom detail/action bar (`slot="footer"`). */
+/** `<omg-panel flush>`: a full-height tool or browser panel shell with an edge-to-edge sticky top toolbar (`slot="header"`), an independently scrolling main region, and an optional docked bottom detail/action bar (`slot="footer"`). Use `<omg-panel>` for interactive project dock panels (400–520px wide) and `<omg-page>` for document or multi-step setup views. */
 export interface OmgPanelElement extends HTMLElement {}
 
 /** The attributes of `<omg-panel>`, as a page writes them. */
@@ -535,7 +647,7 @@ export interface OmgGridAttributes {
   columns?: number;
   /** A space token; 3 by default. */
   gap?: "0" | "1" | "2" | "3" | "4" | "6";
-  /** The narrowest a column gets, in pixels; 240 by default. */
+  /** The narrowest a column gets, in pixels; 150 by default. */
   min?: number;
 }
 
@@ -617,6 +729,8 @@ export interface OmgImageAttributes {
   file?: string;
   /** How the picture fills a frame of another shape: whole, or cropped to fill it. Whole by default. */
   fit?: "contain" | "cover";
+  /** Loading strategy; `lazy` by default, `eager` for primary stage artwork. */
+  loading?: "lazy" | "eager";
   /** Scales pixel art without smoothing it. */
   pixelated?: boolean;
   /** The frame's shape, such as `16/9` or `1`; the picture's own by default. */
@@ -637,6 +751,8 @@ export interface OmgTileElement extends HTMLElement {
 export interface OmgTileAttributes {
   /** What the picture shows, when the name doesn't say; empty by default. */
   alt?: string;
+  /** Accessible name when `heading` is omitted (falls back to `alt`). */
+  "aria-label"?: string;
   /** A few words over the picture's corner, such as a duration. */
   badge?: string;
   /** As for `omg-image`. */
@@ -730,12 +846,16 @@ export interface OmgPopoverElement extends HTMLElement {
 export interface OmgPopoverAttributes {
   /** Disables the trigger and closes the panel. */
   disabled?: boolean;
+  /** Compact square icon trigger (32×32, or 26×26 when `size="sm"`). */
+  icon?: boolean;
   /** Trigger and panel accessible name. */
   label?: string;
   /** Shows the panel. */
   open?: boolean;
   /** Preferred placement, bottom-start by default. */
   placement?: "bottom-start" | "bottom-end" | "top-start" | "top" | "bottom";
+  /** Medium (30px) trigger by default; `sm` is 26px. */
+  size?: "md" | "sm";
 }
 
 /** `<omg-menu label>`: an action menu. Arrow keys, Home/End and typeahead move through enabled actions. Enter/Space selects, Esc returns to the trigger. */
@@ -750,15 +870,19 @@ export interface OmgMenuElement extends HTMLElement {
 export interface OmgMenuAttributes {
   /** Disables the trigger and closes the panel. */
   disabled?: boolean;
+  /** Compact square icon trigger (32×32, or 26×26 when `size="sm"`). */
+  icon?: boolean;
   /** Trigger and panel accessible name. */
   label?: string;
   /** Shows the panel. */
   open?: boolean;
   /** Preferred placement, bottom-start by default. */
   placement?: "bottom-start" | "bottom-end" | "top-start" | "top" | "bottom";
+  /** Medium (30px) trigger by default; `sm` is 26px. */
+  size?: "md" | "sm";
 }
 
-/** `<omg-tooltip content>` around a focusable control: a brief non-interactive hint immediately on hover or focus. Activation and Esc dismiss it. The text is also attached as aria-description to the actual focused control, across custom-element shadow roots, preserving any existing description. */
+/** `<omg-tooltip content>` around a focusable control: a brief non-interactive hint on hover (warm-grouped across sibling toolbar controls) or keyboard focus. Activation and Esc dismiss it. When the hint adds information beyond the control's accessible name, it is attached as `aria-description`. */
 export interface OmgTooltipElement extends HTMLElement {}
 
 /** The attributes of `<omg-tooltip>`, as a page writes them. */
@@ -769,7 +893,7 @@ export interface OmgTooltipAttributes {
   placement?: "top" | "bottom" | "top-start" | "bottom-start" | "bottom-end";
 }
 
-/** `<omg-dialog heading open>`: custom modal content inside the plugin iframe. Native dialog owns focus trapping and Escape; content remains mounted. Programmatic open changes are silent. Simple host confirmations still use ui.confirm. */
+/** `<omg-dialog heading size open>`: custom modal content inside the plugin iframe. Native dialog owns focus trapping and Escape; content remains mounted. Programmatic open changes are silent. */
 export interface OmgDialogElement extends HTMLElement {
   /** Modal visibility. */
   open: boolean;
@@ -777,6 +901,8 @@ export interface OmgDialogElement extends HTMLElement {
 
 /** The attributes of `<omg-dialog>`, as a page writes them. */
 export interface OmgDialogAttributes {
+  /** Accessible name when no visible heading is set. */
+  "aria-label"?: string;
   /** Close button name; defaults to Close. */
   "close-label"?: string;
   /** Optional description below the title. */
@@ -785,9 +911,12 @@ export interface OmgDialogAttributes {
   heading?: string;
   /** Shows the modal. */
   open?: boolean;
+  /** Max width: `sm` (420px), `md` (520px, default), or `lg` (680px). */
+  size?: "sm" | "md" | "lg";
 }
 
 export declare const omg: OmgBridge;
+export declare const OMG_ICON_NAMES: readonly OmgIconName[];
 
 declare global {
   interface Window {
@@ -817,6 +946,7 @@ declare global {
     "omg-checkbox": OmgCheckboxElement;
     "omg-select": OmgSelectElement;
     "omg-segmented": OmgSegmentedElement;
+    "omg-icon": OmgIconElement;
     "omg-page": OmgPageElement;
     "omg-panel": OmgPanelElement;
     "omg-section": OmgSectionElement;
@@ -860,5 +990,9 @@ declare global {
     "omg-tab-change": CustomEvent<{ value: string }>;
     /** The person opened or closed the content; bubbles across shadow roots. */
     "omg-toggle": CustomEvent<{ open: boolean }>;
+  }
+  interface WindowEventMap {
+    /** Fired after OhMyGame updates host CSS tokens live on pages opting in via `data-live-theme`. */
+    "omg-theme-change": CustomEvent<{ appearance: "light" | "dark"; palette: string }>;
   }
 }

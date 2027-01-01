@@ -331,7 +331,7 @@ Manifest names, descriptions, optional long `about` overviews, secret/program `a
 
 A plugin's project entries already read `host.project`, so letting `place: "project"` panels read project files adds no privilege (dropping the legacy `project.files` flag). Scoped strictly inside the project, excluding `.ohmygame/chats`, read-only, capped at 20 MB, transferring raw bytes into the originless iframe to construct local `Blob` URLs (powering `<omg-image file>`).
 
-### Plugins grow as a creative-tools platform under five rules (2026-12-09)
+### Plugins grow as a creative-tools platform under five rules (2026-12-09, updated 2027-01-02)
 
 Set with the maintainers ([#1537](https://github.com/WhiteTowerAI/ohmygame/issues/1537)) for a fast, approachable, long-lived plugin platform:
 
@@ -342,6 +342,8 @@ Set with the maintainers ([#1537](https://github.com/WhiteTowerAI/ohmygame/issue
 5. **Additive only, proven by a real plugin first**: every new capability ships alongside a real plugin using it (validated by rebuilding Pixel FX); unused speculative hooks are not built.
 
 Under those rules, pages gained relative static asset loading (`<base>` pointing at the plugin folder via `GET /plugin-files/<boot-secret>/<plugin>/<path>`, outside `/v1` because originless sandboxed iframes carry no cookies or bearer tokens, serving only non-dotfile static assets without mutating state), a shared JSON key-value store (`plugin_store` in `<host.data>/store.json`), live `panel_state` readable by agents via `omg panels` without screenshots, and `job.finished` / `chat.finished` event subscriptions. Explicitly out of scope: custom canvas node types, game-runtime monkey-patching, custom app themes, ratings/leaderboards, and intercepting hooks.
+
+To keep plugin pages looking and feeling like creative tools rather than verbose text forms without adding runtime dependencies or a heavy workbench framework, `@ohmygame/plugin-ui` v1 evolves strictly additively (guarded by `scripts/plugin-ui-contract.ts --check` in `bun run lint`): one curated `<omg-icon>` primitive draws 58 Solar Linear glyphs extracted statically from `apps/web/src/icons.ts` (2-decimal path rounding + CSS minification keeping `virtual:plugin-ui` net growth under ~30 KB raw) with optical 1.25 px stroke compensation and allowlisted `createElementNS` rendering; existing controls gain `aria-label`/`aria-pressed` forwarding on `<omg-button>`, `inline` inspector rows on fields, `data-icon` & `size="sm"` on `<omg-segmented>`, `unit` & 26 px hit area on `<omg-slider>`, shared `--color-float` white light-mode floating surfaces, iframe-local `omg.toast()` / `omg.confirm()`, and opt-in live theme synchronization (`<script data-live-theme>` + `omg-theme-change`) that updates host CSS tokens in place without destroying iframe canvas/selection state while preserving language-triggered reloads. First-party `pixel-sprites`, `sketchfab`, and `galgame` panels adopt these primitives directly.
 
 Plugin AI calls reuse the user's configured coding agent (`ai_answer` for single-turn answers and `panel`-scoped chats for panel assistants) under a one-time remembered `ai` consent toggle per plugin, and custom binary overrides share `<home>/programs.json` (`<plugin>/<program>`). Rebuilding Pixel FX added only `agents: false` for page-only helper entries, automatic panel/command context on panel-chat turns, and fresh iframe mounting on every `plugin dev` reload.
 
