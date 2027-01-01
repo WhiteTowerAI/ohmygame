@@ -79,7 +79,7 @@ export function chatOwnerProjectSync(cwd: string): string {
     if (existsSync(path.join(folder, PROJECT_FILE))) {
       if (path.basename(folder) === "sandbox" && isSandboxProject(readProjectSettingsSync(folder))) {
         const parent = path.dirname(folder);
-        if (existsSync(path.join(parent, PROJECT_FILE)) && chosenSkillSync(parent)) return parent;
+        if (existsSync(path.join(parent, PROJECT_FILE)) && (chosenSkillSync(parent) || chosenPluginSync(parent))) return parent;
       }
       return folder;
     }
@@ -215,6 +215,14 @@ export function projectPlugins(root: string): string[] {
  */
 export async function chosenPlugin(root: string, settings?: Record<string, unknown>): Promise<string | undefined> {
   const folder = settings ? settings.plugin : await projectSetting(root, "plugin");
+  if (typeof folder !== "string" || !folder.trim()) return undefined;
+  const full = path.resolve(root, folder);
+  return isInsidePath(root, full) && existsSync(full) ? full : undefined;
+}
+
+/** Synchronous variant of `chosenPlugin`, for hot-path Studio sandbox ownership resolution. */
+export function chosenPluginSync(root: string, settings?: Record<string, unknown>): string | undefined {
+  const folder = settings ? settings.plugin : readProjectSettingsSync(root).plugin;
   if (typeof folder !== "string" || !folder.trim()) return undefined;
   const full = path.resolve(root, folder);
   return isInsidePath(root, full) && existsSync(full) ? full : undefined;

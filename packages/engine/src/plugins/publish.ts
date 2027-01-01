@@ -3,6 +3,7 @@
 // at the top, the topic the plugin index searches for, and a release `v<version>` carrying the plugin packed as
 // `<name>-<version>.tar.gz`, which `omg plugin add <login>/<repository>` and the index's mirror take. A version is
 // published once; a repository of that name that isn't this plugin is left alone. All through GitHub's REST API.
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -147,29 +148,77 @@ export async function publishPlugin(
     throw new EngineError("conflict", `${manifest.name} ${manifest.version} is already published (${view.html_url}/releases/tag/${tag}). Raise "version" in ${MANIFEST} to publish again.`);
   }
   if (released.status !== 404) github.check("GET", `${repo}/git/ref/tags/${tag}`, released);
-  // Resume an unfinished draft release for this tag (created before asset upload completed).
+  // What was published before and isn't now goes; hidden files (a workflow) and a license added on GitHub stay.
+  const ours = (file: string) => !file.split("/").some((part) => part.startsWith(".")) && !/^(?:LICEN[CS]E|COPYING)(?:\.[^/]*)?$/i.test(file);
+  // Resume an unfinished draft release for this tag: if its commit and tree already match `committed`, finish it
+  // directly; otherwise commit fresh files, purge stale draft assets, retarget the draft to the new commit, and finish.
+  let existingDraft: any;
   if (parent) {
     const listed = await github.request("GET", `${repo}/releases?per_page=100`);
     if (listed.status === 200 && Array.isArray(listed.data)) {
       const draft = listed.data.find((each: any) => each?.draft === true && each?.tag_name === tag);
-      if (draft) return finish(draft);
+      if (draft) {
+        if (draft.target_commitish === parent && (await remoteTreeMatches(github, repo, parent, committed, ours))) {
+          return finish(draft);
+        }
+        existingDraft = draft;
+      }
     }
   }
   await ensureTopic();
 
-  // What was published before and isn't now goes; hidden files (a workflow) and a license added on GitHub stay.
-  const ours = (file: string) => !file.split("/").some((part) => part.startsWith(".")) && !/^(?:LICEN[CS]E|COPYING)(?:\.[^/]*)?$/i.test(file);
   // The manifest goes first, so a publish stopped after it finds the repository the plugin's.
   const commit = await commitFiles(github, repo, branch, parent, committed, `${manifest.name} ${manifest.version}`, ours, first, wait);
+  const releaseTitle = `${manifest.displayName ? wordsIn(manifest.displayName) : manifest.name} ${manifest.version}`;
+  const releaseBody = wordsIn(manifest.description);
+  if (existingDraft) {
+    for (const stale of (existingDraft.assets ?? []) as { id?: number }[]) {
+      if (stale.id !== undefined) await github.ok("DELETE", `${repo}/releases/assets/${stale.id}`);
+    }
+    const updated = await github.ok("PATCH", `${repo}/releases/${existingDraft.id}`, {
+      target_commitish: commit,
+      name: releaseTitle,
+      body: releaseBody,
+    });
+    return finish(updated);
+  }
   // Create as draft first so the plugin index never sees the release before its .tar.gz asset is uploaded.
   const release = await github.ok("POST", `${repo}/releases`, {
     tag_name: tag,
     target_commitish: commit,
-    name: `${manifest.displayName ? wordsIn(manifest.displayName) : manifest.name} ${manifest.version}`,
-    body: wordsIn(manifest.description),
+    name: releaseTitle,
+    body: releaseBody,
     draft: true,
   });
   return finish(release);
+}
+
+function gitBlobSha(bytes: Buffer): string {
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+async function remoteTreeMatches(
+  github: GitHubApi,
+  repo: string,
+  commitSha: string,
+  committed: readonly RepositoryFile[],
+  ours: (file: string) => boolean,
+): Promise<boolean> {
+  const commit = await github.request("GET", `${repo}/git/commits/${encodeURIComponent(commitSha)}`);
+  const treeSha = typeof commit.data?.tree?.sha === "string" ? commit.data.tree.sha : undefined;
+  if (commit.status !== 200 || !treeSha) return false;
+  const tree = await github.request("GET", `${repo}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`);
+  if (tree.status !== 200 || !Array.isArray(tree.data?.tree) || tree.data?.truncated) return false;
+  const expected = new Map(committed.map((file) => [file.path, { sha: gitBlobSha(file.bytes), mode: file.mode }]));
+  let matched = 0;
+  for (const item of tree.data.tree as { path?: unknown; type?: unknown; sha?: unknown; mode?: unknown }[]) {
+    if (item.type !== "blob" || typeof item.path !== "string") continue;
+    if (!ours(item.path)) continue;
+    const want = expected.get(item.path);
+    if (!want || item.sha !== want.sha || item.mode !== want.mode) return false;
+    matched++;
+  }
+  return matched === expected.size;
 }
 
 function manifestName(content: unknown): string | undefined {

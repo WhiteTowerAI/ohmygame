@@ -27,6 +27,7 @@ import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenPlugin, ch
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
 import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
+import { ensurePluginSandbox } from "../plugins/lab.ts";
 import { scaffold } from "../plugins/scaffold.ts";
 import { listSkills, SKILL_NAME, SKILL_NAME_MAX } from "../skills/library.ts";
 import { SKILL_STUDIO_NOTES } from "../skills/authoring-skill.ts";
@@ -180,15 +181,28 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
       };
       const root = url.searchParams.get("root") ?? "";
       const file = url.searchParams.get("path") ?? "";
-      const known = root ? (await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE)) : false;
-      if (!known) return notFound("Not a known project");
+      const knownProject = root ? (await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE)) : false;
+      let knownSandbox = false;
+      let servedRoot = root;
+      if (!knownProject && root && path.basename(root) === "sandbox") {
+        const realSandbox = await realpath(root).catch(() => undefined);
+        if (realSandbox && path.basename(realSandbox) === "sandbox" && existsSync(path.join(realSandbox, PROJECT_FILE))) {
+          const sandboxSettings = await readProjectSettings(realSandbox);
+          const parent = path.dirname(realSandbox);
+          if (isSandboxProject(sandboxSettings) && (await registry.has(parent)) && ((await chosenPlugin(parent)) || (await chosenSkill(parent)))) {
+            knownSandbox = true;
+            servedRoot = realSandbox;
+          }
+        }
+      }
+      if (!knownProject && !knownSandbox) return notFound("Not a known project");
       const checkpoint = url.searchParams.get("checkpoint");
       if (checkpoint !== null) {
         const side = url.searchParams.get("side");
-        if (url.searchParams.get("for") === "plugin" || !isSafeMedia(file) || (side !== "before" && side !== "after")) {
+        if (knownSandbox || url.searchParams.get("for") === "plugin" || !isSafeMedia(file) || (side !== "before" && side !== "after")) {
           return notFound("Not found", true);
         }
-        const kept = await checkpointObject(root, checkpoint, file, side);
+        const kept = await checkpointObject(servedRoot, checkpoint, file, side);
         if (!kept) return notFound("Not found", true);
         await streamFile(kept.file, kept.size, fileContentType(file), response, request, {
           "cache-control": "private, immutable",
@@ -198,8 +212,8 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
       }
       const version = url.searchParams.get("v");
       const query = version ? `?v=${encodeURIComponent(version)}` : "";
-      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}${query}`, response, {
-        chatPictures: url.searchParams.get("for") !== "plugin",
+      await serveFile(servedRoot, `/${file.split("/").map(encodeURIComponent).join("/")}${query}`, response, {
+        chatPictures: !knownSandbox && url.searchParams.get("for") !== "plugin",
         cacheable: true,
         headers: { "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff" },
         request,
@@ -518,7 +532,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               const written: string[] = [];
               try {
                 if ((await stat(realSource).catch(() => undefined))?.isDirectory() && isSandboxProject(await readProjectSettings(realSource))) {
-                  throw new EngineError("invalid_input", `${realSource} is an internal Skill Studio sandbox and cannot be imported as a project.`);
+                  throw new EngineError("invalid_input", `${realSource} is an internal Studio sandbox and cannot be imported as a project.`);
                 }
                 claim = await claimDestination();
                 let copied = await startFrom(source, root, context.progress, home, context.signal, {
@@ -527,7 +541,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                   written,
                 });
                 if (isSandboxProject(await readProjectSettings(root))) {
-                  throw new EngineError("invalid_input", `${path.basename(source)} is an internal Skill Studio sandbox and cannot be imported as a project.`);
+                  throw new EngineError("invalid_input", `${path.basename(source)} is an internal Studio sandbox and cannot be imported as a project.`);
                 }
                 const importedShare = await readShareState(root);
                 const finalizeImport = async () => {
@@ -615,7 +629,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                 }
               } else {
                 await writeFile(path.join(root, PROJECT_FILE), start.plugin ? projectFileText({ plugin: PLUGIN_FOLDER }) : projectFileText(input.autoName ? { title: UNTITLED_PROJECT } : {}));
-                await writeFile(path.join(root, ".gitignore"), DEFAULT_GITIGNORE);
+                await writeFile(path.join(root, ".gitignore"), start.plugin ? `${DEFAULT_GITIGNORE}sandbox/.ohmygame/\n` : DEFAULT_GITIGNORE);
                 await writeNotes(root, start.notes);
                 if (start.plugin) {
                   // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
@@ -632,6 +646,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                     await writeFile(path.join(root, file), text);
                   }
+                  await ensurePluginSandbox(root);
                 }
               }
               const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();

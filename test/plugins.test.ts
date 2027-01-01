@@ -42,7 +42,7 @@ import { githubRateLimitError } from "../packages/engine/src/github/rate-limit.t
 import { launchBrowser } from "../packages/engine/src/preview/browser.ts";
 import { buildFrameTokensMarkup, hasLiveThemeOptIn } from "../apps/web/src/pages/plugin-theme.ts";
 import { CURATED_ICONS } from "../scripts/plugin-ui-contract.ts";
-import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, generateModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { chatModule, defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, fakeDriver, generateModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -391,9 +391,9 @@ describe("installing", () => {
       expect(pngSize(boardFiles[1]!)).toEqual({ width: 1040, height: 720 });
 
       const cardShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "card", appearance: "light" });
-      expect(cardShot.text).toContain("shot-demo's card page, 480×240:");
+      expect(cardShot.text).toContain("shot-demo's card page, 480×220:");
       expect((cardShot.data as { problems: string[] }).problems).toEqual([expect.stringContaining("Native <select>")]);
-      expect(pngSize((cardShot.data as { files: string[] }).files[0]!)).toEqual({ width: 480, height: 240 });
+      expect(pngSize((cardShot.data as { files: string[] }).files[0]!)).toEqual({ width: 480, height: 220 });
 
       const prefsShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "prefs", appearance: "dark" });
       expect(prefsShot.text).toContain("shot-demo's prefs page, 720×420:");
@@ -1817,7 +1817,9 @@ describe("working on a plugin", () => {
     expect(forked).toMatchObject({ name: "ext-fx-remix", action: "fork", linked: true, scope: "studio" });
     expect(forked.root).not.toBe(adopted.root);
     expect(((await client(home).run("plugin_list", {})).data as { plugins: { name: string }[] }).plugins.some((p) => p.name === "ext-fx-remix")).toBe(false);
-    expect((await client(home).run("ext_fx_remix_ping", {})).text).toBe("ext-pong");
+    // Studio-only forked plugins are isolated from external callers and global catalog, and runnable inside their owning Studio.
+    await expect(client(home).run("ext_fx_remix_ping", {})).rejects.toMatchObject({ body: { code: "not_found" } });
+    expect((await client(forked.root).run("ext_fx_remix_ping", {})).text).toBe("ext-pong");
   });
 
   test("plugin_enable, plugin_logs (redacting secrets), skill_show --plugin, and plugin_remove --keep-data", async () => {
@@ -1871,8 +1873,9 @@ describe("working on a plugin", () => {
     expect(logs.logs).toEqual(expect.arrayContaining([expect.objectContaining({ level: "info", text: "stdout info [redacted]" })]));
     expect(logs.logs.map((entry) => entry.text).join("\n")).toContain("[redacted]");
     expect(logs.logs.map((entry) => entry.text).join("\n")).not.toContain("super-secret-value-123");
-    const cleared = (await client(home).run("plugin_logs", { name: "lab", clear: true })).data as { logs: unknown[]; errorCount: number };
-    expect(cleared).toEqual({ name: "lab", logs: [], errorCount: 0 });
+    const cleared = (await client(home).run("plugin_logs", { name: "lab", clear: true })).data as { name: string; revision: number; logs: unknown[]; errorCount: number; historicalErrorCount: number };
+    expect(cleared).toMatchObject({ name: "lab", logs: [], errorCount: 0, historicalErrorCount: 0 });
+    expect(cleared.revision).toBeGreaterThanOrEqual(1);
 
     // Page script errors reported via plugin_logs are redacted, tagged by page, and increment errorCount.
     const recorded = (
@@ -1882,8 +1885,8 @@ describe("working on a plugin", () => {
         level: "error",
         message: "TypeError: failed with super-secret-value-123 and Bearer abcdefghijklmnop",
       })
-    ).data as { name: string; errorCount: number };
-    expect(recorded).toEqual({ name: "lab", errorCount: 1 });
+    ).data as { name: string; errorCount: number; historicalErrorCount: number };
+    expect(recorded).toMatchObject({ name: "lab", errorCount: 1, historicalErrorCount: 0 });
     const afterPageError = (await client(home).run("plugin_logs", { name: "lab" })).data as { logs: { level: string; text: string }[]; errorCount: number };
     expect(afterPageError.errorCount).toBe(1);
     expect(afterPageError.logs[0]).toMatchObject({
@@ -8654,9 +8657,10 @@ export default [
       `export default [{ name: "has", summary: "Has", risk: "read", scope: "global", input: { type: "object", properties: {} }, run: async (_i, h) => ({ text: String(h.hasSecret("token")), data: { has: h.hasSecret("token") } }) }];`,
     );
     await client().run("plugin_dev", { folder: studioPlug, studio: true }, { yes: true });
-    expect((await client().run("studio_sec_has", {})).data).toEqual({ has: false });
+    await expect(client().run("studio_sec_has", {})).rejects.toMatchObject({ body: { code: "not_found" } });
+    expect((await client(studioProj).run("studio_sec_has", {})).data).toEqual({ has: false });
     await client().run("plugin_config", { plugin: "studio-sec", key: "token", value: "tok-123456" });
-    expect((await client().run("studio_sec_has", {})).data).toEqual({ has: true });
+    expect((await client(studioProj).run("studio_sec_has", {})).data).toEqual({ has: true });
 
     // Clear key and verify shared provider key change emits secret.changed without spurious non-key emissions.
     await client().run("plugin_config", { plugin: "sec-probe", key: "apiKey", value: "" });
@@ -9260,6 +9264,268 @@ export default [
     } finally {
       await browser.close().catch(() => {});
       await new Promise<void>((resolve) => kitServer.close(() => resolve()));
+    }
+  });
+
+  test("Plugin Studio runtime: owner-scoped catalog isolation, lazy wake, Staged Swap hot reload, sandbox/plugin_lab, security gates, and upgraded plugin_shot --step", async () => {
+    const startStudio = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), chatModule({ drivers: { fake: fakeDriver } })] }));
+    await startStudio();
+    // 1. Create a Plugin Studio (`omg new --kind plugin`): creates sandbox/, links Studio-only, and isolates catalog.json.
+    const created = (await client(home).run("project_new", { folder: path.join(home, "pixel-studio"), kind: "plugin" })).data as { root: string };
+    const studioRoot = realpathSync(created.root);
+    const sandboxRoot = realpathSync(path.join(studioRoot, "sandbox"));
+    expect(existsSync(path.join(sandboxRoot, "ohmygame.json"))).toBe(true);
+    expect(existsSync(path.join(sandboxRoot, "index.html"))).toBe(true);
+    expect(existsSync(path.join(sandboxRoot, "assets", "sprites", "hero.png"))).toBe(true);
+    expect(existsSync(path.join(sandboxRoot, "assets", "audio", "jump.wav"))).toBe(true);
+
+    const pp = (await client(studioRoot).run("project_plugin", {})).data as {
+      plugin: { name: string; revision: number; linked: boolean; scope: string; entries: string[]; descriptors: { name: string }[] };
+      target: { root: string; mode: string; revision: number; hasGame: boolean; files: number };
+    };
+    expect(pp.plugin).toMatchObject({ name: "pixel-studio", linked: true, scope: "studio" });
+    expect(pp.plugin.revision).toBeGreaterThanOrEqual(1);
+    expect(pp.plugin.descriptors.map((d) => d.name)).toEqual(pp.plugin.entries);
+    expect(pp.target).toMatchObject({ root: sandboxRoot, mode: "fixture", hasGame: true });
+    expect(pp.target.files).toBeGreaterThanOrEqual(7);
+
+    // Studio-only entries NEVER appear in global catalog or catalog.json, and fail for external callers.
+    const globalCatalog = await client(home).catalog();
+    expect(globalCatalog.entries.some((e) => e.name === "pixel_studio_hello")).toBe(false);
+    const diskCatalog = JSON.parse(readFileSync(path.join(home, "catalog.json"), "utf8")) as { entries: { name: string }[] };
+    expect(diskCatalog.entries.some((e) => e.name === "pixel_studio_hello")).toBe(false);
+    const scopedCatalog = await client(studioRoot).catalog({ scope: "project" });
+    expect(scopedCatalog.entries.some((e) => e.name === "pixel_studio_hello")).toBe(true);
+    await expect(client(home).run("pixel_studio_hello", {})).rejects.toMatchObject({ body: { code: "not_found" } });
+    await expect(client(home).run("plugin_ui", { plugin: "pixel-studio" })).rejects.toMatchObject({ body: { code: "not_found" } });
+    await expect(client(home).run("plugin_logs", { name: "pixel-studio" })).rejects.toMatchObject({ body: { code: "not_found" } });
+    await expect(client(home).run("plugin_store", { plugin: "pixel-studio" })).rejects.toMatchObject({ body: { code: "not_found" } });
+
+    // `/v1/files` serves `<studio>/sandbox/` files cleanly and rejects checkpoints.
+    const fileRes = await fetch(`${engine!.url}/v1/files?root=${encodeURIComponent(sandboxRoot)}&path=assets/sprites/hero.png&for=plugin`, {
+      headers: { authorization: `Bearer ${engine!.token}` },
+    });
+    expect(fileRes.status).toBe(200);
+    expect((await fileRes.arrayBuffer()).byteLength).toBeGreaterThan(50);
+    const cpRes = await fetch(`${engine!.url}/v1/files?root=${encodeURIComponent(sandboxRoot)}&path=assets/sprites/hero.png&checkpoint=abc&side=after`, {
+      headers: { authorization: `Bearer ${engine!.token}` },
+    });
+    expect(cpRes.status).toBe(404);
+
+    // 2. Replace plugin code with a project-scoped entry, global entry, security test, and interactive page; test target resolution.
+    const pluginDir = path.join(studioRoot, "plugin");
+    const pluginDataDir = path.join(home, "plugin-data", "pixel-studio");
+    mkdirSync(pluginDataDir, { recursive: true });
+    const spawnLog = path.join(pluginDataDir, "spawn-count.txt");
+    writeFileSync(spawnLog, "0");
+    writePlugin(
+      pluginDir,
+      {
+        name: "pixel-studio",
+        version: "0.2.0",
+        description: "Studio runtime verification plugin",
+        uses: ["chat_start", "chat_send_now", "chat_stop"],
+        entries: "./entries.mjs",
+        pages: [{ id: "panel", place: "project", file: "panel.html", title: "Panel" }],
+      },
+      `
+import fs from "node:fs";
+import path from "node:path";
+const countFile = path.join(process.argv[2], "spawn-count.txt");
+fs.writeFileSync(countFile, String(Number(fs.readFileSync(countFile, "utf8") || "0") + 1));
+export default [
+  {
+    name: "where",
+    summary: "Return host.project for project-scoped entry",
+    risk: "read",
+    scope: "project",
+    input: { type: "object", properties: {} },
+    async run(_input, host) {
+      return { text: host.project || "none", data: { project: host.project || null } };
+    },
+  },
+  {
+    name: "global_where",
+    summary: "Return host.project for global-scoped entry",
+    risk: "read",
+    scope: "global",
+    input: { type: "object", properties: {} },
+    async run(_input, host) {
+      return { text: host.project || "none", data: { project: host.project || null } };
+    },
+  },
+  {
+    name: "bad_call",
+    summary: "Attempt blocked chat call",
+    risk: "read",
+    scope: "project",
+    input: { type: "object", properties: { entry: { type: "string" }, mode: { type: "string" } }, required: ["entry"] },
+    async run(input, host) {
+      await host.call(input.entry, input.mode ? { mode: input.mode } : {});
+      return "unexpected";
+    },
+  },
+];
+`,
+    );
+    writeFileSync(
+      path.join(pluginDir, "panel.html"),
+      `<!doctype html><html><body style="margin:0;padding:8px">
+        <button id="inc">Count: 0</button>
+        <div id="out">initial</div>
+        <script>
+          let n = 0;
+          document.getElementById("inc").addEventListener("click", () => {
+            n += 1;
+            document.getElementById("inc").textContent = "Count: " + n;
+            document.getElementById("out").textContent = "clicked-" + n;
+            parent.postMessage({ omg: "store", id: "s" + n, key: "clicks", value: n }, "*");
+          });
+        </script>
+      </body></html>`,
+    );
+    // Re-link explicitly so new manifest & entries load cleanly, and reject invalid --studio subfolder.
+    const bogusSub = path.join(studioRoot, "other");
+    mkdirSync(bogusSub, { recursive: true });
+    writePlugin(bogusSub, { name: "bogus-sub", version: "0.1.0", description: "Wrong folder" });
+    await expect(client(studioRoot).run("plugin_dev", { folder: bogusSub, studio: true }, { yes: true })).rejects.toThrow(/configured plugin folder/i);
+
+    await client(studioRoot).run("plugin_dev", { folder: pluginDir, studio: true }, { yes: true });
+    // Project-scoped entry inside Studio targets `<studio>/sandbox/`; global entry gets `host.project === null` (never `<studio>`).
+    expect((await client(studioRoot).run("pixel_studio_where", {})).data).toEqual({ project: sandboxRoot });
+    expect((await client(studioRoot).run("pixel_studio_global_where", {})).data).toEqual({ project: null });
+
+    // Host security gates: blocked chat mutations & bypass mode escalation.
+    await expect(client(studioRoot).run("pixel_studio_bad_call", { entry: "chat_send_now" })).rejects.toThrow(/only the person|not a plugin|unauthorized/i);
+    await expect(client(studioRoot).run("pixel_studio_bad_call", { entry: "chat_stop" })).rejects.toThrow(/only the person|not a plugin|unauthorized/i);
+    await expect(client(studioRoot).run("pixel_studio_bad_call", { entry: "chat_start", mode: "bypass" })).rejects.toThrow(/bypass|unauthorized/i);
+
+    // `plugin_logs` is readable from a chat (`X-OMG-Chat`) while write/clear from a chat is rejected.
+    const chatHeaders = { authorization: `Bearer ${engine!.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(studioRoot), "x-omg-chat": "chat123" };
+    const chatReadRes = await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: chatHeaders, body: JSON.stringify({ name: "pixel-studio" }) });
+    expect(chatReadRes.status).toBe(200);
+    const chatClearRes = await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: chatHeaders, body: JSON.stringify({ name: "pixel-studio", clear: true }) });
+    expect(chatClearRes.status).toBe(401);
+    const chatWriteRes = await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: chatHeaders, body: JSON.stringify({ name: "pixel-studio", message: "spoof" }) });
+    expect(chatWriteRes.status).toBe(401);
+
+    // 3. Restart engine: Studio plugin stays dormant, then lazily wakes on a DIRECT entry call from the Studio (and still fails externally).
+    await engine!.close();
+    await startStudio();
+    await expect(client(home).run("pixel_studio_where", {})).rejects.toMatchObject({ body: { code: "not_found" } });
+    expect((await client(studioRoot).run("pixel_studio_where", {})).data).toEqual({ project: sandboxRoot });
+
+    // 4. Pure HTML page edit bumps revision + rotates token WITHOUT respawning Node worker or clearing Dock panel_state.
+    let lastEventId = 0;
+    const waitPluginChanged = (match: (data: Record<string, unknown>) => boolean) => {
+      let openResolve!: () => void;
+      const opened = new Promise<void>((r) => (openResolve = r));
+      const ac = new AbortController();
+      const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
+        void (async () => {
+          try {
+            for await (const ev of client(studioRoot).events({ since: lastEventId, signal: ac.signal, onOpen: () => openResolve() })) {
+              if (ev.id > lastEventId) lastEventId = ev.id;
+              if (ev.type === "plugin.changed" && match(ev.data as Record<string, unknown>)) {
+                ac.abort();
+                resolve(ev.data as Record<string, unknown>);
+                return;
+              }
+            }
+          } catch (cause) {
+            if (!ac.signal.aborted) reject(cause);
+          }
+        })();
+      });
+      return { opened, promise };
+    };
+    const spawnsBeforeHtmlEdit = Number(readFileSync(spawnLog, "utf8"));
+    const revBeforeHtmlEdit = ((await client(studioRoot).run("project_plugin", {})).data as { plugin: { revision: number } }).plugin.revision;
+    const baseBeforeHtmlEdit = ((await client(studioRoot).run("plugin_ui", { plugin: "pixel-studio", page: "panel" })).data as { base: string }).base;
+    await client(studioRoot).run("panel_state", { plugin: "pixel-studio", page: "panel", instance: "inst1", summary: "alive" });
+    const htmlWait = waitPluginChanged((d) => d.name === "pixel-studio" && Number(d.revision) > revBeforeHtmlEdit);
+    await htmlWait.opened;
+    writeFileSync(
+      path.join(pluginDir, "panel.html"),
+      readFileSync(path.join(pluginDir, "panel.html"), "utf8").replace("initial", "ready-v2"),
+    );
+    const htmlEvent = await htmlWait.promise;
+    expect(htmlEvent).toMatchObject({
+      name: "pixel-studio",
+      scope: "studio",
+      changed: { pages: true, entries: false, skills: false, agents: false, metadata: false },
+    });
+    expect(Number(htmlEvent.revision)).toBeGreaterThan(revBeforeHtmlEdit);
+    expect(Number(readFileSync(spawnLog, "utf8"))).toBe(spawnsBeforeHtmlEdit);
+    const baseAfterHtmlEdit = ((await client(studioRoot).run("plugin_ui", { plugin: "pixel-studio", page: "panel" })).data as { base: string }).base;
+    expect(baseAfterHtmlEdit).not.toBe(baseBeforeHtmlEdit);
+    // Panel state survived the pure-page reload and stays visible inside the Studio (not externally).
+    expect((await client(studioRoot).run("panels", {})).text).toContain("alive");
+    expect((await client(home).run("panels", {})).text).not.toContain("alive");
+
+    // 5. Broken entries save during dev keeps previous runtime alive (when permissions didn't shrink) and logs error;
+    //    fixing it advances revision and resets current errorCount to 0 while keeping prior error as historicalErrorCount.
+    const validEntriesSrc = readFileSync(path.join(pluginDir, "entries.mjs"), "utf8");
+    const brokenWait = waitPluginChanged((d) => d.name === "pixel-studio" && Array.isArray(d.problems) && d.problems.length > 0);
+    await brokenWait.opened;
+    writeFileSync(path.join(pluginDir, "entries.mjs"), "export default syntax error {{{;\n");
+    await brokenWait.promise;
+    // Previous runtime stayed live!
+    expect((await client(studioRoot).run("pixel_studio_where", {})).data).toEqual({ project: sandboxRoot });
+    const logsWhileBroken = (await client(studioRoot).run("plugin_logs", { name: "pixel-studio" })).data as { revision: number; errorCount: number; historicalErrorCount: number };
+    expect(logsWhileBroken.errorCount).toBeGreaterThanOrEqual(1);
+    const fixedWait = waitPluginChanged(
+      (d) => d.name === "pixel-studio" && Number(d.revision) > logsWhileBroken.revision && (!Array.isArray(d.problems) || d.problems.length === 0),
+    );
+    await fixedWait.opened;
+    writeFileSync(path.join(pluginDir, "entries.mjs"), validEntriesSrc);
+    await fixedWait.promise;
+    const logsAfterFix = (await client(studioRoot).run("plugin_logs", { name: "pixel-studio" })).data as { errorCount: number; historicalErrorCount: number };
+    expect(logsAfterFix.errorCount).toBe(0);
+    expect(logsAfterFix.historicalErrorCount).toBeGreaterThanOrEqual(1);
+
+    // 6. `plugin_lab` resets sandbox to empty/sample and copies a real game without `.env` or `.git`.
+    const emptyLab = (await client(studioRoot).run("plugin_lab", { action: "reset", fixture: "empty" }, { yes: true })).data as { target: { mode: string; files: number; hasGame: boolean } };
+    expect(emptyLab.target).toMatchObject({ mode: "empty", files: 0, hasGame: false });
+    const realGame = path.join(home, "sample-src-game");
+    mkdirSync(path.join(realGame, ".git"), { recursive: true });
+    writeFileSync(path.join(realGame, "ohmygame.json"), JSON.stringify({ title: "My Real Game" }));
+    writeFileSync(path.join(realGame, "index.html"), "<h1>Real Game</h1>");
+    writeFileSync(path.join(realGame, ".env"), "SECRET=never-copy");
+    writeFileSync(path.join(realGame, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const copiedLab = (await client(studioRoot).run("plugin_lab", { action: "copy", project: realGame }, { yes: true })).data as { target: { mode: string; hasGame: boolean } };
+    expect(copiedLab.target).toMatchObject({ mode: "copy", hasGame: true });
+    expect(existsSync(path.join(sandboxRoot, "index.html"))).toBe(true);
+    expect(existsSync(path.join(sandboxRoot, ".env"))).toBe(false);
+    expect(existsSync(path.join(sandboxRoot, ".git"))).toBe(false);
+    const resetSample = (await client(studioRoot).run("plugin_lab", { action: "reset", fixture: "sample" }, { yes: true })).data as { target: { mode: string; hasGame: boolean } };
+    expect(resetSample.target).toMatchObject({ mode: "fixture", hasGame: true });
+
+    // 7. Upgraded `plugin_shot` against the REAL built web UI: tests `--step` inside iframe, store snapshot/restore, report.json, and `--strict`.
+    const builtWeb = path.resolve(import.meta.dirname, "../apps/web/dist");
+    if (existsSync(path.join(builtWeb, "index.html"))) {
+      const prevWeb = process.env.OMG_WEB_DIR;
+      process.env.OMG_WEB_DIR = builtWeb;
+      try {
+        await client(studioRoot).run("plugin_store", { plugin: "pixel-studio", key: "clicks", value: 99 });
+        const shot = await client(studioRoot).run("plugin_shot", {
+          plugin: "pixel-studio",
+          page: "panel",
+          appearance: "both",
+          step: ["click #inc", "expect text #out clicked-1", "shot"],
+          strict: true,
+        });
+        const shotData = shot.data as { files: string[]; problems: string[]; report: string; target?: string };
+        expect(shotData.problems).toEqual([]);
+        expect(shotData.files).toHaveLength(2);
+        expect(shotData.target).toBe(sandboxRoot);
+        expect(existsSync(shotData.report)).toBe(true);
+        // `store.json` was restored after interactive `--step` run!
+        expect((await client(studioRoot).run("plugin_store", { plugin: "pixel-studio", key: "clicks" })).data).toEqual({ value: 99 });
+      } finally {
+        if (prevWeb === undefined) delete process.env.OMG_WEB_DIR;
+        else process.env.OMG_WEB_DIR = prevWeb;
+      }
     }
   });
 });

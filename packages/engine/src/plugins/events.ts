@@ -9,16 +9,25 @@ import { relativePath } from "../core/relative.ts";
 import { findProject } from "../project/paths.ts";
 
 /** Hears the engine's events and publishes those plugin pages may subscribe to. */
-export function pluginEvents(options: { catalog: EntryCatalog; publish: ModuleContext["publish"] }): (event: EngineEvent) => void {
+export function pluginEvents(options: {
+  catalog: EntryCatalog;
+  publish: ModuleContext["publish"];
+  /** Returns the owning plugin name for a plugin-contributed entry, or undefined for built-in engine entries. */
+  ownerOf?: (entryName: string) => { plugin: string; scopeKey?: string } | undefined;
+}): (event: EngineEvent) => void {
   return (event) => {
     if (event.type !== "job.finished" && event.type !== "chat.finished") return;
     const type = event.type;
     let folder: string | undefined;
+    let globalPluginOwner: string | undefined;
     let data: Record<string, unknown>;
     let files: string[] = [];
     if (type === "job.finished") {
       const job = event.data as JobFinishedEvent;
-      if (options.catalog.get(job.entry)?.descriptor.risk === "read") return;
+      const owned = options.ownerOf?.(job.entry);
+      const descriptor = options.catalog.getForScope(job.entry, owned?.scopeKey)?.descriptor;
+      if (descriptor?.risk === "read") return;
+      if (descriptor?.scope === "global" && owned) globalPluginOwner = owned.plugin;
       folder = job.cwd;
       files = job.files ?? [];
       data = { entry: job.entry, status: job.status, ...(job.subject ? { subject: job.subject } : {}) };
@@ -27,9 +36,21 @@ export function pluginEvents(options: { catalog: EntryCatalog; publish: ModuleCo
       folder = chat.project;
       data = { chat: chat.chat };
     }
-    if (!folder) return;
+    if (!folder) {
+      if (globalPluginOwner) {
+        data.files = [];
+        options.publish("plugin.event", { event: type, plugin: globalPluginOwner, data } satisfies PluginEventData);
+      }
+      return;
+    }
     void findProject(folder).then((project) => {
-      if (!project) return;
+      if (!project) {
+        if (globalPluginOwner) {
+          data.files = [];
+          options.publish("plugin.event", { event: type, plugin: globalPluginOwner, data } satisfies PluginEventData);
+        }
+        return;
+      }
       if (type === "job.finished") data.files = files.map((file) => relativePath(project, file)).filter((file) => file && !file.startsWith(".."));
       options.publish("plugin.event", { event: type, project, data } satisfies PluginEventData);
     }, () => {});

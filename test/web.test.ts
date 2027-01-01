@@ -3122,7 +3122,7 @@ function StrictProbe() {
       {
         type: "button",
         "data-testid": "trigger-plugin-log",
-        onClick: () => window.dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin: "demo-plugin" } })),
+        onClick: () => void pluginState.reload(),
       },
       "Log",
     ),
@@ -8071,6 +8071,24 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(shouldReloadSkillStudio({ files: ["sandbox/index.html"] }, "skills")).toBe(true);
   expect(shouldReloadSkillStudio({ files: ["ohmygame.json"] }, "skills")).toBe(true);
   expect(shouldReloadSkillStudio({ files: ["README.md"], truncated: true }, "skills")).toBe(true);
+
+  const { shouldReloadPluginStudio } = await import("../apps/web/src/pages/project-refresh.ts");
+  expect(shouldReloadPluginStudio({ files: ["README.md"] }, "plugin")).toBe(false);
+  expect(shouldReloadPluginStudio({ files: ["plugin/omg-plugin.json"] }, "plugin")).toBe(true);
+  expect(shouldReloadPluginStudio({ files: ["sandbox/index.html"] }, "plugin")).toBe(true);
+
+  // `reconcileOwnPages` drops deleted/renamed ghost `page:<id>` tabs while opening newly added pages cleanly.
+  const { defaultLayout, reconcileOwnPages } = await import("../apps/web/src/pages/panel-layout.ts");
+  const startLayout = defaultLayout("plugin", ["page:old", "page:keep"]);
+  const afterRename = reconcileOwnPages(startLayout, new Set(["old", "keep"]), ["keep", "fresh"]);
+  expect(afterRename.center.panels).toEqual(["page:keep", "plugin", "page:fresh"]);
+  expect(afterRename.center.active).toBe("page:keep");
+  const afterRemoveAll = reconcileOwnPages(afterRename, new Set(["keep", "fresh"]), []);
+  expect(afterRemoveAll.center.panels).toEqual(["plugin"]);
+  expect(afterRemoveAll.center.active).toBe("plugin");
+  const afterReAdd = reconcileOwnPages(afterRemoveAll, new Set(), ["reborn"]);
+  expect(afterReAdd.center.panels).toEqual(["plugin", "page:reborn"]);
+  expect(afterReAdd.center.active).toBe("page:reborn");
 
   expect(shouldReloadSkillContent({ files: ["sandbox/index.html"] }, "skills/demo/SKILL.md")).toBe(false);
   expect(shouldReloadSkillContent({ files: ["skills/other/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(false);

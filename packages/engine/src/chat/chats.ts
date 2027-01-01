@@ -398,6 +398,7 @@ export class Chats {
   /** Projects currently undergoing `release()`, blocking new message admissions until release settles. */
   readonly #releasing = new Set<string>();
   #lastPlugins: string | undefined;
+  readonly #lastActiveProjectPlugins = new Map<string, string>();
 
   constructor(options: ChatOptions, context: ChatContext) {
     this.#builtIn = options.drivers;
@@ -412,17 +413,62 @@ export class Chats {
     // Installed plugin changes reach agents as they start: restart only when the summary actually changed.
     this.#lastPlugins = this.#pluginInstructions();
     context.subscribe?.((event) => {
-      if (event.type === "project.plugins" || event.type === "skills.changed") {
+      if (event.type === "skills.changed") {
         const { project } = event.data as { project?: string };
         this.#clearCommands(project);
         this.#restartAgents(project ? (_agent, chatProject) => chatProject === project : undefined);
         return;
       }
+      if (event.type === "project.plugins") {
+        const { project } = event.data as { project?: string };
+        if (project) {
+          const nextActive = [...activeProjectPlugins(this.#context.home, project)].sort().join("\0");
+          const prevActive = this.#lastActiveProjectPlugins.get(project) ?? "";
+          this.#lastActiveProjectPlugins.set(project, nextActive);
+          if (prevActive === nextActive) return;
+        }
+        this.#clearCommands(project);
+        this.#restartAgents(project ? (_agent, chatProject) => chatProject === project : undefined);
+        return;
+      }
       if (event.type === "plugin.changed") {
-        invalidatePluginAgents(this.#context.home);
-        this.#evictPluginAgents();
-        if ((event.data as { startup?: boolean }).startup) return;
-        this.#lastPlugins = this.#pluginInstructions();
+        const data = event.data as {
+          name?: string;
+          scope?: "studio" | "global";
+          studio?: string;
+          changed?: { pages?: boolean; entries?: boolean; skills?: boolean; agents?: boolean; metadata?: boolean };
+          installed?: boolean;
+          removed?: boolean;
+          enabled?: boolean;
+          startup?: boolean;
+          agents?: string[];
+        };
+        const lifecycle = Boolean(data.installed || data.removed || data.enabled !== undefined);
+        const agentsChanged = Boolean(data.agents?.length || data.changed?.agents || (!data.changed && data.scope !== "studio") || lifecycle || data.startup);
+        if (agentsChanged) {
+          invalidatePluginAgents(this.#context.home);
+          this.#evictPluginAgents();
+        }
+        if (data.startup) return;
+        // Studio-only dev reloads never affect external projects, and routine UI/entry edits inside the owning Studio
+        // must not tear down the agent actively developing the plugin.
+        if (data.scope === "studio") {
+          if (data.studio && (data.changed?.skills || data.changed?.agents)) {
+            this.#clearCommands(data.studio);
+            if (data.changed?.agents) {
+              this.#restartAgents((agent, chatProject) => chatProject === data.studio && !(agent in this.#builtIn));
+            }
+          }
+          return;
+        }
+        // Global page-only / metadata-only dev reloads do not change commands, skills, or agents.
+        if (!lifecycle && data.changed && !data.changed.entries && !data.changed.skills && !data.changed.agents) {
+          return;
+        }
+        const next = this.#pluginInstructions();
+        const instructionsChanged = next !== this.#lastPlugins;
+        this.#lastPlugins = next;
+        if (!lifecycle && !data.changed?.skills && !data.changed?.agents && !instructionsChanged) return;
         this.#clearCommands();
         this.#restartAgents();
         return;

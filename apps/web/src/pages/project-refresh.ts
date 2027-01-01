@@ -169,7 +169,7 @@ export function shouldReloadSkillContent(
   return files.some((file) => pathsOverlap(file, skillFilePath));
 }
 
-/** Whether a `project.changed` event can affect Plugin Studio metadata (`ohmygame.json` or `<relative>/omg-plugin.json`). */
+/** Whether a `project.changed` event can affect Plugin Studio metadata (`ohmygame.json`, `<relative>/omg-plugin.json`, or `sandbox/`). */
 export function shouldReloadPluginStudio(
   changed: Pick<ProjectChangedEvent, "files" | "truncated">,
   pluginRelative: string | undefined,
@@ -177,7 +177,7 @@ export function shouldReloadPluginStudio(
   const files = changed.files ?? [];
   if (changed.truncated || !files.length || !pluginRelative) return true;
   const manifestPath = pluginRelative === "." ? "omg-plugin.json" : `${pluginRelative.replace(/\/+$/, "")}/omg-plugin.json`;
-  return files.some((file) => file === "ohmygame.json" || pathsOverlap(file, manifestPath));
+  return files.some((file) => file === "ohmygame.json" || pathsOverlap(file, manifestPath) || pathsOverlap(file, "sandbox"));
 }
 
 /** Whether a `plugin.changed` event is relevant to the current Plugin Studio project. */

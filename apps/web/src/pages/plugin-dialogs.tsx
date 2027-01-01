@@ -2,9 +2,10 @@
 // (redacted by the engine, with Copy / Clear / Fix with AI), Skill preview (`skill_show`), and uninstall with an
 // optional keep-data toggle.
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { ConfirmRequired } from "@omg/client";
+import { ConfirmRequired, type EngineClient } from "@omg/client";
+import type { PluginDiagnostic, PluginLogsEvent } from "@omg/protocol";
 import { copyText } from "../clipboard.ts";
-import { engine, pluginTitle } from "../engine.ts";
+import { engine, onNewEvents, pluginTitle } from "../engine.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { Check, Copy, RefreshCw, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
@@ -159,27 +160,26 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
   );
 }
 
-interface LogEntry {
-  at: string;
-  level: "info" | "error";
-  text: string;
-}
-
 /** Per-plugin runtime logs kept in memory by the engine (`plugin_logs`, with saved keys redacted). */
 export function PluginLogsDialog({
+  client = engine,
   plugin,
   title,
+  targetRoot,
   onClose,
   onFixWithAi,
   onChanged,
 }: {
+  client?: EngineClient;
   plugin: string;
   title: string;
+  targetRoot?: string;
   onClose: () => void;
   onFixWithAi?: (prompt: string) => void;
   onChanged?: () => void;
 }) {
-  const [logs, setLogs] = useState<LogEntry[]>();
+  const [logs, setLogs] = useState<PluginDiagnostic[]>();
+  const [revision, setRevision] = useState<number>();
   const [busy, setBusy] = useState<"refresh" | "clear">();
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState<string>();
@@ -188,23 +188,35 @@ export function PluginLogsDialog({
     setBusy("refresh");
     setFailed(undefined);
     try {
-      const result = await engine.run("plugin_logs", { name: plugin });
-      setLogs((result.data as { logs: LogEntry[] }).logs);
+      const result = await client.run("plugin_logs", { name: plugin });
+      const data = result.data as { logs: PluginDiagnostic[]; revision?: number };
+      setLogs(data.logs);
+      setRevision(data.revision);
     } catch (cause) {
       setFailed(failure(cause));
     }
     setBusy(undefined);
-  }, [plugin]);
+  }, [client, plugin]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type !== "plugin.logs") return;
+        const data = event.data as PluginLogsEvent;
+        if (data.plugin === plugin) void load();
+      }),
+    [plugin, load],
+  );
+
   const clear = async () => {
     setBusy("clear");
     setFailed(undefined);
     try {
-      await engine.run("plugin_logs", { name: plugin, clear: true });
+      await client.run("plugin_logs", { name: plugin, clear: true });
       setLogs([]);
       onChanged?.();
     } catch (cause) {
@@ -213,7 +225,13 @@ export function PluginLogsDialog({
     setBusy(undefined);
   };
 
-  const format = (items: LogEntry[]) => items.map((entry) => `[${entry.at}] ${entry.level}: ${entry.text}`).join("\n");
+  const format = (items: PluginDiagnostic[]) =>
+    items
+      .map(
+        (entry) =>
+          `[${entry.at}]${entry.revision !== undefined ? ` [r${entry.revision}]` : ""}${entry.source ? ` [${entry.source}]` : ""} ${entry.level}: ${entry.text}${entry.occurrences && entry.occurrences > 1 ? ` (×${entry.occurrences})` : ""}`,
+      )
+      .join("\n");
 
   const copy = async () => {
     if (!logs?.length) return;
@@ -224,8 +242,15 @@ export function PluginLogsDialog({
 
   const fixWithAi = () => {
     if (!onFixWithAi || !logs?.length) return;
-    const recent = logs.slice(-20);
-    onFixWithAi(`My plugin "${plugin}" logged these runtime errors:\n\n\`\`\`\n${format(recent)}\n\`\`\`\n\nFind the root cause and fix it.`);
+    const currentErrors = revision !== undefined ? logs.filter((entry) => entry.level === "error" && entry.revision === revision) : [];
+    const selected = (currentErrors.length ? currentErrors : logs.filter((entry) => entry.level === "error")).slice(-12);
+    const sample = selected.length ? selected : logs.slice(-12);
+    const meta = [
+      `Plugin: ${plugin}`,
+      ...(revision !== undefined ? [`Revision: r${revision}`] : []),
+      ...(targetRoot ? [`Test target: ${targetRoot}`] : []),
+    ].join(" · ");
+    onFixWithAi(`My plugin logged runtime diagnostics (${meta}):\n\n\`\`\`\n${format(sample)}\n\`\`\`\n\nFind the root cause, fix it, and re-verify with \`omg plugin check\` / \`omg plugin shot\`.`);
     onClose();
   };
 
@@ -267,13 +292,22 @@ export function PluginLogsDialog({
         <Loading />
       ) : logs.length ? (
         <div className="plugin-logs-list" role="log" aria-live="polite">
-          {logs.map((entry, index) => (
-            <div key={`${entry.at}-${index}`} className={`plugin-log-entry${entry.level === "error" ? " is-error" : ""}`}>
-              <span className="plugin-log-time">{new Date(entry.at).toLocaleTimeString()}</span>
-              <span className="plugin-log-level">{entry.level}</span>
-              <pre className="plugin-log-text">{entry.text}</pre>
-            </div>
-          ))}
+          {logs.map((entry, index) => {
+            const historical = revision !== undefined && entry.revision !== undefined && entry.revision < revision;
+            return (
+              <div key={`${entry.at}-${index}`} className={`plugin-log-entry${entry.level === "error" ? " is-error" : ""}${historical ? " is-historical" : ""}`}>
+                <span className="plugin-log-time">
+                  {new Date(entry.at).toLocaleTimeString()}
+                  {entry.revision !== undefined ? ` · r${entry.revision}` : ""}
+                </span>
+                <span className="plugin-log-level">
+                  {entry.level}
+                  {entry.occurrences && entry.occurrences > 1 ? ` ×${entry.occurrences}` : ""}
+                </span>
+                <pre className="plugin-log-text">{entry.text}</pre>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <Empty title={t("plugins.logsEmpty")} description={t("plugins.logsEmptyHint")} />

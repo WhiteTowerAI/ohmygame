@@ -127,14 +127,29 @@ export class EntryCatalog {
   readonly #entries = new Map<string, Entry>();
   readonly #commands = new Map<string, string>();
   readonly #groups = new Map<string, string[]>();
+  /** Owner-scoped entry buckets (e.g. Plugin Studio-only dev plugins), isolated from the global catalog and `catalog.json`. */
+  readonly #scoped = new Map<
+    string,
+    {
+      entries: Map<string, Entry>;
+      commands: Map<string, string>;
+      groups: Map<string, string[]>;
+      cachedSerialized?: { json: string; bytes: number };
+    }
+  >();
   #cachedSerialized: { json: string; bytes: number } | undefined;
-  /** Called after a group's entries change while the engine runs. */
+  /** Called after a global group's entries change while the engine runs. */
   onChange: (() => void) | undefined;
 
   readonly engineVersion: string;
 
   constructor(engineVersion: string) {
     this.engineVersion = engineVersion;
+  }
+
+  #invalidateAllCaches(): void {
+    this.#cachedSerialized = undefined;
+    for (const bucket of this.#scoped.values()) bucket.cachedSerialized = undefined;
   }
 
   #entryProblem(
@@ -176,7 +191,7 @@ export class EntryCatalog {
       if (problem) throw new Error(problem);
       this.#entries.set(entry.descriptor.name, entry);
       this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
-      this.#cachedSerialized = undefined;
+      this.#invalidateAllCaches();
     }
     return this;
   }
@@ -220,6 +235,7 @@ export class EntryCatalog {
    * group's descriptors actually changed. Returns true when descriptors changed.
    */
   commitGroupReplacement(prepared: PreparedGroupReplacement): boolean {
+    this.clearScopedGroup(prepared.group);
     const previous = this.#groups.get(prepared.group) ?? [];
     for (const name of previous) {
       const entry = this.#entries.get(name);
@@ -234,9 +250,123 @@ export class EntryCatalog {
     }
     if (names.length) this.#groups.set(prepared.group, names);
     else this.#groups.delete(prepared.group);
-    this.#cachedSerialized = undefined;
+    this.#invalidateAllCaches();
     if (prepared.changed) this.onChange?.();
     return prepared.changed;
+  }
+
+  /**
+   * Stage 1 of atomic owner-scoped group replacement: validates `entries` against all global entries plus every other
+   * group in `scopeKey` without mutating the catalog or touching `catalog.json`.
+   */
+  prepareScopedGroupReplacement(scopeKey: string, group: string, entries: Entry[]): PreparedGroupReplacement {
+    const bucket = this.#scoped.get(scopeKey);
+    const previousNames = bucket?.groups.get(group) ?? [];
+    const previousSet = new Set(previousNames);
+    const takenEntries = new Map<string, Entry>(this.#entries);
+    const takenCommands = new Map<string, string>(this.#commands);
+    // Exclude any global entries still belonging to `group` (e.g. when demoting global -> studio).
+    for (const globalName of this.#groups.get(group) ?? []) {
+      const entry = takenEntries.get(globalName);
+      if (entry) takenCommands.delete(entry.descriptor.command.join(" "));
+      takenEntries.delete(globalName);
+    }
+    if (bucket) {
+      for (const [name, entry] of bucket.entries) {
+        if (previousSet.has(name)) continue;
+        takenEntries.set(name, entry);
+        takenCommands.set(entry.descriptor.command.join(" "), name);
+      }
+    }
+    const valid: Entry[] = [];
+    const problems: string[] = [];
+    for (const entry of entries) {
+      const problem = this.#entryProblem(entry, takenEntries, takenCommands);
+      if (problem) {
+        problems.push(problem);
+        continue;
+      }
+      takenEntries.set(entry.descriptor.name, entry);
+      takenCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+      valid.push(entry);
+    }
+    const previousDescriptors = previousNames
+      .map((name) => bucket?.entries.get(name)?.descriptor)
+      .filter((descriptor): descriptor is NonNullable<typeof descriptor> => Boolean(descriptor));
+    const nextDescriptors = valid.map((entry) => entry.descriptor);
+    const changed = JSON.stringify(previousDescriptors) !== JSON.stringify(nextDescriptors);
+    return { group, entries: valid, problems, changed };
+  }
+
+  /**
+   * Stage 2 of atomic owner-scoped group replacement: swaps `group` inside `scopeKey` (removing any stale copy from
+   * global or other scopes) without modifying global `catalog.json` or firing global `onChange` unless global entries
+   * were actually removed.
+   */
+  commitScopedGroupReplacement(scopeKey: string, prepared: PreparedGroupReplacement): boolean {
+    if (this.#groups.has(prepared.group)) {
+      this.replaceGroup(prepared.group, []);
+    }
+    for (const [otherScope] of this.#scoped) {
+      if (otherScope !== scopeKey) this.#clearScopedGroupIn(otherScope, prepared.group);
+    }
+    let bucket = this.#scoped.get(scopeKey);
+    if (!bucket && prepared.entries.length) {
+      bucket = { entries: new Map(), commands: new Map(), groups: new Map() };
+      this.#scoped.set(scopeKey, bucket);
+    }
+    if (bucket) {
+      const previous = bucket.groups.get(prepared.group) ?? [];
+      for (const name of previous) {
+        const entry = bucket.entries.get(name);
+        if (entry) bucket.commands.delete(entry.descriptor.command.join(" "));
+        bucket.entries.delete(name);
+      }
+      const names: string[] = [];
+      for (const entry of prepared.entries) {
+        bucket.entries.set(entry.descriptor.name, entry);
+        bucket.commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+        names.push(entry.descriptor.name);
+      }
+      if (names.length) bucket.groups.set(prepared.group, names);
+      else bucket.groups.delete(prepared.group);
+      bucket.cachedSerialized = undefined;
+      if (!bucket.entries.size) this.#scoped.delete(scopeKey);
+    }
+    return prepared.changed;
+  }
+
+  /** Replaces an owner-scoped group (e.g. a Studio-only dev plugin). */
+  replaceScopedGroup(scopeKey: string, group: string, entries: Entry[], options?: { strict?: boolean }): string[] {
+    const prepared = this.prepareScopedGroupReplacement(scopeKey, group, entries);
+    if (options?.strict && prepared.problems.length) return prepared.problems;
+    this.commitScopedGroupReplacement(scopeKey, prepared);
+    return prepared.problems;
+  }
+
+  #clearScopedGroupIn(scopeKey: string, group: string): boolean {
+    const bucket = this.#scoped.get(scopeKey);
+    if (!bucket) return false;
+    const previous = bucket.groups.get(group);
+    if (!previous) return false;
+    for (const name of previous) {
+      const entry = bucket.entries.get(name);
+      if (entry) bucket.commands.delete(entry.descriptor.command.join(" "));
+      bucket.entries.delete(name);
+    }
+    bucket.groups.delete(group);
+    bucket.cachedSerialized = undefined;
+    if (!bucket.entries.size) this.#scoped.delete(scopeKey);
+    return true;
+  }
+
+  /** Removes `group` from any owner-scoped bucket that holds it. */
+  clearScopedGroup(group: string): boolean {
+    let removed = false;
+    for (const scopeKey of this.#scoped.keys()) {
+      if (this.#clearScopedGroupIn(scopeKey, group)) removed = true;
+    }
+    return removed;
   }
 
   /**
@@ -345,7 +475,7 @@ export class EntryCatalog {
       if (names.length) this.#groups.set(group, names);
       else this.#groups.delete(group);
     }
-    this.#cachedSerialized = undefined;
+    this.#invalidateAllCaches();
     if (anyChanged) this.onChange?.();
     return problemsByGroup;
   }
@@ -358,6 +488,21 @@ export class EntryCatalog {
     return this.#entries.get(name);
   }
 
+  /** Looks up `name` in `scopeKey` (when provided) before falling back to the global catalog. */
+  getForScope(name: string, scopeKey?: string): Entry | undefined {
+    return (scopeKey ? this.#scoped.get(scopeKey)?.entries.get(name) : undefined) ?? this.#entries.get(name);
+  }
+
+  /** Entries registered in `scopeKey` (optionally restricted to one `group`). */
+  entriesInScope(scopeKey: string, group?: string): Entry[] {
+    const bucket = this.#scoped.get(scopeKey);
+    if (!bucket) return [];
+    if (!group) return [...bucket.entries.values()];
+    return (bucket.groups.get(group) ?? [])
+      .map((name) => bucket.entries.get(name))
+      .filter((entry): entry is Entry => Boolean(entry));
+  }
+
   /** Pre-serialized JSON and UTF-8 byte length of `document()`, invalidated whenever entries change. */
   serialized(): { json: string; bytes: number } {
     if (!this.#cachedSerialized) {
@@ -367,8 +512,31 @@ export class EntryCatalog {
     return this.#cachedSerialized;
   }
 
+  /** Pre-serialized JSON for global + `scopeKey` entries (or global alone when `scopeKey` has no scoped entries). */
+  serializedForScope(scopeKey?: string): { json: string; bytes: number } {
+    if (!scopeKey) return this.serialized();
+    const bucket = this.#scoped.get(scopeKey);
+    if (!bucket || !bucket.entries.size) return this.serialized();
+    if (!bucket.cachedSerialized) {
+      const json = JSON.stringify(this.documentForScope(scopeKey));
+      bucket.cachedSerialized = { json, bytes: Buffer.byteLength(json) };
+    }
+    return bucket.cachedSerialized;
+  }
+
   document(): Catalog {
     const entries = [...this.#entries.values()]
+      .map((entry) => entry.descriptor)
+      .sort((a, b) => a.command.join(" ").localeCompare(b.command.join(" ")));
+    return { protocolVersion: PROTOCOL_VERSION, engineVersion: this.engineVersion, entries };
+  }
+
+  /** Global catalog merged with owner-scoped entries for `scopeKey` (sorted identically to `document()`). */
+  documentForScope(scopeKey?: string): Catalog {
+    if (!scopeKey) return this.document();
+    const bucket = this.#scoped.get(scopeKey);
+    if (!bucket || !bucket.entries.size) return this.document();
+    const entries = [...this.#entries.values(), ...bucket.entries.values()]
       .map((entry) => entry.descriptor)
       .sort((a, b) => a.command.join(" ").localeCompare(b.command.join(" ")));
     return { protocolVersion: PROTOCOL_VERSION, engineVersion: this.engineVersion, entries };

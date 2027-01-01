@@ -19,7 +19,7 @@ import type { Entry } from "./core/entry.ts";
 import { EventLog } from "./core/events.ts";
 import { Jobs } from "./core/jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
-import type { Check, EngineModule } from "./core/module.ts";
+import type { Check, EngineModule, ScopeResolver } from "./core/module.ts";
 import { networkEntries, useProxy } from "./core/network.ts";
 import { isProcessAlive, refreshUserPath, stopUserPathProbes } from "./core/process.ts";
 import { listenHttp, listenSteadily } from "./core/listen.ts";
@@ -269,7 +269,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     let chatFilesListener: ((chat: string, cwd: string | undefined, files: string[]) => void) | undefined;
     const onChatFiles = (chat: string, cwd: string | undefined, files: string[]) => chatFilesListener?.(chat, cwd, files);
     let pageRules: PageCalls | undefined;
-    const pageCalls: PageCalls = (page, entry, input) => (pageRules ? pageRules(page, entry, input) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
+    const pageCalls: PageCalls = (page, entry, input, cwd) => (pageRules ? pageRules(page, entry, input, cwd) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
+    let scopeResolverRef: ScopeResolver | undefined;
+    const resolveScope: ScopeResolver = (cwd, opts) => (scopeResolverRef ? scopeResolverRef(cwd, opts) : Promise.resolve(undefined));
     const jobTelemetry = new Map<string, EntryTelemetryMeta>();
     const onJobStarted = (jobId: string, entry: EntryDescriptor, surface: "cli" | "mcp" | "web" | "chat", input: unknown) => {
       if (surface !== "chat") activeTelemetry.recordActive(surface);
@@ -289,7 +291,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     });
     let resolvedWebDirectory: string | undefined;
     const resolveWebDirectory = () => (resolvedWebDirectory ??= webDirectory());
-    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: resolveWebDirectory, packaged: Boolean(root), routes, files, askInChat, onChatFiles, pageCalls, resolveProject: chatOwnerProjectSync };
+    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: resolveWebDirectory, packaged: Boolean(root), routes, files, askInChat, onChatFiles, pageCalls, resolveScope, resolveProject: chatOwnerProjectSync };
     const cloud = new CloudClient({ config, account, ...(options.fetch ? { fetch: options.fetch } : {}) });
     const credentials = new RelayCredentials({ home, cloud });
     const accountState = new AccountState({
@@ -415,6 +417,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           jobStatus: (id) => jobs.status(id),
           onChatFiles: (handler) => void (chatFilesListener = handler),
           pageCalls: (rules) => void (pageRules = rules),
+          scopeResolver: (resolver) => void (scopeResolverRef = resolver),
           ask: askInChat,
           lan: localLan,
           account,

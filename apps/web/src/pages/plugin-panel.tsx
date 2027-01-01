@@ -97,7 +97,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, deferProject, trackPresence = true, onAttach, onOpenPage }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; deferProject?: string; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void; onOpenPage?: (pageId?: string) => string | undefined | Promise<string | undefined> }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
-  const [page, setPage] = useState<{ html: string; base: string; page: string; load: number; liveTheme: boolean }>();
+  const [page, setPage] = useState<{ html: string; base: string; page: string; revision?: number; load: number; liveTheme: boolean }>();
   // The page loaded now, which answers go to.
   const loaded = useRef(page);
   loaded.current = page;
@@ -158,7 +158,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     client
       .run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) })
       .then(async (result) => {
-        const data = result.data as { html: string; base: string; page: string };
+        const data = result.data as { html: string; base: string; page: string; revision?: number };
         return { ...data, ...(await withKit(data.html)) };
       })
       .then(
@@ -220,16 +220,31 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       const window = frame.current?.contentWindow;
       if (!window || event.source !== window) return;
       const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; url?: unknown; page?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
+      const reportError = (detail: string, source: "page" | "call" | "file" | "store", entryName?: string) => {
+        if (!detail) return;
+        if (!trackPresence) {
+          if (source === "page") console.error(`${plugin} page: ${detail}`);
+          return;
+        }
+        if (!canManageHost()) return;
+        void client
+          .run("plugin_logs", {
+            name: plugin,
+            page: page.page,
+            instance,
+            source,
+            level: "error",
+            message: detail,
+            ...(entryName ? { entry: entryName } : {}),
+            ...(page.revision !== undefined ? { revision: page.revision } : {}),
+          })
+          .catch(() => {});
+      };
       if (raw?.type === "omg:page-error") {
-        if (!trackPresence || !canManageHost()) return;
         const msg = typeof raw.message === "string" ? raw.message.trim() : "";
         const stack = typeof raw.stack === "string" ? raw.stack.trim() : "";
         const detail = stack && msg && stack.includes(msg) ? stack : [msg, stack].filter(Boolean).join("\n");
-        if (!detail) return;
-        void client
-          .run("plugin_logs", { name: plugin, page: page.page, level: "error", message: detail })
-          .then(() => dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin } })))
-          .catch(() => {});
+        reportError(detail, "page");
         return;
       }
       const message = raw;
@@ -353,6 +368,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         } catch (cause) {
           const failure = cause instanceof Error ? cause.message : String(cause);
           console.error(`${plugin} page: reading ${String(message.path)} failed: ${failure}`);
+          reportError(`reading ${String(message.path)} failed: ${failure}`, "file");
           answer({ omg: "error", message: failure });
         } finally {
           setCalls((count) => count - 1);
@@ -360,11 +376,17 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         return;
       }
       if (message.omg === "store") {
+        setCalls((count) => count + 1);
         try {
           const input = { plugin, ...(typeof message.key === "string" ? { key: message.key } : {}), ...(message.value === undefined ? {} : { value: message.value }), ...(message.remove === true ? { remove: true } : {}) };
           answer({ omg: "result", result: (await client.run("plugin_store", input)).data });
         } catch (cause) {
-          answer({ omg: "error", message: cause instanceof Error ? cause.message : String(cause) });
+          const failure = cause instanceof Error ? cause.message : String(cause);
+          console.error(`${plugin} page: store failed: ${failure}`);
+          reportError(`store failed: ${failure}`, "store");
+          answer({ omg: "error", message: failure });
+        } finally {
+          setCalls((count) => count - 1);
         }
         return;
       }
@@ -396,8 +418,9 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         }
       } catch (cause) {
         const failure = cause instanceof Error ? cause.message : String(cause);
-        // For the browser's console, and `omg plugin shot`, which reports what the page couldn't do.
+        // For the browser's console, Studio diagnostics, and `omg plugin shot`, which reports what the page couldn't do.
         console.error(`${plugin} page: ${entry} failed: ${failure}`);
+        if (failure !== "The person said no") reportError(`${entry} failed: ${failure}`, "call", entry);
         answer({ omg: "error", message: failure });
       } finally {
         setCalls((count) => count - 1);
@@ -495,6 +518,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         className="plugin-panel"
         title={plugin}
         data-calls={calls}
+        data-revision={page.revision ?? ""}
         sandbox="allow-scripts allow-forms"
         srcDoc={renderedFrame.srcDoc}
         onLoad={() => {

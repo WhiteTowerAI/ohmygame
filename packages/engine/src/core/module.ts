@@ -8,6 +8,9 @@ import type { PluginInventory } from "../plugins/inventory.ts";
 import type { AskInChat, PageCalls } from "./consent.ts";
 import type { RouteHandler } from "./server.ts";
 
+/** Resolves an owner catalog scope key (e.g. canonical Plugin Studio root) for a caller working folder, optionally waking dormant Studio plugins. */
+export type ScopeResolver = (cwd: string | undefined, options?: { wake?: boolean; entryName?: string }) => Promise<string | undefined>;
+
 /** One line of `omg doctor`: something this computer has or lacks, and how to fix it. */
 export interface Check {
   name: string;
@@ -69,6 +72,8 @@ export interface ModuleContext {
   onChatFiles(handler: (chat: string, cwd: string | undefined, files: string[]) => void): void;
   /** Keeps the rules for calls from plugin pages (the plugins module). */
   pageCalls(rules: PageCalls): void;
+  /** Registers an owner-scoped catalog resolver (used by the plugins module for Studio-only dev plugins). */
+  scopeResolver(resolver: ScopeResolver): void;
   /** Asks the person in a chat, as for an agent's paid call there (`consent.ts`); false when no chat module answers. */
   ask: AskInChat;
   /** The local network listener, for serving paired devices too. */

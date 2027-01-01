@@ -2,6 +2,7 @@
 // never pull the full Plugins store & Providers chunks into their route bundles.
 import { type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { EngineClient } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { engine, isGameProject, onNewEvents, projectDisplayName } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
@@ -89,7 +90,7 @@ interface ManagedProcessRow {
 }
 
 /** Running and recently exited background processes started by `plugin`, with logs and a stop button. */
-export function PluginProcessesSection({ plugin, local }: { plugin: string; local: boolean }) {
+export function PluginProcessesSection({ client = engine, plugin, local }: { client?: EngineClient; plugin: string; local: boolean }) {
   const [rows, setRows] = useState<ManagedProcessRow[]>([]);
   const [stopping, setStopping] = useState<string>();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -98,13 +99,13 @@ export function PluginProcessesSection({ plugin, local }: { plugin: string; loca
   const load = useCallback(async () => {
     if (!local) return;
     try {
-      const result = await engine.run("plugin_processes", { plugin });
+      const result = await client.run("plugin_processes", { plugin });
       setRows(((result.data as { processes?: ManagedProcessRow[] })?.processes ?? []).slice());
       setFailed(undefined);
     } catch {
       setRows([]);
     }
-  }, [local, plugin]);
+  }, [client, local, plugin]);
   const scheduleLoad = useCoalescedLoader(load);
 
   useEffect(() => {
@@ -130,7 +131,7 @@ export function PluginProcessesSection({ plugin, local }: { plugin: string; loca
     setStopping(key);
     setFailed(undefined);
     try {
-      await engine.run("plugin_process_stop", { plugin, id: row.id, ...(row.project ? { project: row.project } : { global: true }) });
+      await client.run("plugin_process_stop", { plugin, id: row.id, ...(row.project ? { project: row.project } : { global: true }) });
       await load();
     } catch (cause) {
       setFailed(failure(cause));
@@ -234,10 +235,12 @@ interface ProgramPlace {
 
 /** What a plugin may do on this computer: use the person's AI, and run its programs from where they are. */
 export function PluginOptions({
+  client = engine,
   plugin,
   local,
   onChanged,
 }: {
+  client?: EngineClient;
   plugin: { name: string; uses?: Used[]; ai?: true; programs?: string[] };
   local: boolean;
   onChanged: () => Promise<void>;
@@ -246,11 +249,11 @@ export function PluginOptions({
   const [failed, setFailed] = useState<string>();
   const load = useCallback(
     () =>
-      engine.run("plugin_program", { plugin: plugin.name }).then(
+      client.run("plugin_program", { plugin: plugin.name }).then(
         (result) => setPrograms((result.data as { programs: ProgramPlace[] }).programs),
         (cause: unknown) => setFailed(failure(cause)),
       ),
-    [plugin.name],
+    [client, plugin.name],
   );
   useEffect(() => void load(), [load]);
   const change = async (work: () => Promise<unknown>): Promise<boolean> => {
@@ -268,7 +271,7 @@ export function PluginOptions({
       {usesAi(plugin.uses) || plugin.ai ? (
         <Group title={t("plugins.ai")}>
           <Row title={t("plugins.aiUse")} description={t("plugins.aiHint")}>
-            <Switch checked={Boolean(plugin.ai)} label={t("plugins.aiUse")} disabled={!local} onChange={(on) => void change(async () => (await engine.run("plugin_ai", { plugin: plugin.name, allow: on }), await onChanged()))} />
+            <Switch checked={Boolean(plugin.ai)} label={t("plugins.aiUse")} disabled={!local} onChange={(on) => void change(async () => (await client.run("plugin_ai", { plugin: plugin.name, allow: on }), await onChanged()))} />
           </Row>
         </Group>
       ) : null}
@@ -284,7 +287,7 @@ export function PluginOptions({
               emptyLabel={!program.found ? t("plugins.programNotFound") : undefined}
               editable={local}
               placeholder={`/usr/local/bin/${program.name}`}
-              onSave={(next) => change(async () => (await engine.run("plugin_program", next ? { plugin: plugin.name, program: program.name, path: next } : { plugin: plugin.name, program: program.name }), await load()))}
+              onSave={(next) => change(async () => (await client.run("plugin_program", next ? { plugin: plugin.name, program: program.name, path: next } : { plugin: plugin.name, program: program.name }), await load()))}
             />
           ))}
         </Group>
@@ -435,7 +438,7 @@ export function ModalPanel({
 }
 
 /** A key: set or not; typed here and kept by the engine, never shown again. */
-export function KeyField({ plugin, name, title, note, set, local, onChanged }: { plugin: string; name: string; title?: string; note: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
+export function KeyField({ client = engine, plugin, name, title, note, set, local, onChanged }: { client?: EngineClient; plugin: string; name: string; title?: string; note: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -447,7 +450,7 @@ export function KeyField({ plugin, name, title, note, set, local, onChanged }: {
     setFailed(undefined);
     if (next) setValue("");
     try {
-      await engine.run("plugin_config", { plugin, key: name, value: next });
+      await client.run("plugin_config", { plugin, key: name, value: next });
       await onChanged();
       if (next) {
         setSaved(true);

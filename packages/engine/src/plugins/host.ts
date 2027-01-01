@@ -16,7 +16,8 @@ import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { describeFetchError, netFetch, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS, retryBackoffMs, waitAbortable } from "../core/network.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
-import { findProject, projectRoot, writeInside } from "../project/paths.ts";
+import { writeInside } from "../project/paths.ts";
+import { resolvePluginTarget } from "./lab.ts";
 import { allowedHost, checkEntry, ENDPOINT_ID, endpointSecretKey, entryPrefix, type EntrySpec, type Manifest, type Program, wordsIn } from "./manifest.ts";
 import type { ManagedProcessInfo, ManagedProcesses } from "./processes.ts";
 import { environment, findProgram, findPrograms, programOf, runProgram } from "./programs.ts";
@@ -89,7 +90,7 @@ export async function retryFetch<T extends { status: number; retryAfter?: string
   }
 }
 
-export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allowsAi, ownEntries, processes, isRefreshingModels }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; readEndpoints?: (plugin: string) => Record<string, StoredPluginEndpoint>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; processes: ManagedProcesses; isRefreshingModels?: (plugin: string) => boolean }) {
+export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allowsAi, ownEntries, scopeOf, processes, isRefreshingModels }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; readEndpoints?: (plugin: string) => Record<string, StoredPluginEndpoint>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[]; scopeOf?: (plugin: string) => string | undefined; processes: ManagedProcesses; isRefreshingModels?: (plugin: string) => boolean }) {
   const configuredEndpointsFor = (
     name: string,
     manifest: Manifest,
@@ -356,13 +357,29 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
     const own = (untrusted ? [] : ownEntries(name)).includes(wanted);
     const selfRefresh = wanted === "plugin_refresh_models";
     if (!own && !selfRefresh && !manifest.uses?.includes(wanted)) throw new EngineError("invalid_input", `${how}: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
-    const entry = catalog.get(wanted);
+    const entry = catalog.getForScope(wanted, own ? scopeOf?.(name) : undefined);
     if (!entry) throw new EngineError("not_found", `${how}: there is no entry ${wanted} in this engine`);
     const { risk, scope, ai } = entry.descriptor;
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
     if (untrusted && risk !== "read") throw new EngineError("invalid_input", `${how}: ${wanted} cannot run during omg plugin check for an uninstalled folder`);
     if (!own && !selfRefresh && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
-    if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions", "chat_delegate", "panel_state", "plugin_ui"].includes(wanted))
+    if (
+      !own &&
+      [
+        "chat_mode",
+        "chat_auto",
+        "chat_answer",
+        "chat_permissions",
+        "chat_delegate",
+        "chat_send_now",
+        "chat_stop",
+        "chat_delete",
+        "chat_undo",
+        "chat_export",
+        "panel_state",
+        "plugin_ui",
+      ].includes(wanted)
+    )
       throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
     const canUseAi = !untrusted && allowsAi(name);
     const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !canUseAi ? "ai" : undefined;
@@ -370,6 +387,16 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
   };
 
   const MAX_CALL_DEPTH = 8;
+
+  /** Rejects permission-bypass escalation when a plugin (entry or page) invokes chat creation or sending. */
+  const assertSafeChatInput = (how: string, wanted: string, given: unknown): void => {
+    if (wanted !== "chat_start" && wanted !== "chat_send") return;
+    if (!given || typeof given !== "object" || Array.isArray(given)) return;
+    const record = given as Record<string, unknown>;
+    if (record.mode === "bypass" || record.permission === "bypass") {
+      throw new EngineError("unauthorized", `${how}: plugins cannot request bypass permission mode on ${wanted}.`);
+    }
+  };
 
   /**
    * `host.call` from a plugin's entry (mayCall). What runs in a project runs in the one the plugin's entry runs in.
@@ -385,6 +412,7 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
       throw new EngineError("unauthorized", `Only the person can run omg ${command.join(" ")}, not an agent in a chat.`);
     if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
     let preparedGiven = given ?? {};
+    assertSafeChatInput("host.call", wanted, preparedGiven);
     if (wanted === "plugin_refresh_models") {
       if (isRefreshingModels?.(name)) {
         throw new EngineError("conflict", `${name} is already refreshing its models; do not call plugin_refresh_models from inside a modelSource entry.`);
@@ -461,7 +489,7 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
             ? { preview: async (input: Record<string, unknown>) => ({ text: `${manifest.displayName ? wordsIn(manifest.displayName) : name}: ${spec.summary}${Object.keys(input).length ? ` (${JSON.stringify(input)})` : ""}.`, data: { plugin: name, entry: spec.name, input } }) as never }
             : {}),
           run: async (input, context) => {
-            const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
+            const project = await resolvePluginTarget(context.cwd, spec.scope);
             const saved: string[] = [];
             const data = overrides?.data ?? dataOf(name);
             /** Where one of its programs is, for `how` (host.run, host.mcp, host.process). */
@@ -605,7 +633,10 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
    * A call from the plugin's page (mayCall): the person is there, and its own entries spend as its buttons say; what
    * it uses spends or publishes once they say yes on the page.
    */
-  const pageCall = (name: string, manifest: Manifest, wanted: string) => mayCall(name, manifest, wanted, (own, entry) => (own ? entry.descriptor.risk : undefined), `The ${name} page`);
+  const pageCall = (name: string, manifest: Manifest, wanted: string, input?: unknown) => {
+    assertSafeChatInput(`The ${name} page`, wanted, input);
+    return mayCall(name, manifest, wanted, (own, entry) => (own ? entry.descriptor.risk : undefined), `The ${name} page`);
+  };
 
   return { dataOf, programAt, toEntries, pageCall };
 }

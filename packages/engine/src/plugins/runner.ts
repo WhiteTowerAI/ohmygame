@@ -281,6 +281,8 @@ export class PluginProcess {
   #runs = new Map<number, Running>();
   #admitting = 0;
   #retired = false;
+  #drainOnIdle = false;
+  #drainTimer: NodeJS.Timeout | undefined;
   #tainted = false;
   #nextRun = 0;
   #idle: NodeJS.Timeout | undefined;
@@ -325,6 +327,23 @@ export class PluginProcess {
   /** Marks this process retired so late invocations are rejected instead of entering a torn-down runtime. */
   retire(): void {
     this.#retired = true;
+  }
+
+  /** Retires this process, stopping it right away if idle or as soon as in-flight runs finish (up to `graceMs`). */
+  retireAndDrain(graceMs = 5_000): void {
+    this.#retired = true;
+    this.#drainOnIdle = true;
+    if (!this.activeRuns()) {
+      this.stop();
+      return;
+    }
+    if (!this.#drainTimer) {
+      this.#drainTimer = setTimeout(() => {
+        this.#drainTimer = undefined;
+        this.stop();
+      }, graceMs);
+      this.#drainTimer.unref();
+    }
   }
 
   /** What the module exports, unchecked. Starts the process if it isn't running. When `oneShot` is true, stops immediately after reading entries. */
@@ -430,7 +449,7 @@ export class PluginProcess {
       });
     } finally {
       this.#admitting--;
-      if (this.#tainted && !this.activeRuns() && this.#child) this.stop();
+      if ((this.#tainted || this.#drainOnIdle) && !this.activeRuns() && this.#child) this.stop();
     }
     if (this.#retired) throw new EngineError("conflict", `Plugin ${this.#name} is being updated or unloaded; try again.`);
     if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
@@ -482,13 +501,16 @@ export class PluginProcess {
       clearTimeout(cancelTimer);
       hooks.signal.removeEventListener("abort", cancel);
       this.#runs.delete(run);
-      if (this.#tainted && !this.activeRuns() && this.#child === child) this.stop();
+      if ((this.#tainted || this.#drainOnIdle) && !this.activeRuns() && this.#child === child) this.stop();
       else this.#touch();
     }
   }
 
   stop(): void {
     clearTimeout(this.#idle);
+    clearTimeout(this.#drainTimer);
+    this.#drainTimer = undefined;
+    this.#drainOnIdle = false;
     const child = this.#child;
     this.#child = undefined;
     this.#ready = undefined;
@@ -569,7 +591,10 @@ export class PluginProcess {
     }
     const answer = (work: Promise<unknown>, keepCause = true) =>
       work.then(
-        (value) => this.#send(child, { type: "answer", id: message.id, value }),
+        (value) => {
+          if (keepCause) running.cause = undefined;
+          return this.#send(child, { type: "answer", id: message.id, value });
+        },
         (cause: unknown) => {
           if (keepCause && cause instanceof EngineError) running.cause = cause;
           return this.#send(child, { type: "answer", id: message.id, error: cause instanceof Error ? cause.message : String(cause) });
@@ -692,6 +717,38 @@ export class PluginProcesses {
     this.#retired = true;
     for (const each of this.#all.values()) each.retire();
     for (const each of this.#draining.keys()) each.retire();
+  }
+
+  /**
+   * Retires this runtime without aborting in-flight runs: idle workers stop immediately, busy workers stop as soon as
+   * their current calls complete (or after `graceMs`), and `onDrained` fires once all workers have exited.
+   */
+  retireAndDrain(graceMs = 5_000, onDrained?: () => void): void {
+    this.#retired = true;
+    const workers = [...this.#all.values(), ...this.#draining.keys()];
+    if (!workers.length || this.activeRuns() === 0) {
+      this.stop();
+      onDrained?.();
+      return;
+    }
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      this.stop();
+      onDrained?.();
+    };
+    const timer = setTimeout(finish, graceMs);
+    timer.unref();
+    for (const proc of workers) proc.retireAndDrain(graceMs);
+    const poll = setInterval(() => {
+      if (this.activeRuns() === 0) {
+        clearInterval(poll);
+        finish();
+      }
+    }, 50);
+    poll.unref();
   }
 
   /** Stops and forgets any plugin process and MCP server bound to `project`. */

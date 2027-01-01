@@ -91,6 +91,36 @@ export function addPanel(layout: Layout, id: PanelId): Layout {
   return { ...layout, [home]: { ...layout[home], panels: [...layout[home].panels, id], active: layout[home].active ?? id } };
 }
 
+/**
+ * Reconciles `page:<id>` tabs in a Plugin Studio layout against the manifest's current page ids:
+ * drops tabs for deleted/renamed pages so ghost tabs never linger, and opens newly declared pages
+ * (focusing the first added page when no own page was open yet).
+ */
+export function reconcileOwnPages(layout: Layout, previousIds: ReadonlySet<string> | undefined, nextIds: readonly string[]): Layout {
+  const valid = new Set(nextIds);
+  let updated = layout;
+  let changed = false;
+  for (const area of AREAS) {
+    for (const id of updated[area].panels) {
+      if (isOwnPagePanel(id) && !valid.has(ownPageId(id))) {
+        updated = closePanel(updated, id);
+        changed = true;
+      }
+    }
+  }
+  if (previousIds) {
+    const added = nextIds.filter((id) => !previousIds.has(id)).map((id) => `page:${id}` as const);
+    if (added.length) {
+      const hadPage = AREAS.some((area) => updated[area].panels.some(isOwnPagePanel));
+      for (const id of added) {
+        updated = !hadPage && id === added[0] ? showPanel(updated, id) : addPanel(updated, id);
+        changed = true;
+      }
+    }
+  }
+  return changed ? updated : layout;
+}
+
 /** The panels in sight: each shown area's front tab. */
 export function visiblePanels(layout: Layout, maximized?: AreaId): PanelId[] {
   return AREAS.filter((area) => !maximized || area === maximized).flatMap((area) => layout[area].active ?? []);

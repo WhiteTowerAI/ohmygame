@@ -121,9 +121,14 @@ fn handle(state: &State, message: &Value) {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let (value, succeeded) = call(state, name, params.get("arguments").cloned().unwrap_or(json!({})));
-            let plugin_mutation = succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable");
+            let plugin_mutation = succeeded
+                && matches!(
+                    name,
+                    "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable" | "plugin_lab"
+                );
+            let studio_refresh = state.in_chat && succeeded && matches!(name, "plugin_check" | "project_plugin");
             let external_change = catalog_file_changed(state);
-            let inspected = if plugin_mutation || (succeeded && name == "job_wait") || external_change {
+            let inspected = if plugin_mutation || studio_refresh || (succeeded && name == "job_wait") || external_change {
                 match catalog(state, true) {
                     Ok(fresh) => Some(fresh),
                     Err(_) if plugin_mutation => {
@@ -190,7 +195,8 @@ fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
         }
     }
     // Fetch outside the mutex so slow engine startup/settle never blocks concurrent MCP requests or `ping`.
-    let fresh = crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?;
+    // Only in-chat MCP sessions (`OMG_CHAT` set) request project/Studio-scoped entries; external `omg mcp` stays strictly global.
+    let fresh = crate::catalog_for(true, &state.home, state.in_chat, |_| false).map_err(|error| error.message)?;
     *state.catalog_mtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = catalog_mtime(&state.home);
     *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh.clone());
     Ok(fresh)
@@ -401,7 +407,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
         Reply::TooLarge(_) => false,
-        Reply::Lost(_) => entry.risk == "read",
+        Reply::Lost(_) => entry.risk == "read" && crate::is_idempotent_read(&entry.name, &arguments),
         Reply::Answer(..) => false,
     };
     if retry {

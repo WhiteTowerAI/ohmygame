@@ -572,7 +572,7 @@ export class ManagedProcesses {
       if (ready.url !== undefined) {
         while (!probeController.signal.aborted && record.status === "running") {
           try {
-            const response = await netFetch(ready.url, { method: "GET", signal: AbortSignal.any([probeController.signal, AbortSignal.timeout(2_000)]) });
+            const response = await netFetch(ready.url, { method: "GET", redirect: "manual", signal: AbortSignal.any([probeController.signal, AbortSignal.timeout(2_000)]) });
             await response.body?.cancel().catch(() => {});
             if (response.status < 500) return;
           } catch {

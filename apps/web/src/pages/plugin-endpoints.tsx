@@ -1,5 +1,6 @@
 // Shared native editor for user-configured plugin endpoints (`manifest.endpoints`, `plugin_endpoint_*`).
 // Reused by both Plugins › Settings and Settings › Providers › <plugin> so endpoint custody and UX stay identical.
+import type { EngineClient } from "@omg/client";
 import { isLoopbackHostname } from "@omg/protocol";
 import { type FormEvent, useId, useState } from "react";
 import { engine } from "../engine.ts";
@@ -41,12 +42,14 @@ function parseHttpUrl(raw: string): URL | undefined {
 const isNonLoopbackHttp = (url: URL | undefined): boolean => Boolean(url && url.protocol === "http:" && !isLoopbackHostname(url.hostname));
 
 function EndpointDialog({
+  client = engine,
   plugin,
   existing,
   existingIds,
   onClose,
   onSaved,
 }: {
+  client?: EngineClient;
   plugin: string;
   existing?: PluginEndpointRow;
   existingIds: ReadonlySet<string>;
@@ -78,7 +81,7 @@ function EndpointDialog({
     setBusy(true);
     setFailed(undefined);
     try {
-      await engine.run("plugin_endpoint_set", {
+      await client.run("plugin_endpoint_set", {
         plugin,
         id: effectiveId,
         url: url.trim(),
@@ -190,14 +193,16 @@ function EndpointDialog({
   );
 }
 
-/** Native endpoint configuration section shared across Plugins › Settings and Settings › Providers. */
+/** Native endpoint configuration section shared across Plugins › Settings, Plugin Builder, and Settings › Providers. */
 export function PluginEndpointsSection({
+  client = engine,
   plugin,
   spec,
   endpoints,
   local,
   onChanged,
 }: {
+  client?: EngineClient;
   plugin: string;
   spec: PluginEndpointsSpec;
   endpoints: PluginEndpointRow[];
@@ -223,7 +228,7 @@ export function PluginEndpointsSection({
     setBusyIds((prev) => new Set(prev).add(endpoint.id));
     setFailed(undefined);
     try {
-      await engine.run("plugin_endpoint_remove", { plugin, id: endpoint.id });
+      await client.run("plugin_endpoint_remove", { plugin, id: endpoint.id });
       await onChanged();
     } catch (cause) {
       setFailed(failure(cause));
@@ -283,7 +288,7 @@ export function PluginEndpointsSection({
           <Row title={t("plugins.endpointsEmpty")} description={t("plugins.endpointsEmptyHint")} />
         )}
       </Group>
-      {dialog ? <EndpointDialog plugin={plugin} existing={dialog.existing} existingIds={existingIds} onClose={() => setDialog(undefined)} onSaved={onChanged} /> : null}
+      {dialog ? <EndpointDialog client={client} plugin={plugin} existing={dialog.existing} existingIds={existingIds} onClose={() => setDialog(undefined)} onSaved={onChanged} /> : null}
       {confirmDialog}
     </>
   );

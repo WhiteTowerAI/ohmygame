@@ -254,12 +254,14 @@ export function App() {
   const pluginPage = /^\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
   const shot = /^\/shot\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
   if (shot) {
-    const root = new URLSearchParams(location.search).get("root");
+    const query = new URLSearchParams(location.search);
+    const root = query.get("root");
+    const studio = query.get("studio");
     return (
       <main className="plugin-shot-page">
         <ErrorBoundary resetKey={path}>
           <Suspense fallback={<Loading />}>
-            <PluginPanel client={root ? projectClient(root) : engine} {...(root ? { root } : {})} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} trackPresence={false} />
+            <PluginPanel client={root ? projectClient(root) : studio ? projectClient(studio) : engine} {...(root ? { root } : {})} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} trackPresence={false} />
           </Suspense>
         </ErrorBoundary>
       </main>

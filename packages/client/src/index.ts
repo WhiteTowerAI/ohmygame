@@ -94,8 +94,9 @@ export class EngineClient {
     }
   }
 
-  async catalog(): Promise<Catalog> {
-    return this.#request<Catalog>("GET", "/v1/catalog");
+  async catalog(options?: { scope?: "project" }): Promise<Catalog> {
+    const query = options?.scope === "project" ? "?scope=project" : "";
+    return this.#request<Catalog>("GET", `/v1/catalog${query}`);
   }
 
   /** One call; the answer may be a result, a running job, a preview or an error. */

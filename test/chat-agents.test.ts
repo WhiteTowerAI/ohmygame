@@ -5294,6 +5294,96 @@ rl.on("line", (line) => {
     }
   });
 
+  test("Studio-scoped and page-only plugin.changed reloads do not restart live chat agents", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-hotreload-chat-")));
+    const home = path.join(temp, "home");
+    const studio = path.join(temp, "studio");
+    const game = path.join(temp, "game");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(studio, { recursive: true });
+    mkdirSync(game, { recursive: true });
+    writeFileSync(path.join(studio, "ohmygame.json"), JSON.stringify({ plugin: "plugin" }));
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+
+    let starts = 0;
+    let closes = 0;
+    let seq = 0;
+    const countingDriver: AgentDriver = {
+      title: "Counter",
+      installed: () => true,
+      models: async () => [{ id: "m1", title: "M1" }],
+      start: (_opts, sink) => {
+        starts++;
+        return {
+          send: () => {
+            const id = `reply-${++seq}`;
+            queueMicrotask(() => {
+              sink.text(id, "ok");
+              sink.ended({});
+            });
+          },
+          stop: () => {},
+          close: async () => {
+            closes++;
+            sink.exited();
+          },
+        };
+      },
+    };
+    let emit!: (type: "plugin.changed" | "project.plugins", data: unknown) => void;
+    let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
+    try {
+      engine = await startEngine({
+        home,
+        modules: [
+          projectModule(),
+          ({ publish }) => {
+            emit = (type, data) => publish(type, data);
+            return { stop: async () => {} };
+          },
+          chatModule({ drivers: { counter: countingDriver } }),
+        ],
+      });
+      const studioClient = new EngineClient({ url: engine.url, token: engine.token, cwd: studio });
+      const gameClient = new EngineClient({ url: engine.url, token: engine.token, cwd: game });
+      await studioClient.run("chat_start", { agent: "counter" });
+      await studioClient.run("chat_send", { text: "hello studio" });
+      await gameClient.run("chat_start", { agent: "counter" });
+      await gameClient.run("chat_send", { text: "hello game" });
+      expect(starts).toBe(2);
+      expect(closes).toBe(0);
+
+      // Studio-scoped page and entry reloads must NOT close or restart either Studio or external game chats.
+      emit("plugin.changed", {
+        name: "my-studio-plugin",
+        scope: "studio",
+        studio,
+        revision: 2,
+        changed: { pages: true, entries: true, skills: false, agents: false, metadata: false },
+      });
+      // Global page-only reload must NOT restart any chat either.
+      emit("plugin.changed", {
+        name: "some-global-plugin",
+        scope: "global",
+        revision: 3,
+        changed: { pages: true, entries: false, skills: false, agents: false, metadata: true },
+      });
+      // Unchanged project.plugins re-emission must NOT restart chats.
+      emit("project.plugins", { project: game, plugins: [] });
+      emit("project.plugins", { project: game, plugins: [] });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(closes).toBe(0);
+
+      // Both chats continue reusing the same live agent session without respawn.
+      await studioClient.run("chat_send", { text: "second studio" });
+      await gameClient.run("chat_send", { text: "second game" });
+      expect(starts).toBe(2);
+    } finally {
+      await engine?.close();
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
   test("Antigravity ACP driver probes sign-in status via `agy login --status`", async () => {
     const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agy-auth-")));
     const fakeAgy = path.join(temp, process.platform === "win32" ? "agy.cmd" : "agy");

@@ -192,6 +192,9 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       const id = Number(part.slice("releases/".length));
       const target = repo.releases[id];
       if (!target) return json(404, { message: "Not Found" });
+      if (typeof body.target_commitish === "string") target.commit = body.target_commitish;
+      if (typeof body.name === "string") target.name = body.name;
+      if (typeof body.body === "string") target.body = body.body;
       if (typeof body.draft === "boolean") target.draft = body.draft;
       return json(200, release(repo, id));
     }
