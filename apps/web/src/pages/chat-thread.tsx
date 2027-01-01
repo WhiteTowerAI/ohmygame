@@ -14,7 +14,7 @@ import { useCopied } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, CornerDownRight, Cpu, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
 import { AudioPlayer } from "../audio-player.tsx";
 import { claimAudioPlayback, confirmAudioPlayback, releaseAudioElement, releaseAudioPlayback } from "../audio-waveform.ts";
 import { useImageContextMenu } from "../image-viewer.tsx";
@@ -748,8 +748,14 @@ const Turn = memo(function Turn({
             </Button>
           </div>
         )}
-        {item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
+        {item.steered || item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
           <div className="user-message-contexts" aria-label={t("chat.context")}>
+            {item.steered ? (
+              <div className="user-message-context">
+                <CornerDownRight size={12} />
+                <span>{t("chat.steeredBadge")}</span>
+              </div>
+            ) : null}
             {item.plan ? (
               <div className="user-message-context">
                 <ClipboardList size={12} />
@@ -793,7 +799,7 @@ const Turn = memo(function Turn({
             >
               {itemCopied ? <Check size="sm" /> : <Copy size="sm" />}
             </button>
-            {!busy && (
+            {!busy && !item.steered && (
               <button
                 type="button"
                 data-edit-message={item.id}
@@ -933,25 +939,29 @@ const Turn = memo(function Turn({
   // A finished turn: its work folded under how long it took, the answer it ended with, its changes.
   const { work, final, footer } = splitTurn(turn.entries);
   const stopped = turn.entries.some((each) => !Array.isArray(each) && each.kind === "note" && each.about === "stopped");
-  const took = duration(since, lastAt(turn.entries));
   const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
   const workHelpers = workTools.filter((step) => step.step?.action === "helper");
-  const failedHelpers = workHelpers.filter((step) => step.status === "failed").length;
   const waitingDelegates = workHelpers.filter(
     (step) => step.status === "running" && step.step?.helper?.delegate && step.helperProgress?.state === "waiting",
   );
-  const activeDelegates = workHelpers.filter((step) => step.status === "running" && step.step?.helper?.delegate).length;
-  const helperSummaryTag =
-    workHelpers.length > 0 ? (
+  const renderHelperSummaryTag = (helpers: Tool[]) => {
+    if (!helpers.length) return null;
+    const failed = helpers.filter((step) => step.status === "failed").length;
+    const waitingList = helpers.filter(
+      (step) => step.status === "running" && step.step?.helper?.delegate && step.helperProgress?.state === "waiting",
+    );
+    const activeCount = helpers.filter((step) => step.status === "running" && step.step?.helper?.delegate).length;
+    return (
       <span className="work-summary-helpers">
         <span>·</span>
         <UsersGroupRounded size="xs" aria-hidden="true" />
-        <span>{t(workHelpers.length === 1 ? "steps.summary.helpersCount" : "steps.summary.helpersCountMany", { count: workHelpers.length })}</span>
-        {activeDelegates > 0 ? <span className="work-summary-helpers-running">· {t(activeDelegates === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: activeDelegates })}</span> : null}
-        {waitingDelegates.length > 0 ? <span className="work-summary-helpers-waiting">· {t("steps.helpersWaiting", { count: waitingDelegates.length })}</span> : null}
-        {failedHelpers > 0 ? <span className="work-summary-helpers-failed">· {t("steps.summary.helpersFailed", { count: failedHelpers })}</span> : null}
+        <span>{t(helpers.length === 1 ? "steps.summary.helpersCount" : "steps.summary.helpersCountMany", { count: helpers.length })}</span>
+        {activeCount > 0 ? <span className="work-summary-helpers-running">· {t(activeCount === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: activeCount })}</span> : null}
+        {waitingList.length > 0 ? <span className="work-summary-helpers-waiting">· {t("steps.helpersWaiting", { count: waitingList.length })}</span> : null}
+        {failed > 0 ? <span className="work-summary-helpers-failed">· {t("steps.summary.helpersFailed", { count: failed })}</span> : null}
       </span>
-    ) : null;
+    );
+  };
   const { files: made, times: madeTimes } = collectStepFiles(workTools);
   // Always lift trailing terminal error/limit notes out of the `.work-items` vertical rail so instant 0-step failures
   // never sit under an empty "Worked for 3s" rail and multi-step failures render cleanly below the work list.
@@ -960,39 +970,56 @@ const Turn = memo(function Turn({
   while (splitErrorAt > 0 && isTerminalNote(work[splitErrorAt - 1]!)) splitErrorAt -= 1;
   const priorWork = work.slice(0, splitErrorAt);
   const trailingErrors = work.slice(splitErrorAt);
-  const hasVisiblePriorWork = priorWork.some((each) => Array.isArray(each) || each.kind !== "note" || each.about !== "stopped");
+  const isVisibleWork = (entries: Entry[]) => entries.some((each) => Array.isArray(each) || each.kind !== "note" || each.about !== "stopped");
+  const segments = splitWorkBySteered(priorWork);
+  const lastSteeredIndex = segments.findLastIndex((segment) => segment.kind === "steered");
+  const lastWorkSegmentIndex = segments.findLastIndex((segment) => segment.kind === "work" && isVisibleWork(segment.entries));
+  const renderWorkBlock = (segmentEntries: Entry[], segmentTook: string, segmentHelpers: Tool[], isStoppedSegment: boolean, key: string) => {
+    const summaryMain = (
+      <span className="work-summary-main">
+        <span className="work-summary-duration">{t(isStoppedSegment ? "chat.stoppedAfter" : "chat.workedFor", { duration: segmentTook })}</span>
+        {renderHelperSummaryTag(segmentHelpers)}
+      </span>
+    );
+    return !final.length && workTools.length <= 40 ? (
+      <section key={key} className="work-activity work-activity-stopped">
+        <div className="work-summary work-summary-stopped">{summaryMain}</div>
+        <div className="work-items">{segmentEntries.map((each) => entry(each, false))}</div>
+      </section>
+    ) : (
+      <LazyDetails
+        key={key}
+        className="work-activity"
+        summary={
+          <summary className="work-summary">
+            {summaryMain}
+            <ChevronRight className="work-chevron" size="sm" />
+          </summary>
+        }
+      >
+        {() => <div className="work-items">{segmentEntries.map((each) => entry(each, false))}</div>}
+      </LazyDetails>
+    );
+  };
   return (
     <article ref={turnRef} className="agent-turn">
       {turn.user && userMessage(turn.user)}
       {/* No answer at the end (stopped, failed): keep short prior work open, fold huge interrupted turns so thousands of steps don't flood the DOM. */}
-      {!hasVisiblePriorWork ? (
-        stopped && trailingErrors.length === 0 ? <div className="stopped-work-note">{t("chat.stoppedBefore")}</div> : null
-      ) : !final.length && workTools.length <= 40 ? (
-        <section className="work-activity work-activity-stopped">
-          <div className="work-summary work-summary-stopped">
-            <span className="work-summary-main">
-              <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
-              {helperSummaryTag}
-            </span>
-          </div>
-          <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>
-        </section>
-      ) : (
-        <LazyDetails
-          className="work-activity"
-          summary={
-            <summary className="work-summary">
-              <span className="work-summary-main">
-                <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
-                {helperSummaryTag}
-              </span>
-              <ChevronRight className="work-chevron" size="sm" />
-            </summary>
-          }
-        >
-          {() => <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>}
-        </LazyDetails>
-      )}
+      {segments.map((segment, index) => {
+        if (segment.kind === "steered") return userMessage(segment.item);
+        if (!isVisibleWork(segment.entries)) return null;
+        const prev = segments[index - 1];
+        const next = segments[index + 1];
+        const segSince = prev?.kind === "steered" ? prev.item.at : since;
+        const segUntil = next?.kind === "steered" ? next.item.at : index === lastWorkSegmentIndex ? lastAt(turn.entries) : lastAt(segment.entries);
+        const segTools = segment.entries.flatMap((each) => (Array.isArray(each) ? each : []));
+        const segHelpers = segTools.filter((step) => step.step?.action === "helper");
+        const isStoppedSegment = stopped && index === lastWorkSegmentIndex && lastWorkSegmentIndex > lastSteeredIndex;
+        return renderWorkBlock(segment.entries, duration(segSince, segUntil), segHelpers, isStoppedSegment, `work-${firstAt(segment.entries[0]) ?? index}-${index}`);
+      })}
+      {stopped && !final.length && trailingErrors.length === 0 && lastWorkSegmentIndex <= lastSteeredIndex ? (
+        <div className="stopped-work-note">{t(lastSteeredIndex >= 0 ? "chat.stopped" : "chat.stoppedBefore")}</div>
+      ) : null}
       {waitingDelegates.length > 0 && <WaitingDelegateBanner delegates={waitingDelegates} onOpen={actions.openDelegate} />}
       {trailingErrors.length > 0 && trailingErrors.map((each) => entry(each, false))}
       {made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia} />}
@@ -1130,6 +1157,29 @@ function turnsOf(entries: Entry[]): ChatTurn[] {
     else turns.push({ entries: [item] });
   }
   return turns;
+}
+
+export type WorkSegment =
+  | { kind: "work"; entries: Entry[] }
+  | { kind: "steered"; item: ChatItem & { kind: "user" } };
+
+/** Splits finished-turn prior work at mid-turn steered user messages so they stay visible outside collapsed work details. */
+export function splitWorkBySteered(entries: Entry[]): WorkSegment[] {
+  const segments: WorkSegment[] = [];
+  let current: Entry[] = [];
+  for (const item of entries) {
+    if (!Array.isArray(item) && item.kind === "user" && item.steered) {
+      if (current.length) {
+        segments.push({ kind: "work", entries: current });
+        current = [];
+      }
+      segments.push({ kind: "steered", item });
+    } else {
+      current.push(item);
+    }
+  }
+  if (current.length) segments.push({ kind: "work", entries: current });
+  return segments;
 }
 
 /** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes, saved skills, and usage. */

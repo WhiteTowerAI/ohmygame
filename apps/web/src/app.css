@@ -5618,16 +5618,6 @@ button.project-name > svg {
   margin-right: 6px;
 }
 
-/* A phone has no hover: the queue's actions stay shown. */
-@media (hover: none) {
-  .message-queue-actions {
-    width: auto;
-    overflow: visible;
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
 /* A recorded playtest, above its screenshots. */
 .playtest-video {
   display: block;

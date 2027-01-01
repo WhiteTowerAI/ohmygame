@@ -3,7 +3,7 @@
 import { isComposing } from "../keys.ts";
 import { sendNowShortcut, sendsMessage, sendsNow } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import { findMentions, mentionQueryAt, type ChatCommand, type ChatItem, type ChatLater, type ChatPermissionMode, type ChatQueued, type ChatTodo } from "@omg/protocol";
+import { canSteerMessage, findMentions, mentionQueryAt, queuedEffectiveOverrides, type ChatCommand, type ChatDelivery, type ChatImmediateDelivery, type ChatItem, type ChatLater, type ChatPermissionMode, type ChatQueued, type ChatTodo } from "@omg/protocol";
 import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
@@ -13,7 +13,7 @@ import { freshId } from "../fresh-id.ts";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { language, t, wordsIn, wordValues } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, Circle, CircleStop, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { SkillTile } from "../skill-tile.tsx";
 import { DropdownMenu, FLOATING_OVERLAY_SELECTOR, Kbd, scrollAffects } from "../ui/index.ts";
@@ -101,7 +101,7 @@ export interface Picks {
   sent: (sent: PickedElement[]) => void;
 }
 
-export function Composer({ state, busy, waiting = false, blocked, autoFocus = false, focus, picks, asks }: { state: ChatState; busy: boolean; waiting?: boolean; blocked?: boolean; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
+export function Composer({ state, busy, waiting = false, blockingPrompt = false, blocked, autoFocus = false, focus, picks, asks }: { state: ChatState; busy: boolean; waiting?: boolean; blockingPrompt?: boolean; blocked?: boolean; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off. Only the focus taken off stays off: the canvas
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
@@ -323,7 +323,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       return list.filter((picture) => picture.id !== id);
     });
 
-  const submit = async (event?: FormEvent, options?: { now?: boolean }) => {
+  const submit = async (event?: FormEvent, options?: { delivery?: ChatDelivery }) => {
     event?.preventDefault();
     // Asking for a Skill needs no words of its own; what's written adds to it.
     const message = text.trim() || (savingSkill === "style" ? t("chat.saveStylePrompt") : savingSkill && savingSkill !== "make" ? t("chat.saveSkillPrompt") : "");
@@ -409,7 +409,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
             : { path: "localFile" in each ? each.localFile.path : each.folder, name: "" },
         ),
       );
-      const sentChatId = await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.now ? { now: true } : {}), chat: submittedChat, onStarted });
+      const sentChatId = await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.delivery ? { delivery: options.delivery } : {}), chat: submittedChat, onStarted });
       const stillViewingTarget = settleSubmittedDraft(sentChatId);
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
@@ -480,13 +480,29 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     };
   }, []);
   const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
+  // Steerability depends on the active turn's agent (never a staged next-turn picker switch), active plan/prompt state, and message fields.
+  const runningAgent = state.chat?.agent ?? state.agent;
+  const agentSteers = Boolean(state.agents.find((candidate) => candidate.name === runningAgent)?.steers);
+  const activeTurnPlan = Boolean(items.findLast((item): item is ChatItem & { kind: "user" } => item.kind === "user" && !item.steered)?.plan);
+  const turnCanSteer = busy && !state.starting && !state.stopping && agentSteers && !blockingPrompt && !activeTurnPlan;
+  const canSteer = (message: Parameters<typeof canSteerMessage>[1]) => turnCanSteer && canSteerMessage(runningAgent ?? "", message);
+  const canSteerQueued = (item: ChatQueued, index: number) => {
+    if (!turnCanSteer || !runningAgent) return false;
+    const overrides = state.chat ? queuedEffectiveOverrides(state.chat, state.queued, index) : item;
+    return canSteer({ text: item.text, plan: item.plan, skill: item.skill, ...overrides });
+  };
+  const draftCanSteer = canSteer({ text, plan: state.planning, skill: Boolean(savingSkill), ...state.draftOverrides });
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu.onKeyDown(event)) return;
-    // ⌥+Enter / Alt+Enter while busy: send the current draft immediately (steer / stop & send), or send the first queued message now when empty.
+    // ⌥+Enter / Alt+Enter while busy: send the current draft immediately (non-destructive steer when eligible, else stop & send),
+    // or promote the first queued message now when empty.
     if (busy && sendsNow(event)) {
       event.preventDefault();
-      if (hasDraft) void submit(undefined, { now: true });
-      else if (state.queued.length && !blocked) state.sendNow(state.queued[0]!.id);
+      if (hasDraft) void submit(undefined, { delivery: draftCanSteer ? "steer" : "interrupt" });
+      else if (state.queued.length && !blocked) {
+        const first = state.queued[0]!;
+        state.sendNow(first.id, canSteerQueued(first, 0) ? "steer" : "interrupt");
+      }
       return;
     }
     // ArrowUp on an empty box recalls the latest queued message for quick editing (never falling through to older sent history while messages are queued).
@@ -596,10 +612,9 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
 
   const turnTodo = turnTodos(items);
   const showTodos = Boolean(turnTodo?.todos.length) && (busy || todoDismissedFor !== turnTodo?.id);
-  const steers = Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers);
   const nowKey = sendNowShortcut();
   const stopTitle = t("chat.stopTitle");
-  const sendTitle = busy ? t(steers ? "chat.sendQueuedSteerHint" : "chat.sendQueuedNowHint", { key: nowKey }) : t("chat.send");
+  const sendTitle = busy ? t(draftCanSteer ? "chat.sendQueuedSteerHint" : "chat.sendQueuedNowHint", { key: nowKey }) : t("chat.send");
   const showCompact = state.canCompact && items.some((item) => item.kind === "user");
   const contextPercent = showCompact ? lastContextPercent(items) : undefined;
 
@@ -627,7 +642,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       />
       <MessageQueue
         items={state.queued}
-        steers={steers}
+        canSteer={canSteerQueued}
         shortcut={nowKey}
         onEdit={(item) => {
           // Back into the box to change and send again; the old text there is kept below it.
@@ -637,8 +652,8 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
             field.current?.focus();
           });
         }}
-        onSendNow={(id) => {
-          state.sendNow(id);
+        onSendNow={(id, delivery) => {
+          state.sendNow(id, delivery);
           field.current?.focus();
         }}
         onRemove={(id) => void state.unqueue(id)}
@@ -822,9 +837,10 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
           </div>
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
-            {busy && !hasDraft ? (
+            {/* Touch devices lack Esc: keep Stop reachable beside Send while drafting without shifting desktop's single action slot. */}
+            {busy ? (
               <button
-                className="icon-button stop-button"
+                className={`icon-button stop-button${hasDraft ? " stop-button-touch" : ""}`}
                 type="button"
                 disabled={state.stopping}
                 onClick={() => {
@@ -836,11 +852,12 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
               >
                 {state.stopping ? <Spinner size="sm" /> : <Stop size="sm" />}
               </button>
-            ) : (
+            ) : null}
+            {!busy || hasDraft ? (
               <button className="icon-button send-button" type="submit" disabled={!hasDraft || sending || blocked} title={sendTitle} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
                 {sending ? <Spinner size="sm" /> : busy ? <CornerDownRight size="sm" /> : <ArrowUp size="sm" />}
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </form>
@@ -1336,12 +1353,14 @@ function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; on
  * Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (into the turn when
  * the agent `steers`, else stopping it) or remove.
  */
-function MessageQueue({ items, steers, shortcut, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; shortcut: string; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
+function MessageQueue({ items, canSteer, shortcut, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; canSteer: (item: ChatQueued, index: number) => boolean; shortcut: string; onEdit: (item: ChatQueued) => void; onSendNow: (id: string, delivery: ChatImmediateDelivery) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
   return (
     <div className="message-queue message-queue-tray" aria-label={t("chat.queue")}>
       {items.map((item, index) => {
         const attachmentCount = (item.images?.length ?? 0) + (item.files?.length ?? 0) + (item.folders?.length ?? 0);
+        const steers = canSteer(item, index);
+        const delivery: ChatImmediateDelivery = steers ? "steer" : "interrupt";
         const sendNowBase = t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle");
         return (
           <div key={item.id} className="message-queue-row">
@@ -1362,11 +1381,11 @@ function MessageQueue({ items, steers, shortcut, onEdit, onSendNow, onRemove }: 
               </div>
               <button
                 type="button"
-                className="message-queue-send-now"
-                onClick={() => onSendNow(item.id)}
+                className={`message-queue-send-now${steers ? "" : " is-interrupt"}`}
+                onClick={() => onSendNow(item.id, delivery)}
                 title={index === 0 ? `${sendNowBase} (${shortcut})` : sendNowBase}
               >
-                <CornerDownRight size="xs" />
+                {steers ? <CornerDownRight size="xs" /> : <CircleStop size="xs" />}
                 <span>{t(steers ? "chat.queueSteer" : "chat.queueStopAndSend")}</span>
               </button>
             </div>

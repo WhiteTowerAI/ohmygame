@@ -2,7 +2,7 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import { DEFAULT_CHAT_PERMISSION, effectiveChatConfig, type AgentLimit, type ChatAnswer, type ChatDelegateRef, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatHelperEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, effectiveChatConfig, type AgentLimit, type ChatAnswer, type ChatDelegateRef, type ChatDelivery, type ChatImmediateDelivery, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatHelperEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import {
@@ -1666,12 +1666,14 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     setChats((list) => list?.map((candidate) => (candidate.id === updated.id ? mergeChatSummary(candidate, updated) : candidate)));
     setLoadedChat((prev) => (prev?.id === updated.id ? mergeChatSummary(prev, updated) : prev));
   };
-  const turnOverrides = (base: { agent: string; model?: string } | undefined) => {
+  const turnOverrides = (base: { agent: string; model?: string; effort?: string; speed?: string } | undefined) => {
     const movingAgent = base && mine?.agent && mine.agent !== base.agent ? mine.agent : undefined;
     const change = model && (movingAgent || model !== base?.model) ? model : undefined;
     // When switching back to a previously visited agent with no explicit override, send `"default"` so the engine matches the UI.
-    const level = movingAgent ? (mine?.effort ?? "default") : mine?.effort;
-    const tier = mine?.speed === "default" ? "default" : (validSpeed(shownModel, mine?.speed) ?? (movingAgent ? "default" : undefined));
+    const rawLevel = movingAgent ? (mine?.effort ?? "default") : mine?.effort;
+    const level = rawLevel !== undefined && (movingAgent || (rawLevel === "default" ? base?.effort !== undefined : rawLevel !== base?.effort)) ? rawLevel : undefined;
+    const rawTier = mine?.speed === "default" ? "default" : (validSpeed(shownModel, mine?.speed) ?? (movingAgent ? "default" : undefined));
+    const tier = rawTier !== undefined && (movingAgent || (rawTier === "default" ? base?.speed !== undefined : rawTier !== base?.speed)) ? rawTier : undefined;
     return {
       ...(movingAgent ? { agent: movingAgent } : {}),
       ...(change ? { model: change } : {}),
@@ -1681,7 +1683,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   };
   const [sentCount, setSentCount] = useState(0);
   /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
-  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole; `now` sends immediately while busy; `chat` locks the destination across async uploads. */
+  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole; `delivery` controls busy delivery (`queue`, `steer`, `interrupt`); `chat` locks the destination across async uploads. */
   const send = async (
     text: string,
     images: string[] = [],
@@ -1690,7 +1692,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     skill = false,
     plan = false,
     files: { path: string; name: string }[] = [],
-    extra: { style?: boolean; document?: string; now?: boolean; chat?: string | null; onStarted?: (id: string) => void } = {},
+    extra: { style?: boolean; document?: string; delivery?: ChatDelivery; chat?: string | null; onStarted?: (id: string) => void } = {},
   ): Promise<string> => {
     userChose.current = true;
     const targetChat = extra.chat;
@@ -1719,7 +1721,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       // A newly created chat already received its initial agent/model/effort/speed in `chat_start`.
       const overrides = ensured.created ? {} : turnOverrides(base);
       // Its reply comes through the event stream; the job runs until the turn ends.
-      const response = await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...overrides, ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}), ...(extra.now ? { now: true } : {}) }, { wait: 0 });
+      const response = await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...overrides, ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}), ...(extra.delivery ? { delivery: extra.delivery } : {}) }, { wait: 0 });
       if (!response.ok) {
         if ("error" in response) throw new EngineCallError(response.error);
         throw new Error("Could not send the message.");
@@ -1837,6 +1839,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       throw cause;
     }
   };
+  const draftOverrides = current ? turnOverrides(effectiveChat) : {};
   const plans = Boolean(agents.find((candidate) => candidate.name === agent)?.plans);
   const permission: ChatPermissionMode = chat ? (chat.permission ?? (chat.auto ? "auto" : "accept-edits")) : (rememberedPermission ?? defaultPermission);
   const setPermission = (mode: ChatPermissionMode) => {
@@ -1876,6 +1879,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     agentsLoaded,
     fresh: startFresh.current,
     targetReady,
+    /** Agent/model/effort/speed overrides staged for the next composer message, matching what `send()` transmits. */
+    draftOverrides,
     /** Plan mode is on, for an agent that has one; `plans`: the chat's agent has one. */
     planning: planning && plans,
     plans,
@@ -2015,8 +2020,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           return false;
         },
       ),
-    /** Stops the turn; the message goes next. */
-    sendNow: (id: string) => void client.run("chat_send_now", { id, chat: current }).catch(fail),
+    /** Promotes a queued message now: `"steer"` injects mid-turn without stopping, `"interrupt"` stops the active turn and goes next. */
+    sendNow: (id: string, delivery?: ChatImmediateDelivery) => void client.run("chat_send_now", { id, chat: current, ...(delivery ? { delivery } : {}) }).catch(fail),
     answer: (question: string, reply: ChatAnswer) =>
       client.run("chat_answer", { question, answer: reply, chat: current }).then(
         () => true,
@@ -2503,6 +2508,8 @@ export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: Cha
   const open = isWaiting ? items.filter((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer) : [];
   const waiting = open[0];
   const asking = isWaiting ? items.find((item): item is ChatItem & { kind: "questions" } => item.kind === "questions" && !item.answers && !item.skipped) : undefined;
+  // Blocking approvals or synchronous questions pause the agent until answered; Codex non-blocking `async` questions keep the turn running.
+  const blockingPrompt = open.length > 0 || (isWaiting && items.some((item) => item.kind === "questions" && !item.answers && !item.skipped && !item.async));
   // OhMyGame's models run without the agent's own sign-in.
   const agent = state.agents.find((candidate) => candidate.name === state.agent);
   const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
@@ -2511,7 +2518,7 @@ export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: Cha
     <>
       {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={questionDraftKey} draftKey={questionDraftKey} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} onCheck={state.checkAgain} /> : null}
-      <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs) || !state.targetReady} autoFocus={Boolean(autoFocus && !items.length)} focus={focus} picks={picks} asks={asks} />
+      <Composer state={state} busy={busy} waiting={isWaiting} blockingPrompt={blockingPrompt} blocked={Boolean(needs) || !state.targetReady} autoFocus={Boolean(autoFocus && !items.length)} focus={focus} picks={picks} asks={asks} />
     </>
   );
 }

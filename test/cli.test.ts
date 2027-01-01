@@ -2240,13 +2240,17 @@ describe("with the engine", () => {
     expect(scopedUsage.rows).toHaveLength(1);
     expect(run({ home }, ["chat", "usage", "--project", path.join(path.dirname(game), "not-a-project")])).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't on the projects list") });
     expect(run({ home }, ["chat", "usage", "--time-zone", "Mars/Olympus"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Mars/Olympus isn't a time zone.") });
-    // While the agent works, a message waits in the queue; send-now and `chat send --now` stop the turn for it.
+    // While the agent works, a message waits in the queue; `--delivery steer` and `send-now --delivery steer` stay queued
+    // without stopping a non-steering agent, while `--delivery interrupt`, `send-now`, and `chat send --now` stop the turn for it.
     const slow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) pause(50);
-    const waiting = runAsync({ home, cwd: game }, ["chat", "send", "after that"]);
+    const waiting = runAsync({ home, cwd: game }, ["chat", "send", "after that", "--delivery", "steer"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("Queued [q1]: after that"); tries++) pause(50);
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain("(working)");
+    expect(run({ home, cwd: game }, ["chat", "send-now", "q1", "--delivery", "steer"])).toMatchObject({ code: 0, stdout: "q1 stayed in the queue: the turn could not take a mid-turn steer." });
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain("(working)");
     expect(run({ home, cwd: game }, ["chat", "unqueue", "q7"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no queued message q7") });
-    expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
+    expect(run({ home, cwd: game }, ["chat", "send-now", "q1", "--delivery", "interrupt"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
     expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped before finishing.]" });
     const slowNow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);

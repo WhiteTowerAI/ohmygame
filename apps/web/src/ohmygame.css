@@ -8782,14 +8782,6 @@ summary.work-summary:hover {
   opacity: 1;
   pointer-events: auto;
 }
-@media (hover: none), (pointer: coarse) {
-  .message-queue-actions {
-    width: auto;
-    overflow: visible;
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
 .message-queue-actions button,
 .message-queue-send-now {
   display: inline-flex;
@@ -8822,10 +8814,37 @@ summary.work-summary:hover {
   background: var(--color-selected);
   color: var(--color-text);
 }
+.message-queue-send-now.is-interrupt:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  color: var(--color-danger);
+}
 .message-queue-actions button:disabled,
 .message-queue-send-now:disabled {
   cursor: default;
   opacity: 0.4;
+}
+@media (hover: none), (pointer: coarse) {
+  .message-queue-row {
+    height: auto;
+    min-height: 38px;
+    padding: 3px 4px 3px var(--space-2);
+  }
+  .message-queue-controls {
+    gap: 6px;
+  }
+  .message-queue-actions {
+    gap: 6px;
+    width: auto;
+    overflow: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .message-queue-actions button,
+  .message-queue-send-now {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 8px;
+  }
 }
 .icon-button {
   display: inline-grid;
@@ -8866,12 +8885,27 @@ summary.work-summary:hover {
   background: var(--composer-accent);
   color: var(--color-on-ink);
 }
+.prompt-box-project .stop-button-touch {
+  display: none;
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+@media (hover: none), (pointer: coarse) {
+  .prompt-box-project .stop-button-touch {
+    display: inline-grid;
+  }
+}
 .send-button:hover:not(:disabled) {
   background: var(--color-ink-hover);
 }
 .prompt-box-project .send-button:hover:not(:disabled),
 .prompt-box-project .stop-button:hover:not(:disabled) {
   background: var(--composer-accent-hover);
+}
+.prompt-box-project .stop-button-touch:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 .send-button:active:not(:disabled),
 .prompt-box-project .stop-button:active:not(:disabled) {

@@ -880,6 +880,7 @@ class PiSession {
     if (!this.#busy) return;
     this.#stopped = true;
     this.#streaming = false;
+    void this.request({ type: "clear_queue" }).catch(() => {});
     void this.request({ type: "abort" }).catch(() => {});
   }
 

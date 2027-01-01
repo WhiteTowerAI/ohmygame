@@ -3150,13 +3150,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await turnDone;
     expect(steeredOk).toBe(false);
     expect(acceptedCalled).toBe(false);
-    // Next turn observes `clear_queue` in the command order.
+    // Next turn observes `clear_queue` before `abort` (from stop) and after the raced steer.
     piText = "";
     await new Promise<void>((resolve) => {
       piDone = resolve;
       piSession.send({ text: "after-steer", images: [] });
     });
-    expect(piText).toContain("clear_queue");
+    expect(piText).toContain("clear_queue,abort");
+    expect(piText).toMatch(/steer,.*clear_queue/);
     await piSession.close();
 
     // 4. `maybeRefreshPiCatalog`: short retry backoff on failure, in-flight deduplication, and partial store updates still notify.

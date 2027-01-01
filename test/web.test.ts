@@ -35,7 +35,7 @@ import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRec
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
-import { findMentions, mentionQueryAt } from "../packages/protocol/src/index.ts";
+import { canSteerMessage, findMentions, mentionQueryAt, queuedEffectiveOverrides } from "../packages/protocol/src/index.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
 import { parseHttpUrl, parseInline, parseLocalUrl, splitPlainTextUrls } from "../apps/web/src/markdown-inline.ts";
@@ -6466,13 +6466,44 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         { id: "u1", at: switchAt, kind: "user", text: "make game" },
         { id: "s1", at: switchAt, kind: "tool", title: "Edit", status: "done" },
         { id: "u2", at: switchAt, kind: "user", text: "also add sound", steered: true },
+        { id: "s2", at: switchAt, kind: "tool", title: "Add audio", status: "done" },
         { id: "a1", at: switchAt, kind: "agent", text: "Done." },
       ],
       new Set(),
     );
     expect(steeredTurns).toHaveLength(1);
     expect(steeredTurns[0]?.user?.id).toBe("u1");
-    expect(steeredTurns[0]?.entries).toHaveLength(3);
+    expect(steeredTurns[0]?.entries).toHaveLength(4);
+    const { splitWorkBySteered } = await loadTsx<{
+      splitWorkBySteered: (entries: unknown[]) => { kind: "work" | "steered"; entries?: unknown[]; item?: { id: string } }[];
+    }>("../apps/web/src/pages/chat-thread.tsx");
+    const workSegments = splitWorkBySteered(steeredTurns[0]!.entries.slice(0, 3));
+    expect(workSegments).toHaveLength(3);
+    expect(workSegments[0]).toMatchObject({ kind: "work", entries: [[expect.objectContaining({ id: "s1" })]] });
+    expect(workSegments[1]).toMatchObject({ kind: "steered", item: { id: "u2" } });
+    expect(workSegments[2]).toMatchObject({ kind: "work", entries: [[expect.objectContaining({ id: "s2" })]] });
+    // Consecutive steered messages with no pre-steer work produce clean steered segments without empty work wrappers.
+    const consecutiveSteered = splitWorkBySteered([
+      { id: "u2", at: switchAt, kind: "user", text: "first steer", steered: true },
+      { id: "u3", at: switchAt, kind: "user", text: "second steer", steered: true },
+      { id: "n1", at: switchAt, kind: "note", text: "Stopped.", about: "stopped" },
+    ]);
+    expect(consecutiveSteered.map((segment) => segment.kind)).toEqual(["steered", "steered", "work"]);
+
+    // Shared `canSteerMessage` and `queuedEffectiveOverrides` keep engine and UI steer rules aligned.
+    expect(canSteerMessage("codex", { text: "also add sound" })).toBe(true);
+    expect(canSteerMessage("codex", { text: "also add sound", agent: "codex" })).toBe(true);
+    expect(canSteerMessage("codex", { text: "/compact" })).toBe(false);
+    expect(canSteerMessage("codex", { text: "  /compact" })).toBe(false);
+    expect(canSteerMessage("codex", { text: "plan this", plan: true })).toBe(false);
+    expect(canSteerMessage("codex", { text: "save it", skill: true })).toBe(false);
+    expect(canSteerMessage("codex", { text: "switch model", model: "o3" })).toBe(false);
+    expect(canSteerMessage("codex", { text: "change effort", effort: "high" })).toBe(false);
+    expect(canSteerMessage("codex", { text: "change speed", speed: "priority" })).toBe(false);
+    expect(canSteerMessage("codex", { text: "switch agent", agent: "claude" })).toBe(false);
+    expect(queuedEffectiveOverrides({ agent: "codex", model: "gpt-5" }, [{ model: "o3" }, {}], 1)).toEqual({ model: "o3" });
+    expect(queuedEffectiveOverrides({ agent: "codex", model: "gpt-5" }, [{ effort: "default" }], 0)).toEqual({});
+    expect(queuedEffectiveOverrides({ agent: "codex", model: "gpt-5", effort: "high" }, [{ effort: "default" }], 0)).toEqual({ effort: "default" });
 
     // Helper steps stay grouped separately from regular tools so running helpers never collapse into "N steps running".
     const mixedHelperTurns = chatTurns(
@@ -9404,7 +9435,7 @@ void initLanguage().then(() => {
           }
           const isBusy = chat.status === "working";
           if (isBusy) {
-            if (input.now && !input.agent && !input.model && !input.effort && !input.speed) {
+            if ((input.delivery === "steer" || input.now) && !input.agent && !input.model && !input.effort && !input.speed) {
               publishEvent("chat.item", { project: ROOT, chat: id, item: { id: String(jobSeq), kind: "user", text: String(input.text), steered: true, at: new Date().toISOString() } });
               publishEvent("job.progress", { id: jobId, entry: "chat_send", progress: { message: "Sent into the turn: the agent reads it after its current step." } });
               return;
@@ -9544,8 +9575,8 @@ void initLanguage().then(() => {
     await expect.poll(() => page.locator(".model-selector-reasoning-value").textContent()).toBe("xHigh");
     await page.evaluate("window.__clearFrames()");
     await page.evaluate(`window.__chat.send("queued at xhigh")`);
-    await page.evaluate(`window.__chat.send("steered follow-up", [], undefined, [], false, false, [], { now: true })`);
-    expect(sendCalls.at(-1)).toMatchObject({ text: "steered follow-up", now: true });
+    await page.evaluate(`window.__chat.send("steered follow-up", [], undefined, [], false, false, [], { delivery: "steer" })`);
+    expect(sendCalls.at(-1)).toMatchObject({ text: "steered follow-up", delivery: "steer" });
     expect(sendCalls.at(-1)?.effort).toBeUndefined();
     // Queueing a second override ("low") and unqueuing it cleanly reverts back to Message 3's queued "xHigh".
     const prevQueue = chatsMap.get(chatId)!.queued ?? [];

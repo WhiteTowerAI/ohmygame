@@ -1289,6 +1289,7 @@ describe("chats", () => {
     const driver = (name: string, slowClose = false): AgentDriver => ({
       title: name,
       steers: true,
+      plans: true,
       forks: "through",
       models: async () => [],
       limits: async () => {
@@ -1310,6 +1311,37 @@ describe("chats", () => {
               sink.ended({ error: "API error: invalid session cookie from upstream tool" });
               return;
             }
+            if (message.text === "hold confirm") {
+              stopped = false;
+              void sink.confirm({ title: "Run build?", always: false }).then((answer) => {
+                if (!stopped) {
+                  sink.text("t", `Confirmed(${answer})`);
+                  sink.ended({});
+                }
+              });
+              return;
+            }
+            if (message.text === "hold question") {
+              stopped = false;
+              void sink.questions([{ id: "q", question: "Pick one?", options: [{ label: "A" }], other: false }]).then((answers) => {
+                if (!stopped) {
+                  sink.text("t", `Answered(${JSON.stringify(answers ?? null)})`);
+                  sink.ended({});
+                }
+              });
+              return;
+            }
+            if (message.text === "hold async-question") {
+              stopped = false;
+              void sink.questions([{ id: "q", question: "Optional note?", options: [{ label: "A" }], other: false }], { async: true });
+              timer = setTimeout(() => {
+                if (!stopped) {
+                  sink.text("t", "async-done");
+                  sink.ended({});
+                }
+              }, 5_000);
+              return;
+            }
             if (message.text.startsWith("hold")) {
               stopped = false;
               timer = setTimeout(() => {
@@ -1327,9 +1359,10 @@ describe("chats", () => {
             sink.ended({});
           },
           async steer(message, accepted) {
+            if (message.text === "reject steer") return false;
             steered.push(message.text);
             accepted?.();
-            if (message.text === "steer now" && timer) {
+            if ((message.text === "steer now" || message.text === "steer async") && timer) {
               clearTimeout(timer);
               timer = undefined;
               sink.text("t", `Steered(${name}): ${message.text}`);
@@ -1384,7 +1417,18 @@ describe("chats", () => {
     expect((await finished(steeredJob)).text).toContain("Steered(alpha): steer now");
     expect(steered).toEqual(["steer now"]);
     const afterSteer = ((await client.run("chat_show")).data as Turn).items;
-    expect(afterSteer).toContainEqual(expect.objectContaining({ kind: "user", text: "steer now", steered: true }));
+    const steeredItem = afterSteer.find((item) => item.kind === "user" && item.steered);
+    expect(steeredItem).toMatchObject({ kind: "user", text: "steer now", steered: true });
+    // Editing a mid-turn steered message directly is refused so the parent turn's checkpoint isn't partially reverted.
+    expect(await failure(client.run("chat_edit", { item: steeredItem!.id, text: "rewritten steer" }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("steered"),
+    });
+    // Passing both --delivery and --now is rejected explicitly.
+    expect(await failure(client.run("chat_send", { text: "conflict", now: true, delivery: "queue" }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("not both"),
+    });
     const heldSlash = await sendLater("hold slash");
     for (let tries = 0; tries < 100 && !sent.includes("hold slash"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
     const directCompact = await sendLater("/compact direct", { now: true });
@@ -1392,6 +1436,84 @@ describe("chats", () => {
     await finished(directCompact);
     expect(steered).toEqual(["steer now"]);
     expect(sent).toContain("/compact direct");
+
+    // 1c. Explicit `delivery: "steer"` and `chat_send_now --delivery steer` NEVER stop the active turn on rejection,
+    // active plan turns, blocking confirmations/questions, or queued items behind a config switch; non-blocking async
+    // questions still allow steering, and explicit `interrupt` always stops while preserving inherited queued config.
+    const heldReject = await sendLater("hold reject");
+    for (let tries = 0; tries < 100 && !sent.includes("hold reject"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const safeRejected = await sendLater("reject steer", { delivery: "steer" });
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued?.length; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const queuedAfterReject = ((await client.run("chat_show")).data as Turn).chat.queued!;
+    expect(queuedAfterReject).toMatchObject([{ text: "reject steer" }]);
+    const steerOnlyRes = await client.run("chat_send_now", { id: queuedAfterReject[0]!.id, delivery: "steer" });
+    expect(steerOnlyRes.data).toMatchObject({ steered: false });
+    expect(steerOnlyRes.text).toContain("stayed in the queue");
+    expect(((await client.run("chat_show")).data as Turn).chat.status).toBe("working");
+    expect(((await client.run("chat_show")).data as Turn).chat.queued).toMatchObject([{ text: "reject steer" }]);
+    const forcedInterrupt = await sendLater("interrupt now", { delivery: "interrupt" });
+    expect((await finished(heldReject)).text).toMatch(/— Stopped\.$/);
+    expect((await finished(forcedInterrupt)).text).toContain("Reply(alpha): interrupt now");
+    expect((await finished(safeRejected)).text).toContain("Reply(alpha): reject steer");
+
+    // Active read-only plan turn refuses steering a normal message so the turn does not stay locked in plan mode.
+    const heldPlan = await sendLater("hold plan", { plan: true });
+    for (let tries = 0; tries < 100 && !sent.includes("hold plan"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const afterPlan = await sendLater("implement now", { delivery: "steer" });
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued?.length; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const planQueuedId = ((await client.run("chat_show")).data as Turn).chat.queued![0]!.id;
+    expect((await client.run("chat_send_now", { id: planQueuedId, delivery: "steer" })).data).toMatchObject({ steered: false });
+    expect(((await client.run("chat_show")).data as Turn).chat.status).toBe("working");
+    await client.run("chat_send_now", { id: planQueuedId, delivery: "interrupt" });
+    expect((await finished(heldPlan)).text).toMatch(/— Stopped\.$/);
+    expect((await finished(afterPlan)).text).toContain("Reply(alpha): implement now");
+
+    // Queued q2 behind agent-switching q1 must NOT steer into the old running agent and keeps q1's target agent when promoted ahead of q1.
+    const activeChatId = ((await client.run("chat_show")).data as Turn).chat.id;
+    const heldSwitch = await sendLater("hold switch", { chat: activeChatId });
+    for (let tries = 0; tries < 100 && !sent.includes("hold switch"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const qSwitch = await sendLater("switch to beta", { chat: activeChatId, agent: "beta" });
+    for (let tries = 0; tries < 100 && ((await client.run("chat_show", { chat: activeChatId })).data as Turn).chat.queued?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const qBehind = await sendLater("run on beta too", { chat: activeChatId });
+    for (let tries = 0; tries < 100 && ((await client.run("chat_show", { chat: activeChatId })).data as Turn).chat.queued?.length !== 2; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const qBehindId = ((await client.run("chat_show", { chat: activeChatId })).data as Turn).chat.queued![1]!.id;
+    expect((await client.run("chat_send_now", { chat: activeChatId, id: qBehindId, delivery: "steer" })).data).toMatchObject({ steered: false });
+    expect(((await client.run("chat_show", { chat: activeChatId })).data as Turn).chat.status).toBe("working");
+    await client.run("chat_send_now", { chat: activeChatId, id: qBehindId, delivery: "interrupt" });
+    expect((await finished(heldSwitch)).text).toMatch(/— Stopped\.$/);
+    expect((await finished(qBehind)).text).toContain("Reply(beta): run on beta too");
+    expect((await finished(qSwitch)).text).toContain("Reply(beta): switch to beta");
+    // Return chat to alpha for subsequent assertions in this test.
+    expect((await send("back to alpha", { chat: activeChatId, agent: "alpha" })).items.at(-1)).toMatchObject({ kind: "agent", text: expect.stringContaining("Reply(alpha): back to alpha") });
+
+    // Blocking confirm refuses steer and degrades `delivery: "steer"` safely to queue (confirm stays open).
+    const heldConfirm = await sendLater("hold confirm", { mode: "ask" });
+    const confirmEvents = await eventsUntil(itemOf("confirm"));
+    const confirmId = (confirmEvents.findLast(itemOf("confirm"))!.data as { item: ChatItem }).item.id;
+    const queuedBehindConfirm = await sendLater("after confirm", { delivery: "steer" });
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued?.length; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(((await client.run("chat_show")).data as Turn).chat.status).toBe("waiting");
+    await client.run("chat_answer", { question: confirmId, answer: "yes" });
+    expect((await finished(heldConfirm)).text).toContain("Confirmed(yes)");
+    expect((await finished(queuedBehindConfirm)).text).toContain("Reply(alpha): after confirm");
+
+    // Blocking synchronous question refuses steer and queues safely.
+    const heldQuestion = await sendLater("hold question");
+    const questionEvents = await eventsUntil(itemOf("questions"));
+    const questionId = (questionEvents.findLast(itemOf("questions"))!.data as { item: ChatItem }).item.id;
+    const queuedBehindQuestion = await sendLater("after question", { delivery: "steer" });
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued?.length; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(((await client.run("chat_show")).data as Turn).chat.status).toBe("waiting");
+    await client.run("chat_answer", { question: questionId, answers: { q: ["A"] } });
+    expect((await finished(heldQuestion)).text).toContain('Answered({"q":["A"]})');
+    expect((await finished(queuedBehindQuestion)).text).toContain("Reply(alpha): after question");
+
+    // Non-blocking async question still permits mid-turn `delivery: "steer"`.
+    const heldAsync = await sendLater("hold async-question");
+    await eventsUntil((event) => event.type === "chat.item" && (event.data as { item: ChatItem }).item.kind === "questions" && Boolean((event.data as { item: ChatItem & { async?: boolean } }).item.async));
+    const steeredAsync = await sendLater("steer async", { delivery: "steer" });
+    expect((await finished(heldAsync)).text).toContain("Steered(alpha): steer async");
+    expect((await finished(steeredAsync)).text).toContain("Steered(alpha): steer async");
 
     // 2. Failed limits poll preserves live turn-reported limits instead of wiping them.
     const limits = (await client.run("chat_limits", { agent: "alpha" })).data as { agents: { limits: { id: string; usedPercent: number }[] }[] };
@@ -1438,6 +1560,15 @@ describe("chats", () => {
     await finished(turn2);
     const show2 = (await client.run("chat_show", { chat: chat2 })).data as Turn;
     expect(show2.items.filter((item) => item.kind === "note" && item.about === "stopped").length).toBeGreaterThanOrEqual(2);
+
+    // 5. Legacy transcript without `turn` marks must not split a branch at a `steered: true` user item.
+    createChat(project, { id: "legacysteer", agent: "alpha", title: "legacy", createdAt: "2026-12-01T00:00:00Z" });
+    appendItem(project, "legacysteer", { id: "1", at: "2026-12-01T00:00:01Z", kind: "user", text: "start" });
+    appendItem(project, "legacysteer", { id: "2", at: "2026-12-01T00:00:02Z", kind: "user", text: "mid steer", steered: true });
+    appendItem(project, "legacysteer", { id: "3", at: "2026-12-01T00:00:03Z", kind: "agent", text: "finished both" });
+    const legacyBranched = ((await client.run("chat_branch", { chat: "legacysteer", item: "1" })).data as { chat: ChatSummary }).chat;
+    const legacyItems = ((await client.run("chat_show", { chat: legacyBranched.id })).data as Turn).items;
+    expect(legacyItems.map((each) => each.id)).toEqual(["1", "2", "3"]);
   });
 
   test("reconcileMediaFiles prunes vanished paths, keeps earliest exact path, and deduplicates same-content copies preferring project assets", () => {

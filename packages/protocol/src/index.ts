@@ -832,6 +832,11 @@ export interface ChatParentRef {
   projectName?: string;
 }
 
+/** How `chat_send` delivers a message while the agent is busy: wait for next turn, steer mid-turn safely, or interrupt the active turn. */
+export type ChatDelivery = "queue" | "steer" | "interrupt";
+/** How `chat_send_now` promotes a queued message: non-destructive mid-turn steer, or stop & send next. */
+export type ChatImmediateDelivery = Exclude<ChatDelivery, "queue">;
+
 /** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
 export interface ChatQueued {
   /** `q1`, `q2`…: what `chat_unqueue` and `chat_send_now` take. */
@@ -848,7 +853,62 @@ export interface ChatQueued {
   model?: string;
   effort?: string;
   speed?: string;
+  /** True when this queued turn runs in plan mode. */
+  plan?: true;
+  /** True when this queued turn asks to save a Skill. */
+  skill?: true;
   at: string;
+}
+
+/**
+ * Whether a message's own fields allow mid-turn steering into an active turn running `activeAgent`.
+ * Slash commands, plan mode, Skill saving, and agent/model/effort/speed overrides always require their own turn.
+ */
+export function canSteerMessage(
+  activeAgent: string,
+  message: {
+    text: string;
+    plan?: boolean;
+    skill?: boolean;
+    agent?: string;
+    model?: string;
+    effort?: string;
+    speed?: string;
+  },
+): boolean {
+  return (
+    !/^\s*\//.test(message.text) &&
+    !message.plan &&
+    !message.skill &&
+    !message.model &&
+    !message.effort &&
+    !message.speed &&
+    !(message.agent && message.agent !== activeAgent)
+  );
+}
+
+/**
+ * Projected agent/model/effort/speed overrides for a queued item at `index` relative to the running `active` config.
+ * Only fields that differ from `active` are returned so promoting `queued[index]` ahead of earlier queued items
+ * preserves its intended config and never falsely steers into a mismatched active turn.
+ */
+export function queuedEffectiveOverrides(
+  active: { agent: string; model?: string | null; effort?: string | null; speed?: string | null },
+  queued: readonly Pick<ChatQueued, "agent" | "model" | "effort" | "speed">[],
+  index: number,
+): { agent?: string; model?: string; effort?: string; speed?: string } {
+  const projected = effectiveChatConfig(active, queued.slice(0, index + 1));
+  const activeModel = active.model ?? undefined;
+  const activeEffort = active.effort ?? undefined;
+  const activeSpeed = active.speed ?? undefined;
+  const agentChanged = projected.agent !== active.agent;
+  const modelChanged = agentChanged || projected.model !== activeModel;
+  return {
+    ...(agentChanged ? { agent: projected.agent } : {}),
+    ...(modelChanged && projected.model ? { model: projected.model } : {}),
+    ...(projected.effort !== activeEffort ? { effort: projected.effort ?? "default" } : {}),
+    ...(projected.speed !== activeSpeed ? { speed: projected.speed ?? "default" } : {}),
+  };
 }
 
 /** Projects queued agent/model/effort/speed overrides onto a chat's active config, matching the engine's `#turn` rules. */
