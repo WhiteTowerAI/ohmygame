@@ -26,6 +26,7 @@ const REG = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "
 const WINDOWS_MSIX_PACKAGES_KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
 const WINDOWS_PROGRAM_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
 const WINDOWS_PATH_TTL_MS = 15_000;
+const WINDOWS_PATH_RETRY_MS = 2_000;
 const POSIX_PATH_TTL_MS = 5 * 60_000;
 const POSIX_PATH_RETRY_MS = 15_000;
 const SHELL_PROBE_TIMEOUT_MS = 8_000;
@@ -45,9 +46,10 @@ let pathProbeGeneration = 0;
 const activePathProbes = new Set<(force?: boolean) => void>();
 const detachedChildren = new WeakSet<ChildProcess>();
 
-/** Terminates any in-flight POSIX shell PATH probes so engine shutdown never leaves detached children behind. */
+/** Terminates any in-flight OS PATH probes so engine shutdown never leaves children behind or stalls the next start. */
 export function stopUserPathProbes(): void {
   pathProbeGeneration++;
+  userPathRefresh = undefined;
   for (const stop of activePathProbes) stop(true);
 }
 
@@ -293,13 +295,14 @@ export function parseRegValue(output: string, name: string): string | undefined 
  * `prefix`. Returns `[]` when no matching package is installed (`reg.exe` exit code 1), or `undefined` on transient
  * execution failures/timeouts so callers keep their last good cache.
  */
-async function readWindowsMsixDirs(prefix: string, relativeDir: string): Promise<string[] | undefined> {
+async function readWindowsMsixDirs(prefix: string, relativeDir: string, signal?: AbortSignal): Promise<string[] | undefined> {
   let stdout: string;
   try {
     ({ stdout } = await execFileAsync(REG, ["query", WINDOWS_MSIX_PACKAGES_KEY, "/f", prefix, "/k"], {
       encoding: "utf8",
       timeout: SHELL_FALLBACK_TIMEOUT_MS,
       windowsHide: true,
+      ...(signal ? { signal } : {}),
     }));
   } catch (cause) {
     const error = cause as { code?: number | string; killed?: boolean };
@@ -315,6 +318,7 @@ async function readWindowsMsixDirs(prefix: string, relativeDir: string): Promise
         encoding: "utf8",
         timeout: SHELL_FALLBACK_TIMEOUT_MS,
         windowsHide: true,
+        ...(signal ? { signal } : {}),
       });
       const root = parseRegValue(value.stdout, "PackageRootFolder");
       if (root) dirs.push(path.win32.join(root, relativeDir));
@@ -415,28 +419,39 @@ export function refreshUserPath(options?: { force?: boolean }): Promise<void> | 
     if (performance.now() < userPathNextAt) return undefined;
   }
   const generation = pathProbeGeneration;
-  let nextTtlMs = process.platform === "win32" ? WINDOWS_PATH_TTL_MS : POSIX_PATH_RETRY_MS;
-  userPathRefresh = Promise.resolve()
+  let nextTtlMs = process.platform === "win32" ? WINDOWS_PATH_RETRY_MS : POSIX_PATH_RETRY_MS;
+  const pending = Promise.resolve()
     .then(async () => {
       if (process.platform === "win32") {
-        const [probeResult, storeDirs] = await Promise.all([
-          execFileAsync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_DISCOVERY_SCRIPT], {
-            encoding: "utf8",
-            timeout: SHELL_FALLBACK_TIMEOUT_MS,
-            windowsHide: true,
-          }).catch(() => undefined),
-          readWindowsMsixDirs("OpenAI.Codex_", "app\\resources"),
-        ]);
-        if (generation === pathProbeGeneration) {
-          if (probeResult) {
-            const discovered = parseWindowsDiscovery(probeResult.stdout, envValue(process.env, "SystemDrive", "win32") ?? "C:");
-            if (discovered) {
-              if (discovered.path.length) cachedUserPath = discovered.path;
-              if (discovered.drives.length) cachedWindowsDrives = discovered.drives;
-              cachedWindowsAppPaths = discovered.appPaths;
+        const controller = new AbortController();
+        const stop = () => controller.abort();
+        activePathProbes.add(stop);
+        try {
+          const [probeResult, storeDirs] = await Promise.all([
+            execFileAsync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_DISCOVERY_SCRIPT], {
+              encoding: "utf8",
+              timeout: SHELL_PROBE_TIMEOUT_MS,
+              windowsHide: true,
+              signal: controller.signal,
+            }).catch(() => undefined),
+            readWindowsMsixDirs("OpenAI.Codex_", "app\\resources", controller.signal),
+          ]);
+          if (generation === pathProbeGeneration) {
+            if (probeResult) {
+              const discovered = parseWindowsDiscovery(probeResult.stdout, envValue(process.env, "SystemDrive", "win32") ?? "C:");
+              if (discovered) {
+                if (discovered.path.length) {
+                  cachedUserPath = discovered.path;
+                  nextTtlMs = WINDOWS_PATH_TTL_MS;
+                }
+                if (discovered.drives.length) cachedWindowsDrives = discovered.drives;
+                cachedWindowsAppPaths = discovered.appPaths;
+              }
             }
+            if (storeDirs !== undefined) cachedCodexStoreDirs = storeDirs;
           }
-          if (storeDirs !== undefined) cachedCodexStoreDirs = storeDirs;
+        } finally {
+          activePathProbes.delete(stop);
         }
       } else {
         const probe = await readPosixShellPath(generation);
@@ -459,9 +474,10 @@ export function refreshUserPath(options?: { force?: boolean }): Promise<void> | 
         userPathReadAt = now;
         userPathNextAt = now + nextTtlMs;
       }
-      userPathRefresh = undefined;
+      if (userPathRefresh === pending) userPathRefresh = undefined;
     });
-  return userPathRefresh;
+  userPathRefresh = pending;
+  return pending;
 }
 
 /**
