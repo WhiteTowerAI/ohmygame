@@ -991,7 +991,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent, titleOf));
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;
-          if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
+          if (turn.error && !turn.items.some((item) => item.kind === "agent" && item.text.trim())) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
           return { text, data: { chat: chat.summary(), items: turn.items } };
         },
       }),
@@ -1154,7 +1154,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           });
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent, titleOf));
-          if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
+          if (turn.error && !turn.items.some((item) => item.kind === "agent" && item.text.trim())) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
           return { text: said.length ? said.join("\n") : `${agent} said nothing.`, data: { chat: chat.summary(), items: turn.items } };
         },
       }),

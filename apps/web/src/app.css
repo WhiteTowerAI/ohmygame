@@ -8674,22 +8674,15 @@ button.game-subpage-path:hover {
 .agent-pane {
   position: relative;
 }
-.agent-pane > .chat-latest {
+.agent-pane > .chat-latest,
+.agent-pane > .chat-stop-hint {
   position: absolute;
   bottom: calc(var(--chat-input-height, 0px) + var(--space-2));
   left: calc((100% - var(--chat-scrollbar-gutter, 8px)) / 2);
   z-index: 6;
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   color: var(--color-text-secondary);
-  cursor: pointer;
   opacity: 0;
   transform: translate(-50%, 6px);
   pointer-events: none;
@@ -8697,19 +8690,45 @@ button.game-subpage-path:hover {
   transition:
     opacity var(--duration-fast) var(--ease-out),
     transform var(--duration-fast) var(--ease-out),
+    visibility 0s linear var(--duration-fast);
+}
+.agent-pane > .chat-latest {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out),
     visibility 0s linear var(--duration-fast),
     background-color var(--duration-fast),
     color var(--duration-fast);
 }
-[data-appearance="light"] .agent-pane > .chat-latest {
+.agent-pane > .chat-stop-hint {
+  padding: 4px 12px;
+  border: 0.5px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+[data-appearance="light"] .agent-pane > .chat-latest,
+[data-appearance="light"] .agent-pane > .chat-stop-hint {
   background: var(--color-surface);
 }
-.agent-pane > .chat-latest.is-shown {
+.agent-pane > .chat-latest.is-shown,
+.agent-pane > .chat-stop-hint.is-shown {
   opacity: 1;
   transform: translate(-50%, 0);
-  pointer-events: auto;
   visibility: visible;
   transition-delay: 0s;
+}
+.agent-pane > .chat-latest.is-shown {
+  pointer-events: auto;
 }
 .agent-pane > .chat-latest > .conversation-status-dot {
   position: absolute;
@@ -8834,7 +8853,8 @@ button.game-subpage-path:hover {
   .conversation-history-dot {
     animation: none;
   }
-  .agent-pane > .chat-latest {
+  .agent-pane > .chat-latest,
+  .agent-pane > .chat-stop-hint {
     transition: none;
   }
 }

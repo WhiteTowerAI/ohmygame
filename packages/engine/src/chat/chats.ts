@@ -299,6 +299,8 @@ export class Chat {
   readonly open = new Map<string, string>();
   /** Incremental `<thinking>`/`<thought>` strippers for agent replies still streaming, by our item id. */
   readonly strippers = new Map<string, ThinkingStripper>();
+  /** Leading whitespace held until a new agent reply gets non-whitespace text. */
+  readonly pendingWs = new Map<string, string>();
   idle?: NodeJS.Timeout;
   /** What the person answered "always" for (`ChatMeta.allowed`): asked again, the chat answers it. */
   readonly allowed: Set<string>;
@@ -2846,7 +2848,7 @@ export class Chats {
     const items = [...chat.items.values()];
     const folded = foldedItems(items);
     const prior = items.filter((each) => !folded.has(each.id) && each.id !== chat.turn?.user);
-    return prior.some((each) => each.kind === "agent" || each.kind === "plan" || each.kind === "changes" || each.kind === "questions")
+    return prior.some((each) => (each.kind === "agent" && Boolean(each.text.trim())) || each.kind === "plan" || each.kind === "changes" || each.kind === "questions")
       ? handoffOf(prior, RESUMED_LOST, CHECK_FILES, this.#who(chat))
       : null;
   }
@@ -2914,20 +2916,7 @@ export class Chats {
         }
         const visible = stripper.push(delta);
         if (!visible) return;
-        this.#clearRetrying(chat);
-        if (!chat.open.has(id)) {
-          const existing = chat.items.get(id);
-          if (existing?.kind === "agent") {
-            chat.open.set(id, existing.text);
-          } else {
-            chat.open.set(id, "");
-            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
-          }
-        }
-        const before = chat.open.get(id)!;
-        const text = before + visible;
-        chat.open.set(id, text);
-        this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: visible } satisfies ChatDeltaEvent);
+        this.#appendAgentText(chat, id, visible, true);
       },
       plan: (item, text) => {
         const cleaned = stripThinking(text);
@@ -3443,25 +3432,43 @@ export class Chats {
     if (previous) this.#publishItem(chat, { id: active.id, at: previous.at, kind: "note", text: "", about: "retrying" });
   }
 
+  /** Appends stripped assistant text; opens a new reply only once it has non-whitespace characters, preserving whitespace on real replies. */
+  #appendAgentText(chat: Chat, id: string, chunk: string, emitDelta: boolean): void {
+    if (!chunk) return;
+    const existing = chat.items.get(id);
+    if (!chat.open.has(id) && existing?.kind !== "agent") {
+      const combined = (chat.pendingWs.get(id) ?? "") + chunk;
+      if (!combined.trim()) {
+        if (emitDelta) chat.pendingWs.set(id, combined);
+        else chat.pendingWs.delete(id);
+        return;
+      }
+      chat.pendingWs.delete(id);
+      this.#clearRetrying(chat);
+      chat.open.set(id, "");
+      const opened = this.#remember(chat, { id, at: now(), kind: "agent", text: "" });
+      if (emitDelta) this.#publishItem(chat, opened);
+      chunk = combined;
+    } else {
+      this.#clearRetrying(chat);
+      if (!chat.open.has(id)) chat.open.set(id, existing?.kind === "agent" ? existing.text : "");
+    }
+    const before = chat.open.get(id)!;
+    const text = before + chunk;
+    chat.open.set(id, text);
+    if (emitDelta) {
+      this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: chunk } satisfies ChatDeltaEvent);
+    }
+  }
+
   /** Saves the agent's replies still being written, so the record has them before anything after them. */
   #flush(chat: Chat): void {
     for (const [id, stripper] of chat.strippers) {
       const tail = stripper.flush();
-      if (tail) {
-        this.#clearRetrying(chat);
-        if (!chat.open.has(id)) {
-          const existing = chat.items.get(id);
-          if (existing?.kind === "agent") {
-            chat.open.set(id, existing.text);
-          } else {
-            chat.open.set(id, "");
-            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
-          }
-        }
-        chat.open.set(id, chat.open.get(id)! + tail);
-      }
+      if (tail) this.#appendAgentText(chat, id, tail, false);
     }
     chat.strippers.clear();
+    chat.pendingWs.clear();
     for (const [id, text] of chat.open) {
       const item = chat.items.get(id);
       if (item) this.#save(chat, { ...item, text } as ChatItem);
