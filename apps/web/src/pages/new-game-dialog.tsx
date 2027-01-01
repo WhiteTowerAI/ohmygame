@@ -9,7 +9,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { useProjectsState } from "../shell.tsx";
 import { Alert, Button, Dialog } from "../ui/index.ts";
 import { KINDS, kindHint, kindName, makeProject, usePluginTemplates, type PluginTemplate, type StartChoice } from "./new-game.tsx";
-import { NewProject, suggestFolder, useProjectsFolder } from "./projects.tsx";
+import { NewProject, useProjectsFolder } from "./projects.tsx";
 import { failure } from "./settings-shared.tsx";
 
 export function NewGameHostActive({
@@ -40,7 +40,7 @@ export function NewGameHostActive({
           onImport={onImport}
         />
       ) : null}
-      {importing && projects && projectsFolder ? <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} onClose={onCloseImport} /> : null}
+      {importing ? <NewProject projects={projects} projectsFolder={projectsFolder} onClose={onCloseImport} /> : null}
     </>
   );
 }

@@ -120,9 +120,18 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
-/// The person's own folder: `HOME`, or `USERPROFILE` on Windows.
+/// The person's own folder: `HOME`, or `USERPROFILE` on Windows (avoiding POSIX-style Git Bash `HOME` like `/c/Users/...`).
 pub fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
+    #[cfg(windows)]
+    if let Some(ref candidate) = home {
+        if candidate.to_string_lossy().starts_with('/') {
+            if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+                return Some(PathBuf::from(profile));
+            }
+        }
+    }
+    home.or_else(|| std::env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// Default engine data directory (`~/.ohmygame`).

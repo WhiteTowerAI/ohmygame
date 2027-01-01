@@ -8,9 +8,9 @@
 // Also reads what the old app exported: a ZIP of the folder, or its first format (ohmygame-project.json and the
 // files in workspace/).
 import { isOsMetadata, isWithinPath, nameProblem } from "../core/relative.ts";
-import { existsSync } from "node:fs";
+import { constants as fsConstants, existsSync } from "node:fs";
 import type { ServerResponse } from "node:http";
-import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, stat, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -27,7 +27,10 @@ const MAX_FILES = 0xfffe;
 const SKIP_ANYWHERE = new Set(["node_modules", ".git"]);
 export const SHARE_STATE_FILE = ".ohmygame/share.json";
 const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/browser", ".ohmygame/checkpoints", ".ohmygame/trash", SHARE_STATE_FILE, ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", `.ohmygame/${PENDING_INSTALL_MARKER}`, PENDING_INSTALL_MARKER, ".vite", ".godot", ".tmp"]);
-const isEnvFile = (name: string) => name === ".env" || (name.startsWith(".env.") && !/\.(example|sample|template)$/.test(name));
+const isEnvFile = (name: string) => {
+  const lower = name.toLowerCase();
+  return lower === ".env" || (lower.startsWith(".env.") && !/\.(example|sample|template)$/i.test(lower));
+};
 // The old app's first archive format.
 const OLD_MANIFEST = "ohmygame-project.json";
 const OLD_WORKSPACE = "workspace";
@@ -116,13 +119,16 @@ export async function projectArchiveFiles(
 ): Promise<{ files: PackFile[]; bytes: number }> {
   const built = existsSync(path.join(folder, "package.json"));
   const caches = await editorCaches(folder);
+  const lowerCaches = new Set([...caches].map((name) => name.toLowerCase()));
   const files: PackFile[] = [];
   const walk = async (relative: string) => {
     for (const name of (await readdir(path.join(folder, relative))).sort()) {
       const child = relative ? `${relative}/${name}` : name;
-      const skipAtRoot = SKIP_AT_ROOT.has(child) && !(options.includeShare && child === SHARE_STATE_FILE);
+      const lowerName = name.toLowerCase();
+      const lowerChild = child.toLowerCase();
+      const skipAtRoot = SKIP_AT_ROOT.has(lowerChild) && !(options.includeShare && lowerChild === SHARE_STATE_FILE);
       const skipChats = options.includeChats === false && isChatInternalPath(child);
-      if (SKIP_ANYWHERE.has(name) || isOsMetadata(name) || isEnvFile(name) || skipAtRoot || skipChats || (!relative && (caches.has(name) || (built && BUILD_FOLDER_SET.has(name))))) continue;
+      if (SKIP_ANYWHERE.has(lowerName) || isOsMetadata(name) || isEnvFile(name) || skipAtRoot || skipChats || (!relative && (lowerCaches.has(lowerName) || (built && BUILD_FOLDER_SET.has(lowerName))))) continue;
       const info = await lstat(path.join(folder, child));
       // Links could point anywhere on this computer; they're left out.
       if (info.isDirectory()) await walk(child);
@@ -210,7 +216,7 @@ export async function startFrom(
   progress: (message: string) => void,
   home?: string,
   signal?: AbortSignal,
-  options: { includeShare?: boolean; includeChats?: boolean } = {},
+  options: { includeShare?: boolean; includeChats?: boolean; written?: string[] } = {},
 ): Promise<string[]> {
   if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
   const info = await stat(source).catch(() => {
@@ -229,9 +235,9 @@ export async function startFrom(
       });
       from = await projectIn(staging);
     } else if (info.isDirectory()) {
-      const real = path.resolve(source);
-      const target = path.resolve(root);
-      if (isWithinPath(real, target)) throw new EngineError("invalid_input", "The new project can't be inside the folder it starts from.");
+      const realSource = await realpath(source);
+      const realTarget = await realpath(root);
+      if (isWithinPath(realSource, realTarget)) throw new EngineError("invalid_input", "The new project can't be inside the folder it starts from.");
     } else throw new EngineError("invalid_input", `${source} is neither a .zip nor a folder.`);
     const { files } = await projectArchiveFiles(from, options);
     if (!files.length) throw new EngineError("invalid_input", `${path.basename(source)} has no files to start from.`);
@@ -240,7 +246,8 @@ export async function startFrom(
       if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
       const target = path.join(root, ...file.path.split("/"));
       await mkdir(path.dirname(target), { recursive: true });
-      await copyFile(path.join(from, ...file.path.split("/")), target);
+      await copyFile(path.join(from, ...file.path.split("/")), target, fsConstants.COPYFILE_EXCL);
+      options.written?.push(file.path);
     }
     return files.map((file) => file.path);
   } finally {

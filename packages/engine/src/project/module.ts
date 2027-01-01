@@ -3,7 +3,7 @@
 // project when a bridged command first needs it.
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, UNTITLED_PROJECT } from "@omg/protocol";
@@ -11,7 +11,9 @@ import { Type } from "typebox";
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { fileContentType, isSafeMedia, serveFile, streamFile } from "../core/files.ts";
-import { expandTilde, isInsidePath, isWithinPath, nameProblem, samePath, shellPath, userHome } from "../core/relative.ts";
+import { cleanUserPath, expandTilde, isInsidePath, isWithinPath, nameProblem, samePath, shellPath, userHome } from "../core/relative.ts";
+import { keyedLock } from "../core/stored.ts";
+import { readShareState, sameShareBinding } from "../share/module.ts";
 import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { listProjectDir, MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
@@ -21,7 +23,7 @@ import { gitEntries, gitIgnored } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
 import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, SHARE_STATE_FILE, startFrom, streamTempArchive } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectPluginsFrom, projectRoot, readProjectSettings } from "./paths.ts";
+import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, existingDirectory, findProject, findProjectFrom, isSandboxProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectPluginsFrom, projectRoot, readProjectSettings } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
 import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
@@ -220,6 +222,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
       timer: NodeJS.Timeout;
     }
     const exportTickets = new Map<string, PendingExport>();
+    const lockDestination = keyedLock();
     const dropExportTicket = (ticket: string) => {
       const pending = exportTickets.get(ticket);
       if (!pending) return;
@@ -354,16 +357,21 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         scope: "global",
         input: Type.Object({}),
         async run(_input, context) {
-          const cwd = context.cwd ?? process.cwd();
-          const found = await findProject(cwd);
+          const real = await existingDirectory(context.cwd ?? process.cwd());
+          if (path.parse(real).root === real) {
+            throw new EngineError("invalid_input", `Refusing to initialize filesystem root ${real} as a project.`);
+          }
+          const found = findProjectFrom(real);
           if (found) {
+            if (isSandboxProject(await readProjectSettings(found))) {
+              throw new EngineError("invalid_input", `${found} is an internal Skill Studio sandbox and cannot be opened as a project.`);
+            }
             await remember(found, true);
             return { text: `${found} is already a project.`, data: { root: found, created: false } };
           }
-          const root = await realpath(cwd);
-          await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT, { flag: "wx" });
-          await remember(root, true);
-          return { text: `Made ${path.basename(root)} a project.`, data: { root, created: true } };
+          await writeFile(path.join(real, PROJECT_FILE), PROJECT_FILE_TEXT, { flag: "wx" });
+          await remember(real, true);
+          return { text: `Made ${path.basename(real)} a project.`, data: { root: real, created: true } };
         },
       }),
     );
@@ -411,10 +419,13 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
             : start?.skill
               ? path.join(home, "skill-projects", "skill")
               : undefined;
-          const rawFolder = input.folder?.trim() || defaultStudioFolder;
+          const rawFolder = (input.folder ? cleanUserPath(input.folder, context.cwd) : "") || defaultStudioFolder;
           if (!rawFolder) throw new EngineError("invalid_input", "Name the folder to make: omg new <folder>");
           const folder = expandTilde(rawFolder);
           const asked = path.resolve(context.cwd ?? process.cwd(), folder);
+          if (path.parse(asked).root === asked) {
+            throw new EngineError("invalid_input", `Refusing to create a project at filesystem root ${asked}.`);
+          }
           let badPart: string | undefined;
           let badProblem: string | undefined;
           for (let cursor = asked; cursor && cursor !== path.dirname(cursor); cursor = path.dirname(cursor)) {
@@ -427,176 +438,218 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
             }
           }
           if (badProblem) throw new EngineError("invalid_input", `${badPart} can't be a folder's name; ${badProblem}.`);
-          const taken = (root: string) =>
-            readdir(root).then(
-              (present) => present.some((name) => name !== ".DS_Store"),
-              (cause: NodeJS.ErrnoException) => {
-                if (cause.code === "ENOENT") return false;
-                throw new EngineError("invalid_input", `${rawFolder} is not a folder.`);
-              },
-            );
-          // A name for now takes the next free number, as the app's new projects do (my-game, my-game-2, ...).
-          // For auto-placed plugin projects, claim the folder atomically via mkdir so concurrent requests don't collide.
-          let root = asked;
-          if (!input.folder && defaultStudioFolder) {
-            await mkdir(path.dirname(asked), { recursive: true });
-            const base = asked.replace(/-\d+$/, "");
-            for (let number = 1; ; number++) {
-              const candidate = number === 1 ? asked : `${base}-${number}`;
-              try {
-                await mkdir(candidate);
-                root = candidate;
-                break;
-              } catch (cause) {
-                if ((cause as NodeJS.ErrnoException).code === "EEXIST") continue;
-                throw cause;
-              }
-            }
-          } else if (input.autoName) for (let number = 2; await taken(root); number++) root = `${asked.replace(/-\d+$/, "")}-${number}`;
-          else if (await taken(root)) throw new EngineError("conflict", `${rawFolder} already has files in it; use \`omg init\` there to make it a project as it is.`);
-          // What the messages call it: the folder as asked, or with the number it took.
-          const shown = root === asked ? rawFolder : path.join(path.dirname(rawFolder), path.basename(root));
-          // Two commands, not joined with `&&`, which Windows PowerShell 5.1 can't read.
-          const next = `Next: cd ${shellPath(shown)}, then omg play`;
-          if (input.from) {
-            const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.from));
-            const realSource = await realpath(source).catch(() => source);
-            // Keep `.ohmygame/share.json` and `.ohmygame/chats/` when importing an external folder or archive so a
-            // previously published or migrated game stays intact, while omitting both when duplicating a project
-            // already registered on this machine (preventing shared publish links, cloned native agent sessions, and duplicate chat IDs).
-            const duplicatingRegistered = await registry.has(realSource);
-            let copied: string[];
-            try {
-              copied = await startFrom(source, root, context.progress, home, context.signal, {
-                includeShare: !duplicatingRegistered,
-                includeChats: !duplicatingRegistered,
-              });
-            } catch (cause) {
-              // Only what this made: the folder was empty or not there.
-              for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
-              throw cause;
-            } finally {
-              // A page's upload (PUT /v1/uploads) is used once.
-              if (samePath(path.dirname(source), path.join(home, UPLOADS))) await rm(source, { force: true });
-            }
-            if (copied.includes(SHARE_STATE_FILE)) {
-              const readShareGameId = async (dir: string): Promise<string | undefined> => {
-                const raw = await readFile(path.join(dir, ...SHARE_STATE_FILE.split("/")), "utf8").catch(() => undefined);
-                if (!raw) return undefined;
+          // Lock on the unnumbered stem so auto-named (`game` -> `game-2`) and explicit (`game-2`) requests serialize cleanly.
+          const lockBase = asked.replace(/-\d+$/, "");
+          const lockKey = process.platform === "win32" ? lockBase.toLowerCase() : lockBase;
+          return lockDestination(lockKey, async () => {
+            const hasFilesIn = (dir: string) =>
+              readdir(dir).then(
+                (present) => present.some((name) => name !== ".DS_Store"),
+                (cause: NodeJS.ErrnoException) => {
+                  if (cause.code === "ENOENT") return false;
+                  if (cause.code === "ENOTDIR") throw new EngineError("invalid_input", `${rawFolder} is not a folder.`);
+                  throw new EngineError("invalid_input", `Can't read ${rawFolder}: ${cause.message}`);
+                },
+              );
+            // A name for now takes the next free number, as the app's new projects do (my-game, my-game-2, ...).
+            // For auto-placed plugin projects, claim the folder atomically via mkdir so concurrent requests don't collide.
+            let root = asked;
+            if (!input.folder && defaultStudioFolder) {
+              await mkdir(path.dirname(asked), { recursive: true });
+              const base = asked.replace(/-\d+$/, "");
+              for (let number = 1; ; number++) {
+                const candidate = number === 1 ? asked : `${base}-${number}`;
                 try {
-                  const parsed = JSON.parse(raw) as { version?: unknown; gameId?: unknown };
-                  return parsed.version === 1 && typeof parsed.gameId === "string" && parsed.gameId ? parsed.gameId : undefined;
-                } catch {
-                  return undefined;
+                  await mkdir(candidate);
+                  root = candidate;
+                  break;
+                } catch (cause) {
+                  if ((cause as NodeJS.ErrnoException).code === "EEXIST") continue;
+                  throw cause;
                 }
-              };
-              const importedGameId = await readShareGameId(root);
-              if (importedGameId) {
-                const existing = await registry.records();
-                for (const project of existing) {
-                  if (!existsSync(path.join(project.root, PROJECT_FILE))) continue;
-                  if ((await readShareGameId(project.root)) === importedGameId) {
-                    await rm(path.join(root, ...SHARE_STATE_FILE.split("/")), { force: true }).catch(() => {});
-                    copied = copied.filter((file) => file !== SHARE_STATE_FILE);
-                    break;
+              }
+            } else if (input.autoName) for (let number = 2; await hasFilesIn(root); number++) root = `${asked.replace(/-\d+$/, "")}-${number}`;
+            else if (await hasFilesIn(root)) throw new EngineError("conflict", `${rawFolder} already has files in it; use \`omg init\` there to make it a project as it is.`);
+            // Claim destination under `lockDestination`: newly created folders are owned exclusively and deleted on rollback,
+            // while pre-existing empty folders only remove paths recorded in `written` so unrelated user files stay intact.
+            const claimDestination = async (): Promise<{ created: boolean }> => {
+              await mkdir(path.dirname(root), { recursive: true });
+              try {
+                await mkdir(root);
+                return { created: true };
+              } catch (cause) {
+                if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+                if (await hasFilesIn(root)) {
+                  throw new EngineError("conflict", `${rawFolder} already has files in it; use \`omg init\` there to make it a project as it is.`);
+                }
+                return { created: false };
+              }
+            };
+            const rollbackDestination = async (claim: { created: boolean }, written: readonly string[]) => {
+              if (claim.created) {
+                await rm(root, { recursive: true, force: true }).catch(() => {});
+                return;
+              }
+              for (let index = written.length - 1; index >= 0; index--) {
+                const rel = written[index]!;
+                const full = path.join(root, ...rel.split("/"));
+                await rm(full, { recursive: true, force: true }).catch(() => {});
+                for (let parent = path.dirname(full); parent !== root && isInsidePath(root, parent); parent = path.dirname(parent)) {
+                  await rmdir(parent).catch(() => {});
+                }
+              }
+            };
+            // What the messages call it: the folder as asked, or with the number it took.
+            const shown = root === asked ? rawFolder : path.join(path.dirname(rawFolder), path.basename(root));
+            // Two commands, not joined with `&&`, which Windows PowerShell 5.1 can't read.
+            const next = `Next: cd ${shellPath(shown)}, then omg play`;
+            if (input.from) {
+              const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(cleanUserPath(input.from, context.cwd)));
+              const realSource = await realpath(source).catch(() => source);
+              const uploadsDir = path.join(home, UPLOADS);
+              const realUploads = await realpath(uploadsDir).catch(() => uploadsDir);
+              // Keep `.ohmygame/share.json` and `.ohmygame/chats/` when importing an external folder or archive so a
+              // previously published or migrated game stays intact, while omitting both when duplicating a project
+              // already registered on this machine (preventing shared publish links, cloned native agent sessions, and duplicate chat IDs).
+              const duplicatingRegistered = await registry.has(realSource);
+              let claim: { created: boolean } | undefined;
+              const written: string[] = [];
+              try {
+                if ((await stat(realSource).catch(() => undefined))?.isDirectory() && isSandboxProject(await readProjectSettings(realSource))) {
+                  throw new EngineError("invalid_input", `${realSource} is an internal Skill Studio sandbox and cannot be imported as a project.`);
+                }
+                claim = await claimDestination();
+                let copied = await startFrom(source, root, context.progress, home, context.signal, {
+                  includeShare: !duplicatingRegistered,
+                  includeChats: !duplicatingRegistered,
+                  written,
+                });
+                if (isSandboxProject(await readProjectSettings(root))) {
+                  throw new EngineError("invalid_input", `${path.basename(source)} is an internal Skill Studio sandbox and cannot be imported as a project.`);
+                }
+                const importedShare = await readShareState(root);
+                if (importedShare) {
+                  const existing = await registry.records();
+                  for (const project of existing) {
+                    if (!existsSync(path.join(project.root, PROJECT_FILE))) continue;
+                    const existingShare = await readShareState(project.root);
+                    if (existingShare && sameShareBinding(importedShare, existingShare)) {
+                      const sharePath = path.join(root, ...SHARE_STATE_FILE.split("/"));
+                      await rm(sharePath, { force: true });
+                      copied = copied.filter((file) => !samePath(path.join(root, ...file.split("/")), sharePath));
+                      break;
+                    }
                   }
                 }
-              }
-            }
-            const made = !copied.includes(PROJECT_FILE);
-            if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
-            const playable = copied.includes("index.html") || copied.includes("package.json") || !made;
-            await remember(await realpath(root), true);
-            const notes = [
-              `Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`,
-              ...(playable ? [next] : ["It has no index.html at the top, so there is nothing to play yet.", `Next: cd ${shellPath(shown)}`]),
-            ];
-            return { text: notes.join("\n"), data: { root: await realpath(root), from: source, files: copied.length } };
-          }
-          if (example) {
-            try {
-              await copyExample(home, examplesSource(), example, root, context.progress);
-            } catch (cause) {
-              // Only what this made: the folder was empty or not there.
-              for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
-              throw cause;
-            }
-            const examplePlugins = projectPluginsFrom({ plugins: example.plugins });
-            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) {
-              await writeFile(path.join(root, PROJECT_FILE), projectFileText({ title: example.name, ...(examplePlugins.length ? { plugins: examplePlugins } : {}) }));
-            } else if (example.name || examplePlugins.length) {
-              await changeSettings(root, (settings) => {
-                if (example.name && !settings.title) settings.title = example.name;
-                if (examplePlugins.length && (settings.plugins === undefined || Array.isArray(settings.plugins))) {
-                  settings.plugins = [...new Set([...projectPluginsFrom(settings), ...examplePlugins])];
+                // Check the actual filesystem so case-insensitive FS preserves `OhMyGame.json` while case-sensitive FS still gets `ohmygame.json`.
+                const made = !existsSync(path.join(root, PROJECT_FILE));
+                if (made) {
+                  await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT, { flag: "wx" });
+                  written.push(PROJECT_FILE);
                 }
-              }).catch(() => {});
-            }
-            await settleExample(example, root);
-            const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
-            await remember(await realpath(root), true);
-            return { text: `Made ${shown} from the example ${example.name}: ${files.join(", ")}.\n${next}`, data: { root: await realpath(root), example: example.id, files } };
-          }
-          if (start && !start.template) {
-            await mkdir(root, { recursive: true });
-            if (start.skill) {
-              await initSkillStudioBase(root);
-              const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
-              const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
-              const takenSkills = new Set(listSkills(home, undefined, plugins.snapshot()).map((each) => each.name));
-              const validSkillSlug = (candidate: string) => SKILL_NAME.test(candidate) && candidate.length <= SKILL_NAME_MAX && candidate !== "ohmygame" && candidate !== "skill";
-              const baseSlug = !autoPlaced && validSkillSlug(word) ? word : "my-skill";
-              let skillName = baseSlug;
-              for (let number = 2; takenSkills.has(skillName); number++) skillName = `${baseSlug.slice(0, 56)}-${number}`;
-              const skillFiles = scaffoldSkillFiles(skillName);
-              for (const [file, text] of Object.entries(prefixed(skillFiles, path.join("skills", skillName)))) {
-                await mkdir(path.dirname(path.join(root, file)), { recursive: true });
-                await writeFile(path.join(root, file), text);
+                const playable = existsSync(path.join(root, "index.html")) || existsSync(path.join(root, "package.json")) || !made;
+                const realRoot = await realpath(root);
+                await remember(realRoot, true);
+                const notes = [
+                  `Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`,
+                  ...(playable ? [next] : ["It has no index.html at the top, so there is nothing to play yet.", `Next: cd ${shellPath(shown)}`]),
+                ];
+                return { text: notes.join("\n"), data: { root: realRoot, from: source, files: copied.length } };
+              } catch (cause) {
+                if (claim) await rollbackDestination(claim, written);
+                throw cause;
+              } finally {
+                // A page's upload (PUT /v1/uploads) is used once.
+                if (samePath(path.dirname(realSource), realUploads)) await rm(realSource, { force: true });
               }
-            } else {
-              await writeFile(path.join(root, PROJECT_FILE), start.plugin ? projectFileText({ plugin: PLUGIN_FOLDER }) : projectFileText(input.autoName ? { title: UNTITLED_PROJECT } : {}));
-              await writeFile(path.join(root, ".gitignore"), DEFAULT_GITIGNORE);
-              await writeNotes(root, start.notes);
-              if (start.plugin) {
-                // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
+            }
+            if (example) {
+              let claim: { created: boolean } | undefined;
+              const written: string[] = [];
+              try {
+                claim = await claimDestination();
+                await copyExample(home, examplesSource(), example, root, context.progress, undefined, written);
+              } catch (cause) {
+                if (claim) await rollbackDestination(claim, written);
+                throw cause;
+              }
+              const examplePlugins = projectPluginsFrom({ plugins: example.plugins });
+              if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) {
+                await writeFile(path.join(root, PROJECT_FILE), projectFileText({ title: example.name, ...(examplePlugins.length ? { plugins: examplePlugins } : {}) }));
+              } else if (example.name || examplePlugins.length) {
+                await changeSettings(root, (settings) => {
+                  if (example.name && !settings.title) settings.title = example.name;
+                  if (examplePlugins.length && (settings.plugins === undefined || Array.isArray(settings.plugins))) {
+                    settings.plugins = [...new Set([...projectPluginsFrom(settings), ...examplePlugins])];
+                  }
+                }).catch(() => {});
+              }
+              await settleExample(example, root);
+              const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+              await remember(await realpath(root), true);
+              return { text: `Made ${shown} from the example ${example.name}: ${files.join(", ")}.\n${next}`, data: { root: await realpath(root), example: example.id, files } };
+            }
+            if (start && !start.template) {
+              await mkdir(root, { recursive: true });
+              if (start.skill) {
+                await initSkillStudioBase(root);
                 const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
                 const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
-                const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
-                const takenPlugins = knownPluginNames(home, plugins.snapshot());
-                const validSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin";
-                const freeSlug = (candidate: string) => validSlug(candidate) && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
-                const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
-                let name = baseSlug;
-                for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
-                for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), ...prefixed(pluginSkillFiles(), PLUGIN_SKILL_DIR) })) {
+                const takenSkills = new Set(listSkills(home, undefined, plugins.snapshot()).map((each) => each.name));
+                const validSkillSlug = (candidate: string) => SKILL_NAME.test(candidate) && candidate.length <= SKILL_NAME_MAX && candidate !== "ohmygame" && candidate !== "skill";
+                const baseSlug = !autoPlaced && validSkillSlug(word) ? word : "my-skill";
+                let skillName = baseSlug;
+                for (let number = 2; takenSkills.has(skillName); number++) skillName = `${baseSlug.slice(0, 56)}-${number}`;
+                const skillFiles = scaffoldSkillFiles(skillName);
+                for (const [file, text] of Object.entries(prefixed(skillFiles, path.join("skills", skillName)))) {
                   await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                   await writeFile(path.join(root, file), text);
                 }
+              } else {
+                await writeFile(path.join(root, PROJECT_FILE), start.plugin ? projectFileText({ plugin: PLUGIN_FOLDER }) : projectFileText(input.autoName ? { title: UNTITLED_PROJECT } : {}));
+                await writeFile(path.join(root, ".gitignore"), DEFAULT_GITIGNORE);
+                await writeNotes(root, start.notes);
+                if (start.plugin) {
+                  // Named after an explicit folder when that can be a plugin slug; auto-placed plugin projects take a unique my-plugin(-N) placeholder that the agent renames for what it does.
+                  const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
+                  const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
+                  const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
+                  const takenPlugins = knownPluginNames(home, plugins.snapshot());
+                  const validSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin";
+                  const freeSlug = (candidate: string) => validSlug(candidate) && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
+                  const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
+                  let name = baseSlug;
+                  for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
+                  for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), ...prefixed(pluginSkillFiles(), PLUGIN_SKILL_DIR) })) {
+                    await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+                    await writeFile(path.join(root, file), text);
+                  }
+                }
               }
+              const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+              const realRoot = await realpath(root);
+              await remember(realRoot, true);
+              if (start.plugin) {
+                // Link in Studio-only mode so preview and commands work inside this Plugin Studio without leaking into global Installed, sidebar, or game projects.
+                const dev = catalog.get("plugin_dev");
+                if (dev) await dev.run({ folder: path.join(realRoot, PLUGIN_FOLDER), studio: true }, { ...context, cwd: realRoot }).catch((cause: unknown) => log(`plugin dev ${realRoot}: ${cause instanceof Error ? cause.message : String(cause)}`));
+              }
+              return { text: `Made ${shown}, ${start.summary}: ${files.join(", ")}.`, data: { root: realRoot, kind: input.kind, files } };
             }
+            await copyTemplate(template!, root);
+            // Named after its folder: the title is what a shared game is called.
+            const page = path.join(root, "index.html");
+            const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
+            const html = await readFile(page, "utf8").catch(() => undefined);
+            if (html !== undefined) await writeFile(page, html.replace("<title>New game</title>", `<title>${escaped}</title>`));
+            await writeFile(path.join(root, PROJECT_FILE), projectFileText({ ...(template?.plugin ? { plugins: [template.plugin] } : {}), ...(input.autoName ? { title: UNTITLED_PROJECT } : {}) }));
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
-            const realRoot = await realpath(root);
-            await remember(realRoot, true);
-            if (start.plugin) {
-              // Link in Studio-only mode so preview and commands work inside this Plugin Studio without leaking into global Installed, sidebar, or game projects.
-              const dev = catalog.get("plugin_dev");
-              if (dev) await dev.run({ folder: path.join(realRoot, PLUGIN_FOLDER), studio: true }, { ...context, cwd: realRoot }).catch((cause: unknown) => log(`plugin dev ${realRoot}: ${cause instanceof Error ? cause.message : String(cause)}`));
-            }
-            return { text: `Made ${shown}, ${start.summary}: ${files.join(", ")}.`, data: { root: realRoot, kind: input.kind, files } };
-          }
-          await copyTemplate(template!, root);
-          // Named after its folder: the title is what a shared game is called.
-          const page = path.join(root, "index.html");
-          const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
-          const html = await readFile(page, "utf8").catch(() => undefined);
-          if (html !== undefined) await writeFile(page, html.replace("<title>New game</title>", `<title>${escaped}</title>`));
-          await writeFile(path.join(root, PROJECT_FILE), projectFileText({ ...(template?.plugin ? { plugins: [template.plugin] } : {}), ...(input.autoName ? { title: UNTITLED_PROJECT } : {}) }));
-          const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
-          await remember(await realpath(root), true);
-          return {
-            text: `Made ${shown} from the ${wordsIn(template!.title)} template: ${files.join(", ")}.\n${next}`,
-            data: { root: await realpath(root), template: template!.name, files },
-          };
+            await remember(await realpath(root), true);
+            return {
+              text: `Made ${shown} from the ${wordsIn(template!.title)} template: ${files.join(", ")}.\n${next}`,
+              data: { root: await realpath(root), template: template!.name, files },
+            };
+          });
         },
       }),
     );
@@ -960,7 +1013,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         }),
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
-          const given = input.folder ? path.resolve(cwd, expandTilde(input.folder)) : ((await findProject(cwd)) ?? cwd);
+          const given = input.folder ? path.resolve(cwd, expandTilde(cleanUserPath(input.folder, cwd))) : ((await findProject(cwd).catch(() => undefined)) ?? cwd);
           // The list holds real paths; a moved-away folder can only be named as it was.
           const root = await realpath(given).catch(() => given);
           if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg project list" });

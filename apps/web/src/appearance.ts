@@ -105,6 +105,28 @@ export function shellInvoke(command: string, args: Record<string, unknown> = {},
   return internals.invoke(command, window ? { label: internals.metadata?.currentWindow?.label, ...args } : args);
 }
 
+let folderPickInFlight = false;
+
+async function withFolderPick<T>(command: "pick_folder" | "pick_folders", initial: string | undefined, empty: T, parse: (raw: unknown) => T): Promise<T> {
+  if (!inShell() || folderPickInFlight) return empty;
+  folderPickInFlight = true;
+  try {
+    return parse(await shellInvoke(command, { initial: initial?.trim() || null }));
+  } finally {
+    folderPickInFlight = false;
+  }
+}
+
+/** Opens the native desktop single-folder picker; ignores concurrent clicks while one picker is already open. */
+export const pickDesktopFolder = (initial?: string): Promise<string | null> =>
+  withFolderPick("pick_folder", initial, null, (picked) => (typeof picked === "string" && picked.length > 0 ? picked : null));
+
+/** Opens the native desktop multi-folder picker; ignores concurrent clicks while one picker is already open. */
+export const pickDesktopFolders = (initial?: string): Promise<string[]> =>
+  withFolderPick("pick_folders", initial, [], (picked) =>
+    Array.isArray(picked) ? picked.filter((item): item is string => typeof item === "string" && item.length > 0) : [],
+  );
+
 /** Keeps the desktop shell's native application menu in the page's active language. */
 export function tellShellLanguage(language: string): void {
   if (!inShell()) return;

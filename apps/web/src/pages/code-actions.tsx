@@ -224,12 +224,12 @@ function NameDialog({ title, initial, onClose, onSave }: { title: string; initia
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
       size="sm"
       title={title}
       footer={
         <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
           <Button variant="primary" type="submit" form="file-name" disabled={busy || !typed}>
             {t("common.save")}
           </Button>

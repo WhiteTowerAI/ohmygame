@@ -3959,4 +3959,30 @@ describe("omg mcp", () => {
       rmSync(starHome, { recursive: true, force: true });
     }
   });
+
+  test("omg init refuses internal Skill Studio sandboxes and omg new --from strips quotes and cleans up failed destinations", () => {
+    const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-import-")));
+    try {
+      const sandbox = path.join(work, "studio", "sandbox");
+      mkdirSync(sandbox, { recursive: true });
+      writeFileSync(path.join(sandbox, "ohmygame.json"), JSON.stringify({ sandbox: true }));
+      const sandboxInit = run({ home, cwd: sandbox }, ["init", "--json"]);
+      expect(sandboxInit.code).toBe(2);
+
+      const src = path.join(work, "source-game");
+      mkdirSync(src);
+      writeFileSync(path.join(src, "index.html"), "<title>CLI Import</title>");
+      const dst = path.join(work, "imported-game");
+      const imported = run({ home, cwd: work }, ["new", `"${dst}"`, "--from", `"${src}"`, "--json"]);
+      expect(imported.code, imported.stderr).toBe(0);
+      expect(existsSync(path.join(dst, "index.html"))).toBe(true);
+
+      const failedDst = path.join(work, "failed-game");
+      const failed = run({ home, cwd: work }, ["new", failedDst, "--from", path.join(work, "does-not-exist.zip")]);
+      expect(failed.code).not.toBe(0);
+      expect(existsSync(failedDst)).toBe(false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
 });

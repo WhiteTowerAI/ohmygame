@@ -10,9 +10,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   appendDocumentSuffix,
   classifyProjectHtml,
+  cleanTypedPath,
   formatTargetPath,
   isAppBundle,
   isDownloadableArtifact,
+  isInvalidFolderName,
   isPreviewableHtmlFile,
   joinPath,
   pathName,
@@ -483,6 +485,18 @@ describe("web UI", () => {
     expect(joinPath("~/Games", "my-game")).toBe("~/Games/my-game");
     expect(samePath("C:\\Users\\Pat\\Game", "c:/users/pat/game/")).toBe(true);
     expect(samePath("/games/ship", "/games/Ship")).toBe(false);
+    expect(cleanTypedPath('  "E:\\MyGame\\godot4-project\\3d\\metroidvania_soul"  ')).toBe("E:\\MyGame\\godot4-project\\3d\\metroidvania_soul");
+    expect(cleanTypedPath(" '~/Games/foo' ")).toBe("~/Games/foo");
+    expect(pathName("~\\Games\\my-game")).toBe("my-game");
+    expect(pathParent("~\\Games\\my-game")).toBe("~\\Games");
+    expect(pathParent("\\\\server\\share")).toBe("\\\\server\\share");
+    expect(within("", "/any/path")).toBeUndefined();
+    expect(within("/games/ship", "/games/ship/../other")).toBeUndefined();
+    expect(isInvalidFolderName("../Other/Game")).toBe(true);
+    expect(isInvalidFolderName("sub/game")).toBe(true);
+    expect(isInvalidFolderName("CON")).toBe(true);
+    expect(isInvalidFolderName("game.")).toBe(true);
+    expect(isInvalidFolderName("my-game")).toBe(false);
   });
 
   test("GET /v1/files serves known projects' files only and honors ETag/304 and ?v= immutable caching", async () => {
@@ -2923,6 +2937,123 @@ void initLanguage().then(() => {
       await page.getByRole("button", { name: "Continue" }).click();
       await page.getByText("GitHub answered 403 for acme/private").waitFor({ timeout: 5_000 });
       expect(await page.locator(".github-rate-limit").count()).toBe(0);
+    } finally { await browser.close(); }
+  });
+
+  test("NewProject separates source from destination, supports pasted local paths, deduplicates copy names, and preserves destination parent", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "import-dialog-entry.ts");
+    const bundleDir = path.join(home, "app/assets");
+    mkdirSync(bundleDir, { recursive: true });
+    writeFileSync(entry, [
+      `import { createElement as h, useState } from ${JSON.stringify(path.join(webRoot, "node_modules/react/index.js"))};`,
+      `import { createRoot } from ${JSON.stringify(path.join(webRoot, "node_modules/react-dom/client.js"))};`,
+      `import { NewProject } from ${JSON.stringify(path.join(webRoot, "src/pages/projects.tsx"))};`,
+      `import { ToastProvider } from ${JSON.stringify(path.join(webRoot, "src/ui/index.ts"))};`,
+      `import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/ohmygame.css"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/app.css"))};`,
+      `const projects = [{ root: "C:\\\\Games\\\\metroidvania_soul", name: "metroidvania_soul", title: "Soul Demo", kind: "game", addedAt: "2026-12-01T00:00:00Z", lastUsedAt: "2026-12-01T00:00:00Z", missing: false }];`,
+      `function Harness() {`,
+      `  const [key, setKey] = useState(0);`,
+      `  window.__reopenImport = () => setKey((n) => n + 1);`,
+      `  return h(ToastProvider, null, h(NewProject, { key, projects, projectsFolder: "C:\\\\Games", onClose: () => {} }));`,
+      `}`,
+      `initLanguage("en"); createRoot(document.getElementById("root")).render(h(Harness));`,
+    ].join("\n"));
+    execFileSync(process.env.OMG_BUN || "bun", ["build", entry, "--outdir", bundleDir, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui"], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(path.join(home, "app/index.html"), `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/import-dialog-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/import-dialog-entry.js"></script></body></html>`);
+
+    const calls: { entry: string; cwd?: string; body: Record<string, unknown> }[] = [];
+    const browser = await launchBrowser();
+    try {
+      const page = await (await browser.newContext({ locale: "en-US" })).newPage();
+      await page.addInitScript(`
+        window.__pickFolderResult = "D:\\\\Projects";
+        window.__pickFoldersResult = ["C:\\\\Games\\\\metroidvania_soul", "E:\\\\Other\\\\alpha"];
+        window.__TAURI_INTERNALS__ = {
+          invoke: async (cmd) => {
+            if (cmd === "pick_folder") return window.__pickFolderResult;
+            if (cmd === "pick_folders") return window.__pickFoldersResult;
+            return null;
+          },
+        };
+      `);
+      await page.route("**/v1/call/**", async (route) => {
+        const entryName = decodeURIComponent(new URL(route.request().url()).pathname.slice("/v1/call/".length));
+        const rawCwd = route.request().headers()["x-omg-cwd"];
+        const cwd = rawCwd ? decodeURIComponent(rawCwd) : undefined;
+        const body = route.request().postDataJSON() as Record<string, unknown>;
+        calls.push({ entry: entryName, ...(cwd ? { cwd } : {}), body });
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (entryName === "project_init") return ok({ root: cwd ?? "E:\\MyGame\\godot4-project\\3d\\metroidvania_soul", created: true });
+        if (entryName === "project_new") return ok({ root: String(body.folder ?? ""), from: String(body.from ?? ""), files: 1 });
+        if (entryName === "project_list") return ok({ projects: [] });
+        return ok({});
+      });
+
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.goto(`${engine.url}/`);
+
+      // 1. Empty state hides destination controls, has only one Choose folder button, focuses Local folder path, and disables Import.
+      const pathInput = page.getByLabel(enLocale.newProject.localPath);
+      await pathInput.waitFor({ timeout: 5_000 });
+      expect(pageErrors).toEqual([]);
+      expect(await page.evaluate("document.activeElement?.tagName")).toBe("INPUT");
+      expect(await page.getByLabel(enLocale.newProject.saveTo).count()).toBe(0);
+      expect(await page.getByLabel(enLocale.newProject.folderName).count()).toBe(0);
+      expect(await page.getByRole("button", { name: enLocale.newProject.chooseFolder }).count()).toBe(1);
+      expect(await page.getByRole("button", { name: enLocale.newProject.import }).isDisabled()).toBe(true);
+
+      // 2. Pasting a quoted Windows folder path immediately enables "Open folder" and runs project_init without needing the picker.
+      await pathInput.fill('"E:\\MyGame\\godot4-project\\3d\\metroidvania_soul"');
+      const openBtn = page.getByRole("button", { name: enLocale.newProject.openFolder });
+      expect(await openBtn.isDisabled()).toBe(false);
+      await openBtn.click();
+      await expect.poll(() => calls.some((call) => call.entry === "project_init")).toBe(true);
+      expect(calls.find((call) => call.entry === "project_init")?.cwd).toBe("E:\\MyGame\\godot4-project\\3d\\metroidvania_soul");
+
+      // 3. Reopen, paste colliding folder name, toggle Copy -> deduplicated Folder name, traversal rejected, and WYSIWYG Browse (no appended \my-game).
+      await page.evaluate("window.__reopenImport()");
+      await page.getByLabel(enLocale.newProject.localPath).fill("E:\\Backup\\metroidvania_soul");
+      await page.getByText(enLocale.newProject.copyInstead).click();
+      expect(await page.getByLabel(enLocale.newProject.saveTo).inputValue()).toBe("C:\\Games");
+      expect(await page.getByLabel(enLocale.newProject.folderName).inputValue()).toBe("metroidvania_soul-2");
+      await page.getByLabel(enLocale.newProject.folderName).fill("../Other/Game");
+      await page.getByText(enLocale.newProject.invalidFolderName).waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.newProject.copyAndImport }).isDisabled()).toBe(true);
+      await page.getByLabel(enLocale.newProject.folderName).fill("metroidvania_soul-2");
+      await page.getByRole("button", { name: enLocale.newProject.browse }).click();
+      expect(await page.getByLabel(enLocale.newProject.saveTo).inputValue()).toBe("D:\\Projects");
+      expect(await page.getByLabel(enLocale.newProject.folderName).inputValue()).toBe("metroidvania_soul-2");
+      await page.getByRole("button", { name: enLocale.newProject.copyAndImport }).click();
+      await expect.poll(() => calls.some((call) => call.entry === "project_new")).toBe(true);
+      expect(calls.find((call) => call.entry === "project_new")?.body).toEqual({
+        folder: "D:\\Projects\\metroidvania_soul-2",
+        from: "E:\\Backup\\metroidvania_soul",
+      });
+
+      // 4. Exact registered root shows display title + "Open project", whereas nested subfolder keeps "Open folder".
+      await page.evaluate("window.__reopenImport()");
+      await page.getByLabel(enLocale.newProject.localPath).fill("C:\\Games\\metroidvania_soul");
+      await page.getByText("Soul Demo").waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.newProject.openExisting }).isVisible()).toBe(true);
+      await page.getByLabel(enLocale.newProject.localPath).fill("C:\\Games\\metroidvania_soul\\subgame");
+      expect(await page.getByRole("button", { name: enLocale.newProject.openFolder }).isVisible()).toBe(true);
+
+      // 5. Batch -> single transition preserves user-chosen destination parent, and singular pending count uses "Open folder".
+      await page.evaluate("window.__reopenImport()");
+      await page.getByRole("button", { name: enLocale.newProject.chooseFolder }).click();
+      await page.getByText("2 selected").waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.newProject.openFolder }).isVisible()).toBe(true);
+      await page.getByText(enLocale.newProject.copyInsteadMany).click();
+      await page.evaluate('window.__pickFolderResult = "D:\\\\BatchDest"');
+      await page.getByRole("button", { name: enLocale.newProject.browse }).click();
+      expect(await page.getByLabel(enLocale.newProject.destinationFolder).inputValue()).toBe("D:\\BatchDest");
+      await page.getByRole("button", { name: "Remove alpha" }).click();
+      expect(await page.getByLabel(enLocale.newProject.saveTo).inputValue()).toBe("D:\\BatchDest");
+      expect(pageErrors).toEqual([]);
     } finally { await browser.close(); }
   });
 

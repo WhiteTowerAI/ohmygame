@@ -8915,4 +8915,23 @@ export default [
       otherServer.close();
     }
   });
+
+  test("plugin_add and plugin_dev validate local folder paths, strip quotes, and reject files before staging", async () => {
+    await start();
+    const plainFile = path.join(home, "not-a-plugin.txt");
+    writeFileSync(plainFile, "hello");
+    await expect(client().run("plugin_add", { source: plainFile })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("plugin_dev", { folder: plainFile })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    const emptyDir = path.join(home, "no-manifest");
+    mkdirSync(emptyDir, { recursive: true });
+    await expect(client().run("plugin_add", { source: emptyDir })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("plugin_add", { source: "~/definitely-nonexistent-plugin-xyz" })).rejects.toMatchObject({ body: { code: "not_found" } });
+
+    const validDir = path.join(home, "quoted-plugin");
+    writePlugin(validDir, { name: "quoted-plugin", version: "0.1.0", description: "Quoted path test" });
+    await client().run("plugin_add", { source: `"${validDir}"` }, { yes: true });
+    const listed = (await client().run("plugin_list", {})).data as { plugins: { name: string }[] };
+    expect(listed.plugins.some((plugin) => plugin.name === "quoted-plugin")).toBe(true);
+  });
 });

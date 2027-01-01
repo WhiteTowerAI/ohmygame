@@ -317,12 +317,12 @@ export function NameDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
       size="sm"
       title={title}
       footer={
         <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} disabled={busy || !typed}>
             {t("common.save")}
           </Button>

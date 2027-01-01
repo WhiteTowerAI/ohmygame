@@ -282,6 +282,14 @@ export class ProjectRegistry {
     return this.#writing;
   }
 
+  #keyOf(records: Map<string, ProjectRecord>, root: string): string | undefined {
+    if (records.has(root)) return root;
+    for (const key of records.keys()) {
+      if (samePath(key, root)) return key;
+    }
+    return undefined;
+  }
+
   /** Notes that `root` was made or used now. */
   async record(root: string, options: { force?: boolean } = {}): Promise<void> {
     const settings = await readProjectSettings(root);
@@ -290,9 +298,11 @@ export class ProjectRegistry {
     const skill = !plugin && (await chosenSkill(root, settings)) ? (true as const) : undefined;
     const records = await this.#load();
     const now = new Date();
-    const known = records.get(root);
+    const existingKey = this.#keyOf(records, root);
+    const known = existingKey ? records.get(existingKey) : undefined;
     if (known && !options.force && known.plugin === plugin && known.skill === skill && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
     const added = !known;
+    if (existingKey && existingKey !== root) records.delete(existingKey);
     records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString(), ...(plugin ? { plugin } : {}), ...(skill ? { skill } : {}) });
     await this.#save(records);
     if (added) this.#notify({ added: [root] });
@@ -376,23 +386,27 @@ export class ProjectRegistry {
 
   /** Whether `root` is on the list. */
   async has(root: string): Promise<boolean> {
-    return (await this.#load()).has(root);
+    return this.#keyOf(await this.#load(), root) !== undefined;
   }
 
   /** Takes `root` off the list; its folder isn't touched. */
   async forget(root: string): Promise<void> {
     const records = await this.#load();
-    if (records.delete(root)) {
+    const key = this.#keyOf(records, root);
+    if (key && records.delete(key)) {
       await this.#save(records);
-      this.#notify({ removed: [root] });
+      this.#notify({ removed: [key] });
     }
   }
 
   /** The project's folder is now `to`: same project, used now. */
   async move(from: string, to: string): Promise<void> {
     const records = await this.#load();
-    const known = records.get(from);
-    records.delete(from);
+    const fromKey = this.#keyOf(records, from);
+    const known = fromKey ? records.get(fromKey) : undefined;
+    if (fromKey) records.delete(fromKey);
+    const toKey = this.#keyOf(records, to);
+    if (toKey && toKey !== to) records.delete(toKey);
     records.set(to, {
       root: to,
       addedAt: known?.addedAt ?? new Date().toISOString(),

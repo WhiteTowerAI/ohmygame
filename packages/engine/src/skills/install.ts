@@ -4,7 +4,7 @@
 // the repository as it is, or the folder an address names. A Skill goes to the engine's `skills/` (every project) or
 // a project's `.agents/skills/`, as the folder its name says. `skills.json` keeps where each came from.
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
@@ -15,7 +15,7 @@ import { readStored, refuseUnreadable, replaceWith, type Stored, writeStored } f
 import { unzip, unzipFile } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, type MarketSkill, withLinks } from "./market.ts";
-import { expandTilde, isInsidePath, isOsMetadata, isWithinPath, relativePath } from "../core/relative.ts";
+import { cleanUserPath, expandTilde, isInsidePath, isOsMetadata, isWithinPath, relativePath } from "../core/relative.ts";
 
 const MAX_FILES = 5_000;
 const SCRIPT_FILE = /\.(sh|py|js|mjs|cjs|ts|rb|ps1|bat)$/i;
@@ -215,13 +215,16 @@ export async function stageSource(home: string, source: string, cwd: string | un
   const dir = stagingDir(home);
   const done = () => rmSync(dir, { recursive: true, force: true });
   try {
-    const local = path.resolve(cwd ?? process.cwd(), expandTilde(source));
-    const github = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*?))?)?\/?$/.exec(source) ?? /^github:([\w.-]+)\/([\w.-]+)(?:@([^/]+))?(?:\/(.+))?$/.exec(source);
+    const cleaned = cleanUserPath(source, cwd);
+    const local = path.resolve(cwd ?? process.cwd(), expandTilde(cleaned));
+    const github = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*?))?)?\/?$/.exec(cleaned) ?? /^github:([\w.-]+)\/([\w.-]+)(?:@([^/]+))?(?:\/(.+))?$/.exec(cleaned);
     if (!github && existsSync(local)) {
       // Staged under the source's own name: a Skill whose SKILL.md names none is named as its folder.
       if (statSync(local).isDirectory()) {
+        if (!findSkills(local).length) return { skills: [], source: local, done };
         const copy = path.join(dir, path.basename(local) || "source");
-        cpSync(local, copy, { recursive: true, verbatimSymlinks: true, filter: (from) => !/(^|[\\/])(\.git|node_modules)$/.test(from) });
+        // Async `cp` instead of `cpSync` because `cpSync` mangles non-ANSI Windows paths.
+        await cp(local, copy, { recursive: true, verbatimSymlinks: true, filter: (from) => !/(^|[\\/])(\.git|node_modules)$/.test(from) });
         return { skills: skillsIn(copy), source: local, done };
       }
       if (/\.zip$/i.test(local)) {
@@ -229,22 +232,22 @@ export async function stageSource(home: string, source: string, cwd: string | un
         await unzipFile(local, out, { maxFiles: MAX_FILES, maxBytes: MAX_SKILL_BYTES });
         return { skills: skillsIn(out), source: local, done };
       }
-      throw new EngineError("invalid_input", `${source} is neither a folder nor a .zip`);
+      throw new EngineError("invalid_input", `${cleaned} is neither a folder nor a .zip`);
     }
-    const id = /^([a-z0-9-]+)\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(source);
+    const id = /^([a-z0-9-]+)\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(cleaned);
     const index = id && !github ? await market?.() : undefined;
-    if (id && index?.skills.some((skill) => skill.id === source)) {
+    if (id && index?.skills.some((skill) => skill.id === cleaned)) {
       const skills: FoundSkill[] = [];
-      for (const skill of withLinks(index, [source])) skills.push(await unpackMarketSkill(dir, skill));
-      return { skills, source: `market:${source}`, done };
+      for (const skill of withLinks(index, [cleaned])) skills.push(await unpackMarketSkill(dir, skill));
+      return { skills, source: `market:${cleaned}`, done };
     }
-    const repo = github ?? /^([\w.-]+)\/([\w.-]+)(?:@([^/]+))?$/.exec(source);
+    const repo = github ?? /^([\w.-]+)\/([\w.-]+)(?:@([^/]+))?$/.exec(cleaned);
     if (repo) {
-      const blob = /\/blob\//.test(source) && repo[4]?.endsWith("SKILL.md") ? path.dirname(repo[4]) : repo[4];
-      const fetched = await fromGitHub(repo[1]!, repo[2]!, repo[3], blob === "." ? undefined : blob, dir, !/\/tree\/|\/blob\//.test(source), auth);
+      const blob = /\/blob\//.test(cleaned) && repo[4]?.endsWith("SKILL.md") ? path.dirname(repo[4]) : repo[4];
+      const fetched = await fromGitHub(repo[1]!, repo[2]!, repo[3], blob === "." ? undefined : blob, dir, !/\/tree\/|\/blob\//.test(cleaned), auth);
       return { skills: skillsIn(fetched.root), source: fetched.source, done };
     }
-    throw new EngineError("not_found", `No folder, zip, market Skill or GitHub repository ${source}`, { next: "omg skill market" });
+    throw new EngineError("not_found", `No folder, zip, market Skill or GitHub repository ${cleaned}`, { next: "omg skill market" });
   } catch (cause) {
     done();
     throw cause;

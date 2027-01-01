@@ -1,10 +1,24 @@
 // Files the engine names by full path, in a project the page knows by its root. On Windows those are written with `\`.
 
 export const windowsPath = (path: string): boolean => /^[a-z]:[\\/]|^\\\\/i.test(path);
-const lastSeparator = (path: string): number => windowsPath(path) ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
+const usesBackslash = (path: string): boolean => windowsPath(path) || path.startsWith("~\\");
+const lastSeparator = (path: string): number => usesBackslash(path) ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
+const uncShareRoot = (path: string): boolean => /^\\\\[^\\/]+[\\/][^\\/]+$/i.test(path);
+
+/** Trims a user-typed/pasted path and strips matching outer quotes (such as Windows Explorer "Copy as path"). */
+export function cleanTypedPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
 function trimTrailing(path: string): string {
-  if (windowsPath(path)) {
+  if (usesBackslash(path)) {
     const trimmed = path.replace(/[\\/]+$/, "");
     return /^[a-z]:$/i.test(trimmed) ? `${trimmed}${path[2] ?? "\\"}` : trimmed;
   }
@@ -18,6 +32,7 @@ export function pathName(path: string): string {
 
 export function pathParent(path: string): string {
   const trimmed = trimTrailing(path);
+  if (uncShareRoot(trimmed)) return trimmed;
   const sep = lastSeparator(trimmed);
   if (sep < 0) return "";
   if (sep === 0 && trimmed.startsWith("/")) return "/";
@@ -43,10 +58,19 @@ export function samePath(a: string, b: string): boolean {
 
 /** Joins a child `name` onto `dir`, preserving `\` when `dir` uses Windows backslashes. */
 export function joinPath(dir: string, name: string): string {
-  const base = dir.trim();
-  if (!base) return name;
-  const sep = (windowsPath(base) || base.startsWith("~\\")) && base.includes("\\") ? "\\" : "/";
-  return /[\\/]$/.test(base) ? `${base}${name}` : `${base}${sep}${name}`;
+  if (!dir.trim()) return name;
+  const sep = (windowsPath(dir) || dir.startsWith("~\\")) && dir.includes("\\") ? "\\" : "/";
+  return /[\\/]$/.test(dir) ? `${dir}${name}` : `${dir}${sep}${name}`;
+}
+
+/** Whether `name` cannot be a single project folder name (slashes, traversal, Windows-illegal characters, trailing dot/space, or device names). */
+export function isInvalidFolderName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || /[/\\\0]/.test(trimmed)) return true;
+  if (/[<>:"|?*]/.test(trimmed) || [...trimmed].some((char) => char < " ")) return true;
+  if (/[. ]$/.test(trimmed)) return true;
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(\.|$)/i.test(trimmed)) return true;
+  return false;
 }
 
 /** Safe folder slug derived from an imported ZIP or folder name; falls back to `my-game` for non-ASCII or dot-only names. */
@@ -60,14 +84,18 @@ export function slugOf(name: string): string {
 
 /** `file`'s path inside `root`, with `/` between folders; undefined when it isn't inside. */
 export function within(root: string, file: string): string | undefined {
+  if (!root || !file) return undefined;
   const windows = windowsPath(root);
   if (!windows) {
     const cleanRoot = root.replace(/\/+$/, "");
+    if (!cleanRoot) return undefined;
     const separator = file[cleanRoot.length];
     if (!file.startsWith(cleanRoot) || file.length <= cleanRoot.length + 1 || separator !== "/") return undefined;
-    return file.slice(cleanRoot.length + 1);
+    const relative = file.slice(cleanRoot.length + 1);
+    return relative.split("/").some((segment) => segment === "..") ? undefined : relative;
   }
   const cleanRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!cleanRoot) return undefined;
   const cleanFile = file.replace(/\\/g, "/");
   if (
     cleanFile.length <= cleanRoot.length + 1 ||
@@ -75,7 +103,8 @@ export function within(root: string, file: string): string | undefined {
     cleanFile.slice(0, cleanRoot.length).toLowerCase() !== cleanRoot.toLowerCase()
   )
     return undefined;
-  return cleanFile.slice(cleanRoot.length + 1);
+  const relative = cleanFile.slice(cleanRoot.length + 1);
+  return relative.split("/").some((segment) => segment === "..") ? undefined : relative;
 }
 
 /** Splits a file path so its filename stays sharp in narrow panes while long or external directories elide gently. */
