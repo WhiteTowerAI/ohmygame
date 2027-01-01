@@ -1,6 +1,6 @@
 {
   "productName": "OhMyGame",
-  "version": "0.0.0-beta.6.5",
+  "version": "0.0.0-beta.6.6",
   "identifier": "ai.ohmygame.desktop",
   "build": { "frontendDist": "page" },
   "app": { "windows": [], "security": { "csp": null } },

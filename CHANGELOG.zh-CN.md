@@ -3,6 +3,51 @@
 这里记录从 `0.0.0-beta.6` 起每个版本用户可见的变化，更早版本见
 [CHANGELOG.md](CHANGELOG.md) 或 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。
 
+## [0.0.0-beta.6.6] - 2027-01-01
+
+### 重点更新
+
+- **桌面端多窗口协作**：支持以对等窗口并行打开多个项目或页面（`⇧⌘N` / `Ctrl+Shift+N`），并支持智能复用与更精简的导航菜单。
+- **插件动态模型与自定义端点**：支持从 OpenRouter 等插件实时刷新模型目录、配置自托管插件端点，并在侧边栏与首页置顶插件应用。
+- **HTML 预览、发布海报与项目用量**：在文件面板直接预览独立 HTML 页面，发布游戏时导出可分享海报，并按项目查看 Token 用量。
+- **多支付方式订阅与更新抢先看**：在统一的方案弹窗中支持多种预付与续费支付方式，并在安装可用更新前抢先查看更新日志。
+- **技能工坊、Unity 技能与插件体验升级**：支持双语技能 README 预览、按日期发布技能版本、随包内置 Unity 工作流技能，以及统一的插件分类体系。
+
+### 新增
+
+- 为桌面端新增对等式多窗口支持（`⇧⌘N` / `Ctrl+Shift+N`、窗口级联定位、动态系统窗口标题与已有项目窗口自动复用），并精简导航菜单。
+  ([#2215](https://github.com/WhiteTowerAI/ohmygame/pull/2215) by @dogxii)
+- 新增基于 Schema 的插件动态模型发现（`modelSource`、`omg plugin refresh-models`）、插件页面同步（`omg.openPage`、`omg.openSettings`、`secret.changed`）、可选插件密钥以及用户自定义插件端点（`omg plugin endpoint`）。
+  ([#2227](https://github.com/WhiteTowerAI/ohmygame/pull/2227) by @dogxii)
+- 在侧边栏中独立分区展示插件应用并支持拖拽排序与置顶，优化首页应用卡片，并在「我的」视图中拆分工作室与本地链接文件夹、展示实时运行状态。
+  ([#2222](https://github.com/WhiteTowerAI/ohmygame/pull/2222), [#2221](https://github.com/WhiteTowerAI/ohmygame/pull/2221) by @dogxii)
+- 在统一的订阅方案弹窗中支持多种预付与续费结账方式，并在发布弹窗新增可导出 PNG 的游戏发布海报页签。
+  ([#2220](https://github.com/WhiteTowerAI/ohmygame/pull/2220), [#2198](https://github.com/WhiteTowerAI/ohmygame/pull/2198) by @dogxii)
+- 支持在文件面板直接预览独立 HTML 文档与在对话中右键操作文件，新增按项目统计用量（`omg chat usage --project`）与项目设置页签，并在 Unity 插件中随包内置 `unity-game` 项目工作流技能。
+  ([#2208](https://github.com/WhiteTowerAI/ohmygame/pull/2208), [#2206](https://github.com/WhiteTowerAI/ohmygame/pull/2206), [#2231](https://github.com/WhiteTowerAI/ohmygame/pull/2231) by @dogxii)
+- 支持在安装可用更新前拉取并查看对应版本的更新日志（`omg release notes --include-available` 与「设置 › 关于」）。
+  ([#2186](https://github.com/WhiteTowerAI/ohmygame/pull/2186) by @xinyang6879)
+- 为技能发布新增按日期命名的 GitHub Release（`YYYY.MM.DD`）与可选 `displayVersion`，在技能工坊默认预览本地化 README 并支持切换文档，将项目顶栏插件提示升级为胶囊入口并自动标星示例插件，并在对话输入框上方新增克制的 GitHub Star 提示条。
+  ([#2204](https://github.com/WhiteTowerAI/ohmygame/pull/2204), [#2203](https://github.com/WhiteTowerAI/ohmygame/pull/2203), [#2188](https://github.com/WhiteTowerAI/ohmygame/pull/2188), [#2193](https://github.com/WhiteTowerAI/ohmygame/pull/2193), [#2197](https://github.com/WhiteTowerAI/ohmygame/pull/2197) by @dogxii)
+
+### 变更
+
+- 在协议、发现页、编写规范、校验与发布流程中统一 15 项插件分类体系，将模型网关从发现页媒体子筛选中分离，并完善「新版本变化」重点更新文案规范。
+  ([#2196](https://github.com/WhiteTowerAI/ohmygame/pull/2196), [#2207](https://github.com/WhiteTowerAI/ohmygame/pull/2207), [#2200](https://github.com/WhiteTowerAI/ohmygame/pull/2200) by @dogxii)
+
+### 修复
+
+- 在导入项目弹窗中明确分离源路径与目标路径并加固原生路径选择器，允许 `omg new` 同时传入 `kind=web` 与 `--template`，并通过共享终端行流统一清除构建与终端输出中的 ANSI 转义符与敏感凭据。
+  ([#2243](https://github.com/WhiteTowerAI/ohmygame/pull/2243), [#2229](https://github.com/WhiteTowerAI/ohmygame/pull/2229), [#2230](https://github.com/WhiteTowerAI/ohmygame/pull/2230) by @dogxii)
+- 通过按任务隔离的发送受理与空 SSE 刷新修复对话延迟发送恢复问题，支持 Unicode 及紧邻中日韩字符的 `@` 提及检索，消除发送与排队期间思考强度的闪烁，在画布任务全生命周期发送 `canvas.changed` 并防连点，为媒体下载分配独立 5 分钟超时预算并细分流式错误类型。
+  ([#2235](https://github.com/WhiteTowerAI/ohmygame/pull/2235), [#2218](https://github.com/WhiteTowerAI/ohmygame/pull/2218), [#2190](https://github.com/WhiteTowerAI/ohmygame/pull/2190), [#2234](https://github.com/WhiteTowerAI/ohmygame/pull/2234), [#2233](https://github.com/WhiteTowerAI/ohmygame/pull/2233) by @dogxii)
+- 准确识别 NewAPI / 中转服务的端点类型并加固自定义服务商，通过 `/v1/skill-cover` 提供本地技能封面并统一 `SkillTile` 卡片，修复方案弹窗状态文案与 WebKit 悬停箭头重绘异常，并加固 GitHub Star 提示生命周期。
+  ([#2217](https://github.com/WhiteTowerAI/ohmygame/pull/2217), [#2213](https://github.com/WhiteTowerAI/ohmygame/pull/2213), [#2199](https://github.com/WhiteTowerAI/ohmygame/pull/2199), [#2228](https://github.com/WhiteTowerAI/ohmygame/pull/2228), [#2226](https://github.com/WhiteTowerAI/ohmygame/pull/2226) by @dogxii)
+- Windows 后台启动引擎改用 `CREATE_NO_WINDOW` 替代 `DETACHED_PROCESS` 避免闪黑窗，并保护 NSIS 更新期间的打包引擎启动流程。
+  ([#2192](https://github.com/WhiteTowerAI/ohmygame/pull/2192) by @ShiYioo, [#2194](https://github.com/WhiteTowerAI/ohmygame/pull/2194) by @dogxii)
+- 加固按 origin 绑定的插件端点凭据、动态模型默认值剥离、已修改官方插件升级版本号、非破坏性导入回滚与并发分享绑定锁、桌面多窗口级联/通知/重启处理、技能工坊冲突文案以及非 ASCII 路径下的 `X-OMG-Cwd` 请求头编码。
+  ([#2244](https://github.com/WhiteTowerAI/ohmygame/pull/2244) by @dogxii)
+
 ## [0.0.0-beta.6.5] - 2026-12-30
 
 ### 重点更新
