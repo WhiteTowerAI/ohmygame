@@ -4,6 +4,51 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.6.6] - 2027-01-01
+
+### Highlights
+
+- **Multi-window desktop workspace**: Open projects and pages side by side in peer windows (`⇧⌘N` / `Ctrl+Shift+N`) with smart reuse and cleaner menus.
+- **Dynamic plugin models & endpoints**: Refresh live model catalogs from plugins like OpenRouter, connect custom plugin endpoints, and pin plugin apps in the sidebar and Home.
+- **HTML previews, launch posters & project usage**: Preview standalone HTML pages in Files, export shareable launch posters when publishing, and view token usage per project.
+- **Multi-payment plans & update previews**: Pick prepaid or recurring payment methods in a unified plans dialog, and preview release notes before installing available updates.
+- **Skill Studio, Unity Skill & plugin polish**: Preview localized Skill READMEs, publish dated Skill releases, use the bundled Unity workflow Skill, and browse unified plugin categories.
+
+### Added
+
+- Added peer multi-window support to the desktop app (`⇧⌘N` / `Ctrl+Shift+N`, cascading bounds, dynamic OS window titles, and automatic project-window reuse) alongside streamlined navigation menus.
+  ([#2215](https://github.com/WhiteTowerAI/ohmygame/pull/2215) by @dogxii)
+- Added schema-backed dynamic model discovery (`modelSource`, `omg plugin refresh-models`), plugin page sync (`omg.openPage`, `omg.openSettings`, `secret.changed`), optional plugin secrets, and user-bound plugin endpoints (`omg plugin endpoint`).
+  ([#2227](https://github.com/WhiteTowerAI/ohmygame/pull/2227) by @dogxii)
+- Separated plugin apps in the sidebar with drag-to-reorder and move-to-top actions, refined Home app cards, and separated Studios from linked folders in Mine with live run status indicators.
+  ([#2222](https://github.com/WhiteTowerAI/ohmygame/pull/2222), [#2221](https://github.com/WhiteTowerAI/ohmygame/pull/2221) by @dogxii)
+- Added multi-payment prepaid and recurring checkout flows in the unified Plans dialog, plus a shareable Launch Poster tab in the Publish dialog with PNG export.
+  ([#2220](https://github.com/WhiteTowerAI/ohmygame/pull/2220), [#2198](https://github.com/WhiteTowerAI/ohmygame/pull/2198) by @dogxii)
+- Added standalone HTML preview in the Files panel with chat file context menus, project-scoped usage stats (`omg chat usage --project`) with a Project Settings tab, and a bundled `unity-game` workflow Skill inside the Unity plugin.
+  ([#2208](https://github.com/WhiteTowerAI/ohmygame/pull/2208), [#2206](https://github.com/WhiteTowerAI/ohmygame/pull/2206), [#2231](https://github.com/WhiteTowerAI/ohmygame/pull/2231) by @dogxii)
+- Loaded release notes for available updates before installing (`omg release notes --include-available` and Settings › About).
+  ([#2186](https://github.com/WhiteTowerAI/ohmygame/pull/2186) by @xinyang6879)
+- Added dated GitHub Releases (`YYYY.MM.DD`) and optional `displayVersion` for Skills, localized README preview switching in Skill Studio, a project header plugin pill with automatic example-plugin starring, and a quiet GitHub star prompt above the chat composer.
+  ([#2204](https://github.com/WhiteTowerAI/ohmygame/pull/2204), [#2203](https://github.com/WhiteTowerAI/ohmygame/pull/2203), [#2188](https://github.com/WhiteTowerAI/ohmygame/pull/2188), [#2193](https://github.com/WhiteTowerAI/ohmygame/pull/2193), [#2197](https://github.com/WhiteTowerAI/ohmygame/pull/2197) by @dogxii)
+
+### Changed
+
+- Unified the 15-category plugin taxonomy across protocol, Discover, authoring, checks, and publishing, kept model gateways out of Discover media sub-filters, and refined What's New highlight copy guidelines.
+  ([#2196](https://github.com/WhiteTowerAI/ohmygame/pull/2196), [#2207](https://github.com/WhiteTowerAI/ohmygame/pull/2207), [#2200](https://github.com/WhiteTowerAI/ohmygame/pull/2200) by @dogxii)
+
+### Fixed
+
+- Separated source from destination in the Import Project dialog, hardened native path pickers, allowed `kind=web` alongside `--template` in `omg new`, and stripped ANSI escapes and secrets across build and terminal streams.
+  ([#2243](https://github.com/WhiteTowerAI/ohmygame/pull/2243), [#2229](https://github.com/WhiteTowerAI/ohmygame/pull/2229), [#2230](https://github.com/WhiteTowerAI/ohmygame/pull/2230) by @dogxii)
+- Recovered delayed chat sends via job-scoped admission with empty-SSE flushes, supported Unicode and CJK-adjacent `@` mentions, kept thinking effort flicker-free across sends and queues, emitted `canvas.changed` across run lifecycles while preventing duplicate clicks, and gave media downloads a dedicated 5-minute timeout budget with structured stream error classification.
+  ([#2235](https://github.com/WhiteTowerAI/ohmygame/pull/2235), [#2218](https://github.com/WhiteTowerAI/ohmygame/pull/2218), [#2190](https://github.com/WhiteTowerAI/ohmygame/pull/2190), [#2234](https://github.com/WhiteTowerAI/ohmygame/pull/2234), [#2233](https://github.com/WhiteTowerAI/ohmygame/pull/2233) by @dogxii)
+- Classified NewAPI/Relay endpoint types accurately in custom provider discovery, served local Skill covers via `/v1/skill-cover` with unified `SkillTile` cards, fixed Plans dialog status/copy and WebKit hover chevron paint glitches, and hardened the GitHub star prompt lifecycle.
+  ([#2217](https://github.com/WhiteTowerAI/ohmygame/pull/2217), [#2213](https://github.com/WhiteTowerAI/ohmygame/pull/2213), [#2199](https://github.com/WhiteTowerAI/ohmygame/pull/2199), [#2228](https://github.com/WhiteTowerAI/ohmygame/pull/2228), [#2226](https://github.com/WhiteTowerAI/ohmygame/pull/2226) by @dogxii)
+- Spawned the Windows background engine with `CREATE_NO_WINDOW` instead of `DETACHED_PROCESS` and guarded packaged engine startup during Windows NSIS updates.
+  ([#2192](https://github.com/WhiteTowerAI/ohmygame/pull/2192) by @ShiYioo, [#2194](https://github.com/WhiteTowerAI/ohmygame/pull/2194) by @dogxii)
+- Hardened origin-bound plugin endpoint secrets, dynamic model defaults, bundled plugin upgrade versions, non-destructive import rollback, concurrent share-binding imports, multi-window cascade/notification/restart handling, Skill Studio conflict i18n, and non-ASCII `X-OMG-Cwd` headers.
+  ([#2244](https://github.com/WhiteTowerAI/ohmygame/pull/2244) by @dogxii)
+
 ## [0.0.0-beta.6.5] - 2026-12-30
 
 ### Highlights
