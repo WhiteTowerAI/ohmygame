@@ -92,6 +92,24 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   mkdirSync(path.join(home, "run"), { recursive: true, mode: 0o700 });
   const lockFile = path.join(home, LOCK_FILE);
   const releaseLock = await acquireLock(home);
+  // Keep engine.lock mtime fresh during startup and shutdown so peer launchers never mistake a slow start/stop for a stale PID.
+  const touchLock = () => {
+    try {
+      if (readFileSync(lockFile, "utf8").trim() === String(process.pid)) {
+        const now = new Date();
+        utimesSync(lockFile, now, now);
+      }
+    } catch {
+      // Lock already gone or unreadable.
+    }
+  };
+  let startupHeartbeat: NodeJS.Timeout | undefined = setInterval(touchLock, 500);
+  startupHeartbeat.unref();
+  const stopStartupHeartbeat = () => {
+    if (!startupHeartbeat) return;
+    clearInterval(startupHeartbeat);
+    startupHeartbeat = undefined;
+  };
   // Snapshot any leftover temp archives from a crashed previous run before listening so live exports can never be touched.
   let staleArchives: string[] = [];
   try {
@@ -181,9 +199,12 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       }
       if (!updates.readyForAutoInstall()) return false;
       if (othersRunning(jobs, self) > 0) return false;
+      if (activeChats().length > 0) return false;
       if (activeProcesses() > 0) return false;
       if (lan?.listening && lan.devices.list().length > 0) return false;
       if (events.streamCount > 0) return false;
+      // Refuse new jobs atomically before `engine_stop` schedules `setImmediate(() => close("idle"))` so no turn enters mid-stop.
+      jobs.refuse("OhMyGame is stopping.");
       return true;
     };
     catalog.register(
@@ -216,8 +237,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       if (!options.idleTimeoutMs) return;
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
-        // A paired phone can't start the engine again, and a managed plugin process expects to stay up until stopped.
-        if (jobs.running || activeProcesses() > 0 || (lan?.listening && lan.devices.list().length > 0)) touch();
+        // A paired phone can't start the engine again, and a managed plugin process, live chat turn, or open SSE page expects it to stay up.
+        if (jobs.running || activeChats().length > 0 || activeProcesses() > 0 || events.streamCount > 0 || (lan?.listening && lan.devices.list().length > 0)) touch();
         else void close("idle");
       }, options.idleTimeoutMs);
       idleTimer.unref();
@@ -336,12 +357,16 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
     ];
     let port: number;
+    const onServerError = (cause: Error) => {
+      log(`http server error: ${cause.message}`);
+      onUnexpectedError(cause);
+    };
     // The port it had before, so a page left open finds it again and keeps its choices (they are kept for its address).
     if (options.port === "last") {
-      const steady = await listenSteadily(server, "127.0.0.1", web.port, options.firstPort);
+      const steady = await listenSteadily(server, "127.0.0.1", web.port, options.firstPort, onServerError);
       port = steady.port;
       if (steady.keep) web.listening(port);
-    } else port = await listenHttp(server, "127.0.0.1", options.port);
+    } else port = await listenHttp(server, "127.0.0.1", options.port, onServerError);
     url = `http://127.0.0.1:${port}`;
     // Project any hydrated same-account disk snapshot immediately (0 ms) for this run's port, then run bounded SWR.
     await relayCatalog.projectCurrent();
@@ -431,6 +456,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     };
     const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
     writeAtomicSync(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint), 0o600);
+    stopStartupHeartbeat();
     events.publish("engine.ready", { url, pid: process.pid });
     activeTelemetry.recordActive("engine");
     // Paired devices find the engine where they left it.
@@ -442,20 +468,11 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   }
 
   async function shutdown(reason: ShutdownReason): Promise<void> {
+    stopStartupHeartbeat();
     clearTimeout(idleTimer);
     shutdownAbort.abort();
     jobs.refuse("OhMyGame is stopping.");
     // Keep engine.lock mtime fresh during shutdown so a peer starter doesn't mistake an active shutdown for a stale recycled PID.
-    const touchLock = () => {
-      try {
-        if (readFileSync(lockFile, "utf8").trim() === String(process.pid)) {
-          const now = new Date();
-          utimesSync(lockFile, now, now);
-        }
-      } catch {
-        // Lock already gone or unreadable.
-      }
-    };
     touchLock();
     const shutdownHeartbeat = setInterval(touchLock, 500);
     shutdownHeartbeat.unref();

@@ -463,17 +463,21 @@ export class Chats {
     }
   }
 
+  /** Drops cached model list for `agent`; aborts an in-flight probe only when forced or no caller is waiting on it. */
+  #dropModels(agent: string, forceAbort = false): void {
+    const cached = this.#models.get(agent);
+    if (!cached) return;
+    if (forceAbort || (cached.waiters ?? 0) === 0) cached.controller?.abort();
+    this.#models.delete(agent);
+  }
+
   /** Drops cached discovery/auth/model/limit state for plugin-contributed agents after a plugin install, removal, or reload. */
   #evictPluginAgents(): void {
     const isPluginAgent = (agent: string) => !(agent in this.#builtIn);
     for (const agent of this.#installed.keys()) if (isPluginAgent(agent)) this.#installed.delete(agent);
     for (const agent of this.#auth.keys()) if (isPluginAgent(agent)) this.#auth.delete(agent);
     for (const agent of this.#asking.keys()) if (isPluginAgent(agent)) this.#asking.delete(agent);
-    for (const [agent, entry] of this.#models.entries()) {
-      if (!isPluginAgent(agent)) continue;
-      entry.controller?.abort();
-      this.#models.delete(agent);
-    }
+    for (const agent of this.#models.keys()) if (isPluginAgent(agent)) this.#dropModels(agent, true);
     for (const agent of this.#limits.keys()) if (isPluginAgent(agent)) this.#limits.delete(agent);
     for (const agent of this.#limitsAt.keys()) if (isPluginAgent(agent)) this.#limitsAt.delete(agent);
     for (const agent of this.#limitsAsked.keys()) if (isPluginAgent(agent)) this.#limitsAsked.delete(agent);
@@ -484,8 +488,7 @@ export class Chats {
     this.#installed.delete(agent);
     this.#auth.delete(agent);
     this.#asking.delete(agent);
-    this.#models.get(agent)?.controller?.abort();
-    this.#models.delete(agent);
+    this.#dropModels(agent, true);
     this.#limits.delete(agent);
     this.#limitsAt.delete(agent);
     this.#limitsAsked.delete(agent);
@@ -502,7 +505,9 @@ export class Chats {
     if (id === "ohmygame-health") return;
     // OhMyGame's models are in every agent's list.
     const drivers = this.#drivers;
-    for (const [agent, driver] of Object.entries(drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
+    for (const [agent, driver] of Object.entries(drivers)) {
+      if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#dropModels(agent);
+    }
     this.#restartAgents((agent) => drivers[agent]?.providerKeys === true);
     if (id === OHMYGAME_PROVIDER) {
       // Also restart idle/post-turn Claude Code or Codex sessions bound to an `ohmygame/*` model
@@ -588,7 +593,14 @@ export class Chats {
         .then((value) => {
           // Not over what a turn said meanwhile (signed out) or a program change (which drops this ask).
           const now = this.#auth.get(agent);
-          if (this.#asking.get(agent) === asking && (now === known || (now && now.at < started))) this.#auth.set(agent, { at: Date.now(), value });
+          if (this.#asking.get(agent) === asking && (now === known || (now && now.at < started))) {
+            const prevSignedIn = known?.value?.signedIn;
+            this.#auth.set(agent, { at: Date.now(), value });
+            const signedInChanged = prevSignedIn !== undefined && value?.signedIn !== undefined && prevSignedIn !== value.signedIn;
+            const cached = this.#models.get(agent);
+            const needsNativeRefresh = value?.signedIn === true && Boolean(cached?.resolved) && !cached!.resolved!.some((model) => !isOwnModel(model.id));
+            if (signedInChanged || needsNativeRefresh) this.#dropModels(agent);
+          }
           return value;
         })
         .finally(() => this.#asking.get(agent) === asking && this.#asking.delete(agent));
@@ -961,6 +973,7 @@ export class Chats {
       else this.#models.delete(agent);
     };
     if (refresh || !known || Date.now() - known.at >= MODELS_TTL_MS) {
+      if (previous?.controller && (previous.waiters ?? 0) === 0) previous.controller.abort();
       const controller = new AbortController();
       const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: controller.signal });
       const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number } = {
@@ -972,13 +985,19 @@ export class Chats {
       };
       known = entry;
       this.#models.set(agent, entry);
-      // A failure is asked again next time; keep the last resolved list so cachedModels stays warm.
+      // A failure, empty list, or native-auth CLI returning only `ohmygame/*` while not signed out is asked again next time;
+      // keep the last resolved list on failure so cachedModels stays warm.
       models.then(
         (list) => {
-          entry.resolved = list;
           entry.controller = undefined;
-          // Listing succeeded: clear any stale runtime signed-out flag on drivers without a dedicated auth probe.
-          if (!driver.auth && this.#auth.get(agent)?.value?.signedIn === false) this.#auth.delete(agent);
+          const missingNative = Boolean(driver.auth) && !driver.providerKeys && !this.signedOut(agent) && !list.some((model) => !isOwnModel(model.id));
+          if (list.length && !missingNative) {
+            entry.resolved = list;
+            // Listing succeeded: clear any stale runtime signed-out flag on drivers without a dedicated auth probe.
+            if (!driver.auth && this.#auth.get(agent)?.value?.signedIn === false) this.#auth.delete(agent);
+          } else if (this.#models.get(agent) === entry) {
+            this.#models.delete(agent);
+          }
         },
         () => {
           entry.controller = undefined;
@@ -1502,17 +1521,25 @@ export class Chats {
         lastActivityAt: now(),
       }, true);
 
-      void handle.settled.finally(() => {
-        active.settled = true;
-        this.#delegations.delete(handle.state.id);
-        if (this.#childDelegations.get(childKey) === active) this.#childDelegations.delete(childKey);
-        this.#settleDelegation(active, handle.state);
-      });
+      void handle.settled
+        .finally(() => {
+          active.settled = true;
+          this.#delegations.delete(handle.state.id);
+          if (this.#childDelegations.get(childKey) === active) this.#childDelegations.delete(childKey);
+          this.#settleDelegation(active, handle.state);
+        })
+        .catch((cause: unknown) => {
+          this.#context.log(`delegation ${handle.state.id} settle failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        });
       // Keep the target project reservation until the child turn and checkpoint settling have truly stopped,
       // even when `jobs.cancel()` settles `handle.settled` immediately.
-      void Promise.allSettled([handle.settled, workerDone]).finally(() => {
-        releaseReservation();
-      });
+      void Promise.allSettled([handle.settled, workerDone])
+        .finally(() => {
+          releaseReservation();
+        })
+        .catch((cause: unknown) => {
+          this.#context.log(`delegation ${handle.state.id} release failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        });
 
       return {
         chat: child.meta.id,
@@ -2657,6 +2684,8 @@ export class Chats {
   async close(): Promise<void> {
     this.#unwatch();
     this.#awake.set(false);
+    for (const entry of this.#models.values()) entry.controller?.abort();
+    this.#models.clear();
     for (const chat of this.#chats.values()) {
       for (const timer of chat.delegateHelpers.timers.values()) clearTimeout(timer);
       chat.delegateHelpers.timers.clear();
@@ -3243,13 +3272,17 @@ export class Chats {
     const { state, settled } = job;
     const generation = { jobId: state.id, entry: state.entry };
     if (state.status === "running") {
-      void settled.then(() => {
-        if (chat.closing || this.#chats.get(key(chat.project, chat.meta.id)) !== chat) return;
-        const current = chat.items.get(item.id);
-        if (current?.kind !== "tool" || current.status !== "running" || current.generation?.jobId !== state.id) return;
-        const finished = generationResult(chat.project, current, state);
-        this.#save(chat, chat.turn?.items.has(item.id) ? this.#reconcileTurnMedia(chat, finished) ?? finished : finished);
-      });
+      void settled
+        .then(() => {
+          if (chat.closing || this.#chats.get(key(chat.project, chat.meta.id)) !== chat) return;
+          const current = chat.items.get(item.id);
+          if (current?.kind !== "tool" || current.status !== "running" || current.generation?.jobId !== state.id) return;
+          const finished = generationResult(chat.project, current, state);
+          this.#save(chat, chat.turn?.items.has(item.id) ? this.#reconcileTurnMedia(chat, finished) ?? finished : finished);
+        })
+        .catch((cause: unknown) => {
+          this.#context.log(`chat ${chat.meta.id}: generation settle failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        });
       return { ...item, generation, status: "running" };
     }
     return generationResult(chat.project, item, state);
@@ -3586,14 +3619,14 @@ function mediaFiles(project: string, files: readonly string[]): string[] {
   return uniqueLimited(files.map((raw) => resolveMediaFile(project, roots, raw)).filter((file): file is string => Boolean(file)), MAX_STEP_MEDIA);
 }
 
-/** Tool output can contain media-like names that the filesystem cannot represent. */
+/** Tool output can contain media-like names that the filesystem cannot represent or read. */
 export function mediaFileStat(file: string) {
   try {
     const info = statSync(file, { throwIfNoEntry: false });
     return info?.isFile() ? info : undefined;
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code;
-    if (code === "ENAMETOOLONG" || code === "ENOTDIR" || code === "EINVAL" || code === "ELOOP" || code === "ERR_INVALID_ARG_VALUE") return undefined;
+    if (code === "ERR_INVALID_ARG_VALUE" || (typeof code === "string" && !code.startsWith("ERR_"))) return undefined;
     throw cause;
   }
 }

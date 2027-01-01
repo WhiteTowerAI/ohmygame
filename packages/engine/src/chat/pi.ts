@@ -4,7 +4,7 @@
 // It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call by itself:
 // OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in
 // the chat.
-import { spawnProgram, type Message } from "../core/process.ts";
+import { abortError, spawnProgram, type Message } from "../core/process.ts";
 import { EngineError } from "../core/errors.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
@@ -443,40 +443,50 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
     models(start) {
       const home = start.env.OMG_HOME ?? process.env.OMG_HOME ?? "";
       if (!options.command && !process.env.OMG_PI && home) maybeRefreshPiCatalog(home);
-      return asking(command(), start, async (request) => {
-        const [listed, state] = await Promise.all([request({ type: "get_available_models" }), request({ type: "get_state" })]);
-        const current = modelId(state.model);
-        // A reasoning model starts at Pi's configured thinking level (settings.json's defaultThinkingLevel, else medium);
-        // `state.thinkingLevel` is clamped to "off" when the current model doesn't reason, so read the setting directly.
-        const own = ownThinking(piFolder(start.env.OMG_HOME ?? process.env.OMG_HOME ?? ""));
-        const models: Message[] = Array.isArray(listed.models) ? listed.models : [];
-        return models.flatMap((model): ChatModel[] => {
-          const id = modelId(model);
-          if (!id) return [];
-          const supported = thinkingLevels(model);
-          return [
-            {
-              id,
-              title: typeof model.name === "string" && model.name ? model.name : model.id,
-              description: String(model.provider),
-              ...(id === current ? { default: true } : {}),
-              ...effortsOf(supported),
-              ...(supported.length > 1 && supported.includes(own) ? { defaultEffort: own } : {}),
-            },
-          ];
-        });
-      });
+      return asking(
+        command(),
+        start,
+        async (request) => {
+          const [listed, state] = await Promise.all([request({ type: "get_available_models" }), request({ type: "get_state" })]);
+          const current = modelId(state.model);
+          // A reasoning model starts at Pi's configured thinking level (settings.json's defaultThinkingLevel, else medium);
+          // `state.thinkingLevel` is clamped to "off" when the current model doesn't reason, so read the setting directly.
+          const own = ownThinking(piFolder(start.env.OMG_HOME ?? process.env.OMG_HOME ?? ""));
+          const models: Message[] = Array.isArray(listed.models) ? listed.models : [];
+          return models.flatMap((model): ChatModel[] => {
+            const id = modelId(model);
+            if (!id) return [];
+            const supported = thinkingLevels(model);
+            return [
+              {
+                id,
+                title: typeof model.name === "string" && model.name ? model.name : model.id,
+                description: String(model.provider),
+                ...(id === current ? { default: true } : {}),
+                ...effortsOf(supported),
+                ...(supported.length > 1 && supported.includes(own) ? { defaultEffort: own } : {}),
+              },
+            ];
+          });
+        },
+        start.signal ? { signal: start.signal } : undefined,
+      );
     },
     commands(start) {
       // Its prompt templates, Skills (`skill:<name>`) and extensions' commands; not the built-in extensions' (`/mcp`,
       // `/llama`), which work through dialogs of its terminal.
-      return asking(command(), start, async (request) => {
-        const listed: Message[] = (await request({ type: "get_commands" })).commands ?? [];
-        const custom = listed
-          .filter((each) => typeof each.name === "string" && each.name && each.sourceInfo?.source !== "builtin")
-          .map((each): ChatCommand => ({ name: each.name, ...(typeof each.description === "string" && each.description ? { description: each.description } : {}) }));
-        return custom.some((each) => each.name === "compact") ? custom : [PI_COMPACT_COMMAND, ...custom];
-      });
+      return asking(
+        command(),
+        start,
+        async (request) => {
+          const listed: Message[] = (await request({ type: "get_commands" })).commands ?? [];
+          const custom = listed
+            .filter((each) => typeof each.name === "string" && each.name && each.sourceInfo?.source !== "builtin")
+            .map((each): ChatCommand => ({ name: each.name, ...(typeof each.description === "string" && each.description ? { description: each.description } : {}) }));
+          return custom.some((each) => each.name === "compact") ? custom : [PI_COMPACT_COMMAND, ...custom];
+        },
+        start.signal ? { signal: start.signal } : undefined,
+      );
     },
     answer(answer) {
       const [program, ...first] = command();
@@ -627,6 +637,7 @@ async function asking<T>(
   ask: (request: (command: Message) => Promise<Message>, session: PiSession) => Promise<T>,
   extra: { args?: string[]; env?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<T> {
+  if (extra.signal?.aborted) throw abortError(extra.signal);
   // Only listing: the person's MCP servers aren't started for it.
   const child = spawnProgram(program!, [...first, "--mode", "rpc", "--no-session", "--no-mcp", ...(extra.args ?? []), ...skillArgs(start)], {
     cwd: start.cwd,
@@ -635,17 +646,24 @@ async function asking<T>(
     detached: process.platform !== "win32",
   });
   const session = new PiSession(child, program!, start, QUIET);
-  const onAbort = () => void session.close();
-  if (extra.signal?.aborted) {
-    await session.close();
-    throw new Error("Aborted");
-  }
-  extra.signal?.addEventListener("abort", onAbort, { once: true });
+  let wasAborted = false;
+  let onAbort: (() => void) | undefined;
+  const aborted = extra.signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          wasAborted = true;
+          reject(abortError(extra.signal!));
+        };
+        extra.signal!.addEventListener("abort", onAbort, { once: true });
+      })
+    : undefined;
+  aborted?.catch(() => {});
   try {
-    return await ask((record) => session.request(record), session);
+    const work = ask((record) => session.request(record), session);
+    return await (aborted ? Promise.race([work, aborted]) : work);
   } finally {
-    extra.signal?.removeEventListener("abort", onAbort);
-    await session.close();
+    if (onAbort && extra.signal) extra.signal.removeEventListener("abort", onAbort);
+    await session.close(wasAborted);
   }
 }
 
@@ -865,9 +883,9 @@ class PiSession {
     void this.request({ type: "abort" }).catch(() => {});
   }
 
-  close(): Promise<void> {
-    // Pi ends on its own when its input closes; a stuck one is ended after a moment.
-    return this.#process.close(false);
+  close(kill = false): Promise<void> {
+    // Pi ends on its own when its input closes; a stuck one is ended after a moment (probes pass `kill = true` on abort).
+    return this.#process.close(kill);
   }
 
   /** Sends a command and resolves with its response's data; rejects with what Pi said when it refused. */
@@ -965,8 +983,8 @@ class PiSession {
         return;
       }
       case "extension_ui_request":
-        if (record.method === "confirm") return void this.#confirm(record);
-        if (record.method === "input" && record.title === "ask_questions") return void this.#askQuestions(record);
+        if (record.method === "confirm") return void this.#confirm(record).catch(() => {});
+        if (record.method === "input" && record.title === "ask_questions") return void this.#askQuestions(record).catch(() => {});
         if (record.method === "notify" && typeof record.message === "string" && record.message.startsWith("omg-refresh-error:")) {
           this.refreshError = record.message.slice("omg-refresh-error:".length);
           return;
@@ -1030,7 +1048,7 @@ class PiSession {
             return this.#sink.ended({ error: failed, ...(failedDiag ? { diagnostics: failedDiag } : {}), ...usage });
           }
           return this.#sink.ended(usage);
-        });
+        }).catch(() => {});
         return;
       }
     }
@@ -1038,59 +1056,67 @@ class PiSession {
 
   /** A question from Pi: OhMyGame's extension's (a tool call, as JSON) or another extension's (its own words). */
   async #confirm(record: Message): Promise<void> {
-    let question: Message | undefined;
-    try {
-      question = JSON.parse(String(record.message ?? ""));
-    } catch {
-      question = undefined;
-    }
     const reply = (confirmed: boolean) => this.#process.write({ type: "extension_ui_response", id: record.id, confirmed });
-    // Plan mode is strictly read-only: refuse mutating tool calls automatically.
-    if (this.#planning) return reply(false);
-    if (!question || typeof question.tool !== "string") {
+    try {
+      let question: Message | undefined;
+      try {
+        question = JSON.parse(String(record.message ?? ""));
+      } catch {
+        question = undefined;
+      }
+      // Plan mode is strictly read-only: refuse mutating tool calls automatically.
+      if (this.#planning) return reply(false);
+      if (!question || typeof question.tool !== "string") {
+        if (this.#permission === "auto" || this.#permission === "bypass") return reply(true);
+        const answer = await this.#sink.confirm({ title: String(record.title ?? "Allow this?"), ...(record.message ? { detail: String(record.message) } : {}), always: false });
+        return reply(answer !== "no");
+      }
       if (this.#permission === "auto" || this.#permission === "bypass") return reply(true);
-      const answer = await this.#sink.confirm({ title: String(record.title ?? "Allow this?"), ...(record.message ? { detail: String(record.message) } : {}), always: false });
-      return reply(answer !== "no");
+      if (question.defaultAllow === true) return reply(true);
+      if (this.#permission === "accept-edits" && (question.tool === "write" || question.tool === "edit") && question.inProject === true) return reply(true);
+      const { title, step } = describe(question.tool, question, this.#cwd);
+      const asked = title.replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Used /, "Use ");
+      const mcp = parseMcpTool(undefined, question.tool);
+      const key =
+        question.tool === "bash" && typeof question.command === "string"
+          ? commandPermissionKey("pi", question.command, this.#cwd)
+          : (question.tool === "write" || question.tool === "edit") && typeof question.path === "string"
+            ? pathPermissionKey("pi", question.tool, question.path)
+            : mcp.tool
+              ? mcpPermissionKey(mcp.server, mcp.tool)
+              : typeof (question.command ?? question.path) === "string"
+                ? `pi\0${question.tool}\0${String(question.command ?? question.path)}`
+                : undefined;
+      reply((await this.#sink.confirm({ title: asked, always: Boolean(key), ...(key ? { key } : {}), step })) !== "no");
+    } catch {
+      reply(false);
     }
-    if (this.#permission === "auto" || this.#permission === "bypass") return reply(true);
-    if (question.defaultAllow === true) return reply(true);
-    if (this.#permission === "accept-edits" && (question.tool === "write" || question.tool === "edit") && question.inProject === true) return reply(true);
-    const { title, step } = describe(question.tool, question, this.#cwd);
-    const asked = title.replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Used /, "Use ");
-    const mcp = parseMcpTool(undefined, question.tool);
-    const key =
-      question.tool === "bash" && typeof question.command === "string"
-        ? commandPermissionKey("pi", question.command, this.#cwd)
-        : (question.tool === "write" || question.tool === "edit") && typeof question.path === "string"
-          ? pathPermissionKey("pi", question.tool, question.path)
-          : mcp.tool
-            ? mcpPermissionKey(mcp.server, mcp.tool)
-            : typeof (question.command ?? question.path) === "string"
-              ? `pi\0${question.tool}\0${String(question.command ?? question.path)}`
-              : undefined;
-    reply((await this.#sink.confirm({ title: asked, always: Boolean(key), ...(key ? { key } : {}), step })) !== "no");
   }
 
   /** Structured questions from OhMyGame's Pi `ask_questions` extension tool. */
   async #askQuestions(record: Message): Promise<void> {
-    let raw: unknown;
     try {
-      raw = JSON.parse(String(record.placeholder ?? "[]"));
+      let raw: unknown;
+      try {
+        raw = JSON.parse(String(record.placeholder ?? "[]"));
+      } catch {
+        raw = undefined;
+      }
+      const questions = agentQuestions(raw, "claude");
+      if (!questions) {
+        this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
+        return;
+      }
+      const answers = await this.#sink.questions(questions);
+      if (!answers) {
+        this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
+        return;
+      }
+      const readable = Object.fromEntries(questions.map((question) => [question.question, (answers[question.id] ?? []).join(", ")]));
+      this.#process.write({ type: "extension_ui_response", id: record.id, value: JSON.stringify(readable) });
     } catch {
-      raw = undefined;
-    }
-    const questions = agentQuestions(raw, "claude");
-    if (!questions) {
       this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
-      return;
     }
-    const answers = await this.#sink.questions(questions);
-    if (!answers) {
-      this.#process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
-      return;
-    }
-    const readable = Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")]));
-    this.#process.write({ type: "extension_ui_response", id: record.id, value: JSON.stringify(readable) });
   }
 
   /** A tool call's item id: providers' call ids needn't differ between turns. */

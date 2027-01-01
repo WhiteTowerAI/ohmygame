@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
+import { discoverAgentCommands, INTERRUPTED_NOTICE, mediaFileStat, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
 import { chatUsage } from "../packages/engine/src/chat/describe.ts";
 import { checkpointDiff, clearHistory, countTextLines, forgetProjectHashes, saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
@@ -2528,6 +2528,53 @@ describe("chats", () => {
       expect(modelsCalls).toBe(2);
     } finally {
       nowSpy.mockRestore();
+    }
+
+    // Empty model lists are never negative-cached for 10 min, and auth sign-in transitions invalidate cached models.
+    let emptyCalls = 0;
+    let signedIn = false;
+    const recoveringDriver: AgentDriver = {
+      title: "RecoveringAgent",
+      auth: async () => ({ signedIn }),
+      async models() {
+        emptyCalls++;
+        if (emptyCalls === 1) return [];
+        return [{ id: signedIn ? "signed-in-model" : "anon-model", title: "Model", default: true }];
+      },
+      start: () => ({ send() {}, stop() {}, async close() {} }),
+    };
+    await engine.close();
+    engine = await startEngine({
+      home: path.join(temp, "home-recover"),
+      modules: [projectModule(), chatModule({ drivers: { rec: recoveringDriver }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    expect(((await client.run("chat_models", { agent: "rec" })).data as { models: unknown[] }).models).toEqual([]);
+    expect(((await client.run("chat_models", { agent: "rec" })).data as { models: { id: string }[] }).models.map((m) => m.id)).toEqual(["anon-model"]);
+    expect(emptyCalls).toBe(2);
+
+    // Sign-in transition invalidates the warm cache without requiring `refresh: true`.
+    signedIn = true;
+    const authJump = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);
+    try {
+      await client.run("chats");
+      expect(((await client.run("chat_models", { agent: "rec" })).data as { models: { id: string }[] }).models.map((m) => m.id)).toEqual(["signed-in-model"]);
+      expect(emptyCalls).toBe(3);
+    } finally {
+      authJump.mockRestore();
+    }
+
+    // mediaFileStat returns undefined on unreadable paths (EACCES) instead of crashing the stream handler.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const lockedDir = path.join(project, "locked-media");
+      mkdirSync(lockedDir);
+      writeFileSync(path.join(lockedDir, "secret.png"), "png");
+      chmodSync(lockedDir, 0o000);
+      try {
+        expect(mediaFileStat(path.join(lockedDir, "secret.png"))).toBeUndefined();
+      } finally {
+        chmodSync(lockedDir, 0o755);
+      }
     }
   });
 

@@ -27,7 +27,8 @@ const WINDOWS_MSIX_PACKAGES_KEY = "HKCU\\Software\\Classes\\Local Settings\\Soft
 const WINDOWS_PROGRAM_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
 const WINDOWS_PATH_TTL_MS = 15_000;
 const POSIX_PATH_TTL_MS = 5 * 60_000;
-const SHELL_PROBE_TIMEOUT_MS = 5_000;
+const POSIX_PATH_RETRY_MS = 15_000;
+const SHELL_PROBE_TIMEOUT_MS = 8_000;
 const SHELL_FALLBACK_TIMEOUT_MS = 3_000;
 const SHELL_PROBE_MAX_BYTES = 256 * 1024;
 const POSIX_LOGIN_SHELLS = new Set(["zsh", "bash", "sh", "dash", "ksh", "ash"]);
@@ -38,6 +39,7 @@ let cachedCodexStoreDirs: string[] = [];
 let cachedWindowsDrives: string[] = [];
 let cachedWindowsAppPaths = new Map<string, string>();
 let userPathReadAt = -Infinity;
+let userPathNextAt = -Infinity;
 let userPathRefresh: Promise<void> | undefined;
 let pathProbeGeneration = 0;
 const activePathProbes = new Set<(force?: boolean) => void>();
@@ -226,7 +228,13 @@ function runShellProbe(shell: string, args: readonly string[], marker: string, t
   });
 }
 
-async function readPosixShellPath(generation: number): Promise<string[]> {
+interface PosixPathProbe {
+  entries: string[];
+  /** True when the preferred shell probe succeeded (not a degraded `-lc` fallback after `-ilc` timed out or failed). */
+  complete: boolean;
+}
+
+async function readPosixShellPath(generation: number): Promise<PosixPathProbe> {
   const fallback = process.platform === "darwin" ? "/bin/zsh" : "/bin/sh";
   const candidate = process.env.SHELL;
   const shell = candidate && path.isAbsolute(candidate) && runnable(candidate) ? candidate : fallback;
@@ -239,10 +247,11 @@ async function readPosixShellPath(generation: number): Promise<string[]> {
   // bun) are included; if that times out or fails, fall back to a fast non-interactive login shell.
   if (supported) {
     const interactive = await runShellProbe(probeShell, ["-ilc", script], marker, SHELL_PROBE_TIMEOUT_MS);
-    if (interactive.length || generation !== pathProbeGeneration) return interactive;
+    if (interactive.length) return { entries: interactive, complete: true };
   }
-  if (generation !== pathProbeGeneration) return [];
-  return runShellProbe(probeShell, ["-lc", script], marker, SHELL_FALLBACK_TIMEOUT_MS);
+  if (generation !== pathProbeGeneration) return { entries: [], complete: false };
+  const login = await runShellProbe(probeShell, ["-lc", script], marker, SHELL_FALLBACK_TIMEOUT_MS);
+  return { entries: login, complete: !supported && login.length > 0 };
 }
 
 /**
@@ -401,12 +410,12 @@ export function windowsAppPath(command: string, appPaths?: ReadonlyMap<string, s
 export function refreshUserPath(options?: { force?: boolean }): Promise<void> | undefined {
   if (process.env.OMG_PATH_PROBE === "1") return undefined;
   if (userPathRefresh) return userPathRefresh;
-  const ttl = process.platform === "win32" ? WINDOWS_PATH_TTL_MS : POSIX_PATH_TTL_MS;
   if (!options?.force) {
     if (process.platform !== "win32" && !isBarePosixPath(process.env.PATH)) return undefined;
-    if (performance.now() - userPathReadAt < ttl) return undefined;
+    if (performance.now() < userPathNextAt) return undefined;
   }
   const generation = pathProbeGeneration;
+  let nextTtlMs = process.platform === "win32" ? WINDOWS_PATH_TTL_MS : POSIX_PATH_RETRY_MS;
   userPathRefresh = Promise.resolve()
     .then(async () => {
       if (process.platform === "win32") {
@@ -430,13 +439,26 @@ export function refreshUserPath(options?: { force?: boolean }): Promise<void> | 
           if (storeDirs !== undefined) cachedCodexStoreDirs = storeDirs;
         }
       } else {
-        const parsed = await readPosixShellPath(generation);
-        if (generation === pathProbeGeneration && parsed.length) cachedUserPath = parsed;
+        const probe = await readPosixShellPath(generation);
+        if (generation === pathProbeGeneration) {
+          if (probe.complete && probe.entries.length) {
+            cachedUserPath = probe.entries;
+            nextTtlMs = POSIX_PATH_TTL_MS;
+          } else {
+            // Never overwrite an already-discovered interactive PATH with a bare `-lc` fallback after a wake/CPU timeout.
+            if (!cachedUserPath.length && probe.entries.length) cachedUserPath = probe.entries;
+            nextTtlMs = POSIX_PATH_RETRY_MS;
+          }
+        }
       }
     })
     .catch(() => {})
     .finally(() => {
-      userPathReadAt = performance.now();
+      const now = performance.now();
+      if (generation === pathProbeGeneration) {
+        userPathReadAt = now;
+        userPathNextAt = now + nextTtlMs;
+      }
       userPathRefresh = undefined;
     });
   return userPathRefresh;
@@ -1361,7 +1383,7 @@ export class Lines {
 export function readRecords(
   stream: Readable,
   record: (record: Message) => void,
-  options?: { onText?: (line: string) => void; onEnd?: () => void },
+  options?: { onText?: (line: string) => void; onEnd?: () => void; onError?: (cause: unknown, line: string) => void },
 ): { tail(): string } {
   const decoder = new StringDecoder("utf8");
   const lines = new Lines((line) => {
@@ -1372,10 +1394,20 @@ export function readRecords(
       options?.onText?.(line);
       return;
     }
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) record(parsed as Message);
-    else options?.onText?.(line);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      if (options?.onError) {
+        try {
+          record(parsed as Message);
+        } catch (cause) {
+          options.onError(cause, line);
+        }
+      } else {
+        record(parsed as Message);
+      }
+    } else options?.onText?.(line);
   });
   stream.on("data", (chunk: Buffer) => lines.push(decoder.write(chunk)));
+  stream.on("error", (cause) => options?.onError?.(cause, ""));
   stream.on("end", () => {
     lines.push(decoder.end());
     lines.end();

@@ -9157,6 +9157,9 @@ void initLanguage().then(() => {
     const chatsMap = new Map<string, ChatSummary>();
     const startCalls: Record<string, unknown>[] = [];
     const sendCalls: Record<string, unknown>[] = [];
+    const modelCalls: Record<string, unknown>[] = [];
+    let bootId = "test-boot";
+    let failModelsFor: string | undefined;
     let holdNextSend: { resolve: () => void; started: Promise<void>; markStarted: () => void } | undefined;
     let holdNextChatsList: { resolve: (chats: ChatSummary[]) => void; started: Promise<void>; markStarted: () => void } | undefined;
     let holdModels = false;
@@ -9183,7 +9186,7 @@ void initLanguage().then(() => {
           "content-type": "text/event-stream",
           "cache-control": "no-store",
           connection: "keep-alive",
-          "x-omg-events-boot": "test-boot",
+          "x-omg-boot": bootId,
           "x-omg-events-oldest": "0",
           "x-omg-events-latest": String(eventSeq),
         });
@@ -9210,7 +9213,13 @@ void initLanguage().then(() => {
         if (entryName === "chat_limits") return ok({ agents: [{ limits: [] }] });
         if (entryName === "chat_models") {
           const agent = String(input.agent ?? "antigravity");
+          modelCalls.push({ ...input, agent });
           if (holdModels) await new Promise<void>((resolve) => (releaseModels = resolve));
+          if (failModelsFor === agent) {
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: { code: "unavailable", message: "transient model probe failure" } }));
+            return;
+          }
           return ok({ agent, models: modelsByAgent[agent] ?? [] });
         }
         if (entryName === "chats") {
@@ -9473,6 +9482,33 @@ void initLanguage().then(() => {
     expect(sendCalls.at(-1)).toMatchObject({ agent: "pi", model: "ohmygame/shared", effort: "default" });
     const frames5 = (await page.evaluate("window.__effortFrames")) as { label: string }[];
     expect(frames5.every((frame) => frame.label === "Medium")).toBe(true);
+
+    // 6. Empty/failed chat_models retries with `refresh: true` and recovers automatically on SSE resync (engine restart).
+    agents.push({ name: "codex", title: "Codex", installed: true });
+    modelsByAgent.codex = [];
+    // Trigger agents list reload via plugin.changed so `codex` enters `visibleAgentNames`.
+    publishEvent("plugin.changed", { plugin: "sync" });
+    await page.waitForTimeout(80);
+    await page.evaluate(`window.__chat.loadModels()`);
+    await expect.poll(() => modelCalls.filter((c) => c.agent === "codex").length).toBeGreaterThanOrEqual(1);
+    await page.waitForTimeout(30);
+    // Empty `[]` must not be persisted to localStorage (otherwise reload hydrates truthy `[]` and skips auto-load).
+    const storedAfterEmpty = JSON.parse((await page.evaluate(`localStorage.getItem("ohmygame:agent-models:anon")`)) ?? "{}") as Record<string, unknown>;
+    expect(storedAfterEmpty.codex).toBeUndefined();
+    const beforeRetry = modelCalls.filter((c) => c.agent === "codex").length;
+    // Empty result must retry with `refresh: true` on the next picker open.
+    failModelsFor = "codex";
+    await page.evaluate(`window.__chat.loadModels()`);
+    await expect.poll(() => modelCalls.filter((c) => c.agent === "codex").length).toBeGreaterThan(beforeRetry);
+    expect(modelCalls.filter((c) => c.agent === "codex").at(-1)?.refresh).toBe(true);
+    // Simulate engine restart (new boot ID): SSE resync clears failed state and auto-reloads Codex with `refresh: true`.
+    failModelsFor = undefined;
+    modelsByAgent.codex = [{ id: "gpt-6", title: "GPT-6", default: true }];
+    bootId = "test-boot-2";
+    for (const res of sseClients) res.end();
+    sseClients.clear();
+    await expect.poll(() => page.evaluate(`Boolean(window.__chat.picker.models?.some((m) => m.agent === "codex" && m.id === "gpt-6"))`), { timeout: 5_000 }).toBe(true);
+    expect(modelCalls.filter((c) => c.agent === "codex").at(-1)?.refresh).toBe(true);
 
     expect(pageErrors).toEqual([]);
   } finally {

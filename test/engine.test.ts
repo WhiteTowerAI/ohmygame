@@ -16,6 +16,7 @@ import { connectLocal } from "../packages/client/src/node.ts";
 import { compareVersion, type CallResponse, type Catalog, type Endpoint, type EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
+import { listenHttp } from "../packages/engine/src/core/listen.ts";
 import { EventLog } from "../packages/engine/src/core/events.ts";
 import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
@@ -1189,6 +1190,27 @@ describe("program lookup", () => {
       mkdirSync(customPath);
       const custom = await execProgram(wrapper, [], { cwd: home, env: { ...process.env, PATH: customPath } });
       expect(custom.code).not.toBe(0);
+
+      // A degraded `-lc` fallback after an interactive `-ilc` failure must keep the good interactive PATH intact and retry quickly (not lock out for 5 min).
+      const degradedZsh = path.join(shellDir, "bash");
+      writeFileSync(
+        degradedZsh,
+        `#!/bin/sh\ncase "$1" in\n  -ilc) exit 1 ;;\n  -lc) PATH="/usr/bin:/bin"; export PATH; shift; /bin/sh -c "$1" ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      process.env.SHELL = degradedZsh;
+      await refreshUserPath({ force: true });
+      expect(onPath("omg-probe-tool")).toBe(tool);
+      const baseNow = performance.now();
+      const nowSpy = vi.spyOn(performance, "now").mockReturnValue(baseNow + 20_000);
+      try {
+        const retried = refreshUserPath();
+        expect(retried).toBeDefined();
+        await retried;
+      } finally {
+        nowSpy.mockRestore();
+      }
+      expect(onPath("omg-probe-tool")).toBe(tool);
     } finally {
       if (savedPath === undefined) delete process.env.PATH;
       else process.env.PATH = savedPath;
@@ -1238,6 +1260,19 @@ describe("reliability and boundary hardening", () => {
     events.subscribe((event) => received.push(event.id));
     expect(() => events.publish("engine.ready", { ok: true })).not.toThrow();
     expect(received).toEqual([1]);
+  });
+
+  test("listenHttp keeps a persistent error listener after binding so post-bind server errors never crash the process", async () => {
+    const seen: string[] = [];
+    const srv = createServer((_req, res) => res.end("ok"));
+    try {
+      const port = await listenHttp(srv, "127.0.0.1", 0, (cause) => seen.push(cause.message));
+      expect(port).toBeGreaterThan(0);
+      expect(() => srv.emit("error", new Error("transient socket drop"))).not.toThrow();
+      expect(seen).toEqual(["transient socket drop"]);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 
   test("Jobs.wait wakes up immediately when a slow job is cancelled", async () => {

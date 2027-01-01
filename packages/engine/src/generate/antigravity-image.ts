@@ -515,6 +515,9 @@ async function runAttempt(
         onText: (line) => {
           stdoutText = sliceTail(`${stdoutText}\n${line}`, 4_000);
         },
+        onError: (cause) => {
+          fail(cause instanceof EngineError ? cause : new EngineError("failed", cause instanceof Error ? cause.message : String(cause)));
+        },
       },
     );
     child.once("close", (code, closeSignal) => {
