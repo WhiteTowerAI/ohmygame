@@ -545,6 +545,7 @@ export class AgentProcess {
       },
     });
     child.stdin!.on("error", () => {});
+    child.stderr!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#stderr.push(chunk);
     });
@@ -554,6 +555,11 @@ export class AgentProcess {
     const reader = readRecords(child.stdout!, options.record, {
       onText: (line) => {
         this.#stdoutText = sliceTail(`${this.#stdoutText}\n${line}`, 2_000);
+      },
+      onError: (cause) => {
+        const msg = cause instanceof Error ? cause.message : String(cause);
+        this.#stderr.push(Buffer.from(`${this.#title} protocol error: ${msg}\n`));
+        console.error(`[${new Date().toISOString()}] ${this.#title} protocol record error: ${msg}`);
       },
       onEnd: () => {
         this.#stdoutEnded = true;

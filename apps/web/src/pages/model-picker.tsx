@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import type { EngineClient } from "@omg/client";
 import type { ChatModel, ChatModelSpeed, RelayModelHealth } from "@omg/protocol";
 import { navigate } from "../app.tsx";
-import { onNewEvents } from "../engine.ts";
+import { onNewEvents, onResync } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
@@ -167,7 +167,7 @@ function storedModels(scope: string): Record<string, ChatModel[]> {
     return Object.fromEntries(
       Object.entries(saved).filter(
         (entry): entry is [string, ChatModel[]] =>
-          Array.isArray(entry[1]) && entry[1].every((model) => typeof model?.id === "string" && typeof model?.title === "string"),
+          Array.isArray(entry[1]) && entry[1].length > 0 && entry[1].every((model) => typeof model?.id === "string" && typeof model?.title === "string"),
       ),
     );
   } catch {
@@ -217,8 +217,10 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
   visibleRef.current = visibleAgents ? new Set(visibleAgents) : undefined;
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(() => storedModels(scope));
   const asked = useRef(new Set<string>());
-  const tracked = useRef(new Set<string>());
+  // Seed tracked with warm-cached agents so SSE invalidations and reconnect resyncs refresh them even before the picker opens.
+  const tracked = useRef(new Set<string>(Object.keys(models)));
   const failedAgents = useRef(new Set<string>());
+  const retryRefresh = useRef(new Set<string>());
   const dirtyAgents = useRef(new Set<string>());
   const seq = useRef(new Map<string, number>());
   const controllers = useRef(new Map<string, AbortController>());
@@ -229,6 +231,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
       tracked.current.delete(agent);
       asked.current.delete(agent);
       failedAgents.current.delete(agent);
+      retryRefresh.current.delete(agent);
       dirtyAgents.current.delete(agent);
       seq.current.set(agent, (seq.current.get(agent) ?? 0) + 1);
       controllers.current.get(agent)?.abort();
@@ -244,44 +247,6 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
     removeStoredModels(scopeRef.current, agents);
   }, []);
 
-  useEffect(() => {
-    if (scopeRef.current === scope) return;
-    scopeRef.current = scope;
-    for (const controller of controllers.current.values()) controller.abort();
-    controllers.current.clear();
-    asked.current.clear();
-    dirtyAgents.current.clear();
-    seq.current.clear();
-    const initial = storedModels(scope);
-    const allowed = visibleRef.current;
-    if (allowed) {
-      retainStoredModels(scope, allowed);
-      for (const agent of Object.keys(initial)) if (!allowed.has(agent)) delete initial[agent];
-    }
-    setModels(initial);
-  }, [scope]);
-
-  // Authoritative reconciliation: evict hidden, disabled, or removed agents even when toggled on another page.
-  const visibleKey = visibleAgents ? visibleAgents.join("\0") : undefined;
-  useEffect(() => {
-    if (visibleKey === undefined) return;
-    const allowed = new Set(visibleKey ? visibleKey.split("\0") : []);
-    const stale = new Set<string>();
-    for (const agent of tracked.current) if (!allowed.has(agent)) stale.add(agent);
-    for (const agent of asked.current) if (!allowed.has(agent)) stale.add(agent);
-    for (const agent of failedAgents.current) if (!allowed.has(agent)) stale.add(agent);
-    for (const agent of dirtyAgents.current) if (!allowed.has(agent)) stale.add(agent);
-    for (const agent of controllers.current.keys()) if (!allowed.has(agent)) stale.add(agent);
-    for (const agent of Object.keys(storedModels(scopeRef.current))) if (!allowed.has(agent)) stale.add(agent);
-    evict([...stale]);
-    setModels((known) => {
-      const extra = Object.keys(known).filter((agent) => !allowed.has(agent));
-      if (!extra.length) return known;
-      const next = { ...known };
-      for (const agent of extra) delete next[agent];
-      return next;
-    });
-  }, [visibleKey, evict]);
   const load = useCallback(
     (agents: readonly string[]) => {
       const currentScope = scopeRef.current;
@@ -289,6 +254,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
         if (visibleRef.current && !visibleRef.current.has(agent)) continue;
         tracked.current.add(agent);
         if (asked.current.has(agent) || controllers.current.has(agent)) continue;
+        const shouldRefresh = retryRefresh.current.delete(agent);
         asked.current.add(agent);
         failedAgents.current.delete(agent);
         const controller = new AbortController();
@@ -296,18 +262,23 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
         const token = (seq.current.get(agent) ?? 0) + 1;
         seq.current.set(agent, token);
         setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "loading" }));
-        client.run("chat_models", { agent }, { signal: controller.signal }).then(
+        client.run("chat_models", { agent, ...(shouldRefresh ? { refresh: true } : {}) }, { signal: controller.signal }).then(
           (result) => {
             if (seq.current.get(agent) !== token || scopeRef.current !== currentScope) return;
             controllers.current.delete(agent);
             const list = (result.data as { models: ChatModel[] }).models;
-            if (!list.length) asked.current.delete(agent);
-            setModels((known) => ({ ...known, [agent]: list }));
-            try {
-              localStorage.setItem(modelsCacheKey(currentScope), JSON.stringify({ ...storedModels(currentScope), [agent]: list }));
-            } catch {
-              // Only the names shown before the menu opens are lost.
+            if (!list.length) {
+              asked.current.delete(agent);
+              retryRefresh.current.add(agent);
+              removeStoredModels(currentScope, [agent]);
+            } else {
+              try {
+                localStorage.setItem(modelsCacheKey(currentScope), JSON.stringify({ ...storedModels(currentScope), [agent]: list }));
+              } catch {
+                // Only the names shown before the menu opens are lost.
+              }
             }
+            setModels((known) => ({ ...known, [agent]: list }));
             if (dirtyAgents.current.delete(agent)) {
               asked.current.delete(agent);
               load([agent]);
@@ -317,6 +288,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
             if (seq.current.get(agent) !== token || scopeRef.current !== currentScope) return;
             controllers.current.delete(agent);
             asked.current.delete(agent);
+            retryRefresh.current.add(agent);
             if (dirtyAgents.current.delete(agent)) {
               load([agent]);
               return;
@@ -329,6 +301,51 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
     },
     [client],
   );
+
+  useEffect(() => {
+    if (scopeRef.current === scope) return;
+    scopeRef.current = scope;
+    for (const controller of controllers.current.values()) controller.abort();
+    controllers.current.clear();
+    asked.current.clear();
+    failedAgents.current.clear();
+    retryRefresh.current.clear();
+    dirtyAgents.current.clear();
+    seq.current.clear();
+    const initial = storedModels(scope);
+    const allowed = visibleRef.current;
+    if (allowed) {
+      retainStoredModels(scope, allowed);
+      for (const agent of Object.keys(initial)) if (!allowed.has(agent)) delete initial[agent];
+    }
+    for (const agent of Object.keys(initial)) tracked.current.add(agent);
+    setModels(initial);
+    const toReload = [...tracked.current].filter((agent) => !allowed || allowed.has(agent));
+    if (toReload.length) load(toReload);
+  }, [scope, load]);
+
+  // Authoritative reconciliation: evict hidden, disabled, or removed agents even when toggled on another page.
+  const visibleKey = visibleAgents ? visibleAgents.join("\0") : undefined;
+  useEffect(() => {
+    if (visibleKey === undefined) return;
+    const allowed = new Set(visibleKey ? visibleKey.split("\0") : []);
+    const stale = new Set<string>();
+    for (const agent of tracked.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of asked.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of failedAgents.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of retryRefresh.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of dirtyAgents.current) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of controllers.current.keys()) if (!allowed.has(agent)) stale.add(agent);
+    for (const agent of Object.keys(storedModels(scopeRef.current))) if (!allowed.has(agent)) stale.add(agent);
+    evict([...stale]);
+    setModels((known) => {
+      const extra = Object.keys(known).filter((agent) => !allowed.has(agent));
+      if (!extra.length) return known;
+      const next = { ...known };
+      for (const agent of extra) delete next[agent];
+      return next;
+    });
+  }, [visibleKey, evict]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let invalidateAll = false;
@@ -355,14 +372,22 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
       clearTimeout(timer);
       timer = setTimeout(flush, 50);
     };
-    const stop = onNewEvents((event) => {
+    const stopEvents = onNewEvents((event) => {
       if (event.type === "providers.changed") {
         const data = event.data as { setting?: string; project?: string; provider?: string } | undefined;
         if (data?.setting || data?.project) return;
-        schedule(data?.provider === "pi-catalog" ? "pi" : undefined);
+        const only = data?.provider === "pi-catalog" ? "pi" : undefined;
+        if (only) failedAgents.current.delete(only);
+        else failedAgents.current.clear();
+        schedule(only);
         return;
       }
-      if (event.type === "account.changed" || event.type === "relay.catalog.changed" || event.type === "relay.health.changed") {
+      if (event.type === "account.changed" || event.type === "relay.catalog.changed") {
+        failedAgents.current.clear();
+        schedule();
+        return;
+      }
+      if (event.type === "relay.health.changed") {
         schedule();
         return;
       }
@@ -372,15 +397,31 @@ export function useAgentModels(client: Pick<EngineClient, "run">, visibleAgents?
         schedule();
       }
     });
+    const stopResync = onResync(() => {
+      failedAgents.current.clear();
+      schedule();
+    });
     return () => {
-      stop();
+      stopEvents();
+      stopResync();
       clearTimeout(timer);
+      const aborted: string[] = [];
       for (const [agent, controller] of controllers.current) {
         seq.current.set(agent, (seq.current.get(agent) ?? 0) + 1);
         asked.current.delete(agent);
         controller.abort();
+        aborted.push(agent);
       }
       controllers.current.clear();
+      if (aborted.length) {
+        setModels((known) => {
+          const stuck = aborted.filter((agent) => known[agent] === "loading");
+          if (!stuck.length) return known;
+          const next = { ...known };
+          for (const agent of stuck) delete next[agent];
+          return next;
+        });
+      }
     };
   }, [load, evict]);
   return { models, load };

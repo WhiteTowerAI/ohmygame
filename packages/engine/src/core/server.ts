@@ -729,7 +729,10 @@ export function createEngineServer(options: ServerOptions): Server {
         if (!closed) options.onActivity?.();
       }, HEARTBEAT_MS);
       heartbeat.unref();
-    })();
+    })().catch(() => {
+      cleanup();
+      response.destroy();
+    });
   }
 }
 

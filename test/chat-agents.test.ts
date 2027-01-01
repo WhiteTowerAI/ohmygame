@@ -3624,6 +3624,43 @@ rl.on("line", (line) => {
       await driver.limits!(start);
       const totalSpawns = readFileSync(spawnsFile, "utf8").trim().split("\n");
       expect(totalSpawns).toHaveLength(2);
+
+      // Aborting a hung Codex or Claude model probe rejects immediately and closes the probe process cleanly.
+      const hangCodexScript = path.join(temp, "hang-codex.mjs");
+      writeFileSync(
+        hangCodexScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: "fake-codex" } }) + "\\n");
+  // Never answer config/read or model/list.
+});
+`,
+      );
+      const hangCodex = codexDriver({ command: [process.execPath, hangCodexScript] });
+      const codexAbort = new AbortController();
+      const codexStarted = performance.now();
+      setTimeout(() => codexAbort.abort(), 50);
+      await expect(hangCodex.models({ ...start, signal: codexAbort.signal })).rejects.toMatchObject({ name: "AbortError" });
+      expect(performance.now() - codexStarted).toBeLessThan(3_000);
+
+      const hangClaudeScript = path.join(temp, "hang-claude.mjs");
+      writeFileSync(hangClaudeScript, `setInterval(() => {}, 60_000);\n`);
+      const hangClaude = claudeDriver({ command: [process.execPath, hangClaudeScript] });
+      const claudeAbort = new AbortController();
+      const claudeStarted = performance.now();
+      setTimeout(() => claudeAbort.abort(), 50);
+      await expect(hangClaude.models({ ...start, signal: claudeAbort.signal })).rejects.toMatchObject({ name: "AbortError" });
+      expect(performance.now() - claudeStarted).toBeLessThan(3_000);
+
+      const hangPi = piDriver({ command: [process.execPath, hangClaudeScript] });
+      const piAbort = new AbortController();
+      const piStarted = performance.now();
+      setTimeout(() => piAbort.abort(), 50);
+      await expect(hangPi.models({ ...start, signal: piAbort.signal })).rejects.toMatchObject({ name: "AbortError" });
+      expect(performance.now() - piStarted).toBeLessThan(3_000);
     } finally {
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }
@@ -5125,6 +5162,27 @@ rl.on("line", (line) => {
     // Subsequent requests after exit reject immediately rather than waiting for timeout.
     eofChild.emit("close", 1, null);
     await expect(eofAgent.request(3, { jsonrpc: "2.0", id: 3, method: "ping" }, "ping", 5_000)).rejects.toThrow(/Demo quit \(1\)/);
+
+    // 3. Throwing inside the record handler is isolated instead of crashing the engine, and subsequent records still deliver.
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const recovered: Record<string, unknown>[] = [];
+      const throwChild = Object.assign(new ChildProcess(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+      new AgentProcess(throwChild, {
+        title: "Demo",
+        notRun: (e) => e.message,
+        record: (rec) => {
+          if (rec.boom) throw new Error("unexpected payload shape");
+          recovered.push(rec);
+        },
+        exited: () => {},
+      });
+      expect(() => throwChild.stdout.write('{"boom":true}\n{"ok":true}\n')).not.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(recovered).toEqual([{ ok: true }]);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   test("ACP stages additionalDirectories before session/new, supports id-only model config, clears model cache on plugin.changed, and ai_answer falls back from ACP default", async () => {

@@ -5,7 +5,7 @@
 // sandbox can't reach the engine on 127.0.0.1, so it uses OhMyGame through `omg mcp`, registered for this process
 // with the chat's OMG_HOME and OMG_CHAT, so spending and publishing route through the chat as they do for Claude
 // Code. The person's own Codex settings apply.
-import { codexStoreDirs, envValue, spawnProgram, type Message } from "../core/process.ts";
+import { abortError, codexStoreDirs, envValue, spawnProgram, type Message } from "../core/process.ts";
 import type { McpForAgent } from "../mcp/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import { getPiBuiltinModelIndex } from "../providers/pi-runtime.ts";
@@ -187,6 +187,8 @@ const sharedProbes = new Map<string, SharedCodexProbe>();
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+const MODELS_TIMEOUT_MS = 20_000;
+const PROBE_AUX_TIMEOUT_MS = 5_000;
 const TRANSIENT_TURN_REJECTION = /\b(?:turn\s+(?:already\s+)?(?:in\s+progress|active|running|interrupt(?:ing|ed)?)|active\s+turn|busy|previous\s+turn|still\s+(?:running|finishing|cancelling|interrupting)|expectedTurnId|turn\s+mismatch)\b/i;
 const MISSING_THREAD_REJECTION = /\b(?:thread\s+not\s+found|unknown\s+thread|no\s+such\s+thread|invalid\s+thread|thread\s+(?:closed|expired))\b/i;
 const UNSUPPORTED_GOAL_REJECTION = /\b(?:unknown\s+variant|method\s+not\s+found|doesn't\s+know)\b/i;
@@ -284,13 +286,17 @@ function fitGoalObjective(argument: string, note: string): string {
 async function askingShared<T>(
   program: string,
   first: string[],
-  start: Omit<StartOptions, "resume" | "model">,
+  start: Omit<StartOptions, "resume" | "model"> & { signal?: AbortSignal },
   what: string,
-  ask: (request: (method: string, params: Message) => Promise<Message>) => Promise<T>,
+  ask: (request: (method: string, params: Message, timeout?: number) => Promise<Message>) => Promise<T>,
 ): Promise<T> {
+  if (start.signal?.aborted) throw abortError(start.signal);
   const probeKey = start.skills
     ? undefined
-    : `${program}\0${first.join("\0")}\0${start.cwd}\0${start.env.OMG_HOME ?? ""}\0${start.env.CODEX_HOME ?? ""}`;
+    : `${program}\0${first.join("\0")}\0${start.cwd}\0${start.env.OMG_HOME ?? ""}\0${start.env.CODEX_HOME ?? ""}\0${start.env.PATH ?? ""}`;
+  const evict = (target: SharedCodexProbe) => {
+    if (probeKey && sharedProbes.get(probeKey) === target) sharedProbes.delete(probeKey);
+  };
   let probe = probeKey ? sharedProbes.get(probeKey) : undefined;
   if (!probe) {
     const child = spawnProgram(program, [...first, "app-server"], {
@@ -304,7 +310,7 @@ async function askingShared<T>(
       session: undefined as unknown as CodexSession,
       failed: new Promise<{ why?: string }>((resolve) => {
         reportExit = (why) => {
-          if (probeKey && sharedProbes.get(probeKey) === created) sharedProbes.delete(probeKey);
+          evict(created);
           resolve({ why });
         };
       }),
@@ -320,24 +326,51 @@ async function askingShared<T>(
     if (probeKey) sharedProbes.set(probeKey, created);
     probe = created;
   }
-  probe.refs++;
-  const failForCaller = probe.failed.then((reason): never => {
+  const active = probe;
+  active.refs++;
+  let aborted = false;
+  let onAbort: (() => void) | undefined;
+  const abortPromise = start.signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          aborted = true;
+          evict(active);
+          reject(abortError(start.signal!));
+        };
+        start.signal!.addEventListener("abort", onAbort, { once: true });
+      })
+    : undefined;
+  abortPromise?.catch(() => {});
+  const failForCaller = active.failed.then((reason): never => {
     throw new Error(reason.why ?? `Codex quit before listing its ${what}.`);
   });
   failForCaller.catch(() => {});
+  const race = <R>(work: Promise<R>): Promise<R> =>
+    abortPromise ? Promise.race([work, failForCaller, abortPromise]) : Promise.race([work, failForCaller]);
   try {
-    return await ask((method, params) => Promise.race([probe.session.request(method, params), failForCaller]));
+    return await race(
+      ask((method, params, timeout = MODELS_TIMEOUT_MS) => {
+        if (aborted) return Promise.reject(abortError(start.signal!));
+        return race(
+          active.session.request(method, params, timeout).catch((cause) => {
+            evict(active);
+            throw cause;
+          }),
+        );
+      }),
+    );
   } finally {
-    probe.refs--;
-    if (probe.refs === 0) {
-      if (probeKey && sharedProbes.get(probeKey) === probe) sharedProbes.delete(probeKey);
-      await probe.session.close();
+    if (onAbort && start.signal) start.signal.removeEventListener("abort", onAbort);
+    active.refs--;
+    if (active.refs === 0) {
+      evict(active);
+      await active.session.close();
     }
   }
 }
 
 /** The person's enabled Skills for `cwd`, from `skills/list`. */
-async function enabledSkills(request: (method: string, params: Message) => Promise<Message>, cwd: string): Promise<Message[]> {
+async function enabledSkills(request: (method: string, params: Message, timeout?: number) => Promise<Message>, cwd: string): Promise<Message[]> {
   const listed = await request("skills/list", { cwds: [cwd] });
   const entries: Message[] = Array.isArray(listed.data) ? listed.data : [];
   return entries.flatMap((entry) => (Array.isArray(entry.skills) ? (entry.skills as Message[]) : [])).filter((skill) => skill.enabled !== false && typeof skill.name === "string" && typeof skill.path === "string");
@@ -347,11 +380,11 @@ async function enabledSkills(request: (method: string, params: Message) => Promi
  * Probes whether this Codex app-server enables the `goals` experimental feature (`experimentalFeature/list`)
  * without creating a thread or scanning rollout files.
  */
-async function supportsGoals(request: (method: string, params: Message) => Promise<Message>): Promise<boolean> {
+async function supportsGoals(request: (method: string, params: Message, timeout?: number) => Promise<Message>): Promise<boolean> {
   try {
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
-      const listed = await request("experimentalFeature/list", { limit: 100, ...(cursor ? { cursor } : {}) });
+      const listed = await request("experimentalFeature/list", { limit: 100, ...(cursor ? { cursor } : {}) }, PROBE_AUX_TIMEOUT_MS);
       const features: Message[] = Array.isArray(listed.data) ? (listed.data as Message[]) : [];
       const goals = features.find((feature) => feature?.name === "goals");
       if (goals) return goals.enabled === true;
@@ -385,7 +418,7 @@ const INIT_PROMPT =
   "Create or update AGENTS.md in the project folder: short notes for coding agents working on this project (what it is, code layout, how to run and verify it, and key conventions). Preserve existing project-specific notes and keep it under 60 lines.";
 
 /** Codex's `/` commands: its own that work here, then its Skills (one named as a built-in is left out). */
-function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model"> & { signal?: AbortSignal }): Promise<ChatCommand[]> {
   return askingShared(program, first, start, "Skills", async (request) => {
     const [skills, goals] = await Promise.all([enabledSkills(request, start.cwd), supportsGoals(request)]);
     const builtIns = goals ? [...CODEX_BUILT_INS, CODEX_GOAL_COMMAND] : CODEX_BUILT_INS;
@@ -405,12 +438,12 @@ function listCommands(program: string, first: string[], start: Omit<StartOptions
 function listModels(
   program: string,
   first: string[],
-  start: Omit<StartOptions, "resume" | "model">,
+  start: Omit<StartOptions, "resume" | "model"> & { signal?: AbortSignal },
 ): Promise<{ models: ChatModel[]; nativeEfforts: Map<string, NativeAgentModelEfforts>; configuredEffort?: string }> {
   return askingShared(program, first, start, "models", async (request) => {
     // A thread starts at the person's model_reasoning_effort when config.toml sets one, whatever the model's own
     // default: that is the level a chat with none chosen thinks at, so the picker says it.
-    const config = await request("config/read", { cwd: start.cwd }).catch(() => undefined);
+    const config = await request("config/read", { cwd: start.cwd }, PROBE_AUX_TIMEOUT_MS).catch(() => undefined);
     const configured = typeof config?.config?.model_reasoning_effort === "string" ? (config.config.model_reasoning_effort as string) : undefined;
     const configuredSpeed = typeof config?.config?.service_tier === "string" && config.config.service_tier.trim() ? (config.config.service_tier as string).trim() : undefined;
     const configuredModel = typeof config?.config?.model === "string" && config.config.model.trim() ? (config.config.model as string).trim() : undefined;
@@ -785,22 +818,27 @@ class CodexSession {
     this.#cwd = start.cwd;
     this.#process = new AgentProcess(child, { title: "Codex", notRun: (cause) => couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
     this.#skills = start.skills;
-    this.#ready = thread ? this.#open(start) : this.#handshake().then(() => "");
+    this.#ready = thread ? this.#open(start) : this.#handshake(MODELS_TIMEOUT_MS).then(() => "");
     this.#ready.catch(() => {});
   }
 
   /** Starts Codex's side: the handshake, then the chat's thread, resumed when it has one. */
-  async #handshake(): Promise<void> {
-    await this.#request("initialize", {
-      clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" },
-      capabilities: {
-        experimentalApi: true,
-        extensions: {
-          "openai/standard-form-input": {},
-          "openai/form": {},
+  async #handshake(timeout?: number): Promise<void> {
+    await this.#request(
+      "initialize",
+      {
+        clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" },
+        capabilities: {
+          experimentalApi: true,
+          extensions: {
+            "openai/standard-form-input": {},
+            "openai/form": {},
+          },
         },
       },
-    });
+      undefined,
+      timeout,
+    );
     this.#notify("initialized");
     // OhMyGame's Skills and the ones for every project, copied to a folder Codex is told to look in too; a project's
     // .agents/skills it reads itself, and an identical user-level copy (`omg setup`) already enabled in Codex is skipped
@@ -867,9 +905,9 @@ class CodexSession {
   }
 
   /** A request once the handshake is done, for a process that only answers requests. */
-  async request(method: string, params: Message): Promise<Message> {
+  async request(method: string, params: Message, timeout?: number): Promise<Message> {
     await this.#ready;
-    return this.#request(method, params);
+    return this.#request(method, params, undefined, timeout);
   }
 
   #endTurn(outcome: Parameters<DriverSink["ended"]>[0]): void {
@@ -1509,14 +1547,17 @@ class CodexSession {
         if (waitingBetweenGoalTurns && this.#turnSeq === seq) {
           const extra = this.#interrupting;
           if (extra && extra !== pending) {
-            void Promise.race([extra, sleep(1_500)]).then(() => {
-              if (this.#turnSeq === seq) this.#finishWaitingGoal("interrupted");
-            });
+            void Promise.race([extra, sleep(1_500)])
+              .then(() => {
+                if (this.#turnSeq === seq) this.#finishWaitingGoal("interrupted");
+              })
+              .catch(() => {});
           } else {
             this.#finishWaitingGoal("interrupted");
           }
         }
       });
+    pending.catch(() => {});
     this.#interrupting = pending;
   }
 
@@ -1536,9 +1577,9 @@ class CodexSession {
     this.#process.write({ method, ...(params ? { params } : {}) });
   }
 
-  #request(method: string, params: Message, onReply?: (result: Message) => void): Promise<Message> {
+  #request(method: string, params: Message, onReply?: (result: Message) => void, timeout?: number): Promise<Message> {
     const id = ++this.#next;
-    return this.#process.request(id, { id, method, params }, method, undefined, onReply);
+    return this.#process.request(id, { id, method, params }, method, timeout, onReply);
   }
 
   #handle(message: Message): void {
@@ -1554,7 +1595,7 @@ class CodexSession {
       return;
     }
     // A request from Codex: it waits for our answer.
-    if (message.id !== undefined) return void this.#answer(message);
+    if (message.id !== undefined) return void this.#answer(message).catch(() => {});
     const params: Message = message.params ?? {};
     if (message.method === "account/rateLimits/updated") return this.#sink.limits?.(codexLimits(params));
     // Server-request cleanup must run before foreign-thread filtering because `#answer` tracks child-thread approvals too.
@@ -1760,9 +1801,11 @@ class CodexSession {
         : [];
     const waitForStop = this.#stopWanted && this.#interrupting ? [Promise.race([this.#interrupting, sleep(1_500)])] : [];
     if (deliveries.length || this.#pendingImages.size || waitForStop.length) {
-      void Promise.allSettled([...deliveries, ...this.#pendingImages.values(), ...waitForStop]).then(() => {
-        if (this.#turnSeq === seq) this.#finishTurn(turn);
-      });
+      void Promise.allSettled([...deliveries, ...this.#pendingImages.values(), ...waitForStop])
+        .then(() => {
+          if (this.#turnSeq === seq) this.#finishTurn(turn);
+        })
+        .catch(() => {});
       return;
     }
     this.#finishTurn(turn);
@@ -2254,7 +2297,8 @@ class CodexSession {
         step = commandStep(item.command, item.commandActions, this.#cwd);
         break;
       case "fileChange": {
-        const paths = ((item.changes ?? []) as Message[]).map((each) => {
+        const changes = (Array.isArray(item.changes) ? item.changes : []).filter((entry): entry is Message => Boolean(entry && typeof entry === "object"));
+        const paths = changes.map((each) => {
           const rawPath = String(each.path ?? "");
           return path.isAbsolute(rawPath) ? relativePath(this.#cwd, rawPath) || "." : rawPath;
         });
@@ -2316,54 +2360,58 @@ class CodexSession {
       if (answer === "always" && decisions.includes("acceptForSession")) return "acceptForSession";
       return "accept";
     };
-    switch (message.method) {
-      case "item/commandExecution/requestApproval": {
-        const hasCommand = typeof params.command === "string" && params.command.trim().length > 0;
-        const netHost = typeof params.networkApprovalContext?.host === "string" ? params.networkApprovalContext.host.trim() : "";
-        const title = hasCommand ? `Run ${command(params.command)}` : netHost ? `Allow network access to ${netHost}` : "Allow network access";
-        // The command where it runs; a request without one (network access) is yes or no only.
-        const key = hasCommand ? commandPermissionKey("codex", params.command, params.cwd ?? null) : undefined;
-        const step: ChatStep = hasCommand ? commandStep(params.command) : { action: "other", name: "network", target: netHost || "network access" };
-        return reply({ decision: await ask(title, key, step) });
-      }
-      case "item/fileChange/requestApproval":
-        if (this.#mode === "plan") return reply({ decision: "decline" });
-        // Without a folder it doesn't say which files: yes or no only.
-        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? pathPermissionKey("codex", "files", String(params.grantRoot)) : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
-      case "item/permissions/requestApproval": {
-        const described = describeCodexPermissions(params.permissions, this.#cwd);
-        if (!described) return reply({ permissions: {}, scope: "turn" });
-        const answer = await this.#sink.confirm({
-          title: described.title,
-          ...(params.reason ? { detail: String(params.reason) } : {}),
-          always: true,
-          key: described.key,
-          step: described.step,
-        });
-        if (answer === "no") return reply({ permissions: {}, scope: "turn" });
-        // Always reply with turn scope so Codex never retains a silent native session grant after `chat_permissions --clear`
-        // or a mode switch; answering "always" persists `described.key` in `<home>/permissions.json` so matching turns auto-approve.
-        return reply({ permissions: described.granted, scope: "turn" });
-      }
-      case "item/tool/requestUserInput": {
-        // Questions with choices: answered by each question's id; none when the person skips them.
-        const questions = agentQuestions(params.questions, "codex");
-        const answers = questions ? await this.#sink.questions(questions) : undefined;
-        return reply({ answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, given]) => [id, { answers: given }])) });
-      }
-      case "mcpServer/elicitation/request": {
-        // Require exact main-thread ownership and matching turn (when non-null) so foreign/stale requests cannot prompt.
-        if (typeof params.threadId !== "string" || !this.#threadId || params.threadId !== this.#threadId) {
-          return reply({ action: "decline" });
+    try {
+      switch (message.method) {
+        case "item/commandExecution/requestApproval": {
+          const hasCommand = typeof params.command === "string" && params.command.trim().length > 0;
+          const netHost = typeof params.networkApprovalContext?.host === "string" ? params.networkApprovalContext.host.trim() : "";
+          const title = hasCommand ? `Run ${command(params.command)}` : netHost ? `Allow network access to ${netHost}` : "Allow network access";
+          // The command where it runs; a request without one (network access) is yes or no only.
+          const key = hasCommand ? commandPermissionKey("codex", params.command, params.cwd ?? null) : undefined;
+          const step: ChatStep = hasCommand ? commandStep(params.command) : { action: "other", name: "network", target: netHost || "network access" };
+          return reply({ decision: await ask(title, key, step) });
         }
-        if (params.turnId !== null && params.turnId !== undefined && this.#turn && params.turnId !== this.#turn) {
-          return reply({ action: "decline" });
+        case "item/fileChange/requestApproval":
+          if (this.#mode === "plan") return reply({ decision: "decline" });
+          // Without a folder it doesn't say which files: yes or no only.
+          return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? pathPermissionKey("codex", "files", String(params.grantRoot)) : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
+        case "item/permissions/requestApproval": {
+          const described = describeCodexPermissions(params.permissions, this.#cwd);
+          if (!described) return reply({ permissions: {}, scope: "turn" });
+          const answer = await this.#sink.confirm({
+            title: described.title,
+            ...(params.reason ? { detail: String(params.reason) } : {}),
+            always: true,
+            key: described.key,
+            step: described.step,
+          });
+          if (answer === "no") return reply({ permissions: {}, scope: "turn" });
+          // Always reply with turn scope so Codex never retains a silent native session grant after `chat_permissions --clear`
+          // or a mode switch; answering "always" persists `described.key` in `<home>/permissions.json` so matching turns auto-approve.
+          return reply({ permissions: described.granted, scope: "turn" });
         }
-        return reply(await this.#answerElicitation(params));
+        case "item/tool/requestUserInput": {
+          // Questions with choices: answered by each question's id; none when the person skips them.
+          const questions = agentQuestions(params.questions, "codex");
+          const answers = questions ? await this.#sink.questions(questions) : undefined;
+          return reply({ answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, given]) => [id, { answers: given }])) });
+        }
+        case "mcpServer/elicitation/request": {
+          // Require exact main-thread ownership and matching turn (when non-null) so foreign/stale requests cannot prompt.
+          if (typeof params.threadId !== "string" || !this.#threadId || params.threadId !== this.#threadId) {
+            return reply({ action: "decline" });
+          }
+          if (params.turnId !== null && params.turnId !== undefined && this.#turn && params.turnId !== this.#turn) {
+            return reply({ action: "decline" });
+          }
+          return reply(await this.#answerElicitation(params));
+        }
+        default:
+          // Sign-in forms and other requests need their own cards; until then Codex hears no.
+          failRequest(-32601, `OhMyGame doesn't handle ${message.method} yet.`);
       }
-      default:
-        // Sign-in forms and other requests need their own cards; until then Codex hears no.
-        failRequest(-32601, `OhMyGame doesn't handle ${message.method} yet.`);
+    } catch (cause) {
+      failRequest(-32603, cause instanceof Error ? cause.message : String(cause));
     }
   }
 

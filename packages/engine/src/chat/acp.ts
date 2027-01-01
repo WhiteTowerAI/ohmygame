@@ -787,7 +787,7 @@ class AcpSession {
 
   #handle(record: Message): void {
     const hasId = record.id !== undefined && record.id !== null;
-    if (record.method !== undefined && hasId) return void this.#answer(record);
+    if (record.method !== undefined && hasId) return void this.#answer(record).catch(() => {});
     if (record.method === "session/update") return this.#update(record.params ?? {});
     if (!hasId) return;
     this.#process.settle(
@@ -807,57 +807,61 @@ class AcpSession {
     // A turn that requested user input or permission has already started work.
     this.#flushWarning();
     const reply = (result: Message) => this.#process.write({ jsonrpc: "2.0", id: record.id, result });
-    if (record.method === "elicitation/create") {
-      if (!this.#busy || this.#stopped) return reply({ action: "cancel" });
-      const params: Message = record.params ?? {};
-      const parsed = params.mode !== "url" && (params.mode === "form" || params.requestedSchema) ? acpElicitationQuestions(params.requestedSchema) : undefined;
-      if (!parsed) return reply({ action: "decline" });
-      let answers: ChatQuestionAnswers | undefined;
-      try {
-        answers = await this.#sink.questions(parsed.questions);
-      } catch {
-        answers = undefined;
-      }
-      if (this.#stopped || !answers) return reply({ action: "cancel" });
-      return reply({ action: "accept", content: parsed.encode(answers) });
-    }
-    if (record.method !== "session/request_permission") return this.#process.write({ jsonrpc: "2.0", id: record.id, error: { code: -32601, message: `OhMyGame doesn't offer ${record.method}` } });
-    const params: Message = record.params ?? {};
-    const options: Message[] = Array.isArray(params.options) ? params.options : [];
-    const pick = (...kinds: string[]) => kinds.map((kind) => options.find((option) => option.kind === kind)).find(Boolean);
-    const select = (option: Message | undefined) => reply(option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } });
-    const allowOnce = pick("allow_once", "allow_always");
-    const allowAlways = pick("allow_always", "allow_once");
-    if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
-    const call: Message = params.toolCall ?? {};
-    const sameSession = Boolean(this.#session) && params.sessionId === this.#session;
-    const known = sameSession && typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
-    const merged = mergeTool(known, call);
-    const isOpenCode = this.#spec.id === "opencode";
-    const { title, step } = describe(merged, this.#start.cwd, this.#start.ohmygameTools?.(), isOpenCode);
-    const kind = String(merged.kind ?? call.kind ?? "");
-    const codeMode = isOpenCode && isCodeModeExecuteName(merged);
-    // A plan changes nothing.
-    const mutates = CHANGES.has(kind) || step.action === "edit" || step.action === "write" || step.action === "command" || codeMode;
-    if (this.#planning && mutates) return select(pick("reject_once", "reject_always"));
-    // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask. Use allowOnce so automatic bypasses never stick.
-    // Never auto-approve an OpenCode CodeMode `execute` script based on regex-parsed code previews.
-    if (!codeMode && ((step.action === "mcp" && step.server === "ohmygame") || isOhMyGameMcpTool(nonEmpty(merged.title), nonEmpty(merged.name), merged.command, this.#start.ohmygameTools?.()))) {
-      return select(allowOnce);
-    }
-    // Full-access mode skips agent prompts without leaving sticky server-side allow_always rules if switched back to Ask later.
-    if (!this.#planning && this.#permission === "bypass") return select(allowOnce);
-    const key = acpPermissionKey(this.#spec.id, kind, merged, this.#start.cwd, sameSession, step.action);
-    let answer: ChatAnswer;
     try {
-      answer = await this.#sink.confirm({ title, always: Boolean(key), ...(key ? { key } : {}), step });
-    } catch {
-      answer = "no";
+      if (record.method === "elicitation/create") {
+        if (!this.#busy || this.#stopped) return reply({ action: "cancel" });
+        const params: Message = record.params ?? {};
+        const parsed = params.mode !== "url" && (params.mode === "form" || params.requestedSchema) ? acpElicitationQuestions(params.requestedSchema) : undefined;
+        if (!parsed) return reply({ action: "decline" });
+        let answers: ChatQuestionAnswers | undefined;
+        try {
+          answers = await this.#sink.questions(parsed.questions);
+        } catch {
+          answers = undefined;
+        }
+        if (this.#stopped || !answers) return reply({ action: "cancel" });
+        return reply({ action: "accept", content: parsed.encode(answers) });
+      }
+      if (record.method !== "session/request_permission") return this.#process.write({ jsonrpc: "2.0", id: record.id, error: { code: -32601, message: `OhMyGame doesn't offer ${record.method}` } });
+      const params: Message = record.params ?? {};
+      const options: Message[] = Array.isArray(params.options) ? params.options : [];
+      const pick = (...kinds: string[]) => kinds.map((kind) => options.find((option) => option.kind === kind)).find(Boolean);
+      const select = (option: Message | undefined) => reply(option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } });
+      const allowOnce = pick("allow_once", "allow_always");
+      const allowAlways = pick("allow_always", "allow_once");
+      if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
+      const call: Message = params.toolCall ?? {};
+      const sameSession = Boolean(this.#session) && params.sessionId === this.#session;
+      const known = sameSession && typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
+      const merged = mergeTool(known, call);
+      const isOpenCode = this.#spec.id === "opencode";
+      const { title, step } = describe(merged, this.#start.cwd, this.#start.ohmygameTools?.(), isOpenCode);
+      const kind = String(merged.kind ?? call.kind ?? "");
+      const codeMode = isOpenCode && isCodeModeExecuteName(merged);
+      // A plan changes nothing.
+      const mutates = CHANGES.has(kind) || step.action === "edit" || step.action === "write" || step.action === "command" || codeMode;
+      if (this.#planning && mutates) return select(pick("reject_once", "reject_always"));
+      // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask. Use allowOnce so automatic bypasses never stick.
+      // Never auto-approve an OpenCode CodeMode `execute` script based on regex-parsed code previews.
+      if (!codeMode && ((step.action === "mcp" && step.server === "ohmygame") || isOhMyGameMcpTool(nonEmpty(merged.title), nonEmpty(merged.name), merged.command, this.#start.ohmygameTools?.()))) {
+        return select(allowOnce);
+      }
+      // Full-access mode skips agent prompts without leaving sticky server-side allow_always rules if switched back to Ask later.
+      if (!this.#planning && this.#permission === "bypass") return select(allowOnce);
+      const key = acpPermissionKey(this.#spec.id, kind, merged, this.#start.cwd, sameSession, step.action);
+      let answer: ChatAnswer;
+      try {
+        answer = await this.#sink.confirm({ title, always: Boolean(key), ...(key ? { key } : {}), step });
+      } catch {
+        answer = "no";
+      }
+      if (this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
+      if (answer === "no") return select(pick("reject_once", "reject_always"));
+      // Delegate "always" directly to the ACP server's native allow_always option when offered.
+      select(answer === "always" ? allowAlways : allowOnce);
+    } catch (cause) {
+      this.#process.write({ jsonrpc: "2.0", id: record.id, error: { code: -32603, message: cause instanceof Error ? cause.message : String(cause) } });
     }
-    if (this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
-    if (answer === "no") return select(pick("reject_once", "reject_always"));
-    // Delegate "always" directly to the ACP server's native allow_always option when offered.
-    select(answer === "always" ? allowAlways : allowOnce);
   }
 
   #flushWarning(): void {
