@@ -946,21 +946,19 @@ function CodeHtmlView({
 }) {
   const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
+  const openToken = `${file.path}\0${openTick}\0${preferredMode}`;
+  const [lastOpenToken, setLastOpenToken] = useState(openToken);
   const [view, setView] = useState<HtmlViewMode>(preferredMode);
+  if (lastOpenToken !== openToken) {
+    setLastOpenToken(openToken);
+    if (view !== preferredMode) setView(preferredMode);
+  }
   const [previewState, setPreviewState] = useState<
     { status: "idle" | "loading" | "local-only" } | { status: "ready"; file: string; url: string } | { status: "error"; error: string }
   >({ status: "idle" });
   const [previewRetry, setPreviewRetry] = useState(0);
   const [frameReload, setFrameReload] = useState(0);
   const seqRef = useRef(0);
-  const lastOpenRef = useRef(`${file.path}\0${openTick}\0${preferredMode}`);
-
-  useEffect(() => {
-    const token = `${file.path}\0${openTick}\0${preferredMode}`;
-    if (lastOpenRef.current === token) return;
-    lastOpenRef.current = token;
-    setView(preferredMode);
-  }, [file.path, openTick, preferredMode]);
 
   useEffect(() => {
     if (view !== "preview") return;

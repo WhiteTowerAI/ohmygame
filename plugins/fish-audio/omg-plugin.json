@@ -1,7 +1,7 @@
 {
   "name": "fish-audio",
   "displayName": "Fish Audio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": {"en": "Fish Audio speech: text read aloud in a voice of your own or one of its public voices", "zh-CN": "Fish Audio 语音：用你自己的声音或公开声音朗读文字"},
   "try": [{"en": "Use Fish Audio to voice the shopkeeper's greeting in a cheerful tone.", "zh-CN": "用 Fish Audio 以欢快的语气为店主的问候语配音。"}],
   "icon": "assets/icon.png",

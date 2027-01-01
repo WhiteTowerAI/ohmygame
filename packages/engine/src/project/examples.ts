@@ -8,8 +8,8 @@
 // Games built with Vite (`build`) also have a "play" archive, their built game: it goes into the project's dist/, so
 // the game plays at once, before anything is installed; the project's own build makes it again after a change.
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, readFileSync } from "node:fs";
-import { cp, mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
+import { constants as fsConstants, createWriteStream, existsSync, readFileSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -232,6 +232,23 @@ async function fetchExample(home: string, destination: string, base: string, com
   return destination;
 }
 
+/** Copies files from `fromDir` into `toDir` exclusively, recording each written file path relative to `root`. */
+async function copyTreeExclusive(fromDir: string, toDir: string, relPrefix: string, written?: string[]): Promise<void> {
+  await mkdir(toDir, { recursive: true });
+  for (const name of (await readdir(fromDir)).sort()) {
+    const src = path.join(fromDir, name);
+    const dst = path.join(toDir, name);
+    const rel = relPrefix ? `${relPrefix}/${name}` : name;
+    const info = await lstat(src);
+    if (info.isDirectory()) {
+      await copyTreeExclusive(src, dst, rel, written);
+    } else if (info.isFile()) {
+      await copyFile(src, dst, fsConstants.COPYFILE_EXCL);
+      written?.push(rel);
+    }
+  }
+}
+
 /** Copies the example into the empty folder `root`; a built game's output goes into its build folder (defaulting to dist/). */
 export async function copyExample(home: string, base: string, example: Example, root: string, progress: (message: string) => void, fetcher?: typeof fetch, written?: string[]): Promise<void> {
   const files = await exampleFolder(home, base, example.id, "files", progress, fetcher);
@@ -241,20 +258,13 @@ export async function copyExample(home: string, base: string, example: Example, 
     if (built && !samePath(built, files)) {
       const relOut = path.relative(files, built);
       const targetRel = relOut && !relOut.startsWith("..") && !path.isAbsolute(relOut) ? relOut.split(path.sep).join("/") : "dist";
-      await cp(built, path.join(root, ...targetRel.split("/")), { recursive: true, errorOnExist: true, force: false });
-      written?.push(targetRel);
+      await copyTreeExclusive(built, path.join(root, ...targetRel.split("/")), targetRel, written);
     }
     return;
   }
-  await mkdir(root, { recursive: true });
-  // Entry by entry: cp counts the folder itself, already there, as a clash.
-  for (const entry of await readdir(files)) {
-    await cp(path.join(files, entry), path.join(root, entry), { recursive: true, errorOnExist: true, force: false });
-    written?.push(entry);
-  }
+  await copyTreeExclusive(files, root, "", written);
   if (built) {
-    await cp(built, path.join(root, "dist"), { recursive: true, errorOnExist: true, force: false });
-    written?.push("dist");
+    await copyTreeExclusive(built, path.join(root, "dist"), "dist", written);
   }
 }
 

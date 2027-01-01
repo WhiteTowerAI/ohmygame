@@ -81,13 +81,14 @@ export async function readShareState(root: string): Promise<Shared | undefined> 
   return (await readStoredShare(root)).value;
 }
 
+/** Canonical identity key for a share record's cloud game binding (used to deduplicate and lock imports). */
+export function shareBindingKey(shared: Shared): string {
+  return JSON.stringify([normalizeCloudOrigin(shared.cloud), shared.publisherId ?? "", shared.gameId]);
+}
+
 /** Whether two share records bind the same game on the same cloud origin and publisher account. */
 export function sameShareBinding(left: Shared, right: Shared): boolean {
-  return (
-    left.gameId === right.gameId &&
-    (left.publisherId ?? "") === (right.publisherId ?? "") &&
-    normalizeCloudOrigin(left.cloud) === normalizeCloudOrigin(right.cloud)
-  );
+  return shareBindingKey(left) === shareBindingKey(right);
 }
 
 /** The last share; a share.json this version can't read stops sharing, which would list the game again. */

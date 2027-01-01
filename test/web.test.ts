@@ -9967,6 +9967,7 @@ void initLanguage().then(() => {
       readFileSync(path.join(skillDir, "SKILL.md"), "utf8").replace("Agent-only operational rule.", "Conflicting AI edit."),
     );
     await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.useDiskVersion }).waitFor();
     await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).waitFor();
     await eventsConnected;
     writeFileSync(path.join(skillDir, "SKILL.md"), editedSkill);
@@ -9978,6 +9979,7 @@ void initLanguage().then(() => {
     await editor.fill(overwrittenSkill);
     writeFileSync(path.join(skillDir, "SKILL.md"), editedSkill.replace("Author edited rule.", "Second conflicting AI edit."));
     await page.getByRole("button", { name: zhCNLocale.common.save }).click();
+    await page.getByRole("button", { name: zhCNLocale.skillBuilder.useDiskVersion }).waitFor();
     await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).waitFor();
     await page.getByRole("button", { name: zhCNLocale.skillBuilder.overwriteSave }).click();
     await expect.poll(() => readFileSync(path.join(skillDir, "SKILL.md"), "utf8")).toContain("Author final rule.");

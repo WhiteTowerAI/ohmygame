@@ -433,7 +433,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
           headers: {
             "content-type": "application/json",
             [WEB_HEADER]: "1",
-            ...(root ? { [CWD_HEADER]: root } : {}),
+            ...(root ? { [CWD_HEADER]: encodeURIComponent(root) } : {}),
           },
           body: JSON.stringify({ plugin, page: shown, instance, closed: true }),
           keepalive: true,

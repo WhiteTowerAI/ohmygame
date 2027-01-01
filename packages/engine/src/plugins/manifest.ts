@@ -19,8 +19,18 @@ const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;
 /** Slug identifying one user-configured endpoint for a plugin. */
 export const ENDPOINT_ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 export const MAX_PLUGIN_ENDPOINTS = 20;
-/** Internal key in `plugin-keys` for an endpoint credential (disjoint from `SECRET_NAME`, which forbids `:`). */
-export const endpointSecretKey = (id: string) => `endpoint:${id}`;
+/** Prefix in `plugin-keys` for an endpoint's origin-bound credentials (disjoint from `SECRET_NAME`, which forbids `:`). */
+export const endpointSecretPrefix = (id: string) => `endpoint:${id}:`;
+/** Internal key in `plugin-keys` binding an endpoint credential to its exact authorized URL origin. */
+export const endpointSecretKey = (id: string, origin: string) => `${endpointSecretPrefix(id)}${origin}`;
+/** Canonical URL origin for an endpoint URL, or undefined if unparseable. */
+export const endpointOriginOf = (url: string): string | undefined => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+};
 /** A host name, or `*.` and a domain for all its subdomains. */
 const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 const ENTRY_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;

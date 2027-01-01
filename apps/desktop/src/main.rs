@@ -36,7 +36,7 @@ const MAIN: &str = "main";
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
-static PENDING_NAVIGATE: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_NAVIGATE: Mutex<Option<(Option<String>, String)>> = Mutex::new(None);
 static LOADED_PAGES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static WINDOW_ROUTES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static WINDOW_TITLES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
@@ -806,7 +806,7 @@ fn notify_open_external_failed(app: &AppHandle, target: Option<&str>, url: &Url,
                     .find(|window| is_page_label(window.label()) && window.is_focused().unwrap_or(false))
                     .and_then(|window| handle.get_webview(window.label()))
             })
-            .or_else(|| handle.get_webview(MAIN));
+            .or_else(|| pick_page_window(&handle, false).and_then(|window| handle.get_webview(window.label())));
         if let Some(page) = page {
             let _ = page.eval(script);
         }
@@ -953,6 +953,24 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
         Ok(new_url) => {
             mark_engine_healthy();
             if same_origin(&new_url, &previous) {
+                let mut unloaded: Vec<String> = app
+                    .webviews()
+                    .keys()
+                    .filter(|label| is_page_label(label) && !is_page_loaded(label))
+                    .cloned()
+                    .collect();
+                unloaded.sort_by(|a, b| (a != MAIN).cmp(&(b != MAIN)).then_with(|| a.cmp(b)));
+                let mut reload_urls: HashMap<String, Url> = HashMap::with_capacity(unloaded.len());
+                for (index, label) in unloaded.into_iter().enumerate() {
+                    let target = if index == 0 {
+                        new_url.clone()
+                    } else if let Ok(extra) = sign_in_address_unchecked() {
+                        extra
+                    } else {
+                        new_url.clone()
+                    };
+                    reload_urls.insert(label, target);
+                }
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     for (label, page) in handle.webviews() {
@@ -960,7 +978,8 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
                             continue;
                         }
                         if !is_page_loaded(&label) {
-                            let dest = sign_in_with_route(new_url.clone(), page.url().ok().as_ref(), Some(&previous));
+                            let target = reload_urls.get(&label).cloned().unwrap_or_else(|| new_url.clone());
+                            let dest = sign_in_with_route(target, page.url().ok().as_ref(), Some(&previous));
                             let _ = page.navigate(dest);
                         } else if let Some((_, force)) = reload.as_ref().filter(|(target, _)| target == &label) {
                             reload_page_webview(&page, *force);
@@ -2209,13 +2228,29 @@ fn page_navigation_stays(url: &Url, engine: &Url, main_frame: bool) -> bool {
         || (!main_frame && (loopback(url) || community_game(url)))
 }
 
-fn take_pending_navigate() -> Option<String> {
-    PENDING_NAVIGATE.lock().ok().and_then(|mut guard| guard.take())
+fn take_pending_navigate_for(label: &str) -> Option<String> {
+    let mut guard = PENDING_NAVIGATE.lock().ok()?;
+    let matches = guard.as_ref().is_some_and(|(target, _)| target.as_deref().is_none_or(|wanted| wanted == label));
+    if matches { guard.take().map(|(_, route)| route) } else { None }
+}
+
+fn clear_pending_navigate_for(label: &str) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        if guard.as_ref().is_some_and(|(target, _)| target.as_deref() == Some(label)) {
+            *guard = None;
+        }
+    }
 }
 
 fn queue_pending_navigate(route: String) {
     if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
-        *guard = Some(route);
+        *guard = Some((None, route));
+    }
+}
+
+fn queue_pending_navigate_for(label: String, route: String) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        *guard = Some((Some(label), route));
     }
 }
 
@@ -2236,6 +2271,9 @@ fn navigate_or_queue(app: &AppHandle, route: &str) {
                     navigate_page(&page, route);
                     return;
                 }
+            } else {
+                queue_pending_navigate_for(existing_label, route.to_owned());
+                return;
             }
         }
     }
@@ -2342,6 +2380,7 @@ fn attach_page_window_events(window: &tauri::WebviewWindow, initial_bounds: Opti
                     map.remove(label);
                 }
             }
+            clear_pending_navigate_for(label);
             clear_last_focused_if(label);
             if !SHOWING_MAIN.load(Ordering::Acquire) {
                 clear_crash_history(label);
@@ -2362,7 +2401,7 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
     let (url, engine) = match address {
         Ok(mut url) => {
             if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
-                if let Some(route) = take_pending_navigate() {
+                if let Some(route) = take_pending_navigate_for(MAIN) {
                     url.query_pairs_mut().append_pair("then", &route);
                 }
             }
@@ -2601,7 +2640,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                 if zoom != 100 {
                     let _ = window.set_zoom(f64::from(zoom) / 100.0);
                 }
-                if let Some(route) = take_pending_navigate() {
+                if let Some(route) = take_pending_navigate_for(window.label()) {
                     navigate_page(window.as_ref(), &route);
                 }
             }

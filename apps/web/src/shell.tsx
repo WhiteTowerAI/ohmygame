@@ -688,7 +688,7 @@ function SidebarPluginApps({
     const next = [...coreList, ...reordered].map((each) => ({ id: each.id, hidden: each.hidden }));
     save(next).catch((cause: unknown) =>
       toast({
-        title: t("sidebar.hideFailed"),
+        title: t("sidebar.reorderFailed"),
         description: (cause as { body?: { message?: string } }).body?.message ?? String(cause),
         tone: "danger",
       }),

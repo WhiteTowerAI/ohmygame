@@ -459,14 +459,16 @@ export function skillsModule(): EngineModule {
       if (read.saved) throw new EngineError("unavailable", `The Skills market can't be reached: ${read.problem}`, { retryable: true });
       const byId = new Map(read.index.skills.map((skill) => [skill.id, skill]));
       const all = recordsAt(home, place);
+      const rootFolder = placeFolder(home, place);
       const requested = input.names?.length ? [...input.names].sort() : input.name ? [input.name] : undefined;
       if (requested) {
         for (const target of requested) {
-          if (!all[target]?.id) throw new EngineError("not_found", `No market Skill ${target} ${where(place)}`, { next: "omg skill list" });
+          if (!all[target]?.id || !existsSync(path.join(rootFolder, target, "SKILL.md"))) {
+            throw new EngineError("not_found", `No market Skill ${target} ${where(place)}`, { next: "omg skill list" });
+          }
         }
       }
       const names = requested ?? Object.keys(all).sort();
-      const rootFolder = placeFolder(home, place);
       const unlisted: { name: string; id: string }[] = [];
       let checkedCount = 0;
       const rawItems = names.flatMap((name) => {
@@ -1418,7 +1420,7 @@ export function skillsModule(): EngineModule {
               const realSkill = realpathSync(skill.folder);
               const rec = globals[skill.name];
               const linkExists = Boolean(lstatSync(path.join(globalRoot, skill.name), { throwIfNoEntry: false })?.isSymbolicLink());
-              const linked = Boolean(rec?.dev && rec.source === realSkill && linkExists);
+              const linked = Boolean(rec?.dev && rec.source && samePath(rec.source, realSkill) && linkExists);
               const installedFrom = !linked && existsSync(path.join(globalRoot, skill.name, "SKILL.md")) ? (rec?.source ?? "global") : undefined;
               const skillRel = relativePath(root, skill.folder);
               const filesList = filesOf(skill.folder);
