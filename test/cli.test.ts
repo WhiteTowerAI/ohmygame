@@ -1164,10 +1164,10 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "opencode", "--yes").code).not.toBe(0);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "openrouter"));
-    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.3, which comes with OhMyGame: ") });
-    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.3") });
+    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.4, which comes with OhMyGame: ") });
+    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.4") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.3 is the newest that comes with this OhMyGame." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.4 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
     // Installed, what it makes comes from the entries it loaded, and orthogonal `seeded`/`materialized` stay accurate.
     expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", seeded: true, materialized: true, official: true, enabled: true, compatible: true, code: true, categories: ["gateway"], provides: ["image", "video"] })]);
@@ -1332,7 +1332,7 @@ describe("with the engine", () => {
     mkdirSync(crate);
     const here = (...args: string[]) => run({ home, cwd: crate }, args);
     expect(here("init").code).toBe(0);
-    for (const [name, version] of [["meshy", "0.2.0"], ["tripo", "0.2.0"], ["hyper3d", "0.2.0"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
+    for (const [name, version] of [["meshy", "0.2.1"], ["tripo", "0.2.1"], ["hyper3d", "0.2.1"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
     expect(JSON.parse(omg("schema", "meshy", "animate").stdout)).toMatchObject({ tool: { media: ["3d"], title: { en: "Animate (Meshy)" } } });
     expect(JSON.parse(omg("schema", "tripo", "remesh").stdout)).toMatchObject({ tool: { media: ["3d"], title: { en: "Remesh (Tripo)" } } });
     expect(JSON.parse(omg("schema", "hyper3d", "balance").stdout)).toMatchObject({ name: "hyper3d_balance", risk: "read" });
@@ -1429,7 +1429,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.2.0: 13 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.2.1: 13 entries");
       const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
       expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
       // Leave Maker's game files and AGENTS.md to its own checkout.

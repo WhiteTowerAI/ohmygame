@@ -12,7 +12,7 @@ import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import { listenHttp } from "../core/listen.ts";
-import { isWithinPath, relativePath } from "../core/relative.ts";
+import { isWithinPath, relativePath, samePath } from "../core/relative.ts";
 import { formatHost, type LanAccess } from "../lan/module.ts";
 import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
@@ -617,7 +617,7 @@ export function previewModule(): EngineModule {
               throw new EngineError("invalid_input", `${normalized} cannot be served as a document preview.`);
             }
             const serveFolder = path.dirname(realFile);
-            const isProjectRoot = serveFolder === realRoot;
+            const isProjectRoot = samePath(serveFolder, realRoot);
             const doc = await previews.openDocument(root, relFile, serveFolder, isProjectRoot);
             return { text: doc.url, data: { kind: "document", root, file: doc.file, url: doc.url } };
           }

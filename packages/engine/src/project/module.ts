@@ -13,7 +13,7 @@ import { EngineError } from "../core/errors.ts";
 import { fileContentType, isSafeMedia, serveFile, streamFile } from "../core/files.ts";
 import { cleanUserPath, expandTilde, isInsidePath, isWithinPath, nameProblem, samePath, shellPath, userHome } from "../core/relative.ts";
 import { keyedLock } from "../core/stored.ts";
-import { readShareState, sameShareBinding } from "../share/module.ts";
+import { readShareState, sameShareBinding, shareBindingKey } from "../share/module.ts";
 import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { listProjectDir, MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
@@ -223,6 +223,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     }
     const exportTickets = new Map<string, PendingExport>();
     const lockDestination = keyedLock();
+    const lockShareBinding = keyedLock();
     const dropExportTicket = (ticket: string) => {
       const pending = exportTickets.get(ticket);
       if (!pending) return;
@@ -485,18 +486,19 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                 return { created: false };
               }
             };
+            // Only remove files recorded in `written` and prune empty directories with non-recursive `rmdir`
+            // (including `root` when created by this call) so files created concurrently outside the engine stay intact.
             const rollbackDestination = async (claim: { created: boolean }, written: readonly string[]) => {
-              if (claim.created) {
-                await rm(root, { recursive: true, force: true }).catch(() => {});
-                return;
-              }
               for (let index = written.length - 1; index >= 0; index--) {
                 const rel = written[index]!;
                 const full = path.join(root, ...rel.split("/"));
-                await rm(full, { recursive: true, force: true }).catch(() => {});
+                await rm(full, { force: true }).catch(() => {});
                 for (let parent = path.dirname(full); parent !== root && isInsidePath(root, parent); parent = path.dirname(parent)) {
                   await rmdir(parent).catch(() => {});
                 }
+              }
+              if (claim.created) {
+                await rmdir(root).catch(() => {});
               }
             };
             // What the messages call it: the folder as asked, or with the number it took.
@@ -528,28 +530,34 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                   throw new EngineError("invalid_input", `${path.basename(source)} is an internal Skill Studio sandbox and cannot be imported as a project.`);
                 }
                 const importedShare = await readShareState(root);
-                if (importedShare) {
-                  const existing = await registry.records();
-                  for (const project of existing) {
-                    if (!existsSync(path.join(project.root, PROJECT_FILE))) continue;
-                    const existingShare = await readShareState(project.root);
-                    if (existingShare && sameShareBinding(importedShare, existingShare)) {
-                      const sharePath = path.join(root, ...SHARE_STATE_FILE.split("/"));
-                      await rm(sharePath, { force: true });
-                      copied = copied.filter((file) => !samePath(path.join(root, ...file.split("/")), sharePath));
-                      break;
+                const finalizeImport = async () => {
+                  if (importedShare) {
+                    const existing = await registry.records();
+                    for (const project of existing) {
+                      if (!existsSync(path.join(project.root, PROJECT_FILE))) continue;
+                      const existingShare = await readShareState(project.root);
+                      if (existingShare && sameShareBinding(importedShare, existingShare)) {
+                        const sharePath = path.join(root, ...SHARE_STATE_FILE.split("/"));
+                        await rm(sharePath, { force: true });
+                        copied = copied.filter((file) => !samePath(path.join(root, ...file.split("/")), sharePath));
+                        break;
+                      }
                     }
                   }
-                }
-                // Check the actual filesystem so case-insensitive FS preserves `OhMyGame.json` while case-sensitive FS still gets `ohmygame.json`.
-                const made = !existsSync(path.join(root, PROJECT_FILE));
-                if (made) {
-                  await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT, { flag: "wx" });
-                  written.push(PROJECT_FILE);
-                }
-                const playable = existsSync(path.join(root, "index.html")) || existsSync(path.join(root, "package.json")) || !made;
-                const realRoot = await realpath(root);
-                await remember(realRoot, true);
+                  // Check the actual filesystem so case-insensitive FS preserves `OhMyGame.json` while case-sensitive FS still gets `ohmygame.json`.
+                  const made = !existsSync(path.join(root, PROJECT_FILE));
+                  if (made) {
+                    await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT, { flag: "wx" });
+                    written.push(PROJECT_FILE);
+                  }
+                  const playable = existsSync(path.join(root, "index.html")) || existsSync(path.join(root, "package.json")) || !made;
+                  const realRoot = await realpath(root);
+                  await remember(realRoot, true);
+                  return { made, playable, realRoot };
+                };
+                const { made, playable, realRoot } = importedShare
+                  ? await lockShareBinding(shareBindingKey(importedShare), finalizeImport)
+                  : await finalizeImport();
                 const notes = [
                   `Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`,
                   ...(playable ? [next] : ["It has no index.html at the top, so there is nothing to play yet.", `Next: cd ${shellPath(shown)}`]),

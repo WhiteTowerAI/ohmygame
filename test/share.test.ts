@@ -1494,10 +1494,28 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     const importedPreview = (await client(imported).run("share", {}).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
     expect(importedPreview.confirm.data).toMatchObject({ gameId: "game-imported", url: "https://ohmygame.example/g/game-imported" });
 
-    // 4. Re-importing the same external folder while `imported` already owns `game-imported` drops share.json on the second copy.
+    // 4. Re-importing the same external folder while `imported` already owns `game-imported` drops share.json on the second copy,
+    // and two concurrent imports of a fresh external game serialize so only one copy retains share.json.
     const secondImport = path.join(home, "imported-copy-2");
     await client(home).run("project_new", { folder: secondImport, from: external });
     expect(existsSync(path.join(secondImport, ".ohmygame", "share.json"))).toBe(false);
+
+    const raceExternal = path.join(home, "external-race");
+    mkdirSync(path.join(raceExternal, ".ohmygame"), { recursive: true });
+    writeFileSync(path.join(raceExternal, "index.html"), "<title>Race Hop</title>");
+    writeFileSync(path.join(raceExternal, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(raceExternal, ".ohmygame", "share.json"),
+      JSON.stringify({ ...saved, gameId: "game-race", name: "race-hop", url: "https://ohmygame.example/g/race-hop" }),
+    );
+    const raceA = path.join(home, "race-copy-a");
+    const raceB = path.join(home, "race-copy-b");
+    await Promise.all([
+      client(home).run("project_new", { folder: raceA, from: raceExternal }),
+      client(home).run("project_new", { folder: raceB, from: raceExternal }),
+    ]);
+    const retainedCount = [raceA, raceB].filter((dir) => existsSync(path.join(dir, ".ohmygame", "share.json"))).length;
+    expect(retainedCount).toBe(1);
 
     // 5. Against PRODUCTION_CLOUD, beta.5.15 apex/www cloud URLs in share.json match and normalize on read.
     const apexProject = path.join(home, "apex-project");

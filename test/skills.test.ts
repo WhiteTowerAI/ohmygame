@@ -542,6 +542,10 @@ describe("installing", () => {
     expect(bulkUnlisted.text).not.toContain("All market Skills");
     expect(bulkUnlisted.data).toMatchObject({ updated: [], unlisted: [{ name: "gone-skill", id: "ada/gone-skill" }] });
 
+    // Deleting a market Skill folder from disk while leaving its record in skills.json fails honestly when targeted by name.
+    rmSync(path.join(home, "skills/root-a"), { recursive: true, force: true });
+    await expect(client(temp).run("skill_update", { name: "root-a" })).rejects.toMatchObject({ body: { code: "not_found" } });
+
     await expect(add({ source: "ada/bent" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("didn't download as the market signed it") } });
     // An unsigned Skill isn't in the market: ada/sneaky is taken for a GitHub repository, which there is none of.
     process.env.OMG_GITHUB_API = origin;

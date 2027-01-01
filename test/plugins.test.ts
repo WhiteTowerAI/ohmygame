@@ -19,7 +19,8 @@ import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
 import { hashFolder, unpack } from "../packages/engine/src/plugins/archive.ts";
 import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
 import { readResponseBytes } from "../packages/engine/src/core/network.ts";
-import { pluginHost, retryFetch } from "../packages/engine/src/plugins/host.ts";
+import { pluginHost, retryFetch, withDefaults } from "../packages/engine/src/plugins/host.ts";
+import { applyDynamicModels } from "../packages/engine/src/plugins/dynamic-models.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
 import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
@@ -2451,7 +2452,7 @@ describe("the ElevenLabs plugin", () => {
   test("installs from the repository's folder and asks for its key before calling ElevenLabs", async () => {
     await start();
     const added = await client().run("plugin_add", { source: path.resolve("plugins/elevenlabs") }, { yes: true });
-    expect(added.text).toContain("Installed elevenlabs 0.1.2: 5 entries");
+    expect(added.text).toContain("Installed elevenlabs 0.1.3: 5 entries");
     expect(await commands()).toEqual(expect.arrayContaining(["elevenlabs speak", "elevenlabs sound", "elevenlabs music", "elevenlabs transcribe", "elevenlabs voices"]));
     await expect(client().run("elevenlabs_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config elevenlabs apiKey <value>" } });
     await expect(client().run("elevenlabs_speak", { text: "hi" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
@@ -4223,26 +4224,26 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       const installed = await client().run("plugin_add", { source }, { yes: true });
       expect(installed.text).toContain(`Installed ${name} ${version}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`);
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.3: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.4: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
-    for (const [name, version, count] of [["meshy", "0.2.0", 6], ["tripo", "0.2.0", 5], ["hyper3d", "0.2.0", 3]] as const) {
+    for (const [name, version, count] of [["meshy", "0.2.1", 6], ["tripo", "0.2.1", 5], ["hyper3d", "0.2.1", 3]] as const) {
       expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} ${version}: ${count} entries`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.3: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.4: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.4: 6 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.5: 6 entries");
     await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
     await expect(client().run("volcengine_seed_audio", { prompt: "rain" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine apiKey <value>" } });
     await expect(client().run("volcengine_seed_audio", { prompt: "rain", model: "dola-seed-audio-1-5-261128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.3: 3 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.4: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.0: 2 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.1: 2 entries");
     await expect(client().run("fish_audio_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fish-audio apiKey <value>" } });
     expect(await commands()).toEqual(expect.arrayContaining([
       "meshy 3d", "meshy retexture", "meshy remesh", "meshy animate", "meshy animations", "meshy balance",
@@ -8876,13 +8877,28 @@ export default [
       // Plugin cannot mutate its own endpoints via host.call!
       await expect(client().run("byo_gpu_try_mutate_ep", {})).rejects.toThrow();
 
-      // 5. Changing endpoint origin without passing a new secret automatically clears the old secret.
+      // 5. Changing endpoint origin without passing a new secret automatically clears the old secret,
+      // and even if an endpoint URL is rewritten on disk while an older origin's secret lingers, origin binding blocks injection.
       const moved = (await client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "local-gpu", url: otherOrigin })).data as {
         endpoint: { hasSecret: boolean };
         clearedSecret: boolean;
       };
       expect(moved.clearedSecret).toBe(true);
       expect(moved.endpoint.hasSecret).toBe(false);
+      await expect(client().run("byo_gpu_call_ep", { url: `${otherOrigin}/target`, id: "local-gpu" })).rejects.toMatchObject({
+        body: { code: "auth_required" },
+      });
+
+      // Simulate a crash mid-origin-change: save a secret for epOrigin, then swap endpoints.json directly to otherOrigin.
+      await client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "local-gpu", url: epOrigin, secret: "origin-bound-secret" });
+      writeFileSync(
+        path.join(home, "plugin-endpoints.json"),
+        `${JSON.stringify({ version: 1, plugins: { "byo-gpu": { "local-gpu": { url: otherOrigin } } } })}\n`,
+      );
+      const staleListed = (await client().run("plugin_endpoint_list", { plugin: "byo-gpu" })).data as {
+        endpoints: { id: string; url: string; hasSecret: boolean }[];
+      };
+      expect(staleListed.endpoints.find((ep) => ep.id === "local-gpu")).toMatchObject({ url: otherOrigin, hasSecret: false });
       await expect(client().run("byo_gpu_call_ep", { url: `${otherOrigin}/target`, id: "local-gpu" })).rejects.toMatchObject({
         body: { code: "auth_required" },
       });
@@ -8933,5 +8949,48 @@ export default [
     await client().run("plugin_add", { source: `"${validDir}"` }, { yes: true });
     const listed = (await client().run("plugin_list", {})).data as { plugins: { name: string }[] };
     expect(listed.plugins.some((plugin) => plugin.name === "quoted-plugin")).toBe(true);
+  });
+
+  test("applyDynamicModels lifts base defaults from overridden and disabled properties and withDefaults honors active model branches", () => {
+    const baseSpec = {
+      name: "gen",
+      command: ["gen"],
+      summary: "Generate image",
+      risk: "paid" as const,
+      scope: "project" as const,
+      provides: "image" as const,
+      modelSource: "models",
+      input: {
+        type: "object",
+        properties: {
+          prompt: { type: "string" },
+          model: { type: "string" },
+          aspectRatio: { type: "string", enum: ["1:1", "16:9"], default: "1:1" },
+          resolution: { type: "string", enum: ["720p", "1080p"], default: "720p" },
+        },
+        required: ["prompt"],
+      },
+    };
+    const compiled = applyDynamicModels(baseSpec, {
+      refreshedAt: "2027-01-01T00:00:00Z",
+      models: [
+        { id: "standard" },
+        { id: "portrait", properties: { aspectRatio: { enum: ["9:16", "3:4"], default: "9:16" } } },
+        { id: "portrait-open", properties: { aspectRatio: { enum: ["9:16", "3:4"] } } },
+        { id: "fixed", properties: { resolution: false } },
+      ],
+    });
+    expect("spec" in compiled).toBe(true);
+    if (!("spec" in compiled)) return;
+    const inputSchema = compiled.spec.input;
+    const topProps = inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(topProps.aspectRatio).not.toHaveProperty("default");
+    expect(topProps.resolution).not.toHaveProperty("default");
+
+    // Default/non-overriding model retains its base defaults; portrait gets its override; portrait-open drops invalid base default; fixed omits forbidden resolution.
+    expect(withDefaults(inputSchema, { prompt: "cat" })).toEqual({ prompt: "cat", model: "standard", aspectRatio: "1:1", resolution: "720p" });
+    expect(withDefaults(inputSchema, { prompt: "cat", model: "portrait" })).toEqual({ prompt: "cat", model: "portrait", aspectRatio: "9:16", resolution: "720p" });
+    expect(withDefaults(inputSchema, { prompt: "cat", model: "portrait-open" })).toEqual({ prompt: "cat", model: "portrait-open", resolution: "720p" });
+    expect(withDefaults(inputSchema, { prompt: "cat", model: "fixed" })).toEqual({ prompt: "cat", model: "fixed", aspectRatio: "1:1" });
   });
 });

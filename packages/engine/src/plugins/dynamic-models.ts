@@ -13,7 +13,8 @@ export const MAX_MODEL_ID_LENGTH = 160;
 export const MAX_MODEL_TITLE_LENGTH = 120;
 export const MAX_COMPILED_SCHEMA_BYTES = 256 * 1024;
 const ALLOWED_OVERRIDE_KEYS = new Set(["enum", "anyOf", "const", "default", "minimum", "maximum", "minItems", "maxItems", "description"]);
-const NARROWING_KEYS = ["enum", "anyOf", "const", "minimum", "maximum", "minItems", "maxItems"] as const;
+const CONSTRAINT_KEYS = ["enum", "anyOf", "const", "minimum", "maximum", "minItems", "maxItems"] as const;
+const NARROWING_KEYS = [...CONSTRAINT_KEYS, "default"] as const;
 
 function hasBadModelIdChars(id: string): boolean {
   for (let i = 0; i < id.length; i++) {
@@ -190,7 +191,9 @@ export function applyDynamicModels(spec: EntrySpec, overlay: DynamicModelOverlay
   for (const model of overlay.models) {
     if (!model.properties) continue;
     for (const [key, value] of Object.entries(model.properties)) {
-      if (value !== false) overriddenProps.add(key);
+      if (value !== false || (isPlainObject(baseProps[key]) && "default" in baseProps[key])) {
+        overriddenProps.add(key);
+      }
     }
   }
   const baseNarrowing: Record<string, Record<string, unknown>> = {};
@@ -232,6 +235,9 @@ export function applyDynamicModels(spec: EntrySpec, overlay: DynamicModelOverlay
         if ("const" in value) {
           delete merged.enum;
           delete merged.anyOf;
+        }
+        if (CONSTRAINT_KEYS.some((key) => key in value) && !("default" in value)) {
+          delete merged.default;
         }
         overrides[propName] = { ...merged, ...value };
       } else if (baseNarrowing[propName]) {

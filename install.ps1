@@ -71,6 +71,25 @@ function Stop-Running {
   $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
 
+# Retries briefly when Windows Defender or a terminating process transiently holds a handle on files inside `$path`.
+function Remove-Tree($path, [switch]$IgnoreFailure) {
+  if (-not (Test-Path $path)) { return }
+  for ($attempt = 0; $attempt -lt 10; $attempt++) {
+    try {
+      Remove-Item -Recurse -Force $path -ErrorAction Stop
+      return
+    } catch {
+      if (-not (Test-Path $path)) { return }
+      if ($attempt -eq 9) {
+        if ($IgnoreFailure) { return }
+        throw
+      }
+      Stop-Running
+      Start-Sleep -Milliseconds 250
+    }
+  }
+}
+
 # The user's own PATH (not the machine's), as stored, without expanding %VAR% entries.
 function Get-UserPath {
   $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $false)
@@ -110,8 +129,8 @@ if ($Uninstall) {
   if (-not (Test-Path $Data) -and -not (Test-Path $Old)) { Write-Output "omg is not installed in $Data."; return }
   Stop-Running
   # The files first: when one can't go, the PATH and the shortcut still lead to what is left.
-  if (Test-Path $Old) { Remove-Item -Recurse -Force $Old }
-  if (Test-Path $Data) { Remove-Item -Recurse -Force $Data }
+  Remove-Tree $Old
+  Remove-Tree $Data
   if (-not $KeepPath -and (Test-OnPath $Bin)) {
     $target = (Format-PathEntry $Bin).ToLowerInvariant()
     Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_.Trim() -ne "" -and (Format-PathEntry $_).ToLowerInvariant() -ne $target }) -join ";")
@@ -166,10 +185,10 @@ try {
 
   Stop-Running
   New-Item -ItemType Directory -Force (Split-Path $Data) | Out-Null
-  if (Test-Path $Old) { Remove-Item -Recurse -Force $Old }
+  Remove-Tree $Old
   if (Test-Path $Data) { Rename-Item -LiteralPath $Data -NewName (Split-Path -Leaf $Old) }
   Move-Item (Join-Path $work $name) $Data
-  if (Test-Path $Old) { Remove-Item -Recurse -Force $Old -ErrorAction SilentlyContinue }
+  Remove-Tree $Old -IgnoreFailure
   # `ohmygame` is `omg` by its other name.
   Set-Content -Encoding ascii (Join-Path $Bin "ohmygame.cmd") "@`"%~dp0omg.exe`" %*"
 

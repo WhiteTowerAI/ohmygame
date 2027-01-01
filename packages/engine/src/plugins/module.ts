@@ -24,7 +24,7 @@ import { Secret } from "../core/secrets.ts";
 import { parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored } from "../core/stored.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import { BUNDLED_NAME, bundledFolder, bundledPluginsSync, providerMediaKinds } from "./seeds.ts";
-import { categoryNotes, checkEntry, ENDPOINT_ID, endpointSecretKey, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MAX_PLUGIN_ENDPOINTS, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, pluginSecretsStatus, readManifest, tooNew, validatePluginCategories, wordsIn } from "./manifest.ts";
+import { categoryNotes, checkEntry, ENDPOINT_ID, endpointOriginOf, endpointSecretKey, endpointSecretPrefix, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, MAX_PLUGIN_ENDPOINTS, MEDIA, type MediaKind, PACKAGED_BUNDLE, PLUGIN_NAME, pluginSecretsStatus, readManifest, tooNew, validatePluginCategories, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
 import { ManagedProcesses } from "./processes.ts";
 import { agentPrograms, invalidatePluginAgents, pluginAgents, pluginProgram, pluginPrograms, setProgram } from "../chat/agents.ts";
@@ -43,7 +43,7 @@ import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { REPOSITORY_NAME_PATTERN } from "../github/commit.ts";
-import { cleanUserPath, expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
+import { cleanUserPath, expandTilde, isWithinPath, relativePath, samePath, shellPath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
 import { redactSecrets } from "../core/redact.ts";
@@ -302,22 +302,31 @@ export function pluginsModule(): EngineModule {
     const loadEndpoints = () => store.readEndpoints();
     const endpointsFor = (name: string, allEndpoints = loadEndpoints().value): Record<string, StoredPluginEndpoint> => allEndpoints[name] ?? {};
     const endpointRowsFor = (name: string, allKeys = ownKeys(), allEndpoints = loadEndpoints().value) =>
-      Object.entries(endpointsFor(name, allEndpoints)).map(([id, ep]) => ({
-        id,
-        ...(ep.label ? { label: ep.label } : {}),
-        url: ep.url,
-        hasSecret: Boolean(allKeys[name]?.[endpointSecretKey(id)]),
-      }));
-    const requireEndpointsManifest = async (plugin: string): Promise<Manifest> => {
+      Object.entries(endpointsFor(name, allEndpoints)).map(([id, ep]) => {
+        const origin = endpointOriginOf(ep.url);
+        return {
+          id,
+          ...(ep.label ? { label: ep.label } : {}),
+          url: ep.url,
+          hasSecret: Boolean(origin && allKeys[name]?.[endpointSecretKey(id, origin)]),
+        };
+      });
+    const requireEndpointsManifest = async (plugin: string) => {
       const state = await readState();
       const installedState = installedOf(state, plugin);
       const current = loaded.get(plugin);
+      const shipped =
+        !current && !installedState
+          ? bundledPluginsSync(release).find((each) => each.manifest.name === plugin && comesInstalled(each.manifest, each.provides))
+          : undefined;
       const manifest =
         current?.manifest ??
-        (installedState ? await readManifest(installedState.dev ? installedState.source : path.join(folder, plugin)).catch(() => undefined) : undefined);
+        (installedState
+          ? await readManifest(installedState.dev ? installedState.source : path.join(folder, plugin)).catch(() => undefined)
+          : shipped?.manifest);
       if (!manifest) throw new EngineError("not_found", `No installed plugin ${plugin}`, { next: "omg plugin list" });
       if (!manifest.endpoints) throw new EngineError("invalid_input", `${plugin} does not declare user-configured endpoints.`);
-      return manifest;
+      return { manifest, shipped };
     };
     const effectivePluginKeys = (
       name: string,
@@ -349,7 +358,10 @@ export function pluginsModule(): EngineModule {
       const endpoints = manifest.endpoints
         ? Object.entries(endpointsFor(name))
             .sort(([a], [b]) => a.localeCompare(b))
-            .map(([id, ep]) => [id, ep.url, keyDigest(effective[endpointSecretKey(id)])])
+            .map(([id, ep]) => {
+              const origin = endpointOriginOf(ep.url);
+              return [id, ep.url, keyDigest(origin ? effective[endpointSecretKey(id, origin)] : undefined)];
+            })
         : [];
       return createHash("sha256").update(JSON.stringify({ baseKey, specs: baseSpecs, secrets, endpoints })).digest("hex");
     };
@@ -2420,9 +2432,9 @@ export function pluginsModule(): EngineModule {
           const realFound = await realpath(found);
           const storedState = await readState();
           const installed = storedState.plugins[manifest.name];
-          const linked = Boolean(installed?.dev && installed.source === realFound);
+          const linked = Boolean(installed?.dev && samePath(installed.source, realFound));
           const scope = linked ? (installed?.studio ? ("studio" as const) : ("global" as const)) : undefined;
-          const previousName = !linked ? Object.entries(storedState.plugins).find(([, each]) => each.dev && each.source === realFound)?.[0] : undefined;
+          const previousName = !linked ? Object.entries(storedState.plugins).find(([, each]) => each.dev && samePath(each.source, realFound))?.[0] : undefined;
           const current = linked
             ? (loaded.get(manifest.name) ?? (installed?.studio ? await ensureStudioLoaded(manifest.name) : undefined))
             : previousName
@@ -3484,7 +3496,7 @@ export function pluginsModule(): EngineModule {
             if (!ENDPOINT_ID.test(input.id)) {
               throw new EngineError("invalid_input", `Endpoint id "${input.id}" must be lowercase letters, digits, and hyphens (up to 40 characters).`);
             }
-            await requireEndpointsManifest(input.plugin);
+            const { shipped } = await requireEndpointsManifest(input.plugin);
             const cleanedUrl = cleanBaseUrl(input.url);
             const parsedUrl = new URL(cleanedUrl);
             const secureTransport = parsedUrl.protocol === "https:" || isLoopbackHostname(parsedUrl.hostname);
@@ -3507,30 +3519,74 @@ export function pluginsModule(): EngineModule {
             if (!prev && Object.keys(pluginEndpoints).length >= MAX_PLUGIN_ENDPOINTS) {
               throw new EngineError("invalid_input", `${input.plugin} already has ${MAX_PLUGIN_ENDPOINTS} endpoints; remove one first.`);
             }
+            let installedBundled = false;
+            if (shipped) {
+              runnable(shipped.manifest);
+              const outcome = await install(
+                { root: shipped.folder, manifest: shipped.manifest, source: shipped.manifest.name },
+                { rollbackOnProblem: true },
+              );
+              if (shipped.manifest.entries && !outcome.data.entries.length && outcome.data.problems.length) {
+                throw new EngineError("failed", `Couldn't start ${input.plugin}: ${outcome.data.problems.join("; ")}`);
+              }
+              installedBundled = true;
+            }
             const label = input.label?.trim();
+            const prevOrigin = prev ? endpointOriginOf(prev.url) : undefined;
+            const nextOrigin = parsedUrl.origin;
             const originChanged = Boolean(prev && !sameOrigin(prev.url, cleanedUrl));
-            const secretKey = endpointSecretKey(input.id);
+            const prefix = endpointSecretPrefix(input.id);
+            const prevSecretKey = prevOrigin ? endpointSecretKey(input.id, prevOrigin) : undefined;
+            const nextSecretKey = endpointSecretKey(input.id, nextOrigin);
+            const prevKeysSnapshot = structuredClone(loadedKeys.value);
             const prevOwn = { ...loadedKeys.value[input.plugin] };
-            const hadSecret = Boolean(prevOwn[secretKey]);
+            const matchingSecretKeys = Object.keys(prevOwn).filter((key) => key.startsWith(prefix));
+            const hadSecret = Boolean(prevSecretKey && prevOwn[prevSecretKey]);
             const shouldClearSecret = Boolean(input.clearSecret) || (originChanged && !nextSecret) || (!secureTransport && hadSecret);
             const nextHasSecret = Boolean(nextSecret || (!shouldClearSecret && hadSecret));
-            const prevSnapshot = structuredClone(loadedEndpoints.value);
 
             pluginEndpoints[input.id] = { url: cleanedUrl, ...(label ? { label } : {}) };
             allEndpoints[input.plugin] = pluginEndpoints;
-            await store.writeEndpoints(allEndpoints);
+
+            // Credentials are origin-bound (`endpoint:<id>:<origin>`), so an old origin's key can never match a new
+            // origin. Still mutate keys before writing `endpoints.json` so concurrent requests never see a missing
+            // new secret or an un-cleared old secret, and prune stale prior-origin keys once the URL switch commits.
+            const stagedKeys = structuredClone(loadedKeys.value);
+            const stagedOwn = { ...stagedKeys[input.plugin] };
+            let wroteStagedKeys = false;
+            if (nextSecret) {
+              stagedOwn[nextSecretKey] = nextSecret;
+              stagedKeys[input.plugin] = stagedOwn;
+              writeKeys(stagedKeys);
+              wroteStagedKeys = true;
+            } else if (shouldClearSecret && matchingSecretKeys.length) {
+              for (const key of matchingSecretKeys) delete stagedOwn[key];
+              if (Object.keys(stagedOwn).length) stagedKeys[input.plugin] = stagedOwn;
+              else delete stagedKeys[input.plugin];
+              writeKeys(stagedKeys);
+              wroteStagedKeys = true;
+            }
             try {
-              if (nextSecret || (shouldClearSecret && hadSecret)) {
-                const nextAllKeys = { ...loadedKeys.value };
-                const nextOwn = { ...nextAllKeys[input.plugin] };
-                if (nextSecret) nextOwn[secretKey] = nextSecret;
-                else delete nextOwn[secretKey];
-                nextAllKeys[input.plugin] = nextOwn;
-                writeKeys(nextAllKeys);
-              }
+              await store.writeEndpoints(allEndpoints);
             } catch (cause) {
-              await store.writeEndpoints(prevSnapshot).catch(() => {});
+              if (wroteStagedKeys) {
+                try {
+                  writeKeys(prevKeysSnapshot);
+                } catch {}
+              }
               throw cause;
+            }
+            if (nextSecret) {
+              const staleKeys = matchingSecretKeys.filter((key) => key !== nextSecretKey);
+              if (staleKeys.length) {
+                const cleanupKeys = structuredClone(stagedKeys);
+                const cleanupOwn = { ...cleanupKeys[input.plugin] };
+                for (const key of staleKeys) delete cleanupOwn[key];
+                cleanupKeys[input.plugin] = cleanupOwn;
+                try {
+                  writeKeys(cleanupKeys);
+                } catch {}
+              }
             }
             await onConfigMutation(input.plugin, { resetModels: true, notifyProviders: true });
             return {
@@ -3539,6 +3595,7 @@ export function pluginsModule(): EngineModule {
                 plugin: input.plugin,
                 endpoint: { id: input.id, ...(label ? { label } : {}), url: cleanedUrl, hasSecret: nextHasSecret },
                 clearedSecret: Boolean(shouldClearSecret && hadSecret && !nextSecret),
+                ...(installedBundled ? { installed: input.plugin } : {}),
               },
             };
           }),
@@ -3572,13 +3629,15 @@ export function pluginsModule(): EngineModule {
             if (Object.keys(pluginEndpoints).length) allEndpoints[input.plugin] = pluginEndpoints;
             else delete allEndpoints[input.plugin];
             await store.writeEndpoints(allEndpoints);
-            const secretKey = endpointSecretKey(input.id);
+            const prefix = endpointSecretPrefix(input.id);
+            const matchingSecretKeys = Object.keys(loadedKeys.value[input.plugin] ?? {}).filter((key) => key.startsWith(prefix));
             try {
-              if (loadedKeys.value[input.plugin]?.[secretKey]) {
+              if (matchingSecretKeys.length) {
                 const nextAllKeys = { ...loadedKeys.value };
                 const nextOwn = { ...nextAllKeys[input.plugin] };
-                delete nextOwn[secretKey];
-                nextAllKeys[input.plugin] = nextOwn;
+                for (const key of matchingSecretKeys) delete nextOwn[key];
+                if (Object.keys(nextOwn).length) nextAllKeys[input.plugin] = nextOwn;
+                else delete nextAllKeys[input.plugin];
                 writeKeys(nextAllKeys);
               }
             } catch (cause) {
@@ -3621,6 +3680,7 @@ export function pluginsModule(): EngineModule {
 
           const existingFlight = refreshingModels.get(name);
           if (existingFlight) return awaitRefreshFlight(existingFlight, context.signal);
+          if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
 
           const controller = new AbortController();
           const expected = current;

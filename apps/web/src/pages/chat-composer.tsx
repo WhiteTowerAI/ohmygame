@@ -123,9 +123,11 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   draftKeyRef.current = draftKey;
   const sendingKeyRef = useRef<string | undefined>(undefined);
   const promotedKeyRef = useRef<string | undefined>(undefined);
+  const settledClearKeyRef = useRef<string | undefined>(undefined);
   const historyRef = useRef<{ index: number; draft: string } | null>(null);
   const [recallingHistory, setRecallingHistory] = useState(false);
-  const updateText = useCallback((next: string | ((prev: string) => string)) => {
+  const updateText = useCallback((next: string | ((prev: string) => string), options?: { skipPersist?: boolean }) => {
+    settledClearKeyRef.current = options?.skipPersist ? draftKeyRef.current : undefined;
     historyRef.current = null;
     setRecallingHistory(false);
     setText(next);
@@ -158,6 +160,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       setNotice(undefined);
       return;
     }
+    if (settledClearKeyRef.current === draftKey && text === "") return;
     writeChatDraft(draftKey, { text });
   }, [draftKey, text, updateText]);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -361,7 +364,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       try {
         const sentChatId = await state.schedule(later[1], later[2]?.trim() || undefined, { chat: submittedChat, onStarted });
         if (settleSubmittedDraft(sentChatId)) {
-          if (textRef.current === submittedText) updateText("");
+          if (textRef.current === submittedText) updateText("", { skipPersist: true });
           setNotice(undefined);
           refocusIfKept();
         }
@@ -413,7 +416,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       if (stillViewingTarget) {
         setSavingSkill(false);
         // Only clear the draft if the user hasn't started typing a follow-up while uploads/send ran (#119).
-        if (textRef.current === submittedText) updateText("");
+        if (textRef.current === submittedText) updateText("", { skipPersist: true });
         setPictures((list) => {
           const kept: Picture[] = [];
           for (const picture of list) {

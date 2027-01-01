@@ -443,7 +443,9 @@ ${entries.join("\n")}
       TMPDIR: os.tmpdir(),
       // What Windows programs expect to find; Playwright's browsers are under LOCALAPPDATA.
       ...(windows ? { SystemRoot: system, TEMP: os.tmpdir(), TMP: os.tmpdir(), USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),
-      OMG_HOME: path.join(home, ".ohmygame"),
+      // Keep OMG_HOME distinct from `$HOME/.ohmygame` so `own_home()` assigns an isolated desktop instance ID
+      // and local packaging never collides with an already-running OhMyGame.app on the developer's machine.
+      OMG_HOME: path.join(temp, "omg-home"),
       OMG_KEYCHAIN: "file",
       OMG_LAN_ADDRESS: "127.0.0.1",
       OMG_NO_BROWSER: "1",
