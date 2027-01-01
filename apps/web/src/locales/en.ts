@@ -1970,6 +1970,7 @@ export default {
     todoCount: "{{done}} of {{count}} done",
     queueSteer: "Steer",
     queueStopAndSend: "Stop & send",
+    steeredBadge: "Steered",
     queueSendNowTitle: "Stop the current turn and send this next",
     queueSendNowSteerTitle: "The agent reads it after its current step",
     queueRemove: "Remove queued message",

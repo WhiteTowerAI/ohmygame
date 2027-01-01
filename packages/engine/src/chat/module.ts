@@ -932,6 +932,11 @@ export function chatModule(options: ChatOptions): EngineModule {
           document: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A project document file (such as docs/design.md) to send a copy of with the message" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (for agents that support it): the agent inspects and proposes a plan without modifying files; send again without it to carry the plan out" })),
           now: Type.Optional(Type.Boolean({ description: "While the agent is busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next" })),
+          delivery: Type.Optional(
+            Type.Union([Type.Literal("queue"), Type.Literal("steer"), Type.Literal("interrupt")], {
+              description: 'How to deliver while the agent is busy: "queue" (default, wait for next turn), "steer" (inject mid-turn when supported, otherwise queue safely without stopping), or "interrupt" (stop the active turn and go next)',
+            }),
+          ),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: effortInput,
           speed: speedInput,
@@ -944,6 +949,8 @@ export function chatModule(options: ChatOptions): EngineModule {
           let chat: Chat;
           try {
             await before;
+            if (input.now && input.delivery) throw new EngineError("invalid_input", "Pass either --delivery or --now, not both.");
+            const delivery = input.delivery ?? (input.now ? ("now" as const) : undefined);
             const root = await project(call.cwd);
             const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
             chats.assertWritable(root, found?.meta.id);
@@ -980,7 +987,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               // Format `@` mentions, canvas/skill hints, and panel context when dispatching to the receiving agent (after any queued agent switches).
               const turnContext = (usesMcp: boolean) =>
                 design + (control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp, context.plugins.snapshot())) + trailing(usesMcp);
-              const outgoing: Outgoing = { text: input.text, ...(explicitAgent ? { agent: explicitAgent } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
+              const outgoing: Outgoing = { text: input.text, ...(explicitAgent ? { agent: explicitAgent } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(delivery ? { delivery } : {}) };
               return outgoing;
             };
             sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
@@ -1244,16 +1251,29 @@ export function chatModule(options: ChatOptions): EngineModule {
         name: "chat_send_now",
         command: ["chat", "send-now"],
         agents: false,
-        summary: "Send a queued message now: into the agent's turn when it can take one (Pi), else stop the turn and send it next",
+        summary: "Send a queued message now: steer into the active turn when supported (Codex, Pi), else stop the turn and send it next",
         risk: "write",
         scope: "project",
         experimental: true,
         positional: ["id"],
-        input: Type.Object({ id: Type.String({ pattern: "^q[0-9]+$", description: "The queued message, as `omg chat show` lists it (q1)" }), chat: chatInput }),
+        input: Type.Object({
+          id: Type.String({ pattern: "^q[0-9]+$", description: "The queued message, as `omg chat show` lists it (q1)" }),
+          delivery: Type.Optional(
+            Type.Union([Type.Literal("steer"), Type.Literal("interrupt")], {
+              description: '"steer" injects into the active turn when supported without stopping (keeps it queued if unavailable); "interrupt" stops the active turn and sends next; omitted steers when supported else stops and sends',
+            }),
+          ),
+          chat: chatInput,
+        }),
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
-          const { queued: moved, steered } = await chats.sendNow(chat, input.id);
-          return { text: steered ? `Sent ${moved.id} into the turn: the agent reads it after its current step.` : `Stopping the turn; ${moved.id} goes next.`, data: { queued: moved, steered, chat: chat.summary() } };
+          const { queued: moved, steered } = await chats.sendNow(chat, input.id, input.delivery);
+          const text = steered
+            ? `Sent ${moved.id} into the turn: the agent reads it after its current step.`
+            : input.delivery === "steer"
+              ? `${moved.id} stayed in the queue: the turn could not take a mid-turn steer.`
+              : `Stopping the turn; ${moved.id} goes next.`;
+          return { text, data: { queued: moved, steered, chat: chat.summary() } };
         },
       }),
       defineEntry({

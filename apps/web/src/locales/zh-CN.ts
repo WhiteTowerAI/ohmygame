@@ -1971,6 +1971,7 @@ const zhCN: typeof en = {
     todoCount: "已完成 {{done}}/{{count}}",
     queueSteer: "插队引导",
     queueStopAndSend: "停止并发送",
+    steeredBadge: "步间追发",
     queueSendNowTitle: "停下这一轮，接着发这条",
     queueSendNowSteerTitle: "Agent 做完手上这一步就会看到",
     queueRemove: "移除排队中的消息",

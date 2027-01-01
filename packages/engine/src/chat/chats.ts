@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_CHAT_PERMISSION, UNTITLED_PROJECT, type ChatAnswer, type ChatChangedEvent, type ChatDelegateRef, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatUsage, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
+import { canSteerMessage, DEFAULT_CHAT_PERMISSION, queuedEffectiveOverrides, UNTITLED_PROJECT, type ChatAnswer, type ChatChangedEvent, type ChatDelegateRef, type ChatDelivery, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatImmediateDelivery, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatUsage, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
 import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
@@ -151,7 +151,7 @@ function removeStaging(dir: string): void {
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
 /** How long `stop()` waits for cooperative cancellation before forcing the hung agent process closed. */
-const STOP_FORCE_MS = 5_000;
+const STOP_FORCE_MS = 15_000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long an agent's list of models is kept before asking it again. */
 const MODELS_TTL_MS = 10 * 60_000;
@@ -170,7 +170,7 @@ export interface ChatOptions {
   /** More agents, as installed and bundled plugins declare them now (chat/agents.ts); the ones in `drivers` win. */
   more?: (home: string, snapshot?: PluginSnapshot) => Record<string, AgentDriver>;
   idleMs?: number;
-  /** How long `stop()` waits before closing a hung agent process; 5 s. */
+  /** How long `stop()` waits before closing a hung agent process; 15 s. */
   stopForceMs?: number;
   /** How often scheduled messages are looked at; 30 s. */
   laterTickMs?: number;
@@ -214,8 +214,8 @@ export interface Outgoing {
   document?: string;
   /** A turn in plan mode: the agent plans and changes nothing. */
   plan?: boolean;
-  /** While busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next. */
-  now?: boolean;
+  /** Busy-delivery policy: "queue" waits for next turn, "steer" injects mid-turn without stopping, "interrupt" stops and goes next, "now" is legacy steer-or-interrupt. */
+  delivery?: ChatDelivery | "now";
   /** True when this turn was dispatched via `chat_delegate` (disables auto-continue scheduling). */
   delegated?: boolean;
 }
@@ -1715,8 +1715,9 @@ export class Chats {
     // A message to an archived chat brings it back.
     if (chat.meta.archived) await this.archive(chat, false);
     if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
+      const delivery = message.delivery ?? "queue";
       let into: Promise<TurnResult> | undefined;
-      if (message.now) {
+      if (delivery === "steer" || delivery === "now") {
         const steered = await this.#trySteer(chat, message);
         if (steered) {
           this.onClearLimit?.(chat);
@@ -1728,8 +1729,11 @@ export class Chats {
         }
       }
       if (!into && (chat.turn || chat.settling || chat.handoff || chat.queue.length)) {
-        // Sent now into the turn running (`sendNow`): it ends with that turn.
-        into = (await this.#wait(chat, message, progress, signal, placed, { front: Boolean(message.now) }))?.into;
+        const interrupt = delivery === "interrupt" || delivery === "now";
+        // Sent now into the turn running (`sendNow`): it ends with that turn; otherwise use any updated queued message.
+        const waited = await this.#wait(chat, message, progress, signal, placed, { front: interrupt });
+        if ("into" in waited) into = waited.into;
+        else message = waited.message;
       }
       if (into) {
         if (signal.aborted) {
@@ -1940,7 +1944,7 @@ export class Chats {
    * result of the turn it was sent into instead, when it was (`sendNow`). With `front`, jumps to the head of the queue
    * and stops the active turn so it goes next.
    */
-  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void, options?: { front?: boolean }): Promise<{ into: Promise<TurnResult> } | undefined> {
+  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void, options?: { front?: boolean }): Promise<{ into: Promise<TurnResult> } | { message: Outgoing }> {
     return new Promise((resolve, reject) => {
       if (signal.aborted) {
         placed?.();
@@ -1957,11 +1961,13 @@ export class Chats {
         ...(message.model ? { model: message.model } : {}),
         ...(message.effort ? { effort: message.effort } : {}),
         ...(message.speed ? { speed: message.speed } : {}),
+        ...(message.plan ? { plan: true as const } : {}),
+        ...(message.skill ? { skill: true as const } : {}),
         at: new Date().toISOString(),
         message,
         release: (go) => {
           signal.removeEventListener("abort", cancel);
-          if (go === true) resolve(undefined);
+          if (go === true) resolve({ message: waiting.message });
           // Wrapped: a promise resolved with a promise would wait for it.
           else if (go) resolve({ into: go });
           else reject(new EngineError("failed", "Taken out of the queue before it was sent.", { reason: "unqueued" }));
@@ -2019,22 +2025,21 @@ export class Chats {
     return queuedOf(gone);
   }
 
+  #hasBlockingPrompt(chat: Chat): boolean {
+    if (chat.confirms.size > 0) return true;
+    for (const id of chat.questions.keys()) {
+      const item = chat.items.get(id);
+      if (item?.kind === "questions" && !item.async) return true;
+    }
+    return false;
+  }
+
   #canSteer(chat: Chat, message: Outgoing): boolean {
     const turn = chat.turn;
     const session = chat.agent?.session;
-    // A slash command, a message in plan mode, or one that switches agent/model/effort/speed or saves a Skill, makes a turn of its own.
-    return Boolean(
-      turn &&
-        !turn.stopWanted &&
-        session?.steer &&
-        !/^\s*\//.test(message.text) &&
-        !message.plan &&
-        !message.skill &&
-        !message.model &&
-        !message.effort &&
-        !message.speed &&
-        !(message.agent && message.agent !== chat.meta.agent),
-    );
+    // Active read-only plan turns, blocking confirmation/question prompts, slash commands, plan/Skill messages,
+    // and agent/model/effort/speed switches all require their own turn.
+    return Boolean(turn && !turn.stopWanted && !turn.plan && session?.steer && !this.#hasBlockingPrompt(chat) && canSteerMessage(chat.meta.agent, message));
   }
 
   /**
@@ -2088,32 +2093,58 @@ export class Chats {
   }
 
   /**
-   * Sends a queued message now. An agent that reads messages between its steps (`steer`) gets it in the turn
-   * running; otherwise it moves to the front and the turn stops, so it goes as soon as the agent stops.
+   * Sends a queued message now. With `delivery: "steer"`, injects into the active turn when eligible without ever
+   * stopping it (leaving the item queued if ineligible or refused). With `delivery: "interrupt"`, stops the active
+   * turn and puts the message next. When `delivery` is omitted, steers when eligible else stops and sends next.
    */
-  async sendNow(chat: Chat, id: string): Promise<{ queued: ChatQueued; steered: boolean }> {
+  async sendNow(chat: Chat, id: string, delivery?: ChatImmediateDelivery): Promise<{ queued: ChatQueued; steered: boolean }> {
     const index = chat.queue.findIndex((waiting) => waiting.id === id);
     if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
-    const [waiting] = chat.queue.splice(index, 1);
-    if (this.#canSteer(chat, waiting!.message)) {
+    const waiting = chat.queue[index]!;
+    const effectiveOverrides = queuedEffectiveOverrides(chat.meta, chat.visibleQueue(), index + (chat.handoff ? 1 : 0));
+    const { agent: _a, model: _m, effort: _e, speed: _s, ...baseMessage } = waiting.message;
+    const effectiveMessage: Outgoing = { ...baseMessage, ...effectiveOverrides };
+    const steerable = delivery !== "interrupt" && this.#canSteer(chat, effectiveMessage);
+    if (delivery === "steer" && !steerable) {
+      return { queued: queuedOf(waiting), steered: false };
+    }
+    chat.queue.splice(index, 1);
+    if (steerable) {
       this.#publishQueue(chat);
-      const steered = await this.#trySteer(chat, waiting!.message);
+      const steered = await this.#trySteer(chat, effectiveMessage);
       if (steered) {
-        waiting!.release(steered.into);
-        return { queued: queuedOf(waiting!), steered: true };
+        waiting.release(steered.into);
+        return { queued: queuedOf(waiting), steered: true };
       }
-      if (waiting!.cancelled) {
+      if (waiting.cancelled) {
         if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
-        return { queued: queuedOf(waiting!), steered: false };
+        return { queued: queuedOf(waiting), steered: false };
+      }
+      if (delivery === "steer") {
+        chat.queue.splice(Math.min(index, chat.queue.length), 0, waiting);
+        this.#publishQueue(chat);
+        if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
+        return { queued: queuedOf(waiting), steered: false };
       }
     }
-    chat.queue.unshift(waiting!);
+    if (index > 0) {
+      waiting.message = effectiveMessage;
+      if (effectiveOverrides.agent) waiting.agent = effectiveOverrides.agent;
+      else delete waiting.agent;
+      if (effectiveOverrides.model) waiting.model = effectiveOverrides.model;
+      else delete waiting.model;
+      if (effectiveOverrides.effort) waiting.effort = effectiveOverrides.effort;
+      else delete waiting.effort;
+      if (effectiveOverrides.speed) waiting.speed = effectiveOverrides.speed;
+      else delete waiting.speed;
+    }
+    chat.queue.unshift(waiting);
     this.#publishQueue(chat);
     // The turn may have ended while the agent was asked; then nothing else lets the queue move.
     if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
     // When no turn runs, one is settling or starting, and the queue moves on when it ends.
     else this.stop(chat);
-    return { queued: queuedOf(waiting!), steered: false };
+    return { queued: queuedOf(waiting), steered: false };
   }
 
   #publishQueue(chat: Chat): void {
@@ -2355,6 +2386,9 @@ export class Chats {
     const folded = foldedItems(chat.items.values());
     const item = chat.items.get(id);
     if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
+    if (item.steered) {
+      throw new EngineError("invalid_input", "Mid-turn steered messages share their parent turn's checkpoint and can't be edited on their own; edit the message that started the turn instead.");
+    }
     this.assertWritable(chat.project, chat.meta.id);
     if ((this.#parentReservations.get(key(chat.project, chat.meta.id)) ?? 0) > 0) {
       throw new EngineError("conflict", "This chat has active delegated workers; wait for them or stop them before editing earlier messages.");
@@ -2366,7 +2400,7 @@ export class Chats {
     for (const changes of visible.filter((each) => Number(each.id) > Number(id) && each.kind === "changes" && !each.undone).reverse()) await this.undo(chat, changes.id, "undo", conflicts);
     await this.#closeAgent(chat);
     const earlier = visible.filter((each) => Number(each.id) < Number(id));
-    // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
+    // A message from before turns were noted has no point to fork at.
     // When switching agents at the rewind point, #switchAgent builds the fresh handoff for the new agent instead.
     const from = switching ? {} : chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, CHECK_FILES, this.#who(chat)) } : {};
     chat.meta.session = null;
@@ -2412,8 +2446,8 @@ export class Chats {
     if (!chat.items.has(id) || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no item ${id}; \`omg chat show\` lists them.`);
     if (chat.turn || chat.settling || chat.handoff) throw new EngineError("conflict", "The agent is working in this chat; branch once its turn ends.", { next: `omg chat stop --chat ${chat.meta.id}` });
     const visible = [...chat.items.values()].filter((each) => !folded.has(each.id) && each.kind !== "rewound");
-    // Turns start at the messages noted as starting one; a chat from before they were noted, at every message.
-    const starts = (each: ChatItem) => each.kind === "user" && (chat.turns.size === 0 || chat.turns.has(each.id));
+    // Turns start at the messages noted as starting one; a chat from before they were noted, at every non-steered user message.
+    const starts = (each: ChatItem) => each.kind === "user" && !each.steered && (chat.turns.size === 0 || chat.turns.has(each.id));
     const at = visible.findIndex((each) => each.id === id);
     const next = visible.findIndex((each, index) => index > at && starts(each));
     const kept = next < 0 ? visible : visible.slice(0, next);
@@ -3805,7 +3839,7 @@ export function reconcileMediaFiles(
   return result;
 }
 
-function queuedOf({ id, text, images, files, folders, agent, model, effort, speed, at }: ChatQueued): ChatQueued {
+function queuedOf({ id, text, images, files, folders, agent, model, effort, speed, plan, skill, at }: ChatQueued): ChatQueued {
   return {
     id,
     text,
@@ -3816,6 +3850,8 @@ function queuedOf({ id, text, images, files, folders, agent, model, effort, spee
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(speed ? { speed } : {}),
+    ...(plan ? { plan } : {}),
+    ...(skill ? { skill } : {}),
     at,
   };
 }
