@@ -161,9 +161,16 @@ function sendWithProxy(url: URL, init: RequestInit | undefined, bypassList: read
   return fetch(url, { ...init, dispatcher: agent } as RequestInit);
 }
 
+/** Whether `cause` (or its immediate `Error.cause`) is a `TimeoutError`. */
+export function isTimeoutError(cause: unknown): boolean {
+  if (cause instanceof Error && cause.name === "TimeoutError") return true;
+  const inner = (cause as { cause?: unknown } | undefined)?.cause;
+  return inner instanceof Error && inner.name === "TimeoutError";
+}
+
 /** Unwraps Node/undici `fetch failed` errors to their underlying cause and hides any proxy password. */
 export function fetchErrorReason(cause: unknown, timeoutText = "timed out"): string {
-  if ((cause as Error | undefined)?.name === "TimeoutError") return timeoutText;
+  if (isTimeoutError(cause)) return timeoutText;
   const inner = (cause as { cause?: { message?: string; code?: string; errors?: { message?: string; code?: string }[] } } | undefined)?.cause;
   const nested = inner?.errors?.find((item) => item?.message || item?.code);
   const raw = nested?.message || nested?.code || inner?.message || inner?.code || (cause instanceof Error ? cause.message : String(cause));
@@ -344,6 +351,25 @@ export async function readResponseBytes(response: Response, maxBytes: number, la
 /** Reads a UTF-8 response body via streaming while enforcing a hard `maxBytes` cap. */
 export async function readResponseText(response: Response, maxBytes: number, label?: string): Promise<string> {
   return new TextDecoder().decode(await readResponseBytes(response, maxBytes, label));
+}
+
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+
+/**
+ * Reads and parses a bounded JSON error body, returning `undefined` on malformed or oversized payloads while
+ * propagating aborted or timed-out reads so callers never mask cancellation or timeout as an HTTP status error.
+ */
+export async function readErrorJson<T = unknown>(
+  response: Response,
+  signal?: AbortSignal,
+  maxBytes = MAX_ERROR_BODY_BYTES,
+): Promise<T | undefined> {
+  try {
+    return JSON.parse(await readResponseText(response, maxBytes, "The error response")) as T;
+  } catch (cause) {
+    if (signal?.aborted || isTimeoutError(cause)) throw cause;
+    return undefined;
+  }
 }
 
 export const RETRYABLE_HTTP_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504]);

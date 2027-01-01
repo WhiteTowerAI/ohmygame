@@ -12,7 +12,9 @@ const API = "https://api.meshy.ai/openapi/v2";
 const KEY = { authorization: "Bearer {{secret:apiKey}}" };
 const POLL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const RECEIPTS_DIR = "pending-tasks";
 const RIGS_DIR = "rigs";
@@ -229,7 +231,7 @@ async function runTrackedTask(host, { key, submit, label, sendMessage, after, ke
 async function downloadGlb(host, url) {
   if (typeof url !== "string" || !url.startsWith("https://")) throw Object.assign(new Error("Meshy finished without a GLB"), { terminal: true });
   host.progress("Downloading");
-  const response = await host.fetch(url, { ...POLL_FETCH, signal: host.signal });
+  const response = await host.fetch(url, { ...DOWNLOAD_FETCH, signal: host.signal });
   if (!response.ok) throw Object.assign(new Error(`Could not download Meshy's model (HTTP ${response.status})`), { status: response.status });
   return Buffer.from(await response.arrayBuffer());
 }

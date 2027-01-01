@@ -13,7 +13,7 @@ import { ENDPOINT_FILE } from "@omg/protocol";
 import type { CloudClient } from "../account/cloud-client.ts";
 import type { AccountState } from "../account/state.ts";
 import { EngineError } from "../core/errors.ts";
-import { fetchErrorReason, netFetch } from "../core/network.ts";
+import { fetchErrorReason, isTimeoutError, netFetch } from "../core/network.ts";
 import { GATEWAY_PATH } from "../relay-catalog/project.ts";
 import { type RelayCredentials, type StoredRelayCredential } from "./credentials.ts";
 import {
@@ -243,10 +243,9 @@ export class Gateway {
       }
       return response;
     } catch (cause) {
-      if (cause instanceof EngineError) throw cause;
+      if (cause instanceof EngineError && !(cause.code === "cancelled" && isTimeoutError(signal?.reason))) throw cause;
       if (signal?.aborted) {
-        const isTimeout = cause instanceof Error && cause.name === "TimeoutError";
-        throw isTimeout
+        throw isTimeoutError(signal.reason) || isTimeoutError(cause)
           ? new EngineError("unavailable", "OhMyGame's model relay took too long to answer.", { retryable: true })
           : new EngineError("cancelled", "Cancelled.");
       }

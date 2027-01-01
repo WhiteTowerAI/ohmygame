@@ -9,6 +9,7 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { CloudClient } from "../packages/engine/src/account/cloud-client.ts";
 import { AccountState } from "../packages/engine/src/account/state.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
+import { EngineError } from "../packages/engine/src/core/errors.ts";
 import { accountEntries, fetchWithTokenRetry, type Account } from "../packages/engine/src/account/module.ts";
 import { startEngine, type AccountAccess, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud, type FakeAuth } from "./fakes.ts";
@@ -749,4 +750,222 @@ test("Cloud distinguishes declined payments and exhausted daily credits from tra
   await expect(cloud.getCloudJob("job")).rejects.toMatchObject({ reason, retryable: false, message: expect.stringMatching(/daily 3D/i) });
   reason = "rate_limited";
   await expect(cloud.getCloudJob("job")).rejects.toMatchObject({ code: "unavailable", reason, retryable: true });
+});
+
+test("CloudClient.getCloudJobResult classifies header/stream timeouts, caller cancels, oversize caps, empty bodies, error-body cancels, network resets, and post-read session switches", async () => {
+  const hangingStream = (
+    signal: AbortSignal | null | undefined,
+    onAbortError: () => unknown,
+    firstChunk?: Uint8Array,
+    onPullAfterFirst?: () => void,
+  ) => {
+    let sentFirst = false;
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        signal?.addEventListener("abort", () => controller.error(onAbortError()), { once: true });
+      },
+      pull(controller) {
+        if (!sentFirst && firstChunk) {
+          sentFirst = true;
+          controller.enqueue(firstChunk);
+          return;
+        }
+        onPullAfterFirst?.();
+      },
+    });
+  };
+
+  let handler: typeof fetch = async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  const cloud = new CloudClient({
+    config: new Config(home, { "cloud.url": "https://cloud.invalid" }),
+    account: { user: () => ({ id: "pat", name: "Pat" }), accessToken: async () => "access" },
+    fetch: (input, init) => handler(input, init),
+  });
+
+  // Happy path returns streamed bytes.
+  expect(await cloud.getCloudJobResult("job-ok", { maxBytes: 16, timeoutMs: 500 })).toEqual(new Uint8Array([1, 2, 3]));
+
+  // (a) Timeout before headers -> unavailable + retryable + resume hint.
+  handler = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+    });
+  await expect(cloud.getCloudJobResult("job-hdr-to", { maxBytes: 16, timeoutMs: 40 })).rejects.toMatchObject({
+    code: "unavailable",
+    retryable: true,
+    message: expect.stringMatching(/timed out.*resume the existing job/i),
+  });
+
+  // (b) Timeout mid-body stream when stream throws TypeError("terminated") after timeout aborts -> same timeout error.
+  handler = async (_input, init) =>
+    new Response(hangingStream(init?.signal, () => new TypeError("terminated"), new Uint8Array([1, 2])), { status: 200 });
+  await expect(cloud.getCloudJobResult("job-stream-to", { maxBytes: 16, timeoutMs: 40 })).rejects.toMatchObject({
+    code: "unavailable",
+    retryable: true,
+    message: expect.stringMatching(/timed out.*resume the existing job/i),
+  });
+
+  // (c1) Caller cancel before headers (deterministic barrier) -> cancelled.
+  const cancelBeforeHeaders = new AbortController();
+  handler = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new TypeError("terminated")), { once: true });
+      cancelBeforeHeaders.abort();
+    });
+  await expect(
+    cloud.getCloudJobResult("job-cancel-hdr", { signal: cancelBeforeHeaders.signal, maxBytes: 16, timeoutMs: 5_000 }),
+  ).rejects.toMatchObject({ code: "cancelled", message: "Cancelled." });
+
+  // (c2) Caller cancel mid-body stream (deterministic pull barrier) -> cancelled.
+  const cancelMidStream = new AbortController();
+  handler = async (_input, init) =>
+    new Response(
+      hangingStream(init?.signal, () => new TypeError("terminated"), new Uint8Array([1, 2]), () => cancelMidStream.abort()),
+      { status: 200 },
+    );
+  await expect(
+    cloud.getCloudJobResult("job-cancel-stream", { signal: cancelMidStream.signal, maxBytes: 16, timeoutMs: 5_000 }),
+  ).rejects.toMatchObject({ code: "cancelled", message: "Cancelled." });
+
+  // (c3) Caller cancel while streaming a non-2xx error body -> cancelled (not masked as HTTP failed).
+  const cancelErrBody = new AbortController();
+  handler = async (_input, init) =>
+    new Response(
+      hangingStream(init?.signal, () => new TypeError("terminated"), new Uint8Array([0x7b]), () => cancelErrBody.abort()),
+      { status: 403 },
+    );
+  await expect(
+    cloud.getCloudJobResult("job-cancel-err", { signal: cancelErrBody.signal, maxBytes: 16, timeoutMs: 5_000 }),
+  ).rejects.toMatchObject({ code: "cancelled", message: "Cancelled." });
+
+  // (c4) Non-2xx error body throwing TimeoutError directly -> unavailable + retryable (not masked as HTTP failed).
+  handler = async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new DOMException("Timed out", "TimeoutError"));
+        },
+      }),
+      { status: 403 },
+    );
+  await expect(cloud.getCloudJobResult("job-err-timeout", { maxBytes: 16, timeoutMs: 5_000 })).rejects.toMatchObject({
+    code: "unavailable",
+    retryable: true,
+    message: expect.stringMatching(/timed out.*resume the existing job/i),
+  });
+
+  // (d1) Oversized Content-Length -> failed, non-retryable.
+  handler = async () => new Response(new Uint8Array([1, 2]), { status: 200, headers: { "content-length": "1024" } });
+  await expect(cloud.getCloudJobResult("job-big-cl", { maxBytes: 16, timeoutMs: 500 })).rejects.toMatchObject({
+    code: "failed",
+    retryable: false,
+    message: expect.stringContaining("larger than 16 bytes"),
+  });
+
+  // (d2) Oversized chunked stream without Content-Length -> failed, non-retryable.
+  handler = async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(10));
+          controller.enqueue(new Uint8Array(10));
+          controller.close();
+        },
+      }),
+      { status: 200 },
+    );
+  await expect(cloud.getCloudJobResult("job-big-chunked", { maxBytes: 16, timeoutMs: 500 })).rejects.toMatchObject({
+    code: "failed",
+    retryable: false,
+    message: expect.stringContaining("larger than 16 bytes"),
+  });
+
+  // (d3) Empty 204 / zero-byte body -> unavailable + retryable + resume hint (never saves empty file).
+  handler = async () => new Response(null, { status: 204 });
+  await expect(cloud.getCloudJobResult("job-empty", { maxBytes: 16, timeoutMs: 500 })).rejects.toMatchObject({
+    code: "unavailable",
+    retryable: true,
+    message: expect.stringMatching(/empty 3D model.*resume the existing job/i),
+  });
+
+  // (e) Mid-stream network reset (ECONNRESET) -> unavailable, retryable, resume hint.
+  handler = async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+        },
+      }),
+      { status: 200 },
+    );
+  await expect(cloud.getCloudJobResult("job-reset", { maxBytes: 16, timeoutMs: 500 })).rejects.toMatchObject({
+    code: "unavailable",
+    retryable: true,
+    message: expect.stringMatching(/ECONNRESET.*resume the existing job/i),
+  });
+
+  // Account switch AFTER headers pass (highWaterMark: 0 defers pull until readResponseBytes calls reader.read()).
+  let switchedAfterHeaders = false;
+  handler = async () => {
+    let pulled = false;
+    const response = new Response(
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (!pulled) {
+              pulled = true;
+              switchedAfterHeaders = true;
+              cloud.bumpGeneration();
+              controller.enqueue(new Uint8Array([1, 2]));
+              return;
+            }
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      { status: 200 },
+    );
+    expect(switchedAfterHeaders).toBe(false);
+    return response;
+  };
+  await expect(cloud.getCloudJobResult("job-switch", { maxBytes: 16, timeoutMs: 500 })).rejects.toMatchObject({
+    code: "auth_required",
+  });
+  expect(switchedAfterHeaders).toBe(true);
+
+  // requestAuthed preserves timeout classification when a caller-supplied AbortSignal.timeout fires during token acquisition.
+  const slowAuthCloud = new CloudClient({
+    config: new Config(home, { "cloud.url": "https://cloud.invalid" }),
+    account: {
+      user: () => ({ id: "pat", name: "Pat" }),
+      accessToken: (signal) =>
+        new Promise<string>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new EngineError("cancelled", "Cancelled.")), { once: true });
+        }),
+    },
+    fetch: () => Promise.reject(new Error("unreachable")),
+  });
+  await expect(slowAuthCloud.requestAuthed("/api/v1/me", {}, AbortSignal.timeout(30), 5_000)).rejects.toMatchObject({
+    code: "unavailable",
+    retryable: true,
+    message: expect.stringMatching(/took too long/i),
+  });
+
+  // Unconfigured cloud.url (non-retryable actionable error) is preserved even when caller passes an already-timed-out signal.
+  const unconfigured = new CloudClient({
+    config: new Config(home, { "cloud.url": "" }),
+    account: { user: () => ({ id: "pat", name: "Pat" }), accessToken: async () => "access" },
+  });
+  await expect(
+    unconfigured.getCloudJobResult("job-unconfigured", {
+      signal: AbortSignal.abort(new DOMException("deadline", "TimeoutError")),
+      maxBytes: 16,
+    }),
+  ).rejects.toMatchObject({
+    code: "unavailable",
+    retryable: false,
+    next: "omg config set cloud.url <url>",
+  });
 });

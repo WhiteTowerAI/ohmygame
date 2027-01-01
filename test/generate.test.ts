@@ -1024,6 +1024,17 @@ export default [{
           res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data" }).end();
           return;
         }
+        if (reqUrl.pathname === "/files/reset") {
+          res.writeHead(200, { "content-type": "image/png", "content-length": "1000" });
+          res.flushHeaders();
+          res.write(Buffer.from([1, 2, 3]), () => res.destroy());
+          return;
+        }
+        if (reqUrl.pathname === "/files/oversize") {
+          res.writeHead(200, { "content-type": "image/png", "content-length": String(100 * 1024 * 1024) });
+          res.end();
+          return;
+        }
         res.setHeader("content-type", "application/json");
         if (reqUrl.pathname === "/v1/chat/completions") {
           if (body.includes("wrapped-data-uri")) {
@@ -1042,6 +1053,14 @@ export default [{
         if (reqUrl.pathname === "/v1/images/generations") {
           if (body.includes("redirect-ssrf")) {
             res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/redirect` }] }));
+            return;
+          }
+          if (body.includes("stream-reset")) {
+            res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/reset` }] }));
+            return;
+          }
+          if (body.includes("stream-oversize")) {
+            res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/oversize` }] }));
             return;
           }
           res.end(JSON.stringify({ data: [{ url: "http://169.254.169.254/latest/meta-data" }] }));
@@ -1080,6 +1099,12 @@ export default [{
         });
         await expect(client().run("gen_video", { prompt: "poll-redirect-ssrf", model: "guard-relay/ssrf-vid" })).rejects.toMatchObject({
           body: { code: "failed", message: expect.stringContaining("invalid download URL") },
+        });
+        await expect(client().run("gen_image", { prompt: "stream-reset", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "unavailable", retryable: true, message: expect.stringContaining("Couldn't download from Guard Relay") },
+        });
+        await expect(client().run("gen_image", { prompt: "stream-oversize", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "failed", retryable: false, message: expect.stringContaining("too large") },
         });
       } finally {
         badServer.close();

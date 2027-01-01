@@ -4866,7 +4866,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(retextured.fetchOpts[0]!.retries).toBeUndefined();
     expect(retextured.fetchOpts[1]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/status", method: "POST", timeoutMs: 60_000, retries: 3 });
     expect(retextured.fetchOpts[2]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/download", method: "POST", timeoutMs: 60_000, retries: 3 });
-    expect(retextured.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u-tex/textured.glb", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(retextured.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u-tex/textured.glb", method: "GET", timeoutMs: 300_000, retries: 3 });
     expect(retextured.saved[0]).toMatch(/^rodin-retexture-\d+\.glb$/);
     expect((await sent("hyper3d", "retexture", { file: "hero.obj", image: "ref.png" }, () => json({}), files)).failed).toContain(".glb");
 
@@ -4899,6 +4899,9 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(submitIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
     expect(downloadAuth).toBeNull();
     expect(made.requests[0]).toEqual({ url: `${voxaApi}/text-to-3d`, method: "POST", body: { prompt: "brass lantern", mode: "mesh" } });
+    expect(made.fetchOpts[0]).toEqual({ url: `${voxaApi}/text-to-3d`, method: "POST", timeoutMs: 60_000 });
+    expect(made.fetchOpts[1]).toEqual({ url: `${voxaApi}/tasks/vx-1?wait=20`, method: "GET", timeoutMs: 60_000 });
+    expect(made.fetchOpts[2]).toEqual({ url: cdnGlb, method: "GET", timeoutMs: 300_000, retries: 3 });
     expect(made.saved[0]).toMatch(/^voxa3d-mesh-\d+\.glb$/);
     expect(made.result).toEqual({ text: "Made it with Voxa3D (mesh):", data: { mode: "mesh", task: "vx-1", modelId: "mdl-1" } });
 
@@ -5181,6 +5184,8 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(video.requests[1]).toEqual({ url: "https://openrouter.ai/api/v1/videos", method: "POST", body: { model: "google/veo-3.1", prompt: "the knight runs", duration: 4, resolution: "720p", aspect_ratio: "16:9", input_references: [expect.objectContaining({ type: "image_url" }), expect.objectContaining({ type: "image_url" })] } });
     // A failed status check is tried again; the video comes from OpenRouter, not the other address it gave.
     expect(video.requests.map((request) => request.url).slice(2)).toEqual(["https://openrouter.ai/api/v1/videos/job-1", "https://openrouter.ai/api/v1/videos/job-1", "https://openrouter.ai/api/v1/videos/job-1/content"]);
+    expect(video.fetchOpts[2]).toMatchObject({ url: "https://openrouter.ai/api/v1/videos/job-1", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(video.fetchOpts[3]).toMatchObject({ url: "https://openrouter.ai/api/v1/videos/job-1/content", method: "GET", timeoutMs: 300_000, retries: 3 });
     expect(video.saved[0]).toMatch(/^veo-3\.1-\d+\.mp4$/);
 
     const frames = await sent("openrouter", "video", { prompt: "waves", images: ["a.png"] }, (url) => (url.endsWith("/models") ? json(catalog) : json({})));
@@ -5323,7 +5328,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(volc.failed).toBeUndefined();
     expect(volc.fetchOpts[0]).toEqual({ url: "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks", method: "POST", timeoutMs: 60_000 });
     expect(volc.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(volc.fetchOpts[2]).toMatchObject({ url: "https://cdn.example/v.mp4", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(volc.fetchOpts[2]).toMatchObject({ url: "https://cdn.example/v.mp4", method: "GET", timeoutMs: 300_000, retries: 3 });
 
     // MiniMax: recovers from transient 502 during poll; POST creation has timeoutMs only.
     let mmPolls = 0;
@@ -5335,7 +5340,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(mm.failed).toBeUndefined();
     expect(mm.fetchOpts[0]).toEqual({ url: "https://api.minimax.io/v2/video_generation", method: "POST", timeoutMs: 60_000 });
     expect(mm.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(mm.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(mm.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 300_000, retries: 3 });
 
     // fal: recovers from transient 502 during status poll and response fetch; POST creation has timeoutMs only.
     const falQueue = "https://queue.fal.run/fal-ai/flux/requests/r-502";
@@ -5350,7 +5355,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(falRun.fetchOpts[0]).toEqual({ url: "https://queue.fal.run/fal-ai/flux/schnell", method: "POST", timeoutMs: 60_000 });
     expect(falRun.fetchOpts[1]).toMatchObject({ url: `${falQueue}/status`, method: "GET", timeoutMs: 60_000, retries: 3 });
     expect(falRun.fetchOpts[2]).toMatchObject({ url: falQueue, method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(falRun.fetchOpts[3]).toMatchObject({ url: "https://v3.fal.media/files/ship.png", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(falRun.fetchOpts[3]).toMatchObject({ url: "https://v3.fal.media/files/ship.png", method: "GET", timeoutMs: 300_000, retries: 3 });
 
     // Meshy, Tripo, Hyper3D: recover from transient 502 during poll; POST creation has timeoutMs only.
     let meshyPolls = 0;
@@ -5363,7 +5368,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(meshyRun.fetchOpts[0]).toMatchObject({ method: "POST", timeoutMs: 60_000 });
     expect(meshyRun.fetchOpts[0]!.retries).toBeUndefined();
     expect(meshyRun.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(meshyRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(meshyRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 300_000, retries: 3 });
 
     let tripoPolls = 0;
     const tripoRun = await sent("tripo", "model", { prompt: "a crate" }, (url, init) => {
@@ -5375,7 +5380,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(tripoRun.fetchOpts[0]).toMatchObject({ method: "POST", timeoutMs: 60_000 });
     expect(tripoRun.fetchOpts[0]!.retries).toBeUndefined();
     expect(tripoRun.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(tripoRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(tripoRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 300_000, retries: 3 });
 
     let hyperPolls = 0;
     const hyperRun = await sent("hyper3d", "model", { prompt: "a crate" }, (url) => {
@@ -5389,7 +5394,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(hyperRun.fetchOpts[0]!.retries).toBeUndefined();
     expect(hyperRun.fetchOpts[1]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/status", method: "POST", timeoutMs: 60_000, retries: 3 });
     expect(hyperRun.fetchOpts[2]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/download", method: "POST", timeoutMs: 60_000, retries: 3 });
-    expect(hyperRun.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u/model.glb", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(hyperRun.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u/model.glb", method: "GET", timeoutMs: 300_000, retries: 3 });
   });
 
   /** Reads all per-key receipt JSON files under `<dir>/pending-tasks/`. */

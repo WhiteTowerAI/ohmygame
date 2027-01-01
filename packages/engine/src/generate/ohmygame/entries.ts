@@ -11,8 +11,8 @@ import { Type } from "typebox";
 import type { CloudClient } from "../../account/cloud-client.ts";
 import type { AccountState } from "../../account/state.ts";
 import { defineEntry, type Entry } from "../../core/entry.ts";
-import { EngineError } from "../../core/errors.ts";
-import { netFetch, readResponseBytes, ResponseTooLargeError } from "../../core/network.ts";
+import { classifyDownloadError, type DownloadErrorOptions, EngineError } from "../../core/errors.ts";
+import { isTimeoutError, netFetch, readErrorJson, readResponseBytes } from "../../core/network.ts";
 import { buildRelayErrorMeta, extractRelayErrorFields, recentRelayErrors, relayError } from "../../gateway/errors.ts";
 import { pictureType } from "../../image/picture.ts";
 import { projectRoot } from "../../project/module.ts";
@@ -43,7 +43,9 @@ const VIDEO_TIMEOUT_MS = 10 * 60_000;
 const AUDIO_TIMEOUT_MS = 3 * 60_000;
 const CLOUD_3D_POLL_MS = 2_000;
 const CLOUD_3D_TIMEOUT_MS = 10 * 60_000;
+const MEDIA_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
+const RESUME_JOB_HINT = "Run the same request again to resume the existing job.";
 
 export interface RelayInvoker {
   relay(rest: string, init?: RequestInit, signal?: AbortSignal, beforeSend?: () => void): Promise<Response>;
@@ -71,7 +73,7 @@ function assertLiveRoutable(model: string, findModel: (id: string) => RelayModel
 
 /** Why polling stopped: the person cancelled, or we stopped waiting (the job goes on; the same request picks it up again). */
 function stopped(signal: AbortSignal): EngineError {
-  return signal.reason instanceof Error && signal.reason.name === "TimeoutError"
+  return isTimeoutError(signal.reason)
     ? new EngineError("unavailable", "OhMyGame is still working on it. Run the same request again to pick it up.", { retryable: true })
     : new EngineError("cancelled", "Cancelled.");
 }
@@ -104,7 +106,47 @@ async function saveGeneratedMediaFile(root: string, kind: "video" | "audio" | "3
   return file;
 }
 
-async function pictureFrom(answer: { data?: { b64_json?: unknown; url?: unknown }[] }, signal: AbortSignal): Promise<Buffer> {
+async function readMediaBytes(
+  response: Response,
+  maxBytes: number,
+  label: string,
+  options: Omit<DownloadErrorOptions, "target" | "tooLargeMessage">,
+): Promise<Buffer> {
+  const capLabel = label ? `${label[0]!.toUpperCase()}${label.slice(1)}` : label;
+  try {
+    const raw = await readResponseBytes(response, maxBytes, capLabel);
+    return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  } catch (cause) {
+    throw classifyDownloadError(cause, { target: label, ...options });
+  }
+}
+
+async function downloadMediaUrl(
+  url: string,
+  maxBytes: number,
+  label: string,
+  callerSignal: AbortSignal | undefined,
+  resumeHint?: string,
+): Promise<{ bytes: Buffer; response: Response }> {
+  const timeoutSignal = AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS);
+  const effective = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+  let response: Response;
+  try {
+    response = await netFetch(url, { signal: effective, redirect: "follow" });
+  } catch (cause) {
+    throw classifyDownloadError(cause, { target: label, callerSignal, timeoutSignal, resumeHint });
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new EngineError("failed", `Couldn't download ${label} (${response.status}).`, {
+      retryable: response.status === 429 || response.status >= 500,
+    });
+  }
+  const bytes = await readMediaBytes(response, maxBytes, label, { callerSignal, timeoutSignal, resumeHint });
+  return { bytes, response };
+}
+
+async function pictureFrom(answer: { data?: { b64_json?: unknown; url?: unknown }[] }, callerSignal: AbortSignal): Promise<Buffer> {
   const first = answer.data?.[0];
   if (typeof first?.b64_json === "string" && first.b64_json) {
     if (first.b64_json.length > Math.ceil(MAX_PICTURE_BYTES / 3) * 4) {
@@ -113,15 +155,7 @@ async function pictureFrom(answer: { data?: { b64_json?: unknown; url?: unknown 
     return Buffer.from(first.b64_json, "base64");
   }
   if (typeof first?.url === "string" && (first.url.startsWith("https://") || first.url.startsWith("http://127.0.0.1") || first.url.startsWith("http://localhost"))) {
-    const response = await netFetch(first.url, { signal, redirect: "follow" });
-    if (!response.ok) throw new EngineError("failed", `Couldn't download the picture (${response.status}).`);
-    try {
-      const bytes = await readResponseBytes(response, MAX_PICTURE_BYTES, "The picture OhMyGame's relay sent");
-      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    } catch (cause) {
-      if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
-      throw cause;
-    }
+    return (await downloadMediaUrl(first.url, MAX_PICTURE_BYTES, "the picture", callerSignal)).bytes;
   }
   throw new EngineError("failed", "OhMyGame's relay answered without a picture.");
 }
@@ -278,7 +312,7 @@ function imageEntry(
       }
       const answer = (await response.json().catch(() => undefined)) as { data?: { b64_json?: unknown; url?: unknown }[]; error?: unknown } | undefined;
       if (!response.ok) attachRelayFailure(home, accountState, model, response, answer, gateway.accountUrl());
-      const bytes = await pictureFrom(answer ?? {}, signal);
+      const bytes = await pictureFrom(answer ?? {}, context.signal);
       const type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "OhMyGame's relay sent something that isn't a PNG, JPEG or WebP picture.");
       const file = await saveGeneratedPicture(root, "ohmygame", "image", bytes, type);
@@ -373,17 +407,16 @@ function videoEntry(
         message?: string;
       }
 
-      const downloadDirect = async (urlStr: string): Promise<{ bytes: Buffer; ext: string }> => {
-        const res = await netFetch(urlStr, { signal, redirect: "follow" });
-        if (!res.ok) {
-          await res.body?.cancel().catch(() => {});
-          throw new EngineError("failed", `Couldn't download the video (${res.status}).`, {
-            retryable: res.status === 429 || res.status >= 500,
-          });
-        }
-        const raw = await readResponseBytes(res, MAX_MEDIA_BYTES, "The video OhMyGame's relay sent");
-        const ct = res.headers.get("content-type") ?? "";
-        return { bytes: Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength), ext: ct.includes("webm") ? "webm" : "mp4" };
+      const downloadDirect = async (urlStr: string, resumeHint?: string): Promise<{ bytes: Buffer; ext: string }> => {
+        const { bytes, response } = await downloadMediaUrl(
+          urlStr,
+          MAX_MEDIA_BYTES,
+          "the video",
+          context.signal,
+          resumeHint,
+        );
+        const ct = response.headers.get("content-type") ?? "";
+        return { bytes, ext: ct.includes("webm") ? "webm" : "mp4" };
       };
 
       const receipt = findReceipt(home, receiptKey);
@@ -398,6 +431,7 @@ function videoEntry(
       if (pending && !input.replaceSubmission) throw unknownVideoSubmission(pending);
       let remoteJobId = receipt?.remoteJobId;
       let submissionId: string | undefined;
+      let immediateDownloadUrl: string | undefined;
       let directBytes: Buffer | undefined;
       let directExt = "mp4";
 
@@ -468,9 +502,7 @@ function videoEntry(
             (immediateUrl.startsWith("https://") || immediateUrl.startsWith("http://127.0.0.1") || immediateUrl.startsWith("http://localhost")) &&
             (!status || status === "completed" || status === "succeeded")
           ) {
-            const downloaded = await downloadDirect(immediateUrl);
-            directBytes = downloaded.bytes;
-            directExt = downloaded.ext;
+            immediateDownloadUrl = immediateUrl;
           } else if (!remoteJobId) {
             throw new EngineError("failed", "OhMyGame's relay answered without a video or task ID.");
           }
@@ -481,6 +513,12 @@ function videoEntry(
           throw error;
         } finally {
           submittingVideos.delete(key);
+        }
+        if (immediateDownloadUrl) {
+          context.progress(`Downloading ${model} video`);
+          const downloaded = await downloadDirect(immediateDownloadUrl, remoteJobId ? RESUME_JOB_HINT : undefined);
+          directBytes = downloaded.bytes;
+          directExt = downloaded.ext;
         }
       } else {
         context.progress(`Resuming ${model} video job ${remoteJobId}`);
@@ -518,27 +556,50 @@ function videoEntry(
           await waitAbortablePoll(delayMs, signal);
         }
 
+        context.progress(`Downloading ${model} video`);
         if (
           typeof downloadUrl === "string" &&
           (downloadUrl.startsWith("https://") || downloadUrl.startsWith("http://127.0.0.1") || downloadUrl.startsWith("http://localhost"))
         ) {
-          const downloaded = await downloadDirect(downloadUrl);
+          const downloaded = await downloadDirect(downloadUrl, RESUME_JOB_HINT);
           directBytes = downloaded.bytes;
           directExt = downloaded.ext;
         } else {
-          const contentRes = await gateway.relay(`/videos/${encodeURIComponent(remoteJobId)}/content`, { method: "GET" }, signal);
-          if (!contentRes.ok) {
-            const errBody = await contentRes.json().catch(() => undefined);
-            attachRelayFailure(home, accountState, model, contentRes, errBody, gateway.accountUrl());
+          const downloadTimeout = AbortSignal.timeout(MEDIA_DOWNLOAD_TIMEOUT_MS);
+          const downloadSignal = AbortSignal.any([context.signal, downloadTimeout]);
+          const assertSession = cloud.pinSession();
+          let contentRes: Response;
+          try {
+            contentRes = await gateway.relay(`/videos/${encodeURIComponent(remoteJobId)}/content`, { method: "GET" }, downloadSignal);
+            if (!contentRes.ok) {
+              const errBody = await readErrorJson(contentRes, downloadSignal);
+              assertSession();
+              attachRelayFailure(home, accountState, model, contentRes, errBody, gateway.accountUrl());
+            }
+          } catch (cause) {
+            throw classifyDownloadError(cause, {
+              target: "the video",
+              callerSignal: context.signal,
+              timeoutSignal: downloadTimeout,
+              resumeHint: RESUME_JOB_HINT,
+            });
           }
-          const raw = await readResponseBytes(contentRes, MAX_MEDIA_BYTES, "The video OhMyGame's relay sent");
+          directBytes = await readMediaBytes(contentRes, MAX_MEDIA_BYTES, "the video", {
+            callerSignal: context.signal,
+            timeoutSignal: downloadTimeout,
+            resumeHint: RESUME_JOB_HINT,
+          });
+          assertSession();
           const ct = contentRes.headers.get("content-type") ?? "";
-          directBytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
           directExt = ct.includes("webm") ? "webm" : "mp4";
         }
       }
 
-      const file = await saveGeneratedMediaFile(root, "video", directExt, directBytes!);
+      if (!directBytes?.length) {
+        const suffix = remoteJobId ? ` ${RESUME_JOB_HINT}` : "";
+        throw new EngineError("unavailable", `OhMyGame's relay sent an empty video.${suffix}`, { retryable: true });
+      }
+      const file = await saveGeneratedMediaFile(root, "video", directExt, directBytes);
       deleteReceipt(home, receiptKey, (remoteJobId ?? submissionId)!);
       return {
         text: `Generated video with ${model}, on your OhMyGame subscription:`,
@@ -566,6 +627,7 @@ function audioEntry(
   home: string,
   accountState: AccountState | undefined,
   gateway: RelayInvoker,
+  cloud: CloudClient,
   models: readonly RelayModel[],
   findModel: (id: string) => RelayModel | undefined,
 ): Entry {
@@ -607,7 +669,9 @@ function audioEntry(
       const model = input.model ?? models[0]!.id;
       assertLiveRoutable(model, findModel);
       const format = input.format ?? byId.get(model)?.capabilities.formats?.[0];
-      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(AUDIO_TIMEOUT_MS)]);
+      const audioTimeout = AbortSignal.timeout(AUDIO_TIMEOUT_MS);
+      const signal = AbortSignal.any([context.signal, audioTimeout]);
+      const assertSession = cloud.pinSession();
       context.progress(`${model} is generating audio`);
       const response = await gateway.relay(
         "/audio/speech",
@@ -619,11 +683,24 @@ function audioEntry(
         signal,
       );
       if (!response.ok) {
-        const answer = await response.json().catch(() => undefined);
+        let answer: unknown;
+        try {
+          answer = await readErrorJson(response, signal);
+        } catch (cause) {
+          throw classifyDownloadError(cause, {
+            target: "the audio",
+            callerSignal: context.signal,
+            timeoutSignal: audioTimeout,
+          });
+        }
+        assertSession();
         attachRelayFailure(home, accountState, model, response, answer, gateway.accountUrl());
       }
-      const raw = await readResponseBytes(response, MAX_MEDIA_BYTES, "The audio OhMyGame's relay sent");
-      const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+      const bytes = await readMediaBytes(response, MAX_MEDIA_BYTES, "the audio", {
+        callerSignal: context.signal,
+        timeoutSignal: audioTimeout,
+      });
+      assertSession();
       const ext = audioFormat(bytes, response.headers.get("content-type"));
       if (!ext || (format && format !== ext)) {
         throw new EngineError("failed", "OhMyGame's relay sent invalid audio or an unexpected audio format.");
@@ -781,8 +858,11 @@ function cloud3DEntry(
         context.progress(`${model} is generating 3D (${job.status})`);
         await waitAbortablePoll(delayMs, signal);
       }
-      const download = await cloud.getCloudJobResult(remoteJobId, signal);
-      const raw = await readResponseBytes(download, MAX_MEDIA_BYTES, "The 3D model OhMyGame Cloud sent");
+      context.progress(`Downloading ${model} 3D model`);
+      const raw = await cloud.getCloudJobResult(remoteJobId, {
+        signal: context.signal,
+        maxBytes: MAX_MEDIA_BYTES,
+      });
       const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
       const file = await saveGeneratedMediaFile(root, "3d", "glb", bytes);
       deleteReceipt(home, receiptKey, remoteJobId);
@@ -803,7 +883,7 @@ export function buildOhMyGameMediaEntries(options: BuildOhMyGameMediaOptions): E
   return [
     ...(images.length ? [imageEntry(options.home, options.accountState, options.gateway, images, findModel)] : []),
     ...(videos.length ? [videoEntry(options.home, options.accountState, options.gateway, options.cloud, videos, findModel)] : []),
-    ...(audios.length ? [audioEntry(options.home, options.accountState, options.gateway, audios, findModel)] : []),
+    ...(audios.length ? [audioEntry(options.home, options.accountState, options.gateway, options.cloud, audios, findModel)] : []),
     ...(models3D.length ? [cloud3DEntry(options.home, options.cloud, options.accountState, models3D, findModel)] : []),
   ];
 }
