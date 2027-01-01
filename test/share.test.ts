@@ -13,7 +13,7 @@ import { unzipFile } from "../packages/engine/src/core/zip.ts";
 import { archiveCacheDir, projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { coverWebp } from "../packages/engine/src/share/cover.ts";
 import { stripImageMetadata } from "../packages/engine/src/share/media.ts";
-import { PENDING_INSTALL_MARKER, resolvePackageManager, validateArchivePaths } from "../packages/engine/src/share/pack.ts";
+import { buildEnv, createBuildOutputBuffer, PENDING_INSTALL_MARKER, resolvePackageManager, validateArchivePaths } from "../packages/engine/src/share/pack.ts";
 import { ensurePlayable } from "../packages/engine/src/project/web.ts";
 import { gameService, PRODUCTION_CLOUD, sharedManifest } from "../packages/engine/src/share/sdk.ts";
 
@@ -135,8 +135,121 @@ describe("building", () => {
     await buildGame(game, new AbortController().signal);
     expect(await gameContents(game)).toMatchObject({ source: "build", folder: path.join(game, "out") });
 
-    write("build.js", `console.error("Cannot find module './missing.js'"); process.exit(1);`);
-    await expect(buildGame(game, new AbortController().signal)).rejects.toMatchObject({ code: "failed", message: expect.stringMatching(/^npm run build failed:\n[\s\S]*Cannot find module '\.\/missing\.js'/) });
+    // Build failures disable terminal color via env, strip ANSI/VT escape sequences and control chars, and redact secrets.
+    const previousForceColor = process.env.FORCE_COLOR;
+    const previousCliColorForce = process.env.CLICOLOR_FORCE;
+    process.env.FORCE_COLOR = "1";
+    process.env.CLICOLOR_FORCE = "1";
+    try {
+      write(
+        "build.js",
+        `console.error("NO_COLOR=" + process.env.NO_COLOR + " FORCE_COLOR=" + String(process.env.FORCE_COLOR) + " CLICOLOR_FORCE=" + String(process.env.CLICOLOR_FORCE));
+console.error("Cannot find module './missing.js'");
+console.error("\\x1b[31m✗\\x1b[39m Build failed in 7ms");
+console.error("Bearer super_secret_token_123456 sk-ant-\\x00hidden_secret_987654");
+process.exit(1);`,
+      );
+      let failure: { code?: string; message?: string } | undefined;
+      try {
+        await buildGame(game, new AbortController().signal);
+      } catch (cause) {
+        failure = cause as { code?: string; message?: string };
+      }
+      expect(failure).toMatchObject({
+        code: "failed",
+        message: expect.stringMatching(/^npm run build failed:\n[\s\S]*Cannot find module '\.\/missing\.js'/),
+      });
+      expect(failure?.message).toContain("NO_COLOR=1 FORCE_COLOR=undefined CLICOLOR_FORCE=undefined");
+      expect(failure?.message).toContain("✗ Build failed in 7ms");
+      expect(failure?.message).not.toContain("\u001b");
+      expect(failure?.message).not.toMatch(/\[(?:31|39)m/);
+      expect(failure?.message).not.toContain("super_secret_token_123456");
+      expect(failure?.message).not.toContain("hidden_secret_987654");
+      expect(failure?.message).toContain("Bearer [redacted] [redacted]");
+    } finally {
+      if (previousForceColor === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = previousForceColor;
+      if (previousCliColorForce === undefined) delete process.env.CLICOLOR_FORCE;
+      else process.env.CLICOLOR_FORCE = previousCliColorForce;
+    }
+  });
+
+  test("buildEnv deduplicates Windows color variables and build output buffer sanitizes chunk boundaries safely", () => {
+    const posixEnv = buildEnv({ PATH: "/bin", FORCE_COLOR: "1", CLICOLOR_FORCE: "1", NO_COLOR: "0" }, "linux");
+    expect(posixEnv.FORCE_COLOR).toBeUndefined();
+    expect(posixEnv.CLICOLOR_FORCE).toBeUndefined();
+    expect(posixEnv.NO_COLOR).toBe("1");
+    expect(posixEnv.CI).toBe("1");
+    expect(posixEnv.BROWSER).toBe("none");
+
+    const winEnv = buildEnv(
+      { Path: "C:\\Windows", force_color: "1", CliColor_Force: "1", no_color: "0", ci: "0", browser: "chrome" },
+      "win32",
+    );
+    expect(Object.keys(winEnv).filter((key) => key.toUpperCase() === "FORCE_COLOR")).toEqual([]);
+    expect(Object.keys(winEnv).filter((key) => key.toUpperCase() === "CLICOLOR_FORCE")).toEqual([]);
+    expect(Object.keys(winEnv).filter((key) => key.toUpperCase() === "NO_COLOR")).toEqual(["NO_COLOR"]);
+    expect(Object.keys(winEnv).filter((key) => key.toUpperCase() === "CI")).toEqual(["CI"]);
+    expect(Object.keys(winEnv).filter((key) => key.toUpperCase() === "BROWSER")).toEqual(["BROWSER"]);
+    expect(winEnv).toMatchObject({ Path: "C:\\Windows", NO_COLOR: "1", CI: "1", BROWSER: "none" });
+
+    // Empty output produces an empty formatted tail.
+    expect(createBuildOutputBuffer().format(30)).toBe("");
+
+    // Control-char and ANSI-split secrets, chunk-split UTF-8 & CRLF, unclosed OSC at EOL, spinner floods, and EOF CSI.
+    const buf = createBuildOutputBuffer();
+    const mark = Buffer.from("✗", "utf8");
+    buf.push("stderr", Buffer.concat([Buffer.from("err "), mark.subarray(0, 2)]));
+    buf.push("stderr", Buffer.concat([mark.subarray(2), Buffer.from(" Bearer \u001b[31msplit_token_123456\u001b[0m\r")]));
+    buf.push("stderr", Buffer.from("\nsk-ant-\u0000obfuscated_secret_999\nout\u001b]0;title\n"));
+    buf.push("stdout", Buffer.from("\r   \r   \r".repeat(100)));
+    buf.push("stderr", Buffer.from("tail line\u001b[3"));
+    const formatted = buf.format(10);
+    expect(formatted).toBe("err ✗ Bearer [redacted]\n[redacted]\nout\n\ntail line");
+
+    // Cross-stream chronology: an older unterminated stdout chunk (even followed by control-only ANSI) never reverses behind newer stderr failures.
+    const chrono = createBuildOutputBuffer();
+    chrono.push("stdout", Buffer.from("old"));
+    chrono.push("stderr", Buffer.from("new\n"));
+    chrono.push("stdout", Buffer.from("\u001b[0m"));
+    expect(chrono.format(10)).toBe("old\nnew");
+    const chronoFlood = createBuildOutputBuffer();
+    chronoFlood.push("stdout", Buffer.from("stale stdout"));
+    chronoFlood.push("stderr", Buffer.from(Array.from({ length: 70 }, (_, i) => `err-${i}`).join("\n") + "\n"));
+    expect(chronoFlood.format(3)).toBe("err-67\nerr-68\nerr-69");
+
+    // Pathological >64 KB single-line bursts fold without leaking split Bearer/URL continuations or breaking split CRLF.
+    const huge = createBuildOutputBuffer();
+    huge.push("stdout", Buffer.from(`${"a".repeat(65_000)} Bearer abcdef`));
+    huge.push("stdout", Buffer.from("ghijkl\r"));
+    huge.push("stdout", Buffer.from("\nend\n"));
+    const hugeOut = huge.format(10);
+    expect(hugeOut.length).toBeLessThanOrEqual(4_000);
+    expect(hugeOut).not.toContain("abcdef");
+    expect(hugeOut).not.toContain("ghijkl");
+    expect(hugeOut).toMatch(/Bearer \[redacted\]\nend$/);
+
+    const hugeToken = createBuildOutputBuffer();
+    hugeToken.push("stderr", Buffer.from(`Bearer ${"x".repeat(65_000)}`));
+    hugeToken.push("stderr", Buffer.from("hijkl done\n"));
+    expect(hugeToken.format(10)).toBe("Bearer [redacted] done");
+
+    const hugeUrl = createBuildOutputBuffer();
+    hugeUrl.push("stderr", Buffer.from(`https://user:${"x".repeat(65_000)}`));
+    hugeUrl.push("stderr", Buffer.from("hijkl@proxy.local\n"));
+    expect(hugeUrl.format(10)).toBe("https://user:[redacted]@proxy.local");
+
+    // Oversized >256-byte OSC stays discarded across chunks until BEL, and odd-offset emoji slicing avoids low surrogates.
+    const oscBuf = createBuildOutputBuffer();
+    oscBuf.push("stderr", Buffer.from(`before\u001b]0;${"x".repeat(65_000)}`));
+    oscBuf.push("stderr", Buffer.from("still_hidden\u0007after\n"));
+    expect(oscBuf.format(10)).toBe("beforeafter");
+
+    const surrogateBuf = createBuildOutputBuffer();
+    surrogateBuf.push("stderr", Buffer.from(`${"😀".repeat(2_500)}a\n`));
+    const surrogateOut = surrogateBuf.format(10);
+    expect(surrogateOut).toBe(`${"😀".repeat(1_999)}a`);
+    expect(surrogateOut.charCodeAt(0) >= 0xdc00 && surrogateOut.charCodeAt(0) <= 0xdfff).toBe(false);
   });
 
   test("a cancelled build stops with everything it started, before the cancel is reported", async () => {
@@ -1539,7 +1652,7 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     const abortedMarker = path.join(hung, "should-not-run");
     writeFileSync(
       path.join(hung, "hang.mjs"),
-      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(abortedMarker)}, "x");\nsetTimeout(() => {}, 10000);\n`,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(abortedMarker)}, "x");\nprocess.stderr.write("\\x1b[33mStuck\\x1b[0m Bearer hung_secret_123456\\n");\nsetTimeout(() => {}, 10000);\n`,
     );
     writeFileSync(
       path.join(hung, "package.json"),
@@ -1551,10 +1664,15 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
       ensurePlayable(home, engine!.catalog, hung, { home, cwd: hung, signal: alreadyAborted.signal, progress: () => {} }, { rebuild: true }),
     ).rejects.toMatchObject({ code: "cancelled" });
     expect(existsSync(abortedMarker)).toBe(false);
-    await expect(buildGame(hung, new AbortController().signal, { buildTimeoutMs: 250 })).rejects.toMatchObject({
-      code: "failed",
-      message: expect.stringContaining("timed out"),
-    });
+    let timeoutFailure: { code?: string; message?: string } | undefined;
+    try {
+      await buildGame(hung, new AbortController().signal, { buildTimeoutMs: 250 });
+    } catch (cause) {
+      timeoutFailure = cause as { code?: string; message?: string };
+    }
+    expect(timeoutFailure).toMatchObject({ code: "failed", message: expect.stringContaining("timed out") });
+    expect(timeoutFailure?.message).not.toContain("\u001b");
+    expect(timeoutFailure?.message).not.toContain("hung_secret_123456");
   });
 });
 

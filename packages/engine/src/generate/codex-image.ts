@@ -8,13 +8,12 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import { Type } from "typebox";
 import { CODEX_ENV, CODEX_INSTALL, codexPath } from "../chat/codex.ts";
 import { AgentProcess, couldNotRun, isFound } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { redactSecrets } from "../core/redact.ts";
+import { redactSecrets, sanitizeTerminalText } from "../core/redact.ts";
 import { cropMiddle, decodePicture, encodePng, pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot } from "../project/module.ts";
 import { resolveProjectInput } from "../project/paths.ts";
@@ -211,7 +210,7 @@ async function generate(command: string[], prompt: string, images: string[], sig
         const why =
           turn?.status === "completed"
             ? "Codex made no picture. Image generation may not be on for your Codex account or model."
-            : redactSecrets(stripVTControlCharacters(String(turn?.error?.message ?? "Codex couldn't finish")));
+            : redactSecrets(sanitizeTerminalText(String(turn?.error?.message ?? "Codex couldn't finish")));
         reject(new EngineError("failed", why));
       }
     };
@@ -233,7 +232,7 @@ async function generate(command: string[], prompt: string, images: string[], sig
     return await done;
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
-    throw new EngineError("failed", redactSecrets(stripVTControlCharacters(cause instanceof Error ? cause.message : String(cause))));
+    throw new EngineError("failed", redactSecrets(sanitizeTerminalText(cause instanceof Error ? cause.message : String(cause))));
   } finally {
     await server.stop().catch(() => {});
     await rm(folder, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});

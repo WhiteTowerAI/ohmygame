@@ -65,6 +65,51 @@ export function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.
   return undefined;
 }
 
+export interface MergeEnvOptions {
+  platform?: NodeJS.Platform;
+  /** Optional predicate returning true for base keys that must be omitted. */
+  omit?: (key: string, upper: string) => boolean;
+}
+
+/** Merges `overrides` onto `base`, deduplicating keys case-insensitively on Windows. */
+export function mergeEnv(
+  base: NodeJS.ProcessEnv = process.env,
+  overrides: Record<string, string | undefined> = {},
+  options: MergeEnvOptions = {},
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
+  const omit = options.omit;
+  const env: NodeJS.ProcessEnv = Object.create(null);
+  if (platform !== "win32") {
+    for (const [key, value] of Object.entries(base)) {
+      if (value !== undefined && !omit?.(key, key.toUpperCase())) env[key] = value;
+    }
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+    return env;
+  }
+  const seen = new Map<string, string>();
+  const put = (key: string, value: string | undefined) => {
+    const upper = key.toUpperCase();
+    const previous = seen.get(upper);
+    if (previous !== undefined && previous !== key) delete env[previous];
+    if (value === undefined) {
+      delete env[key];
+      seen.delete(upper);
+      return;
+    }
+    seen.set(upper, key);
+    env[key] = value;
+  };
+  for (const [key, value] of Object.entries(base)) {
+    if (value !== undefined && !omit?.(key, key.toUpperCase())) put(key, value);
+  }
+  for (const [key, value] of Object.entries(overrides)) put(key, value);
+  return env;
+}
+
 /** Windows PATH entries sometimes carry quotes. POSIX entries are literal folder names. */
 function pathEntries(value: string | undefined, platform: NodeJS.Platform): string[] {
   const entries = (value ?? "").split(platform === "win32" ? ";" : ":");

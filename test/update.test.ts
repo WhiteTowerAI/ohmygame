@@ -19,7 +19,9 @@ import {
   renderGithubReleaseBody,
   serializeReleaseNotesBundle,
 } from "../packages/engine/src/update/changelog-format.ts";
-import { mergeReleaseNotesBundles, releaseNotesEntry, sanitizeTerminalText } from "../packages/engine/src/update/notes.ts";
+import { createTerminalLineStream, redactSecrets, sanitizeTerminalText, sliceHead, sliceTail } from "../packages/engine/src/core/redact.ts";
+import { diagnosticTail } from "../packages/engine/src/chat/driver.ts";
+import { mergeReleaseNotesBundles, releaseNotesEntry } from "../packages/engine/src/update/notes.ts";
 import { buildRepoReleaseNotes } from "../scripts/release-notes.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
@@ -1055,6 +1057,46 @@ describe("omg update", () => {
     expect(queryReleaseNotes(bridgedMerged, { since: "1.0.1", limit: 6, details: true }).truncated).toBe(false);
 
     expect(sanitizeTerminalText("ok \x1b[31mred\x1b[0m \x1b]0;title\x07\x08\x00line\t2\r\n中文")).toBe("ok red line\t2\n中文");
+    expect(sanitizeTerminalText("out\x1b]0;title\nnext")).toBe("out\nnext");
+    expect(sanitizeTerminalText("\u009b31mred\u009b0m")).toBe("red");
+    expect(sanitizeTerminalText("\x1b\u009b31mred\u009b0m")).toBe("red");
+    expect(sanitizeTerminalText("Step \x1b")).toBe("Step ");
+    expect(sanitizeTerminalText("Step \x1b[3")).toBe("Step ");
+    expect(sanitizeTerminalText("Step \x1b]0;title")).toBe("Step ");
+    expect(sanitizeTerminalText("Step \x1b]0;title\x1b")).toBe("Step ");
+    expect(sanitizeTerminalText("Step \x1b]0;title\x1b\\ok")).toBe("Step ok");
+    expect(sanitizeTerminalText("Step \x1bPdata")).toBe("Step ");
+    expect(sanitizeTerminalText("Step \x1b(")).toBe("Step ");
+
+    // URL userinfo redaction preserves punctuation-adjacent and long schemes without quadratic backtracking.
+    for (const prefix of ["", "-", ".", "+", "1", "git+"]) {
+      expect(redactSecrets(`${prefix}https://user:example_secret@proxy.local/path`)).toBe(`${prefix}https://user:[redacted]@proxy.local/path`);
+    }
+    expect(redactSecrets("custom-very-long-rfc3986-scheme-name-12345://user:long_secret@host.local")).toBe(
+      "custom-very-long-rfc3986-scheme-name-12345://user:[redacted]@host.local",
+    );
+    expect(redactSecrets("://user:not_a_scheme@host.local")).toBe("://user:not_a_scheme@host.local");
+    expect(redactSecrets(`${"a".repeat(65_000)} https://user:tail_secret@host.local`)).toBe(
+      `${"a".repeat(65_000)} https://user:[redacted]@host.local`,
+    );
+    expect(sliceTail(`${"😀".repeat(2_500)}a`, 4_000)).toBe(`${"😀".repeat(1_999)}a`);
+    expect(sliceHead(`${"a".repeat(398)}😀z`, 399)).toBe("a".repeat(398));
+    expect(diagnosticTail(`${"a".repeat(398)}😀z`)).toBe(`${"a".repeat(398)}…`);
+
+    // Streaming terminal line processor holds incomplete lines/credentials until newline/flush without leaking partials.
+    const streamed: string[] = [];
+    const stream = createTerminalLineStream({ maxLineChars: 4_000, onLine: (line) => streamed.push(line) });
+    stream.push(Buffer.from("https://user:example"));
+    expect(streamed).toEqual([]);
+    stream.push(Buffer.from("@proxy\nBearer abcd"));
+    expect(streamed).toEqual(["https://user:[redacted]@proxy"]);
+    stream.push(Buffer.from("efgh\nStep \x1b[3"));
+    expect(streamed).toEqual(["https://user:[redacted]@proxy", "Bearer [redacted]"]);
+    stream.push(Buffer.from("1m1\x1b[0m "));
+    stream.push(Buffer.from([0xe2, 0x9c]));
+    stream.push(Buffer.from([0x97]));
+    stream.flush();
+    expect(streamed).toEqual(["https://user:[redacted]@proxy", "Bearer [redacted]", "Step 1 ✗"]);
 
     // 5. Cache does not poison details:true after details:false, stale bundles lacking target are rejected,
     //    negative cache resets when checkedAt advances, oversized chunked responses fail safely, and caller abort returns fast.
