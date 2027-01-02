@@ -1576,24 +1576,18 @@ describe("Pi", () => {
   });
 
   test("a message sent now goes into the turn running, which carries on", async () => {
-    const turn = await client.call("chat_send", { text: "work slowly", mode: "accept-edits" }, { wait: 0 });
-    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    const { id } = (await client.run("chat_start", { agent: "pi", mode: "accept-edits" })).data as ChatSummary;
     // `sleep` isn't OhMyGame's, so Pi's extension asks first; then it runs for two seconds.
-    let question: ChatItem | undefined;
-    for (let tries = 0; tries < 500 && !question; tries++) {
-      question = ((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.kind === "confirm");
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    await client.run("chat_answer", { question: question!.id, answer: "yes" });
-    const later = client.call("chat_send", { text: "also do this", chat: id }, { wait: 0 });
-    const queued = await later;
+    const { job, question } = await sendAndAsk("work slowly");
+    await client.run("chat_answer", { question: question.id, answer: "yes" });
+    const queued = await client.call("chat_send", { text: "also do this", chat: id }, { wait: 0 });
     expect("job" in queued).toBe(true);
     for (let tries = 0; tries < 500 && !((await client.run("chat_show")).data as { chat: ChatSummary }).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
     const now = await client.run("chat_send_now", { id: "q1" });
     expect(now.data).toMatchObject({ steered: true });
     expect(now.text).toBe("Sent q1 into the turn: the agent reads it after its current step.");
     // Both sends end with the one turn.
-    const [a, b] = await Promise.all([client.job((turn as { job: JobState }).job.id, 15_000), client.job((queued as { job: JobState }).job.id, 15_000)]);
+    const [a, b] = await Promise.all([client.job(job.id, 15_000), client.job((queued as { job: JobState }).job.id, 15_000)]);
     const items = "result" in a ? (a.result.data as Turn).items : [];
     expect(texts(items)).toEqual(["user:work slowly", "tool:Ran sleep 2", "confirm:Run sleep 2", "user:also do this", "agent:You said: also do this"]);
     expect("result" in b && texts((b.result.data as Turn).items)).toEqual(texts(items));

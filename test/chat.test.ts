@@ -1199,11 +1199,9 @@ describe("chats", () => {
     engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), previewModule(), chatModule({ drivers: { hung: hungDriver as never }, stopForceMs: 60 })] });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
     const job = await sendLater("build forever");
-    for (let tries = 0; tries < 100; tries++) {
-      const items = ((await client.run("chat_show")).data as Turn).items;
-      if (items.some((item) => item.kind === "tool" && item.status === "running")) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await eventsUntil(itemOf("tool"));
+    const running = ((await client.run("chat_show")).data as Turn).items;
+    expect(running.find((item) => item.kind === "tool")).toMatchObject({ title: "Long build", status: "running" });
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     await finished(job);
     expect(closed).toBe(true);
