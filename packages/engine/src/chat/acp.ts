@@ -25,8 +25,15 @@ function isPureControlCommand(text: string): boolean {
 
 /** The ACP version this driver speaks. */
 const PROTOCOL_VERSION = 1;
-/** How long an `omg` command the agent runs may wait for a person's answer or a job. */
-const TOOL_WAIT_S = 540;
+/**
+ * How long an `omg` command the agent runs may wait for a person's answer or a job.
+ * ACP has no protocol option to raise the client's MCP tool timeout (Antigravity CLI
+ * times out at 180 s), so the default stays under that ceiling: a long tool returns a
+ * job id instead of dying with context deadline exceeded. A spec may set mcpWaitSeconds
+ * when its client allows a different wait.
+ */
+const DEFAULT_TOOL_WAIT_S = 150;
+const toolWaitSeconds = (spec: AgentSpec) => spec.mcpWaitSeconds ?? DEFAULT_TOOL_WAIT_S;
 /** ACP's error for a session that needs signing in first. */
 const AUTH_REQUIRED = -32000;
 /** Short limit for deleting/closing a temporary listing session so cleanup never stalls shutdown. */
@@ -106,7 +113,7 @@ export function acpDriver(
     },
     start(start, sink) {
       const resolved = program();
-      const child = spawnProgram(resolved, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+      const child = spawnProgram(resolved, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(toolWaitSeconds(spec)) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
       return new AcpSession(child, resolved, spec, start, sink);
     },
   };
@@ -355,7 +362,7 @@ class AcpSession {
   #mcpServers(): Message[] {
     const omg = this.#start.env.OMG_CLI ?? process.env.OMG_CLI ?? "omg";
     const pairs = (values: Record<string, string>) => Object.entries(values).map(([name, value]) => ({ name, value }));
-    const own = { OMG_HOME: this.#start.env.OMG_HOME, OMG_CHAT: this.#start.env.OMG_CHAT, OMG_WAIT: String(TOOL_WAIT_S) };
+    const own = { OMG_HOME: this.#start.env.OMG_HOME, OMG_CHAT: this.#start.env.OMG_CHAT, OMG_WAIT: String(toolWaitSeconds(this.#spec)) };
     const http = Boolean(this.#capabilities.mcpCapabilities?.http);
     return [
       { name: "ohmygame", command: omg, args: ["mcp"], env: pairs(Object.fromEntries(Object.entries(own).filter((entry): entry is [string, string] => Boolean(entry[1])))) },

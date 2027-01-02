@@ -22,7 +22,7 @@ import { readResponseBytes } from "../packages/engine/src/core/network.ts";
 import { pluginHost, retryFetch, withDefaults } from "../packages/engine/src/plugins/host.ts";
 import { applyDynamicModels } from "../packages/engine/src/plugins/dynamic-models.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
-import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
+import { checkEntry, readAgents, readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
 import { PLUGIN_PROJECT_NOTES, pluginAuthoringInstructions, pluginSkillFiles, syncPluginSkill } from "../packages/engine/src/plugins/plugin-skill.ts";
@@ -267,6 +267,15 @@ describe("installing", () => {
     expect(JSON.parse(readFileSync(path.join(home, "programs.json"), "utf8"))).toEqual({ version: 1 });
     const linkedOnly = await client().run("plugin_dev", { folder: agentOnly }, { yes: true });
     expect(linkedOnly.text).toContain("1 agent (gem-only; omg chat agents)");
+  });
+
+  test("agents may set mcpWaitSeconds when an ACP client's MCP tool timeout is not the 150s default (#2257)", () => {
+    const agent = { id: "gem", title: "Gem CLI", driver: "acp" as const, command: "gem" };
+    expect(readAgents([{ ...agent, mcpWaitSeconds: 90 }])[0]).toMatchObject({ id: "gem", mcpWaitSeconds: 90 });
+    expect(readAgents([agent])[0]?.mcpWaitSeconds).toBeUndefined();
+    for (const mcpWaitSeconds of [0, 1.5, 3601, "150", null]) {
+      expect(() => readAgents([{ ...agent, mcpWaitSeconds }])).toThrow(/mcpWaitSeconds/);
+    }
   });
 
   test("a plugin's icon comes with the list as a data: URL, and must be an image in its folder", async () => {

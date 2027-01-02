@@ -2164,13 +2164,28 @@ describe("ACP agent", () => {
     expect(sessionOf(chat.id)).not.toBe(previous);
   });
 
+  test("OMG_WAIT stays under ACP client MCP timeouts so job_wait can hand off (#2257)", async () => {
+    const waitOf = (params: Record<string, any>) => (params.mcpServers as { env: { name: string; value: string }[] }[])[0]!.env.find((entry) => entry.name === "OMG_WAIT")?.value;
+
+    await client.run("chat_start", { agent: "fake" });
+    await send("told?");
+    // Antigravity CLI times out MCP tools at 180s and ACP cannot raise that, so the default stays under it.
+    expect(waitOf(requests("session/new").at(-1)!.params)).toBe("150");
+
+    await engine.close();
+    await start({ fake: acpDriver({ ...SPEC, mcpWaitSeconds: 90 }, { program: process.execPath }) });
+    await client.run("chat_start", { agent: "fake" });
+    await send("told?");
+    expect(waitOf(requests("session/new").at(-1)!.params)).toBe("90");
+  });
+
   test("replies and tool calls stream in; the first message tells it OhMyGame's ways and servers; a new process resumes its session", async () => {
     await client.run("chat_start", { agent: "fake" });
     const first = await send("told?");
     expect(texts(first.items)).toEqual(["user:told?", "agent:Told."]);
     const opened = requests("session/new").at(-1)!.params;
     expect(opened.cwd).toBe(project);
-    expect(opened.mcpServers[0]).toMatchObject({ name: "ohmygame", command: omg, args: ["mcp"], env: expect.arrayContaining([{ name: "OMG_CHAT", value: first.chat.id }, { name: "OMG_WAIT", value: "540" }]) });
+    expect(opened.mcpServers[0]).toMatchObject({ name: "ohmygame", command: omg, args: ["mcp"], env: expect.arrayContaining([{ name: "OMG_CHAT", value: first.chat.id }, { name: "OMG_WAIT", value: "150" }]) });
     // ACP agents also use the ohmygame MCP server, so plugin instructions expose MCP tool names rather than `omg` CLI syntax.
     writeFileSync(path.join(temp, "home", "plugins.json"), JSON.stringify({ plugins: { test: {} } }));
     writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ plugins: ["test"] }));

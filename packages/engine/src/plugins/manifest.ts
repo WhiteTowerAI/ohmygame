@@ -126,6 +126,11 @@ export interface AgentSpec {
   args?: string[];
   /** How a person gets it: the official install command, the page that explains it, how to sign in after, and optionally how to update it. */
   install?: { command: string; url: string; signIn: string; update?: string };
+  /**
+   * Seconds `omg mcp` may wait before handing back a job id. ACP cannot raise the client's MCP tool timeout
+   * (Antigravity CLI's is 180 s), so the driver default is 150. Set this when the client's timeout is different.
+   */
+  mcpWaitSeconds?: number;
 }
 
 /** A name in the person's language: text, or language → text with "en" among them. */
@@ -514,6 +519,9 @@ export function readAgents(value: unknown): AgentSpec[] {
     const badUpdate = installUpdate !== undefined && (typeof installUpdate !== "string" || !installUpdate.trim() || installUpdate.length > 200);
     if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || !installUrl || badUpdate))
       throw bad(`${at} "install" needs "command" (the official install command), "url" (an https page that explains it) and "signIn" (how to sign in after)`);
+    const wait = (raw as { mcpWaitSeconds?: unknown }).mcpWaitSeconds;
+    if (wait !== undefined && (typeof wait !== "number" || !Number.isInteger(wait) || wait < 1 || wait > 3600))
+      throw bad(`${at} "mcpWaitSeconds" must be an integer number of seconds from 1 to 3600`);
     return {
       id: spec.id,
       title: spec.title.trim(),
@@ -522,6 +530,7 @@ export function readAgents(value: unknown): AgentSpec[] {
       ...(install && installUrl
         ? { install: { command: install.command.trim(), url: installUrl, signIn: install.signIn.trim(), ...(typeof installUpdate === "string" ? { update: installUpdate.trim() } : {}) } }
         : {}),
+      ...(typeof wait === "number" ? { mcpWaitSeconds: wait } : {}),
     };
   });
 }
