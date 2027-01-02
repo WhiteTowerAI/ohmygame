@@ -40,6 +40,8 @@ export interface Model {
   /** What --model takes. */
   name: string;
   label?: string;
+  /** Optional per-model secondary label from `properties.model.anyOf[].description` (for example an endpoint or variant). */
+  detail?: string;
   description?: string;
   /** The entry that runs it. */
   entry: string;
@@ -54,7 +56,7 @@ export interface Model {
   default?: boolean;
 }
 
-type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[]; required?: boolean }>;
+type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string; description?: string }[]; required?: boolean }>;
 type SchemaBranch = { properties?: Record<string, Properties[string] | false>; required?: string[]; not?: { required?: string[] } };
 type Input = { properties?: Properties; required?: string[]; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
 /**
@@ -120,12 +122,15 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
     .flatMap((entry) => {
       const properties = inputsOf(entry);
       const owner = entry.command[0]!;
-      const named = choices(properties.model);
-      const emptyModelList =
-        (Array.isArray(properties.model?.enum) && properties.model.enum.length === 0) ||
-        (Array.isArray(properties.model?.anyOf) && properties.model.anyOf.length === 0);
-      const ids = named ?? (emptyModelList ? [] : [entry.command.slice(1).join("-")]);
+      const values = literalValues(properties.model);
+      const named = values?.length && values.every((value) => typeof value === "string") ? (values as string[]) : undefined;
+      const ids = named ?? (values?.length === 0 ? [] : [entry.command.slice(1).join("-")]);
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
+      const details = new Map(
+        properties.model?.anyOf
+          ?.filter((option): option is { const: unknown; description: string } => typeof option.description === "string" && option.description.trim().length > 0)
+          .map((option) => [option.const, option.description.trim()]),
+      );
       if (properties.model?.const !== undefined && typeof (properties.model as { title?: unknown }).title === "string") {
         titles.set(properties.model.const, (properties.model as { title: string }).title);
       }
@@ -135,9 +140,11 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
         const maxVideos = media === "video" ? maxOf(allInputs.videos) : undefined;
         const maxAudios = media === "video" ? maxOf(allInputs.audios) : undefined;
         const settings = Object.fromEntries(Object.entries(allInputs).filter(([key]) => !GIVEN.has(key)));
+        const detail = details.get(id);
         return {
           name: `${owner}/${id}`,
           ...(titles.get(id) ? { label: titles.get(id) } : {}),
+          ...(detail ? { detail } : {}),
           entry: entry.name,
           ...(entry.summary ? { description: entry.summary } : {}),
           settings,
@@ -1180,7 +1187,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             if (typeof model.maxVideos === "number" && model.maxVideos > 0) parts.push(`videos: <=${model.maxVideos}`);
             if (typeof model.maxAudios === "number" && model.maxAudios > 0) parts.push(`audios: <=${model.maxAudios}`);
             const caps = parts.length ? `  [${parts.join("; ")}]` : "";
-            return `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}${caps}`;
+            const labelPart = model.label ? `  ${model.label}${model.detail ? ` · ${model.detail}` : ""}` : model.detail ? `  ${model.detail}` : "";
+            return `  ${model.name}${labelPart}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}${caps}`;
           };
           const text = lists
             .map(({ media, models, project, off }) =>

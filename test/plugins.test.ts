@@ -8444,12 +8444,13 @@ export default [
       }
       if (mode === "fail") throw new Error("upstream 503");
       if (mode === "bad") return { text: "bad", data: { models: [{ id: "m1", properties: { unknownProp: { enum: ["a"] } } }] } };
+      if (mode === "bad-desc") return { text: "bad-desc", data: { models: [{ id: "m1", description: 42 }] } };
       if (mode === "empty") return { text: "none", data: { models: [] } };
       return {
         text: "discovered",
         data: {
           models: [
-            { id: "flux-live", title: "FLUX Live", properties: { aspectRatio: { enum: ["1:1", "16:9", "21:9"], default: "16:9" }, images: { maxItems: 2 } } },
+            { id: "flux-live", title: "FLUX Live", description: "  GPU-A · Fast 4-step  ", properties: { aspectRatio: { enum: ["1:1", "16:9", "21:9"], default: "16:9" }, images: { maxItems: 2 } } },
             { id: "txt-only", title: "Text Only", properties: { images: false } },
           ],
         },
@@ -8474,7 +8475,7 @@ export default [
 
     const imageModels = async () => {
       const data = (await client().run("models", { media: "image" })).data as {
-        media: { models: { name: string; label?: string; maxImages?: number; settings: Record<string, { enum?: unknown[] }> }[] }[];
+        media: { models: { name: string; label?: string; detail?: string; maxImages?: number; settings: Record<string, { enum?: unknown[] }> }[] }[];
       };
       return data.media[0]!.models.filter((m) => m.name.startsWith("dyn-models/"));
     };
@@ -8527,8 +8528,9 @@ export default [
     const afterRefresh = await imageModels();
     const flux = afterRefresh.find((m) => m.name === "dyn-models/flux-live");
     const txtOnly = afterRefresh.find((m) => m.name === "dyn-models/txt-only");
-    expect(flux).toMatchObject({ label: "FLUX Live", maxImages: 2, settings: { aspectRatio: { enum: ["1:1", "16:9", "21:9"] } } });
+    expect(flux).toMatchObject({ label: "FLUX Live", detail: "GPU-A · Fast 4-step", maxImages: 2, settings: { aspectRatio: { enum: ["1:1", "16:9", "21:9"] } } });
     expect(txtOnly).toMatchObject({ label: "Text Only", maxImages: 0, settings: { aspectRatio: { enum: ["1:1", "16:9", "9:16"] } } });
+    expect(txtOnly?.detail).toBeUndefined();
     // Validation enforces compiled allOf constraints (including widened enums like "21:9" on flux-live while preserving base constraints on txt-only)!
     // Omitting `model` falls back to default `flux-live`, so `txt-only`'s `images: false` must NOT trigger.
     expect((await client(game).run("dyn_models_image", { prompt: "hi", images: ["ref.png"], aspectRatio: "21:9" })).text).toBe("made flux-live");
@@ -8562,6 +8564,8 @@ export default [
     await expect(client().run("plugin_refresh_models", { plugin: "dyn-models" })).rejects.toThrow(/upstream 503/);
     writeFileSync(modeFile, "bad");
     await expect(client().run("plugin_refresh_models", { plugin: "dyn-models" })).rejects.toThrow(/unknown property "unknownProp"/);
+    writeFileSync(modeFile, "bad-desc");
+    await expect(client().run("plugin_refresh_models", { plugin: "dyn-models" })).rejects.toThrow(/description must be a string/);
     writeFileSync(modeFile, "recurse");
     await expect(client().run("plugin_refresh_models", { plugin: "dyn-models" })).rejects.toThrow(/already refreshing/);
     expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/flux-live", "dyn-models/txt-only"]);
@@ -8572,7 +8576,9 @@ export default [
     engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule(), generateModule()] });
     await fetch(`${engine.url}/v1/catalog?settle=5000`, { headers: { authorization: `Bearer ${engine.token}` } });
     expect(Number(readFileSync(bootMarker, "utf8"))).toBe(bootsBeforeRestart);
-    expect((await imageModels()).map((m) => m.name)).toEqual(["dyn-models/flux-live", "dyn-models/txt-only"]);
+    const afterRestart = await imageModels();
+    expect(afterRestart.map((m) => m.name)).toEqual(["dyn-models/flux-live", "dyn-models/txt-only"]);
+    expect(afterRestart.find((m) => m.name === "dyn-models/flux-live")?.detail).toBe("GPU-A · Fast 4-step");
 
     // 6. Self-scoped host.call & page call work for own plugin, reject targeting another plugin; provider_fetch_models delegates cleanly.
     writeFileSync(modeFile, "empty");

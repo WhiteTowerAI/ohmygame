@@ -434,7 +434,7 @@ export default [
     scope: "project",                   // "project" | "global" (default: "global")
     // agents: false,                   // hide UI-private page helpers from agent MCP tools
     // provides: "image",               // optional: "image" | "video" | "audio" | "3d" (routes via omg gen)
-    // modelSource: "models",           // optional (with provides): local global read entry returning data.models: [{ id, title?, properties? }]
+    // modelSource: "models",           // optional (with provides): local global read entry returning data.models: [{ id, title?, description?, properties? }]
     // tool: { media: ["image"], title: { en: "Upscale", "zh-CN": "放大" } },
     positional: ["folder"],
     input: {

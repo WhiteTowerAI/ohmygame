@@ -458,6 +458,7 @@
   background: transparent;
   color: var(--color-text);
   font-size: var(--text-md);
+  line-height: 20px;
   text-align: left;
   cursor: pointer;
 }
@@ -483,6 +484,7 @@
   flex: 1;
   flex-direction: column;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ui-option-text small {
@@ -490,6 +492,8 @@
   contain: inline-size;
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .ui-option-check {
@@ -507,14 +511,18 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 var(--space-3);
+  min-height: 28px;
+  max-width: 100%;
+  padding: 4px var(--space-3);
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-align: left;
   cursor: pointer;
   transition:
     background var(--duration-fast),

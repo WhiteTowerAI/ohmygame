@@ -2,7 +2,7 @@
 // of the companies whose keys give OhMyGame its models (`omg provider list`), and installed plugins that make media.
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
-import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { relayModelKind, usdQuotas } from "@omg/protocol";
 import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt, RelayModel, RelayStateSnapshot } from "@omg/protocol";
 import { navigate } from "../app.tsx";
@@ -16,9 +16,10 @@ import { openSignIn, useUser } from "./account.tsx";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { pluginPagePath } from "../plugin-pages.tsx";
-import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, modelVendorLabel, providerLabel } from "../providers/icons.ts";
+import { pluginPagePath, useInstalledPlugins } from "../plugin-pages.tsx";
+import { AGGREGATOR_PROVIDERS, displayModelName, mediaModelName, modelVendorLabel } from "../providers/icons.ts";
 import { ProviderMark } from "../providers/mark.tsx";
+import { MediaModelPicker, MediaProviderMark } from "./media-model-picker.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { type PluginEndpointRow, PluginEndpointsSection, type PluginEndpointsSpec } from "./plugin-endpoints.tsx";
@@ -83,6 +84,7 @@ const refreshToastTitle = (added: number, removed: number) =>
 interface Listed {
   name: string;
   label?: string;
+  detail?: string;
   default?: boolean;
 }
 
@@ -110,6 +112,7 @@ function ProviderList() {
   const [antigravityImage, setAntigravityImage] = useState<boolean>();
   const user = useUser();
   const ownGateway = useGatewaySnapshot(own?.signedIn ? user?.id : undefined);
+  const installedPlugins = useInstalledPlugins();
   useEffect(() => {
     const sync = () => {
       if (location.pathname !== "/settings/providers") return;
@@ -199,11 +202,25 @@ function ProviderList() {
     ...(addedCount ? [{ value: "added" as const, label: t("settings.providerFilter.added"), count: addedCount }] : []),
     ...KINDS.map((each) => ({ value: each, label: t(`settings.providerKinds.${each}`) })),
   ];
-  // As OhMyGame's: the default for each kind first, each model with its provider's mark; Automatic names the one it takes.
+  const providerNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const provider of providers ?? []) {
+      const label = nameOf(provider);
+      names.set(provider.id, label);
+      if (provider.plugin) names.set(provider.plugin, label);
+    }
+    return names;
+  }, [providers]);
   const mark = (model: Listed) => {
     const provider = model.name.split("/")[0]!;
-    const found = providers?.find((each) => each.id === provider || each.plugin === provider);
-    return <ProviderMark provider={provider} model={model.name} name={found ? nameOf(found) : provider} />;
+    return (
+      <MediaProviderMark
+        provider={provider}
+        model={model.name}
+        name={providerNames.get(provider) ?? provider}
+        plugin={installedPlugins.get(provider)}
+      />
+    );
   };
   const defaults = hasModels ? (
       <Group title={t("settings.models")}>
@@ -234,23 +251,27 @@ function ProviderList() {
             );
           }
           const automatic = list.find((model) => model.default) ?? list[0];
-          const options = [
+          const extraOptions = [
             automatic
               ? { value: "", label: t("settings.automaticModel", { model: mediaModelName(automatic) }), icon: mark(automatic) }
               : { value: "", label: t("settings.automatic") },
             { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
-            ...list.map((model) => {
-              const providerId = model.name.split("/")[0]!;
-              const from = providers?.find((each) => each.id === providerId || each.plugin === providerId);
-              const description = from ? nameOf(from) : providerLabel(providerId);
-              return { value: model.name, label: mediaModelName(model), description, icon: mark(model) };
-            }),
             // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
             ...(current && current !== "off" && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
           ];
           return (
             <Row key={media} compact title={t(`settings.media.${media}`)}>
-              <Select size="sm" label={t(`settings.media.${media}`)} value={current} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
+              <MediaModelPicker
+                label={t(`settings.media.${media}`)}
+                models={list}
+                value={current}
+                matchWidth
+                providerNames={providerNames}
+                relayModels={ownGateway?.models}
+                extraOptions={extraOptions}
+                disabled={!models || (!list.length && !current)}
+                onSelect={(next) => void config.change(`gen.${media}`, next)}
+              />
             </Row>
           );
         })}
@@ -1156,6 +1177,7 @@ const isOfficialPluginRow = (plugin: PluginRow) =>
 interface PageModel {
   name: string;
   label?: string;
+  detail?: string;
   default?: boolean;
 }
 
@@ -1913,7 +1935,7 @@ function ModelList({
   const hiddenCount = list.filter((model) => hiddenModels.has(model.name)).length;
   const visibleCount = list.length - hiddenCount;
   const pool = editing ? list : list.filter((model) => !hiddenModels.has(model.name));
-  const found = pool.filter((model) => !words || `${model.name} ${model.label ?? ""}`.toLowerCase().includes(words));
+  const found = pool.filter((model) => !words || `${model.name} ${model.label ?? ""} ${model.detail ?? ""}`.toLowerCase().includes(words));
   const shown = all || words || editing ? found : found.slice(0, FEW_MODELS);
   const title = t(`settings.providerKinds.${kind}`);
   const change = async (hide: string[], show: string[]) => {
@@ -2000,7 +2022,14 @@ function ModelList({
             }
             const title = mediaModelName(model);
             const showId = title !== id;
-            const description = showId ? <span className="plugins-mono">{id}</span> : undefined;
+            const description =
+              model.detail || showId ? (
+                <>
+                  {model.detail ? <span>{model.detail}</span> : null}
+                  {model.detail && showId ? " · " : null}
+                  {showId ? <span className="plugins-mono">{id}</span> : null}
+                </>
+              ) : undefined;
             const vendorIcon = showVendorMark ? (
               <span className="settings-ohmygame-vmark" aria-hidden="true">
                 <ProviderMark provider={providerId} model={id} name={providerId} size={16} />
