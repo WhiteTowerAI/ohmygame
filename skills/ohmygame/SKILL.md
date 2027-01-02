@@ -63,6 +63,16 @@ each tool's input schema.
   run stopped before assuming later steps passed, and use `--record`
   (`--no-audio` for silent video) for single-player Chromium clips or
   `--engine webkit` to check Safari/iOS/macOS issues.
+- Gameplay demo: plan the shots first (what the player does and what each
+  take must show), then capture a take with
+  `omg play --record --step "click text=Start" --step "hold ArrowRight 1000" --step shot`
+  (single-player Chromium). Compare recorded takes with
+  `omg playtests --recorded` (or `--json`), verify the chosen take from its
+  screenshots, game state and report, and review the recording's playback
+  before using it. Only the last ten runs are kept, so copy the chosen
+  `recording.webm` outside `.ohmygame/playtest/` (for example into `demo/`)
+  before more runs prune it. Never fake an MP4, even when asked; publish the
+  demo only when asked.
 - Pointer-lock mouse look cannot be playtested yet; report that gap and use
   `omg preview` for manual browser testing.
 - For single-player games, expose small, plain, cheap-to-compute state on

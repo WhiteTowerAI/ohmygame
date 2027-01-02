@@ -708,15 +708,16 @@ export function previewModule(): EngineModule {
         name: "playtest_list",
         command: ["playtests"],
         summary: "Show this project's recent playtests, newest first",
-        description: "The playtests `omg play` kept (the last ten), newest first, each with its screenshots, errors and game state as `omg play` reported them. --limit 1 gives only the latest.",
+        description: "The playtests `omg play` kept (the last ten), newest first, each with its screenshots, errors and game state as `omg play` reported them. --recorded keeps only runs with an actual recording.webm (for comparing takes). --limit 1 gives only the latest.",
         risk: "read",
         scope: "project",
         input: Type.Object({
           limit: Type.Integer({ minimum: 1, maximum: 10, default: 10, description: "How many to show" }),
+          recorded: Type.Optional(Type.Boolean({ description: "Only runs with a recorded video (recording.webm)" })),
         }),
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const playtests = await listPlaytests(root, input.limit);
+          const playtests = await listPlaytests(root, input.limit, input.recorded);
           const text = playtests.length
             ? playtests
                 .map((playtest) =>
@@ -727,7 +728,9 @@ export function previewModule(): EngineModule {
                   ].join("\n"),
                 )
                 .join("\n\n")
-            : "No playtests yet. `omg play` runs one.";
+            : input.recorded
+              ? "No recorded playtests in the last ten runs. `omg play --record` records one."
+              : "No playtests yet. `omg play` runs one.";
           return { text, data: { root, playtests } };
         },
       }),
