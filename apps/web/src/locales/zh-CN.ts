@@ -1474,9 +1474,9 @@ const zhCN: typeof en = {
     tryInProject: "在项目中试用",
     tryPrompt: "试试 {{name}} 插件。",
     starters: {
-      panel: { label: "项目面板", prompt: "创建一个在项目内作为工作区面板打开的插件。" },
-      globalPanel: { label: "全局面板", prompt: "创建一个在主侧栏打开、跨所有项目通用的全局工作台插件。" },
-      command: { label: "命令工具", prompt: "创建一个提供 CLI 命令与 Agent 工具的无界面插件。" },
+      panel: { label: "项目面板", prompt: "创建一个交互式项目面板插件：打开即展示可操作的视觉画布与示例状态，使用 <omg-icon> 图标化紧凑控件和 data-live-theme 无刷新主题切换。" },
+      globalPanel: { label: "全局面板", prompt: "创建一个在主侧栏打开的跨项目全局小应用插件，具备清晰的视觉主体、精简控件和深浅色适配。" },
+      command: { label: "命令工具", prompt: "创建一个提供 CLI 命令、Agent 工具及可校验示例的无界面插件。" },
       skill: { label: "Agent Skill", prompt: "创建一个附带可复用 Skill 的插件，为 Agent 提供清晰的工作规范。" },
       template: { label: "项目模板", prompt: "创建一个提供起始游戏项目模板的插件。" },
     },

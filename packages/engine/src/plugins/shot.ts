@@ -7,7 +7,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FrameLocator, Page, Request, Response } from "playwright-core";
 import { Type } from "typebox";
-import { PLUGIN_PAGE_HEIGHT_MIN, PLUGIN_PAGE_VIEWPORTS } from "@omg/protocol";
+import { PLUGIN_PAGE_HEIGHT_MIN, PLUGIN_PAGE_VIEWPORTS, PLUGIN_UI_ICONS } from "@omg/protocol";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -32,6 +32,7 @@ interface LayoutAudit {
   horizontalOverflowPx: number;
   verticalOverflowPx: number;
   brokenImages: string[];
+  uiWarnings: string[];
 }
 
 interface VariantReport {
@@ -149,7 +150,51 @@ async function auditIframe(page: Page): Promise<LayoutAudit | undefined> {
             brokenImages.push(img.getAttribute("src") || img.alt || "(unnamed img)");
           }
         }
-        return { nativeSelect, horizontalOverflowPx, verticalOverflowPx, brokenImages: brokenImages.slice(0, 10) };
+        // Advisory Open Shadow DOM craft checks (never fail --strict; reported in report.json uiWarnings).
+        const uiWarnings = [];
+        const isVisible = (el) => {
+          if (!el || el.closest?.("[hidden]") || el.closest?.("omg-dialog:not([open])")) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== "hidden";
+        };
+        let visiblePrimary = 0;
+        let unlabeledIconButtons = 0;
+        for (const btn of document.querySelectorAll("omg-button, omg-command-button")) {
+          if (!isVisible(btn)) continue;
+          if (btn.getAttribute("variant") === "primary") visiblePrimary++;
+          if (btn.hasAttribute("icon")) {
+            const innerBtn = btn.shadowRoot?.querySelector("button");
+            const hasLabel = Boolean(
+              btn.getAttribute("aria-label")?.trim() ||
+                btn.getAttribute("title")?.trim() ||
+                innerBtn?.getAttribute("aria-label")?.trim() ||
+                btn.closest("omg-tooltip")?.getAttribute("content")?.trim() ||
+                btn.textContent?.trim(),
+            );
+            if (!hasLabel) unlabeledIconButtons++;
+          }
+        }
+        if (visiblePrimary > 1) {
+          uiWarnings.push("UI_PRIMARY_MULTIPLE: " + visiblePrimary + " visible primary buttons rendered simultaneously; keep at most one variant=\\"primary\\" per view.");
+        }
+        if (unlabeledIconButtons > 0) {
+          uiWarnings.push("UI_ICON_BUTTON_UNLABELED: " + unlabeledIconButtons + " icon-only button(s) lack aria-label or omg-tooltip content.");
+        }
+        const knownIcons = new Set(${JSON.stringify(PLUGIN_UI_ICONS)});
+        const unknownIcons = [];
+        for (const icon of document.querySelectorAll("omg-icon")) {
+          if (icon.closest?.("[hidden]") || icon.closest?.("omg-dialog:not([open])")) continue;
+          const style = getComputedStyle(icon);
+          if (style.display === "none" || style.visibility === "hidden") continue;
+          const iconName = (icon.getAttribute("name") || "").trim();
+          if (!iconName || !knownIcons.has(iconName)) {
+            unknownIcons.push(iconName || "(empty)");
+          }
+        }
+        if (unknownIcons.length) {
+          uiWarnings.push("UI_ICON_UNKNOWN: rendered unknown <omg-icon> name(s): " + [...new Set(unknownIcons)].slice(0, 5).join(", ") + ".");
+        }
+        return { nativeSelect, horizontalOverflowPx, verticalOverflowPx, brokenImages: brokenImages.slice(0, 10), uiWarnings };
       })()`,
     )
     .catch(() => undefined)) as LayoutAudit | undefined;
@@ -329,6 +374,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
         const appearances = input.appearance === "both" ? (["light", "dark"] as const) : [input.appearance];
         const allFiles: string[] = [];
         const allProblems: string[] = [];
+        const allUiWarnings: string[] = [];
         const variants: VariantReport[] = [];
 
         const shotPath = `/shot/plugin/${encodeURIComponent(input.plugin)}/${encodeURIComponent(pageId)}`;
@@ -422,6 +468,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
 
           const uniqueVariantProblems = [...new Set(variantProblems)];
           allProblems.push(...uniqueVariantProblems);
+          if (layout?.uiWarnings.length) allUiWarnings.push(...layout.uiWarnings);
           variants.push({
             appearance,
             width,
@@ -438,6 +485,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
         }
 
         const seen = [...new Set(allProblems)];
+        const seenUiWarnings = [...new Set(allUiWarnings)];
         const reportPath = path.join(baseOut, "report.json");
         const report = {
           plugin: input.plugin,
@@ -450,6 +498,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
           ...(pageRoot ? { target: pageRoot } : {}),
           files: allFiles,
           problems: seen,
+          ...(seenUiWarnings.length ? { uiWarnings: seenUiWarnings } : {}),
           variants,
         };
         await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
@@ -458,6 +507,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
           `${input.plugin}'s ${pageId} page, ${width}×${height}:`,
           ...allFiles.map((file) => `  ${file}`),
           ...(seen.length ? ["On the page:", ...seen.map((problem) => `  ${problem}`)] : []),
+          ...(seenUiWarnings.length ? ["UI advisories:", ...seenUiWarnings.map((warning) => `  ${warning}`)] : []),
         ];
         if (input.strict && seen.length) {
           throw new EngineError("failed", lines.join("\n"));
@@ -471,6 +521,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
             ...(pageRoot ? { target: pageRoot } : {}),
             files: allFiles,
             problems: seen,
+            ...(seenUiWarnings.length ? { uiWarnings: seenUiWarnings } : {}),
             report: reportPath,
             variants,
           },

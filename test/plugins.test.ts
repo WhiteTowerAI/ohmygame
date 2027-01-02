@@ -10,7 +10,7 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
+import { CHAT_HEADER, CWD_HEADER, PLUGIN_UI_ICONS } from "../packages/protocol/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { encodePng } from "../packages/engine/src/image/picture.ts";
 import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
@@ -25,7 +25,8 @@ import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
 import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
-import { PLUGIN_PROJECT_NOTES, pluginSkillFiles } from "../packages/engine/src/plugins/plugin-skill.ts";
+import { PLUGIN_PROJECT_NOTES, pluginAuthoringInstructions, pluginSkillFiles, syncPluginSkillSync } from "../packages/engine/src/plugins/plugin-skill.ts";
+import { scaffold } from "../packages/engine/src/plugins/scaffold.ts";
 import { readPluginSnapshot } from "../packages/engine/src/plugins/inventory.ts";
 import { readIndex, trustedMarketKeys } from "../packages/engine/src/plugins/market.ts";
 import { bundledFolder, bundledPluginsSync, excludedFromBundle, marketPlugins, SEEDS_LOCK, SEEDS_MANIFEST, verifyLockedSeedArchive } from "../packages/engine/src/plugins/seeds.ts";
@@ -1602,11 +1603,50 @@ describe("working on a plugin", () => {
       "omg-accent",
       "omg-on-accent",
       "omg-menu",
+      "omg-toolbar",
+      "omg-inspector",
+      "omg-chip",
+      "omg-theme-change",
     ]);
+    const validIcons = new Set<string>(PLUGIN_UI_ICONS);
     for (const [relative, content] of Object.entries(skillFiles)) {
       expect([...new Set(content.match(/\bomg-[a-z-]+/g))].filter((tag) => !known.has(tag)), relative).toEqual([]);
+      for (const match of content.matchAll(/<omg-icon\b[^>]*\bname=["']([^"']+)["']|<option\b[^>]*\bdata-icon=["']([^"']+)["']/gi)) {
+        const iconName = (match[1] ?? match[2] ?? "").trim();
+        if (iconName && iconName !== "...") expect(validIcons.has(iconName), `${relative} icon ${iconName}`).toBe(true);
+      }
     }
+    // Every curated icon name is documented in references/plugin-ui.md, and starter scaffold uses only valid icons + data-live-theme.
+    for (const iconName of PLUGIN_UI_ICONS) {
+      expect(skillFiles["references/plugin-ui.md"]).toContain(`\`${iconName}\``);
+    }
+    const starterHtml = scaffold("pixel-starter", { page: true, skill: false })["pages/panel.html"]!;
+    expect(starterHtml).toContain("data-live-theme");
+    expect(starterHtml).toContain("<canvas");
+    for (const match of starterHtml.matchAll(/<omg-icon\b[^>]*\bname=["']([^"']+)["']|<option\b[^>]*\bdata-icon=["']([^"']+)["']/gi)) {
+      expect(validIcons.has((match[1] ?? match[2] ?? "").trim())).toBe(true);
+    }
+    // No instruction tells an agent to run bare `omg plugin dev plugin --yes` without `--studio`.
+    expect(PLUGIN_PROJECT_NOTES).toContain("omg plugin dev plugin --studio --yes");
+    expect(skill).toContain("omg plugin dev plugin --studio --yes");
+    expect(pluginAuthoringInstructions({ relativeFolder: "plugin", usesMcp: false })).toContain("omg plugin dev plugin --studio --yes");
+    expect(pluginAuthoringInstructions({ relativeFolder: "plugin", usesMcp: true })).toContain("`plugin_dev` with `studio: true`");
     expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain(PLUGIN_PROJECT_NOTES);
+
+    // Hash-protected sync preserves user-edited Skill files while still updating untouched sibling reference files.
+    const userCustomSkill = `${skill}\n<!-- user custom note -->\n`;
+    writeFileSync(path.join(skillDir, "SKILL.md"), userCustomSkill);
+    writeFileSync(path.join(skillDir, "references", "host-api.md"), "stale");
+    // Simulate prior managed hash matching the stale host-api.md so sync recognizes host-api.md as unmodified stock while SKILL.md was user-edited.
+    const syncFile = path.join(root, ".ohmygame", "plugin-skill-sync.json");
+    const syncRecord = JSON.parse(readFileSync(syncFile, "utf8")) as { version: number; files: Record<string, string> };
+    syncRecord.files["references/host-api.md"] = createHash("sha256").update("stale", "utf8").digest("hex");
+    writeFileSync(syncFile, `${JSON.stringify(syncRecord, null, 2)}\n`);
+    const syncRes = syncPluginSkillSync(root);
+    expect(syncRes.preserved).toEqual(["SKILL.md"]);
+    expect(syncRes.updated).toEqual(["references/host-api.md"]);
+    expect(readFileSync(path.join(skillDir, "SKILL.md"), "utf8")).toBe(userCustomSkill);
+    expect(readFileSync(path.join(skillDir, "references", "host-api.md"), "utf8")).toBe(skillFiles["references/host-api.md"]);
 
     // Newly created plugin projects start in Studio-only mode: previewable & testable inside their Studio while invisible to global `plugin_list`, game projects, and boot autoload.
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({
@@ -1672,9 +1712,10 @@ describe("working on a plugin", () => {
     const globalLinkedList = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; pluginInfo?: { name: string; linkScope?: string; disabled?: boolean } }[] }).projects;
     expect(globalLinkedList.find((project) => project.root === realpathSync(root))).toMatchObject({ pluginInfo: { name: "lamp-maker", linkScope: "global" } });
 
-    // `project_plugin` refreshes an older ohmygame-plugin Skill snapshot (and missing references) in place and reports saved secret states (`keys`) for Plugin Builder configuration.
+    // `project_plugin` refreshes an older unmodified ohmygame-plugin Skill snapshot (and missing references) in place and reports saved secret states (`keys`) for Plugin Builder configuration.
     const skillPath = path.join(skillDir, "SKILL.md");
     const uiDesignPath = path.join(skillDir, "references", "ui-design.md");
+    rmSync(syncFile, { force: true });
     writeFileSync(skillPath, "---\nname: ohmygame-plugin\ndescription: stale\n---\n");
     rmSync(uiDesignPath);
     const withSecret = { ...JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8")), secrets: { apiKey: { about: "Lamp API key", hosts: ["api.lamp.test"] } } };
@@ -9522,6 +9563,94 @@ export default [
         expect(existsSync(shotData.report)).toBe(true);
         // `store.json` was restored after interactive `--step` run!
         expect((await client(studioRoot).run("plugin_store", { plugin: "pixel-studio", key: "clicks" })).data).toEqual({ value: 99 });
+      } finally {
+        if (prevWeb === undefined) delete process.env.OMG_WEB_DIR;
+        else process.env.OMG_WEB_DIR = prevWeb;
+      }
+    }
+  });
+
+  test("plugin_check emits calibrated advisory UI_* notes without false-flagging creative SVGs or settings pages, and plugin_shot records non-blocking uiWarnings", async () => {
+    await start();
+    const noisy = path.join(home, "noisy-ui");
+    writePlugin(
+      noisy,
+      {
+        name: "noisy-ui",
+        displayName: "Noisy UI",
+        version: "0.1.0",
+        description: "Test UI advisory lint notes",
+        categories: ["art"],
+        pages: [
+          { id: "panel", place: "project", file: "panel.html", title: "Noisy UI" },
+          { id: "prefs", place: "settings", file: "prefs.html", title: "Prefs" },
+        ],
+      },
+      "export default [];",
+    );
+    writeFileSync(
+      path.join(noisy, "panel.html"),
+      `<!doctype html><html><head>
+        <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
+        <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+      </head><body>
+        <h1>Noisy UI</h1>
+        <omg-icon name="refesh"></omg-icon>
+        <omg-icon></omg-icon>
+        <omg-button variant="primary">↺ Reset</omg-button>
+        <omg-button variant="primary"><svg width="16" height="16"><path d="M0 0"/></svg> Save</omg-button>
+        <omg-button icon><omg-icon name="refesh" size="sm"></omg-icon></omg-button>
+        <omg-section heading="A"></omg-section>
+        <omg-section heading="B"></omg-section>
+        <omg-section heading="C"></omg-section>
+        <omg-section heading="D"></omg-section>
+      </body></html>`,
+    );
+    writeFileSync(
+      path.join(noisy, "prefs.html"),
+      `<!doctype html><html><body>
+        <h1>Prefs</h1>
+        <omg-section heading="S1" description="${"A".repeat(120)}"></omg-section>
+        <omg-section heading="S2" description="${"B".repeat(120)}"></omg-section>
+        <omg-section heading="S3" description="${"C".repeat(120)}"></omg-section>
+        <omg-section heading="S4"></omg-section>
+        <div class="diagram"><svg width="100" height="40"><circle cx="20" cy="20" r="10"/></svg></div>
+      </body></html>`,
+    );
+    const checked = (await client().run("plugin_check", { folder: noisy })).data as { notes?: string[] };
+    const notes = checked.notes ?? [];
+    expect(notes.some((n) => n.includes("UI_ICON_UNKNOWN") && n.includes('"refesh"') && n.includes('"refresh"'))).toBe(true);
+    expect(notes.some((n) => n.includes("UI_ICON_NAME_MISSING"))).toBe(true);
+    expect(notes.some((n) => n.includes("UI_GLYPH_AS_TEXT"))).toBe(true);
+    expect(notes.some((n) => n.includes("UI_INLINE_CONTROL_SVG") && n.includes("panel.html"))).toBe(true);
+    expect(notes.some((n) => n.includes("UI_DUPLICATE_TITLE") && n.includes("panel.html"))).toBe(true);
+    expect(notes.some((n) => n.includes("UI_VERBOSE_GROUP") && n.includes("panel.html"))).toBe(true);
+    expect(notes.some((n) => n.includes("UI_PRIMARY_MULTIPLE") && n.includes("panel.html"))).toBe(true);
+    // Settings page and standalone creative diagram <svg> outside controls are NOT false-flagged.
+    expect(notes.some((n) => n.includes("prefs.html"))).toBe(false);
+
+    // Rendered Open Shadow DOM uiWarnings stay advisory (plugin_shot --strict still succeeds when problems === []).
+    const builtWeb = path.resolve(import.meta.dirname, "../apps/web/dist");
+    if (existsSync(path.join(builtWeb, "index.html"))) {
+      const prevWeb = process.env.OMG_WEB_DIR;
+      process.env.OMG_WEB_DIR = builtWeb;
+      try {
+        await client().run("plugin_add", { source: noisy }, { yes: true });
+        const shot = (await client().run("plugin_shot", { plugin: "noisy-ui", page: "panel", appearance: "light", strict: true })).data as {
+          problems: string[];
+          uiWarnings?: string[];
+          report: string;
+        };
+        expect(shot.problems).toEqual([]);
+        expect(shot.uiWarnings).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("UI_PRIMARY_MULTIPLE"),
+            expect.stringContaining("UI_ICON_BUTTON_UNLABELED"),
+            expect.stringContaining("UI_ICON_UNKNOWN"),
+          ]),
+        );
+        const report = JSON.parse(readFileSync(shot.report, "utf8")) as { uiWarnings?: string[] };
+        expect(report.uiWarnings).toEqual(shot.uiWarnings);
       } finally {
         if (prevWeb === undefined) delete process.env.OMG_WEB_DIR;
         else process.env.OMG_WEB_DIR = prevWeb;

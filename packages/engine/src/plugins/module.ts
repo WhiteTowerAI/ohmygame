@@ -33,7 +33,8 @@ import { newer } from "../update/module.ts";
 import { downloadPlugin, hydrateIndexIcons, indexUrl, keptIndex, type MarketPlugin, readIndex, refreshIntervalMs } from "./market.ts";
 import { type CachedPluginModels, type CachedPluginSpecs, type GitHubCachedRelease, type Installed, type PluginState as State, PluginStore, ReviewStore, type StoredPluginEndpoint } from "./store.ts";
 import { applyDynamicModels, type DynamicModelOverlay, modelSourceInput, modelSourceProblems, parseDynamicModels } from "./dynamic-models.ts";
-import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles, syncPluginSkill } from "./plugin-skill.ts";
+import { PLUGIN_PROJECT_NOTES, syncPluginSkill, writePluginSkillFiles } from "./plugin-skill.ts";
+import { pluginUiNotes } from "./ui-lint.ts";
 import { pluginFiles, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
 import { download, fetchReleaseMeta, hashFolder, parseGitHubSource, unpack } from "./archive.ts";
@@ -2731,11 +2732,7 @@ export function pluginsModule(): EngineModule {
             await writeFile(path.join(studioRoot, PROJECT_FILE), projectFileText({ plugin: "plugin" }));
             await writeFile(path.join(studioRoot, ".gitignore"), `${DEFAULT_GITIGNORE}sandbox/.ohmygame/\n`);
             await writeFile(path.join(studioRoot, "AGENTS.md"), `# This project\n\n${PLUGIN_PROJECT_NOTES}\n`);
-            for (const [relative, text] of Object.entries(pluginSkillFiles())) {
-              const dest = path.join(studioRoot, PLUGIN_SKILL_DIR, relative);
-              await mkdir(path.dirname(dest), { recursive: true });
-              await writeFile(dest, text);
-            }
+            writePluginSkillFiles(studioRoot);
             await ensurePluginSandbox(studioRoot);
             await registry.record(studioRoot, { force: true });
 
@@ -2782,17 +2779,7 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const { root, manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
           const pages = manifest.pages?.length ?? 0;
-          const notes: string[] = [...(await categoryNotes(root))];
-          if (pages) {
-            for (const file of files) {
-              if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
-              const source = (await readFile(path.join(root, file), "utf8").catch(() => "")).replace(/<!--[\s\S]*?-->/g, "");
-              if (/<select(?=[\s>/])|\bcreateElement\(\s*["'`]select["'`]\s*\)/i.test(source)) {
-                notes.push("A page uses native <select>; prefer <omg-select> so macOS WebKit opens OhMyGame's dropdown instead of an OS-native menu.");
-                break;
-              }
-            }
-          }
+          const notes: string[] = [...(await categoryNotes(root)), ...(await pluginUiNotes(root, manifest, files))];
           const agents = manifest.agents?.length ?? 0;
           const parts = [
             `${entries.length} entr${entries.length === 1 ? "y" : "ies"}`,

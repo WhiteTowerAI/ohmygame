@@ -26,7 +26,7 @@ import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExamp
 import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenPlugin, chosenSkill, chosenSymbol, chosenTitle, COVER_IMAGE, existingDirectory, findProject, findProjectFrom, isSandboxProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectPluginsFrom, projectRoot, readProjectSettings } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
-import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
+import { PLUGIN_PROJECT_NOTES, writePluginSkillFiles } from "../plugins/plugin-skill.ts";
 import { ensurePluginSandbox } from "../plugins/lab.ts";
 import { scaffold } from "../plugins/scaffold.ts";
 import { listSkills, SKILL_NAME, SKILL_NAME_MAX } from "../skills/library.ts";
@@ -642,10 +642,11 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                   const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
                   let name = baseSlug;
                   for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
-                  for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), ...prefixed(pluginSkillFiles(), PLUGIN_SKILL_DIR) })) {
+                  for (const [file, text] of Object.entries(prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER))) {
                     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                     await writeFile(path.join(root, file), text);
                   }
+                  writePluginSkillFiles(root);
                   await ensurePluginSandbox(root);
                 }
               }

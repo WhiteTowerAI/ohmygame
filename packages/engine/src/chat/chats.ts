@@ -15,9 +15,9 @@ import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
-import { expandTilde, isWithinPath, samePath, shownPath } from "../core/relative.ts";
+import { expandTilde, isWithinPath, relativePath, samePath, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
-import { chosenSkillSync, chosenTitle, PROJECT_FILE, projectFileText } from "../project/paths.ts";
+import { chosenPluginSync, chosenSkillSync, chosenTitle, PROJECT_FILE, projectFileText } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
@@ -31,6 +31,7 @@ import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { wordsIn } from "../plugins/manifest.ts";
+import { pluginAuthoringInstructions, syncPluginSkillSync } from "../plugins/plugin-skill.ts";
 
 /** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
 export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped before finishing.]";
@@ -912,7 +913,9 @@ export class Chats {
     const own = this.#ownInstructions();
     const driver = this.#drivers[chat.meta.agent];
     const plugins = this.#pluginInstructions(chat.project, driver?.usesMcp);
-    const base = [driver?.instructions, plugins].filter(Boolean).join("\n\n") || undefined;
+    const pluginFolder = !chat.meta.panel ? chosenPluginSync(chat.project) : undefined;
+    const studio = pluginFolder ? pluginAuthoringInstructions({ relativeFolder: relativePath(chat.project, pluginFolder) || "plugin", usesMcp: Boolean(driver?.usesMcp) }) : undefined;
+    const base = [driver?.instructions, plugins, studio].filter(Boolean).join("\n\n") || undefined;
     return {
       agent: driver?.title ?? chat.meta.agent,
       ...(base ? { instructions: base } : {}),
@@ -3185,6 +3188,9 @@ export class Chats {
     };
     try {
       const plugins = this.#pluginInstructions(chat.project, driver.usesMcp);
+      const pluginFolder = !chat.meta.panel ? chosenPluginSync(chat.project) : undefined;
+      const skillSync = pluginFolder ? syncPluginSkillSync(chat.project) : undefined;
+      const studio = pluginFolder ? pluginAuthoringInstructions({ relativeFolder: relativePath(chat.project, pluginFolder) || "plugin", usesMcp: Boolean(driver.usesMcp) }) : undefined;
       session = driver.start(
         {
           cwd: runCwd,
@@ -3199,6 +3205,8 @@ export class Chats {
           mcp: mcpServers(this.#context.home).forAgents(),
           ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
           ...(plugins ? { plugins } : {}),
+          ...(studio ? { studio } : {}),
+          ...(skillSync?.updated.length ? { refreshInstructions: true } : {}),
         },
         sink,
       );

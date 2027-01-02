@@ -1473,9 +1473,9 @@ export default {
     tryInProject: "Try in project",
     tryPrompt: "Try out the {{name}} plugin.",
     starters: {
-      panel: { label: "Project panel", prompt: "Create a project panel plugin that opens as a workspace tab inside projects." },
-      globalPanel: { label: "Global panel", prompt: "Create a global sidebar workspace plugin available across all projects." },
-      command: { label: "Command tool", prompt: "Create a plugin that adds CLI commands and tools for agents, with no UI panel." },
+      panel: { label: "Project panel", prompt: "Create an interactive project panel plugin with a live visual stage, icon-forward controls (<omg-icon>), data-live-theme, and an alive built-in sample on first open." },
+      globalPanel: { label: "Global panel", prompt: "Create a focused global sidebar app plugin available across all projects, with a clear visual centerpiece, compact controls, and native light/dark parity." },
+      command: { label: "Command tool", prompt: "Create a headless plugin that adds CLI commands and agent tools with schema-checked examples, with no UI panel." },
       skill: { label: "Agent Skill", prompt: "Create a plugin that bundles a reusable Skill with clear guidelines for agents." },
       template: { label: "Project template", prompt: "Create a plugin that provides a starter game project template." },
     },
