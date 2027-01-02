@@ -210,6 +210,15 @@ where it is. A turn that changes files
 ends with a changes item: `omg chat diff [item] [file]` shows what it did, line
 by line, and `omg chat undo` / `redo` take it back or put it again.
 
+While the agent is busy, `omg chat send "check the logs"` queues the message
+by default. To try to add it to the running turn without stopping that turn,
+use `omg chat send "check the logs" --delivery steer`. For a message already
+in the queue, find its ID with `omg chat show` and use
+`omg chat send-now q1 --delivery steer`. If the agent can't accept a message
+mid-turn, the message stays queued. Use `--delivery interrupt` to stop the turn and
+send the message next. The older forms `omg chat send "check the logs" --now`
+and `omg chat send-now q1` can stop the turn if steering fails, even with Pi.
+
 Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
 `OMG_CLAUDE`) runs with your own settings and sign-in, in the chat's permission
 mode (`auto` by default) with `omg` allowed, while publishing still asks in the
@@ -239,9 +248,8 @@ settings, models and sessions in the engine's `pi/` folder, not your own
 `~/.pi`; keys reach it only through its environment. OhMyGame's Pi extension
 asks in the chat what Codex would ask: reads, edits inside the project and one
 `omg` command on its own go ahead, other commands and edits elsewhere wait for
-a yes. Sending a queued message now puts it into Pi's running turn instead of
-stopping it. Pi already has OhMyGame's Skill; it needs a key for a model
-provider. `OMG_PI` points at another `pi`.
+a yes. Pi already has OhMyGame's Skill and needs a key for a model provider.
+`OMG_PI` points at another `pi`.
 
 Other agents come from plugins that declare them and speak ACP (the Agent
 Client Protocol): Antigravity (`--agent antigravity`) and OpenCode (`--agent opencode`)
