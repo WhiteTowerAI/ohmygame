@@ -222,7 +222,7 @@ export function Popover({
         style={{
           ...style,
           ...(matchWidth && anchor.current
-            ? { minWidth: anchor.current.offsetWidth }
+            ? { minWidth: Math.min(anchor.current.offsetWidth, Math.max(0, innerWidth - 16)) }
             : {}),
         }}
       >

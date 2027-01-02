@@ -1200,7 +1200,7 @@ describe("with the engine", () => {
     writeFileSync(path.join(pics, "omg-plugin.json"), JSON.stringify({ name: "pics", displayName: { en: "Pics", "zh-CN": "图片" }, version: "0.1.0", description: "Pictures", about: { en: "Creates and flips game images.", "zh-CN": "生成并翻转游戏图片。" }, homepage: "https://pics.example.test", secrets: { token: { about: "Its token", hosts: ["pics.example.test"] } }, endpoints: { about: "Custom image servers" }, entries: "entries.mjs" }));
     // And a tool for pictures, offered on them; one that needs more than the file isn't.
     const tool = (name: string, extra = {}) => `{ name: "${name}", summary: "Flip", risk: "write", scope: "project", tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } }, input: { type: "object", properties: { file: { type: "string" }, ...${JSON.stringify(extra)} }, required: ["file", ...Object.keys(${JSON.stringify(extra)})] }, run: async () => "flipped" }`;
-    writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", modelSource: "list_models", input: { type: "object", properties: { prompt: { type: "string" }, model: { anyOf: [{ const: "base", title: "Base" }], default: "base" } } }, run: async () => "drew" }, { name: "list_models", summary: "List models", risk: "read", scope: "global", input: { type: "object", properties: {} }, run: async () => ({ text: "2 models", data: { models: [{ id: "dyn-1", title: "Dynamic 1" }, { id: "dyn-2", title: "Dynamic 2" }] } }) }, ${tool("flip")}, ${tool("turn", { degrees: { type: "integer" } })}];\n`);
+    writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", modelSource: "list_models", input: { type: "object", properties: { prompt: { type: "string" }, model: { anyOf: [{ const: "base", title: "Base" }], default: "base" } } }, run: async () => "drew" }, { name: "list_models", summary: "List models", risk: "read", scope: "global", input: { type: "object", properties: {} }, run: async () => ({ text: "2 models", data: { models: [{ id: "dyn-1", title: "Dynamic 1", description: "GPU Node A" }, { id: "dyn-2", title: "Dynamic 2" }] } }) }, ${tool("flip")}, ${tool("turn", { degrees: { type: "integer" } })}];\n`);
     const providers = () => (JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { providers: { id: string }[] } } }).result.data.providers;
     expect(providers().map((provider) => provider.id)).not.toContain("pics");
     expect(omg("plugin", "add", pics, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Entry turn is a tool, so it takes the file as a string \"file\" and needs nothing else") });
@@ -1211,8 +1211,13 @@ describe("with the engine", () => {
     });
     // Dynamic model refresh updates catalog + omg models end-to-end across Rust CLI and TS engine.
     expect(omg("plugin", "refresh-models", "pics")).toMatchObject({ code: 0, stdout: expect.stringContaining("Updated Pics: added 2, removed 1 model.") });
-    const refreshedModels = (JSON.parse(omg("models", "image", "--json").stdout) as { result: { data: { media: { models: { name: string }[] }[] } } }).result.data.media[0]!.models;
-    expect(refreshedModels.filter((m) => m.name.startsWith("pics/")).map((m) => m.name)).toEqual(["pics/dyn-1", "pics/dyn-2"]);
+    const refreshedModels = (JSON.parse(omg("models", "image", "--json").stdout) as { result: { data: { media: { models: { name: string; label?: string; detail?: string }[] }[] } } }).result.data.media[0]!.models;
+    const picsModels = refreshedModels.filter((m) => m.name.startsWith("pics/"));
+    expect(picsModels.map((m) => ({ name: m.name, label: m.label, detail: m.detail }))).toEqual([
+      { name: "pics/dyn-1", label: "Dynamic 1", detail: "GPU Node A" },
+      { name: "pics/dyn-2", label: "Dynamic 2", detail: undefined },
+    ]);
+    expect(omg("models", "image").stdout).toContain("pics/dyn-1  Dynamic 1 · GPU Node A");
     expect(JSON.parse(omg("schema", "pics", "flip").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } } });
     expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, enabled: true, plugin: "pics", pluginKey: "token", dynamicModels: true });
     expect(omg("provider", "list").stdout).toMatch(/pics +not set +Pics: image/);

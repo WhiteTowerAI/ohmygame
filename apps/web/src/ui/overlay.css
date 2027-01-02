@@ -1,6 +1,7 @@
 .ui-popover {
   position: fixed;
   z-index: var(--z-popover);
+  max-width: calc(100vw - 16px);
   max-height: min(420px, calc(100dvh - 16px));
   overflow: auto;
   overscroll-behavior: contain;
@@ -46,6 +47,10 @@
   max-width: min(320px, calc(100vw - 16px));
 }
 
+.ui-popover-listbox {
+  max-width: min(360px, calc(100vw - 16px));
+}
+
 .ui-menu {
   display: flex;
   flex-direction: column;
@@ -55,14 +60,15 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: 30px;
-  padding: 0 var(--space-2);
+  min-height: 30px;
+  padding: 5px var(--space-2);
   border: 0;
   /* Concentric with the popover: its corner less its padding. */
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
   font-size: var(--text-md);
+  line-height: 20px;
   text-align: left;
   cursor: pointer;
 }
@@ -103,26 +109,26 @@
 
 .ui-menu-label {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ui-menu-item.has-description {
   align-items: flex-start;
-  height: auto;
-  min-height: 30px;
   padding-block: 6px;
 }
 
-.ui-menu-item.has-description .ui-menu-icon,
-.ui-menu-item.has-description .ui-menu-check {
-  display: grid;
-  place-items: center;
+.ui-menu-item.has-description .ui-menu-icon {
   height: 20px;
+}
+
+.ui-menu-item.has-description .ui-menu-check {
+  margin-top: 3px;
 }
 
 .ui-menu-item.has-description .ui-menu-label {
   display: flex;
   flex-direction: column;
-  line-height: 20px;
 }
 
 .ui-menu-description {
@@ -133,6 +139,7 @@
 
 /* kbd defaults to monospace, which draws ⌘ thin and small. */
 .ui-menu-shortcut {
+  flex: none;
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);

@@ -20,6 +20,12 @@ export interface PluginPageInfo {
   area?: "left" | "center" | "right" | "bottom";
 }
 
+export interface InstalledPluginMeta {
+  name: string;
+  title: string;
+  icon?: string;
+}
+
 interface Listed {
   name: string;
   displayName?: Words;
@@ -28,17 +34,41 @@ interface Listed {
   pages?: { id: string; place: PagePlace; title?: Words; area?: PluginPageInfo["area"] }[];
 }
 
+const EMPTY_PLUGINS: ReadonlyMap<string, InstalledPluginMeta> = new Map();
+
 let listed: Listed[] | undefined;
 let pages: PluginPageInfo[] | undefined;
+let installedPlugins: ReadonlyMap<string, InstalledPluginMeta> = EMPTY_PLUGINS;
 let refreshSeq = 0;
 let appliedSeq = 0;
 let refreshInFlight: Promise<void> | undefined;
 let refreshPending = false;
 const listeners = new Set<(pages: PluginPageInfo[]) => void>();
+const pluginListeners = new Set<(plugins: ReadonlyMap<string, InstalledPluginMeta>) => void>();
 let watching = false;
+
+function watchPlugins(): void {
+  if (watching) return;
+  watching = true;
+  onNewEvents((event) => {
+    if (event.type === "catalog.changed" || event.type === "plugin.changed") void refreshPluginPages();
+  });
+  onResync(() => void refreshPluginPages());
+  onLanguage(show);
+}
 
 // Titles are resolved in the current language, so they are built again when it changes.
 function show(): void {
+  const nextPlugins = new Map<string, InstalledPluginMeta>();
+  for (const plugin of listed ?? []) {
+    if (plugin.disabled) continue;
+    nextPlugins.set(plugin.name, {
+      name: plugin.name,
+      title: wordsIn(plugin.displayName ?? plugin.name),
+      ...(plugin.icon ? { icon: plugin.icon } : {}),
+    });
+  }
+  installedPlugins = nextPlugins;
   pages = (listed ?? []).flatMap((plugin) =>
     plugin.disabled
       ? []
@@ -52,6 +82,7 @@ function show(): void {
         })),
   );
   for (const listener of listeners) listener(pages);
+  for (const listener of pluginListeners) listener(installedPlugins);
 }
 
 /** Lists the pages again, coalescing bursts of `catalog.changed` / `plugin.changed` events into at most one queued trailing pass. */
@@ -89,17 +120,23 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
     listeners.add(setAll);
     if (!pages) void refreshPluginPages();
     else setAll(pages);
-    if (!watching) {
-      watching = true;
-      onNewEvents((event) => {
-        if (event.type === "catalog.changed" || event.type === "plugin.changed") void refreshPluginPages();
-      });
-      onResync(() => void refreshPluginPages());
-      onLanguage(show);
-    }
+    watchPlugins();
     return () => void listeners.delete(setAll);
   }, []);
   return all?.filter((page) => page.place === place);
+}
+
+/** Installed enabled plugins' localized titles and icons, shared from the cached `plugin_list` snapshot. */
+export function useInstalledPlugins(): ReadonlyMap<string, InstalledPluginMeta> {
+  const [map, setMap] = useState(installedPlugins);
+  useEffect(() => {
+    pluginListeners.add(setMap);
+    if (!listed) void refreshPluginPages();
+    else setMap(installedPlugins);
+    watchPlugins();
+    return () => void pluginListeners.delete(setMap);
+  }, []);
+  return map;
 }
 
 /** Finds one declared page of `plugin` by `id` (loading the cached page list on demand when needed). */

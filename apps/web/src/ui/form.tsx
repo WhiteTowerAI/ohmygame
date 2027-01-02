@@ -502,6 +502,7 @@ export function Select<T extends string>({
         anchor={anchor}
         placement={placement}
         matchWidth
+        className="ui-popover-listbox"
         label={label}
       >
         <OptionList
@@ -594,6 +595,7 @@ export function Combobox<T extends string>({
         onClose={close}
         anchor={anchor}
         matchWidth
+        className="ui-popover-listbox"
         label={label}
       >
         <OptionList

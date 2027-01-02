@@ -11,6 +11,7 @@ import type { EntrySpec, MediaKind } from "./manifest.ts";
 export const MAX_DYNAMIC_MODELS = 200;
 export const MAX_MODEL_ID_LENGTH = 160;
 export const MAX_MODEL_TITLE_LENGTH = 120;
+export const MAX_MODEL_DESCRIPTION_LENGTH = 160;
 export const MAX_COMPILED_SCHEMA_BYTES = 256 * 1024;
 const ALLOWED_OVERRIDE_KEYS = new Set(["enum", "anyOf", "const", "default", "minimum", "maximum", "minItems", "maxItems", "description"]);
 const CONSTRAINT_KEYS = ["enum", "anyOf", "const", "minimum", "maximum", "minItems", "maxItems"] as const;
@@ -27,6 +28,8 @@ function hasBadModelIdChars(id: string): boolean {
 export interface DynamicModelSpec {
   id: string;
   title?: string;
+  /** Short secondary detail shown under the model title (for example an endpoint label or variant note). */
+  description?: string;
   /** Per-model JSON Schema overrides for optional base properties (excluding `prompt` and `model`), or `false` to disable a property. */
   properties?: Record<string, Record<string, unknown> | false>;
 }
@@ -123,6 +126,12 @@ export function parseDynamicModels(
       const trimmed = item.title.trim();
       if (trimmed) title = trimmed.slice(0, MAX_MODEL_TITLE_LENGTH);
     }
+    let description: string | undefined;
+    if (item.description !== undefined) {
+      if (typeof item.description !== "string") return { error: `data.models[${index}].description must be a string` };
+      const trimmed = item.description.trim();
+      if (trimmed) description = trimmed.slice(0, MAX_MODEL_DESCRIPTION_LENGTH);
+    }
     let properties: Record<string, Record<string, unknown> | false> | undefined;
     if (item.properties !== undefined) {
       if (!isPlainObject(item.properties)) return { error: `data.models[${index}].properties must be an object` };
@@ -141,7 +150,7 @@ export function parseDynamicModels(
       }
       if (Object.keys(nextProps).length) properties = nextProps;
     }
-    models.push({ id, ...(title ? { title } : {}), ...(properties ? { properties } : {}) });
+    models.push({ id, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(properties ? { properties } : {}) });
   }
   return { models, truncated };
 }
@@ -180,7 +189,11 @@ export function applyDynamicModels(spec: EntrySpec, overlay: DynamicModelOverlay
     defaultId = baseDefault && ids.has(baseDefault) ? baseDefault : overlay.models[0]!.id;
     baseProps.model = {
       ...baseModel,
-      anyOf: overlay.models.map((item) => (item.title ? { const: item.id, title: item.title } : { const: item.id })),
+      anyOf: overlay.models.map((item) => ({
+        const: item.id,
+        ...(item.title ? { title: item.title } : {}),
+        ...(item.description ? { description: item.description } : {}),
+      })),
       default: defaultId,
     };
   }

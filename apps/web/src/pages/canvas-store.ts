@@ -11,6 +11,8 @@ export interface MediaModel {
   /** Canonical catalog name (`<provider>/<id>`), used for presentation and provider marks. */
   catalogName: string;
   name: string;
+  /** Optional per-model secondary label from `properties.model.anyOf[].description`. */
+  detail?: string;
   /** What can be set for it, by input name (aspectRatio, seconds, the model's own). */
   settings: Record<string, Setting>;
   /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
@@ -40,6 +42,7 @@ export const NO_TOOLS: readonly CanvasTool[] = Object.freeze([]);
 interface ListedModel {
   name: string;
   label?: string;
+  detail?: string;
   node: { provider: string; id: string };
   settings: MediaModel["settings"];
   maxImages?: number;
@@ -202,6 +205,7 @@ export class CanvasUiStore {
         ...model.node,
         catalogName: model.name,
         name: mediaModelName(model),
+        ...(model.detail ? { detail: model.detail } : {}),
         settings: model.settings,
         ...(model.maxImages !== undefined ? { maxImages: model.maxImages } : {}),
         ...(model.maxVideos !== undefined ? { maxVideos: model.maxVideos } : {}),

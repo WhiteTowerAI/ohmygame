@@ -54,6 +54,7 @@ import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, missingRequiredSettings, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { MAX_PLUGIN_OPEN_URL_CHARS, validatePluginOpenUrl } from "../apps/web/src/pages/plugin-url.ts";
 import { CanvasRunTracker, CanvasUiStore, type CanvasRuns, type CanvasTool, type CanvasUiSnapshot, type JobStatusClient, type ModelsClient, nextCanvasZoomTier, NO_TOOLS, type TerminalJobStatus } from "../apps/web/src/pages/canvas-store.ts";
+import { buildMediaModelOptions, filterMediaModelOptions, groupMediaModelOptions, resolveMediaProviderTitle, shouldShowMediaFilters, shouldShowMediaSearch } from "../apps/web/src/pages/media-models.ts";
 import { latestWorkspace, revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { arrange, splitSidebarEntries, visibleSidebarApps } from "../apps/web/src/sidebar-order.ts";
 import { keepWindowChoice, readWindowChoice, resetWindowChoicesForTest } from "../apps/web/src/choices.ts";
@@ -4123,6 +4124,7 @@ test("canvas UI store preserves model catalog loading, invalidation, stale answe
           {
             name: "openai/gpt-image",
             label: "GPT Image",
+            detail: "Fast draft image model",
             node: { provider: "openai", id: "gpt-image" },
             settings: { aspectRatio: { type: "string", enum: ["1:1", "16:9"] } },
             maxImages: 4,
@@ -4144,6 +4146,7 @@ test("canvas UI store preserves model catalog loading, invalidation, stale answe
         id: "gpt-image",
         catalogName: "openai/gpt-image",
         name: "GPT Image",
+        detail: "Fast draft image model",
         settings: { aspectRatio: { type: "string", enum: ["1:1", "16:9"] } },
         maxImages: 4,
         maxVideos: 0,
@@ -4195,6 +4198,99 @@ test("canvas UI store preserves model catalog loading, invalidation, stale answe
   expect(second.models("audio")).toEqual({ models: [] });
   await second.loadModels(racing.client, "audio");
   expect(racing.calls).toHaveLength(2);
+});
+
+test("media model picker projects, groups, disambiguates, and filters dynamic and built-in models", () => {
+  const providerNames = new Map([["custom", "Studio Render Farm"]]);
+  const plugins = new Map([["autodl", { title: "AutoDL" }]]);
+
+  expect(resolveMediaProviderTitle("custom", providerNames, plugins)).toBe("Studio Render Farm");
+  expect(resolveMediaProviderTitle("openai", providerNames, plugins)).toBe("OpenAI");
+  expect(resolveMediaProviderTitle("autodl", providerNames, plugins)).toBe("AutoDL");
+  expect(resolveMediaProviderTitle("unknown-plugin", providerNames, plugins)).toBe("unknown-plugin");
+
+  const options = buildMediaModelOptions(
+    [
+      { name: "autodl/wan22-high", label: "Wan 2.2 High", detail: "MINIMAX-H3提速500高画质" },
+      { name: "autodl/wan22-high-fp8", label: "Wan 2.2 High", detail: "FP8 4-step" },
+      { name: "autodl/svd-xt", label: "SVD XT" },
+      { name: "ohmygame/flux-pro", label: "Flux Pro" },
+      { name: "ohmygame/kling-2", label: "Kling 2" },
+      { name: "ohmygame/veo-3", label: "Veo 3" },
+      { name: "custom/render-v1", label: "Render V1" },
+    ],
+    {
+      providerNames,
+      plugins,
+      freeDailyLabel: "Free daily",
+      relayMeta: (_catalog, bareId) => {
+        if (bareId === "flux-pro") return { billing_type: "free_daily_credits", health: "healthy" };
+        if (bareId === "kling-2") return { active_multiplier: 2, health: "degraded" };
+        if (bareId === "veo-3") return { active_multiplier: 1, routable: false };
+        return undefined;
+      },
+    },
+  );
+
+  // Duplicate titles within a provider append their bare id as a quiet disambiguator alongside detail.
+  expect(options[0]).toMatchObject({
+    name: "autodl/wan22-high",
+    provider: "autodl",
+    providerTitle: "AutoDL",
+    id: "wan22-high",
+    title: "Wan 2.2 High",
+    meta: "MINIMAX-H3提速500高画质 · wan22-high",
+    tooltip: "Wan 2.2 High · MINIMAX-H3提速500高画质 · wan22-high",
+  });
+  expect(options[1]).toMatchObject({
+    name: "autodl/wan22-high-fp8",
+    meta: "FP8 4-step · wan22-high-fp8",
+  });
+  expect(options[2]).toMatchObject({
+    name: "autodl/svd-xt",
+    title: "SVD XT",
+  });
+  expect(options[2]!.meta).toBeUndefined();
+
+  // Relay metadata only applies to ohmygame/* models and sets exception-only health tones.
+  expect(options[3]).toMatchObject({ meta: "Free daily" });
+  expect(options[3]!.healthTone).toBeUndefined();
+  expect(options[4]).toMatchObject({ meta: "2×", healthTone: "warning" });
+  expect(options[5]).toMatchObject({ healthTone: "danger" });
+  expect(options[5]!.meta).toBeUndefined();
+  expect(options[6]).toMatchObject({ providerTitle: "Studio Render Farm" });
+  expect(options[6]!.meta).toBeUndefined();
+
+  // Grouping preserves catalog order by first-seen provider.
+  const groups = groupMediaModelOptions(options);
+  expect(groups.map((group) => [group.provider, group.title, group.models.length])).toEqual([
+    ["autodl", "AutoDL", 3],
+    ["ohmygame", "OhMyGame", 3],
+    ["custom", "Studio Render Farm", 1],
+  ]);
+
+  // Multi-word search spans title, detail (including CJK), raw id, and provider title, and overrides the provider filter.
+  expect(filterMediaModelOptions(options, "wan 提速500", "ohmygame").map((item) => item.name)).toEqual([
+    "autodl/wan22-high",
+  ]);
+  expect(filterMediaModelOptions(options, "autodl fp8").map((item) => item.name)).toEqual([
+    "autodl/wan22-high-fp8",
+  ]);
+  expect(filterMediaModelOptions(options, "studio render").map((item) => item.name)).toEqual([
+    "custom/render-v1",
+  ]);
+  expect(filterMediaModelOptions(options, "", "ohmygame").map((item) => item.name)).toEqual([
+    "ohmygame/flux-pro",
+    "ohmygame/kling-2",
+    "ohmygame/veo-3",
+  ]);
+
+  // Thresholds stay compact for small lists and activate search/filters for larger catalogs.
+  expect(shouldShowMediaSearch(6)).toBe(false);
+  expect(shouldShowMediaSearch(7)).toBe(true);
+  expect(shouldShowMediaFilters(groups, 6)).toBe(false);
+  expect(shouldShowMediaFilters(groups.slice(0, 1), 10)).toBe(false);
+  expect(shouldShowMediaFilters(groups, 7)).toBe(true);
 });
 
 test("CanvasRunTracker guards rapid duplicate clicks, batches, stale reads, foreign completions, fast-finishes, resync probes, and board isolation", async () => {

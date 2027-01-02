@@ -1,7 +1,7 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
 import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
-import { type CompositionEvent, createContext, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, memo, type PointerEvent as ReactPointerEvent, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type CompositionEvent, createContext, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, memo, type PointerEvent as ReactPointerEvent, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
@@ -13,7 +13,7 @@ import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, missingRequiredSettings, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
 import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pause, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, Volume2, VolumeX, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
-import { Button, Dialog, type DialogNav, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
+import { Button, Dialog, type DialogNav, FilterChips, IconButton, Input, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecycle } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
@@ -22,8 +22,9 @@ import { AudioDialog, ImageDialog } from "../image-viewer.tsx";
 import { AudioPlayer } from "../audio-player.tsx";
 import { claimAudioPlayback, confirmAudioPlayback, formatAudioTime, releaseAudioPlayback } from "../audio-waveform.ts";
 import { type CanvasMediaPolicy, type CanvasUiSnapshot, type CanvasUiStore, type MediaModelList, NO_TOOLS } from "./canvas-store.ts";
-import { displayModelName, providerLabel } from "../providers/icons.ts";
-import { ProviderMark } from "../providers/mark.tsx";
+import { displayModelName } from "../providers/icons.ts";
+import { useInstalledPlugins } from "../plugin-pages.tsx";
+import { type MediaModelExtraOption, MediaModelPicker, MediaProviderMark } from "./media-model-picker.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 
 /** Compact expandable & copyable error strip for narrow canvas generation nodes. */
@@ -1441,6 +1442,7 @@ function Form({
 }) {
   const { boardId, root, change, run, loadModels, openProjectModels, pickReferences, removeLibraryReference, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
   const relayStore = useRelayStore();
+  const installedPlugins = useInstalledPlugins();
   const { cancelling, cancel } = useCancelRun(jobId);
   const media = GEN_MEDIA[node.type];
   const list = useCanvasUi((ui): MediaModelList => (media ? (ui.mediaModels[media] ?? "loading") : EMPTY_MODEL_LIST));
@@ -1499,47 +1501,68 @@ function Form({
         : unsupportedAudio
           ? t("canvas.unsupportedAudioRef", { model: shaped!.name })
           : undefined;
-  const modelItems: MenuEntry[] = [
-    ...(list === "loading"
-      ? [{ label: t("canvas.loadingModels"), disabled: true }]
-      : list === "failed"
-        ? [{ label: t("canvas.modelsFailed"), disabled: true }]
-        : options.length
-          ? options.map((option) => {
-              const slash = option.catalogName.indexOf("/");
-              const catalogProvider = slash > 0 ? option.catalogName.slice(0, slash) : option.provider;
-              const repeated = options.some((other) => other !== option && other.name === option.name);
-              const relayMeta = catalogProvider === "ohmygame" ? findRelayModel(relayStore.gateway?.models, option.id) : undefined;
-              const descParts: string[] = [];
-              if (repeated || catalogProvider === "ohmygame") descParts.push(providerLabel(catalogProvider));
-              if (relayMeta) {
-                if (relayMeta.billing_type === "free_daily_credits") descParts.push(t("settings.ownFreeDaily"));
-                else if (relayMeta.active_multiplier !== null && relayMeta.active_multiplier !== 1) descParts.push(`${relayMeta.active_multiplier}×`);
-                if (relayMeta.health === "unavailable" || !relayMeta.routable) descParts.push(t("settings.healthUnavailable"));
-                else if (relayMeta.health === "degraded") descParts.push(t("settings.healthDegraded"));
-              }
-              return {
-                label: option.name,
-                icon: <ProviderMark provider={catalogProvider} model={option.catalogName} />,
-                ...(descParts.length ? { description: descParts.join(" · ") } : {}),
-                checked: option === chosen,
-                radio: true,
-                onSelect: () => {
-                  const nextModel = { provider: option.provider, id: option.id };
-                  if (media) {
-                    const filtered = filterParamsForSettings(node.data.params as Record<string, unknown> | undefined, option.settings);
-                    rememberGeneration(media, {
-                      model: nextModel,
-                      ...(Object.keys(filtered).length ? { params: filtered } : {}),
-                    });
-                  }
-                  void change([{ op: "update", id: node.id, data: { model: nextModel } }]);
-                },
-              };
-            })
-          : [{ label: t("canvas.noModels"), disabled: true }]),
-    ...(openProjectModels ? ["separator" as const, { label: t("canvas.projectDefaultModels"), icon: <SlidersHorizontal size="sm" />, onSelect: openProjectModels }] : []),
-  ];
+  const defaultModelOption = options.find((option) => option.default);
+  const defaultProviderId = defaultModelOption?.catalogName.split("/")[0];
+  const pickerStatus: "loading" | "failed" | "ready" = list === "loading" ? "loading" : list === "failed" ? "failed" : "ready";
+  const pickerModels = useMemo(
+    () =>
+      options.map((option) => ({
+        name: option.catalogName,
+        label: option.name,
+        ...(option.detail ? { detail: option.detail } : {}),
+      })),
+    [options],
+  );
+  const defaultExtraOptions: MediaModelExtraOption[] =
+    pickerStatus === "ready" && (options.length > 0 || isDefaultOff || Boolean(typeof list === "object" && list.off))
+      ? [
+          {
+            value: "",
+            label: t("canvas.defaultModel"),
+            meta: typeof list === "object" && list.off ? t("canvas.modelOff") : defaultModelOption?.name,
+            title:
+              typeof list === "object" && list.off
+                ? `${t("canvas.defaultModel")} · ${t("canvas.modelOff")}`
+                : defaultModelOption
+                  ? `${t("canvas.defaultModel")} · ${defaultModelOption.name}`
+                  : t("canvas.defaultModel"),
+            icon:
+              typeof list === "object" && list.off ? (
+                <Ban size="sm" />
+              ) : defaultModelOption ? (
+                <MediaProviderMark
+                  provider={defaultProviderId}
+                  model={defaultModelOption.catalogName}
+                  plugin={defaultProviderId ? installedPlugins.get(defaultProviderId) : undefined}
+                />
+              ) : (
+                <SlidersHorizontal size="sm" />
+              ),
+          },
+        ]
+      : [];
+  const pickerValue = model ? chosen?.catalogName : "";
+  const selectModel = (nextValue: string) => {
+    if (!nextValue) {
+      if (media && defaultModelOption) {
+        const filtered = filterParamsForSettings(node.data.params as Record<string, unknown> | undefined, defaultModelOption.settings);
+        rememberGeneration(media, Object.keys(filtered).length ? { params: filtered } : {});
+      }
+      void change([{ op: "update", id: node.id, data: { model: null } }]);
+      return;
+    }
+    const option = options.find((candidate) => candidate.catalogName === nextValue);
+    if (!option) return;
+    const nextModel = { provider: option.provider, id: option.id };
+    if (media) {
+      const filtered = filterParamsForSettings(node.data.params as Record<string, unknown> | undefined, option.settings);
+      rememberGeneration(media, {
+        model: nextModel,
+        ...(Object.keys(filtered).length ? { params: filtered } : {}),
+      });
+    }
+    void change([{ op: "update", id: node.id, data: { model: nextModel } }]);
+  };
   const imageCap = shaped ? (shaped.maxImages ?? 14) : 14;
   const videoCap = node.type === "video" ? (shaped ? (shaped.maxVideos ?? 10) : 10) : 0;
   const audioCap = node.type === "video" ? (shaped ? (shaped.maxAudios ?? 10) : 10) : 0;
@@ -1789,8 +1812,31 @@ function Form({
       ) : null}
       <div className="canvas-media-controls">
         {media && (
-          <DropdownMenu
-            items={modelItems}
+          <MediaModelPicker
+            label={t("canvas.model")}
+            models={pickerModels}
+            value={pickerValue}
+            status={pickerStatus}
+            extraOptions={defaultExtraOptions}
+            relayModels={relayStore.gateway?.models}
+            onSelect={selectModel}
+            footer={
+              openProjectModels
+                ? (close) => (
+                    <button
+                      type="button"
+                      className="media-picker-footer-action"
+                      onClick={() => {
+                        close();
+                        openProjectModels();
+                      }}
+                    >
+                      <SlidersHorizontal size="sm" aria-hidden="true" />
+                      <span>{t("canvas.projectDefaultModels")}</span>
+                    </button>
+                  )
+                : undefined
+            }
             trigger={(props) => {
               const rawName = chosen?.name ?? (model?.id ? displayModelName(model.id, { provider: model.provider, modelId: model.provider ? `${model.provider}/${model.id}` : model.id }) : t("canvas.defaultModel"));
               const modelLabel = isDefaultOff
@@ -1798,8 +1844,15 @@ function Form({
                 : isTombstonedOhMyGame
                   ? `${rawName} (${t("settings.healthUnavailable")})`
                   : rawName;
+              const chipTitle = chosen?.detail ? `${modelLabel} · ${chosen.detail}` : modelLabel;
               return (
-                <button {...props} type="button" className={`canvas-chip${isDefaultOff || isTombstonedOhMyGame ? " is-off" : ""}`} aria-label={`${t("canvas.model")}: ${modelLabel}`}>
+                <button
+                  {...props}
+                  type="button"
+                  className={`canvas-chip${isDefaultOff || isTombstonedOhMyGame ? " is-off" : ""}`}
+                  title={chipTitle}
+                  aria-label={`${t("canvas.model")}: ${modelLabel}`}
+                >
                   {(isDefaultOff || isTombstonedOhMyGame) && <Ban size="xs" aria-hidden="true" />}
                   <span>{modelLabel}</span>
                   <ChevronDown size="xs" />

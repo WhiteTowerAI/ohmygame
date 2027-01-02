@@ -17,9 +17,11 @@ import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
 import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from "@omg/protocol";
-import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Select, Tabs, useToast } from "../ui/index.ts";
-import { mediaModelName, providerLabel } from "../providers/icons.ts";
-import { ProviderMark } from "../providers/mark.tsx";
+import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Tabs, useToast } from "../ui/index.ts";
+import { mediaModelName } from "../providers/icons.ts";
+import { useInstalledPlugins } from "../plugin-pages.tsx";
+import { useRelayStore } from "../relay-store.ts";
+import { MediaModelPicker, MediaProviderMark } from "./media-model-picker.tsx";
 import { Group, Row } from "./settings-shared.tsx";
 import { setGlobalUsageTarget, type Range } from "./usage-data.ts";
 import { ProjectUsagePanel, useUsageStats } from "./usage-summary.tsx";
@@ -588,7 +590,7 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
 
 interface MediaModels {
   media: "image" | "video" | "3d" | "audio";
-  models: { name: string; label?: string }[];
+  models: { name: string; label?: string; detail?: string }[];
   /** The project's own default. */
   project?: string;
   /** This computer's, which the project follows without its own. */
@@ -634,6 +636,8 @@ function ExportDialog({ project, onClose }: { project: Project; onClose: () => v
 function ProjectModelsPanel({ project, compact = false }: { project: Project; compact?: boolean }) {
   const [lists, setLists] = useState<MediaModels[]>();
   const [failed, setFailed] = useState<string>();
+  const installedPlugins = useInstalledPlugins();
+  const relayStore = useRelayStore();
   const client = projectClient(project.root);
   // The latest request: an older answer arriving after it is dropped.
   const latest = useRef(0);
@@ -679,31 +683,37 @@ function ProjectModelsPanel({ project, compact = false }: { project: Project; co
     const value = list.project?.trim().toLowerCase() === "off" ? "off" : (list.project ?? "");
     const computerOff = list.computer?.trim().toLowerCase() === "off";
     const computerLabel = list.computer ? (computerOff ? t("settings.mediaOff") : labelOf(list, list.computer)) : undefined;
+    const computerProvider = list.computer && !computerOff ? list.computer.split("/")[0] : undefined;
     return (
-      <Select
-        size="sm"
+      <MediaModelPicker
         label={t(`settings.media.${list.media}`)}
+        models={list.models}
         value={value}
-        options={[
+        matchWidth
+        relayModels={relayStore.gateway?.models}
+        extraOptions={[
           {
             value: "",
             label: computerLabel ? t("projectMenu.modelsComputer", { model: computerLabel }) : t("settings.automatic"),
             ...(compact && computerLabel ? { display: computerLabel } : {}),
-            ...(list.computer ? { icon: computerOff ? <Ban size="sm" /> : <ProviderMark provider={list.computer.split("/")[0]} model={list.computer} /> } : {}),
+            ...(list.computer
+              ? {
+                  icon: computerOff ? (
+                    <Ban size="sm" />
+                  ) : (
+                    <MediaProviderMark
+                      provider={computerProvider}
+                      model={list.computer}
+                      plugin={computerProvider ? installedPlugins.get(computerProvider) : undefined}
+                    />
+                  ),
+                }
+              : {}),
           },
           { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
-          ...list.models.map((model) => {
-            const providerId = model.name.split("/")[0]!;
-            return {
-              value: model.name,
-              label: mediaModelName(model),
-              description: providerLabel(providerId),
-              icon: <ProviderMark provider={providerId} model={model.name} />,
-            };
-          }),
           ...(value && value !== "off" && !list.models.some((model) => model.name === value) ? [{ value, label: value }] : []),
         ]}
-        onChange={(next) => void choose(list.media, next)}
+        onSelect={(next) => void choose(list.media, next)}
       />
     );
   };
