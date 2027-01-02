@@ -219,11 +219,11 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
       if (!window || event.source !== window) return;
-      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; url?: unknown; page?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
-      const reportError = (detail: string, source: "page" | "call" | "file" | "store", entryName?: string) => {
+      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; fromConsole?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; url?: unknown; page?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
+      const reportError = (detail: string, source: "page" | "call" | "file" | "store", entryName?: string, fromConsole = false) => {
         if (!detail) return;
         if (!trackPresence) {
-          if (source === "page") console.error(`${plugin} page: ${detail}`);
+          if (source === "page" && !fromConsole) console.error(`${plugin} page: ${detail}`);
           return;
         }
         if (!canManageHost()) return;
@@ -244,7 +244,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         const msg = typeof raw.message === "string" ? raw.message.trim() : "";
         const stack = typeof raw.stack === "string" ? raw.stack.trim() : "";
         const detail = stack && msg && stack.includes(msg) ? stack : [msg, stack].filter(Boolean).join("\n");
-        reportError(detail, "page");
+        reportError(detail, "page", undefined, raw.fromConsole === true);
         return;
       }
       const message = raw;
@@ -448,12 +448,13 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       if (closedSent) return;
       closedSent = true;
       if (keepalive) {
+        const headerCwd = client.cwd ?? root;
         void fetch("/v1/call/panel_state?wait=0", {
           method: "POST",
           headers: {
             "content-type": "application/json",
             [WEB_HEADER]: "1",
-            ...(root ? { [CWD_HEADER]: encodeURIComponent(root) } : {}),
+            ...(headerCwd ? { [CWD_HEADER]: encodeURIComponent(headerCwd) } : {}),
           },
           body: JSON.stringify({ plugin, page: shown, instance, closed: true }),
           keepalive: true,

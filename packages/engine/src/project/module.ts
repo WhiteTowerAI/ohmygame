@@ -379,7 +379,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const found = findProjectFrom(real);
           if (found) {
             if (isSandboxProject(await readProjectSettings(found))) {
-              throw new EngineError("invalid_input", `${found} is an internal Skill Studio sandbox and cannot be opened as a project.`);
+              throw new EngineError("invalid_input", `${found} is an internal Studio sandbox and cannot be opened as a project.`);
             }
             await remember(found, true);
             return { text: `${found} is already a project.`, data: { root: found, created: false } };

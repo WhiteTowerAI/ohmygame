@@ -180,8 +180,30 @@ export default [
     files["pages/panel.js"] = `// Interactive pixel-preview starter. Loading /_ohmygame/ui/1/index.js sets window.omg and live theme sync.
 const zh = document.documentElement.lang.toLowerCase().startsWith("zh");
 const copy = zh
-  ? { zoom: "缩放", reset: "重置像素画", run: "运行示例", resetDone: "已恢复示例像素画" }
-  : { zoom: "Zoom", reset: "Reset sprite", run: "Run sample", resetDone: "Sprite reset" };
+  ? {
+      backdrop: "画布背景",
+      checker: "棋盘格",
+      dark: "深色",
+      light: "浅色",
+      brushColor: "画笔颜色",
+      color: (n) => \`颜色 \${n}\`,
+      zoom: "缩放",
+      reset: "重置像素画",
+      run: "运行示例",
+      resetDone: "已恢复示例像素画",
+    }
+  : {
+      backdrop: "Backdrop",
+      checker: "Checker",
+      dark: "Dark",
+      light: "Light",
+      brushColor: "Brush color",
+      color: (n) => \`Color \${n}\`,
+      zoom: "Zoom",
+      reset: "Reset sprite",
+      run: "Run sample",
+      resetDone: "Sprite reset",
+    };
 
 const PALETTE = ["#1f2430", "#ff6b6b", "#ffd166", "#4ecdc4", "#f7fff7"];
 const SEED = [
@@ -212,6 +234,13 @@ const resetBtn = document.getElementById("reset");
 const swatches = document.getElementById("swatches");
 const runLabel = document.getElementById("run-label");
 
+bg.setAttribute("aria-label", copy.backdrop);
+for (const opt of bg.querySelectorAll("option")) {
+  if (opt.value === "checker") opt.textContent = copy.checker;
+  else if (opt.value === "dark") opt.textContent = copy.dark;
+  else if (opt.value === "light") opt.textContent = copy.light;
+}
+swatches.setAttribute("aria-label", copy.brushColor);
 zoom.setAttribute("label", copy.zoom);
 resetBtn.setAttribute("aria-label", copy.reset);
 resetBtn.closest("omg-tooltip")?.setAttribute("content", copy.reset);
@@ -256,7 +285,7 @@ for (let i = 0; i < PALETTE.length; i++) {
   btn.type = "button";
   btn.className = "swatch";
   btn.style.background = PALETTE[i];
-  btn.setAttribute("aria-label", \`Color \${i + 1}\`);
+  btn.setAttribute("aria-label", copy.color(i + 1));
   btn.setAttribute("aria-pressed", String(i === activeColor));
   btn.addEventListener("click", () => {
     activeColor = i;
@@ -275,9 +304,13 @@ canvas.addEventListener("pointermove", (e) => {
   if (painting) paintAt(e);
 });
 canvas.addEventListener("pointerup", () => {
+  if (!painting) return;
   painting = false;
   publishState();
   void omg.store.set("pixels", pixels);
+});
+canvas.addEventListener("pointercancel", () => {
+  painting = false;
 });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
@@ -287,6 +320,9 @@ bg.addEventListener("change", () => {
   publishState();
 });
 zoom.addEventListener("input", () => {
+  draw();
+});
+zoom.addEventListener("change", () => {
   draw();
   void omg.store.set("zoom", Number(zoom.value));
   publishState();

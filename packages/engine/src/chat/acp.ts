@@ -378,7 +378,10 @@ class AcpSession {
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
     const allowOutside = Boolean(sessions.additionalDirectories);
     const sourceByName = new Map<string, string>();
-    for (const folder of skills?.folders ?? []) sourceByName.set(path.basename(folder), folder);
+    for (const folder of skills?.folders ?? []) {
+      const base = path.basename(folder);
+      if (!sourceByName.has(base)) sourceByName.set(base, folder);
+    }
     const listedSkills = staged.flatMap((name) => {
       const stagedFolder = path.join(skills!.staging, name);
       const skill = readSkill(stagedFolder);

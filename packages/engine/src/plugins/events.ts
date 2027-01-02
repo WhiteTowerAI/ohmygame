@@ -6,7 +6,8 @@ import { type ChatFinishedEvent, type EngineEvent, type JobFinishedEvent, type P
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { relativePath } from "../core/relative.ts";
-import { findProject } from "../project/paths.ts";
+import { chosenPlugin, findProject } from "../project/paths.ts";
+import { resolvePluginTarget } from "./lab.ts";
 
 /** Hears the engine's events and publishes those plugin pages may subscribe to. */
 export function pluginEvents(options: {
@@ -19,7 +20,9 @@ export function pluginEvents(options: {
     if (event.type !== "job.finished" && event.type !== "chat.finished") return;
     const type = event.type;
     let folder: string | undefined;
+    let scopedPluginOwner: string | undefined;
     let globalPluginOwner: string | undefined;
+    let entryScope: "project" | "global" | undefined;
     let data: Record<string, unknown>;
     let files: string[] = [];
     if (type === "job.finished") {
@@ -27,6 +30,9 @@ export function pluginEvents(options: {
       const owned = options.ownerOf?.(job.entry);
       const descriptor = options.catalog.getForScope(job.entry, owned?.scopeKey)?.descriptor;
       if (descriptor?.risk === "read") return;
+      entryScope = descriptor?.scope;
+      // Studio-only plugins must never broadcast `job.finished` to unrelated third-party global pages.
+      if (owned?.scopeKey) scopedPluginOwner = owned.plugin;
       if (descriptor?.scope === "global" && owned) globalPluginOwner = owned.plugin;
       folder = job.cwd;
       files = job.files ?? [];
@@ -43,16 +49,22 @@ export function pluginEvents(options: {
       }
       return;
     }
-    void findProject(folder).then((project) => {
-      if (!project) {
+    void findProject(folder).then(async (foundProject) => {
+      if (!foundProject) {
         if (globalPluginOwner) {
           data.files = [];
           options.publish("plugin.event", { event: type, plugin: globalPluginOwner, data } satisfies PluginEventData);
         }
         return;
       }
+      // Inside a Plugin Studio, project-scoped jobs operate on `<studio>/sandbox/`, matching the Studio Dock preview's `root`.
+      let project = foundProject;
+      if (type === "job.finished" && entryScope === "project" && (await chosenPlugin(foundProject))) {
+        project = (await resolvePluginTarget(foundProject, "project").catch(() => undefined)) ?? foundProject;
+      }
       if (type === "job.finished") data.files = files.map((file) => relativePath(project, file)).filter((file) => file && !file.startsWith(".."));
-      options.publish("plugin.event", { event: type, project, data } satisfies PluginEventData);
+      const pluginTag = scopedPluginOwner ?? (entryScope === "global" ? globalPluginOwner : undefined);
+      options.publish("plugin.event", { event: type, project, ...(pluginTag ? { plugin: pluginTag } : {}), data } satisfies PluginEventData);
     }, () => {});
   };
 }

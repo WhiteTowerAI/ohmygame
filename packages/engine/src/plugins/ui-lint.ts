@@ -65,27 +65,40 @@ export async function pluginUiNotes(root: string, manifest: Manifest, files: rea
     [...localizedStrings(manifest.displayName), manifest.name].map((s) => s.trim().toLowerCase()).filter(Boolean),
   );
 
+  const sources: { file: string; stripped: string; isHtml: boolean; htmlBody?: string }[] = [];
+  for (const file of files) {
+    if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
+    const raw = await readFile(path.join(root, file), "utf8").catch(() => "");
+    if (!raw) continue;
+    const stripped = raw.replace(/<!--[\s\S]*?-->/g, "");
+    const isHtml = /\.html?$/i.test(file);
+    const htmlBody = isHtml
+      ? stripped
+          .replace(/<script[\s\S]*?<\/script>/gi, "")
+          .replace(/<style[\s\S]*?<\/style>/gi, "")
+          .replace(/<template[\s\S]*?<\/template>/gi, "")
+      : undefined;
+    sources.push({ file, stripped, isHtml, htmlBody });
+  }
+
+  // Check across all page HTML/JS files so a companion script setting `setAttribute("name", ...)` is recognized.
+  const hasDynamicIconName = sources.some(({ stripped }) => /\.setAttribute\(\s*["'`]name["'`]/.test(stripped));
+
   let flaggedSelect = false;
   let flaggedInlineSvg = false;
   let flaggedGlyph = false;
   let flaggedMissingIconName = false;
   const unknownIconsReported = new Set<string>();
 
-  for (const file of files) {
-    if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
-    const raw = await readFile(path.join(root, file), "utf8").catch(() => "");
-    if (!raw) continue;
-    const strippedComments = raw.replace(/<!--[\s\S]*?-->/g, "");
-    const isHtml = /\.html?$/i.test(file);
-
+  for (const { file, stripped, isHtml, htmlBody } of sources) {
     // 1. Native <select>
-    if (!flaggedSelect && /<select(?=[\s>/])|\bcreateElement\(\s*["'`]select["'`]\s*\)/i.test(strippedComments)) {
+    if (!flaggedSelect && /<select(?=[\s>/])|\bcreateElement\(\s*["'`]select["'`]\s*\)/i.test(stripped)) {
       flaggedSelect = true;
       add("A page uses native <select>; prefer <omg-select> so macOS WebKit opens OhMyGame's dropdown instead of an OS-native menu.");
     }
 
     // 2. UI_ICON_UNKNOWN: check static literal `<omg-icon name="...">` and `<option data-icon="...">`
-    for (const match of strippedComments.matchAll(/<omg-icon\b[^>]*\bname=(["'])([^"']+)\1|<option\b[^>]*\bdata-icon=(["'])([^"']+)\3/gi)) {
+    for (const match of stripped.matchAll(/<omg-icon\b[^>]*?(?<![-\w])name=(["'])([^"']+)\1|<option\b[^>]*?(?<![-\w])data-icon=(["'])([^"']+)\3/gi)) {
       const iconName = (match[2] ?? match[4] ?? "").trim();
       if (!iconName || iconName.includes("${") || iconName.includes("{{")) continue;
       if (!KNOWN_ICONS.has(iconName) && !unknownIconsReported.has(iconName)) {
@@ -97,22 +110,25 @@ export async function pluginUiNotes(root: string, manifest: Manifest, files: rea
       }
     }
 
-    // 3. UI_ICON_NAME_MISSING: static `<omg-icon>` without `name=` in HTML when script doesn't assign `.name` / `setAttribute("name")`
-    if (isHtml && !flaggedMissingIconName) {
-      const htmlOnly = strippedComments.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "");
-      const hasDynamicName = /\.setAttribute\(\s*["']name["']|\bicon\w*\.name\s*=/.test(strippedComments);
-      if (!hasDynamicName && /<omg-icon(?:\s+(?![^>]*\bname=)[^>]*)?\s*\/?>/i.test(htmlOnly)) {
-        flaggedMissingIconName = true;
-        add(`UI_ICON_NAME_MISSING: ${file} renders <omg-icon> without a "name" attribute.`);
+    // 3. UI_ICON_NAME_MISSING: static `<omg-icon>` without a non-empty `name=` in HTML when no script sets `setAttribute("name", ...)`
+    if (isHtml && htmlBody && !flaggedMissingIconName && !hasDynamicIconName) {
+      for (const match of htmlBody.matchAll(/<omg-icon\b([^>]*)\/?>/gi)) {
+        const attrs = match[1] ?? "";
+        const nameMatch = /(?<![-\w])name=(?:(["'])([^"']*)\1|([^\s/>]+))/i.exec(attrs);
+        const val = (nameMatch?.[2] ?? nameMatch?.[3] ?? "").trim();
+        if (!nameMatch || !val) {
+          flaggedMissingIconName = true;
+          add(`UI_ICON_NAME_MISSING: ${file} renders <omg-icon> without a non-empty "name" attribute.`);
+          break;
+        }
       }
     }
 
-    // 4. UI_INLINE_CONTROL_SVG: inline <svg> nested directly inside a button/control tag (ignores creative illustration SVGs)
+    // 4. UI_INLINE_CONTROL_SVG: inline <svg> nested directly inside buttons, menus, or popover triggers (ignores creative SVGs and popover body content)
     if (
       !flaggedInlineSvg &&
-      /<(?:button|omg-button|omg-command-button|omg-menu|omg-popover)\b[^>]*>(?:(?!<\/(?:button|omg-button|omg-command-button|omg-menu|omg-popover)>).){0,400}<svg\b/is.test(
-        strippedComments,
-      )
+      (/<(?:button|omg-button|omg-command-button|omg-menu)\b[^>]*>(?:(?!<\/(?:button|omg-button|omg-command-button|omg-menu)>).){0,400}<svg\b/is.test(stripped) ||
+        /<svg\b[^>]*\bslot=(["'])trigger\1|<[a-z][\w-]*\b[^>]*\bslot=(["'])trigger\2[^>]*>(?:(?!<\/[a-z][\w-]*>).){0,400}<svg\b/is.test(stripped))
     ) {
       flaggedInlineSvg = true;
       add(
@@ -120,11 +136,7 @@ export async function pluginUiNotes(root: string, manifest: Manifest, files: rea
       );
     }
 
-    if (!isHtml) continue;
-    const htmlBody = strippedComments
-      .replace(/<script[\s\S]*?<\/script>/gi, "")
-      .replace(/<style[\s\S]*?<\/style>/gi, "")
-      .replace(/<template[\s\S]*?<\/template>/gi, "");
+    if (!isHtml || !htmlBody) continue;
 
     // 5. UI_GLYPH_AS_TEXT: Unicode arrows/symbols/emojis inside button labels
     if (!flaggedGlyph) {

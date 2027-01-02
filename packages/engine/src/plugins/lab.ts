@@ -4,12 +4,12 @@
 import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { deflateSync } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 import type { PluginLabTarget } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { isWithinPath } from "../core/relative.ts";
 import { keyedLock, readStoredAsync, writeStoredAsync } from "../core/stored.ts";
-import { chosenPlugin, findProject, isSandboxProject, PROJECT_FILE, projectFileText, projectRoot, readProjectSettings } from "../project/paths.ts";
+import { chosenPlugin, chosenSkill, findProject, isSandboxProject, PROJECT_FILE, projectFileText, projectRoot, readProjectSettings } from "../project/paths.ts";
 
 const LAB_STATE_FILE = ".ohmygame/plugin-lab.json";
 const FIXTURE_VERSION = 1;
@@ -31,22 +31,6 @@ const sandboxLock = keyedLock();
 // ---------------------------------------------------------------------------
 // Minimal deterministic binary asset encoders (zero external dependencies)
 // ---------------------------------------------------------------------------
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
 
 function pngChunk(type: string, data: Uint8Array): Buffer {
   const chunk = Buffer.alloc(12 + data.length);
@@ -442,6 +426,15 @@ export async function ensurePluginSandbox(studioRoot: string): Promise<PluginLab
     const hasValidMarker = existsSync(marker) && isSandboxProject(await readProjectSettings(sandboxDir));
     let state = await readLabState(realStudio);
     if (!hasValidMarker || state.revision === 0) {
+      if (!hasValidMarker && existsSync(sandboxDir)) {
+        const existingEntries = await readdir(sandboxDir).catch(() => []);
+        if (existingEntries.length > 0) {
+          throw new EngineError(
+            "conflict",
+            "Refusing to overwrite existing non-sandbox folder sandbox/; move or delete it first, or run `omg plugin lab --action reset --yes`.",
+          );
+        }
+      }
       const clean = await clearSandboxDir(realStudio);
       await populateSample(clean);
       state = { version: 1, revision: Math.max(1, state.revision + 1), mode: "fixture", fixtureVersion: FIXTURE_VERSION };
@@ -481,8 +474,11 @@ function isExcludedCopyName(name: string): boolean {
   return false;
 }
 
-/** Copies a real game project's non-sensitive files into `<studio>/sandbox/` as a clean, disposable test target. */
-export async function copyProjectToSandbox(studioRoot: string, sourceFolder: string): Promise<PluginLabTarget> {
+/** Validates that `sourceFolder` is a real OhMyGame game project (never arbitrary directories or another Studio/sandbox). */
+export async function validateSandboxCopySource(
+  studioRoot: string,
+  sourceFolder: string,
+): Promise<{ root: string; settings: Record<string, unknown> }> {
   const realStudio = await realpath(studioRoot).catch(() => path.resolve(studioRoot));
   const realSource = await realpath(sourceFolder).catch(() => {
     throw new EngineError("not_found", `No project folder ${sourceFolder}`);
@@ -492,6 +488,9 @@ export async function copyProjectToSandbox(studioRoot: string, sourceFolder: str
   if (isWithinPath(realStudio, realSource) || isWithinPath(realSource, realStudio)) {
     throw new EngineError("invalid_input", "Choose a game project outside this Plugin Studio to copy into sandbox/.");
   }
+  if (!existsSync(path.join(realSource, PROJECT_FILE))) {
+    throw new EngineError("invalid_input", `${sourceFolder} is not an OhMyGame project (missing ${PROJECT_FILE}).`);
+  }
   const sourceSettings = await readProjectSettings(realSource);
   if (isSandboxProject(sourceSettings)) {
     throw new EngineError("invalid_input", "Cannot copy an internal Studio sandbox into another sandbox.");
@@ -499,6 +498,16 @@ export async function copyProjectToSandbox(studioRoot: string, sourceFolder: str
   if (await chosenPlugin(realSource, sourceSettings)) {
     throw new EngineError("invalid_input", "Choose a game project (not another Plugin Studio) to copy into sandbox/.");
   }
+  if (await chosenSkill(realSource, sourceSettings)) {
+    throw new EngineError("invalid_input", "Choose a game project (not a Skill Studio) to copy into sandbox/.");
+  }
+  return { root: realSource, settings: sourceSettings };
+}
+
+/** Copies a real game project's non-sensitive files into `<studio>/sandbox/` as a clean, disposable test target. */
+export async function copyProjectToSandbox(studioRoot: string, sourceFolder: string): Promise<PluginLabTarget> {
+  const realStudio = await realpath(studioRoot).catch(() => path.resolve(studioRoot));
+  const { root: realSource, settings: sourceSettings } = await validateSandboxCopySource(realStudio, sourceFolder);
 
   return sandboxLock(realStudio, async () => {
     const previous = await readLabState(realStudio);

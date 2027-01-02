@@ -681,7 +681,9 @@ export class PluginProcesses {
         },
         onStopped: () => {
           this.#draining.delete(proc);
+          if (this.#all.get(key) === proc) this.#all.delete(key);
           options?.onStopped?.();
+          this.#checkDrained();
         },
       });
       return proc;
@@ -689,6 +691,20 @@ export class PluginProcesses {
   }
 
   #retired = false;
+  #drainTimer: NodeJS.Timeout | undefined;
+  #onDrained: (() => void) | undefined;
+
+  #checkDrained(): void {
+    if (!this.#onDrained || this.activeRuns() > 0) return;
+    const cb = this.#onDrained;
+    this.#onDrained = undefined;
+    if (this.#drainTimer) {
+      clearTimeout(this.#drainTimer);
+      this.#drainTimer = undefined;
+    }
+    this.stop();
+    cb();
+  }
 
   /** The process for runs in `project` (a real path), or outside any. */
   for(project?: string): PluginProcess {
@@ -731,24 +747,18 @@ export class PluginProcesses {
       onDrained?.();
       return;
     }
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
+    this.#onDrained = onDrained ?? (() => {});
+    if (this.#drainTimer) clearTimeout(this.#drainTimer);
+    this.#drainTimer = setTimeout(() => {
+      const cb = this.#onDrained;
+      this.#onDrained = undefined;
+      this.#drainTimer = undefined;
       this.stop();
-      onDrained?.();
-    };
-    const timer = setTimeout(finish, graceMs);
-    timer.unref();
+      cb?.();
+    }, graceMs);
+    this.#drainTimer.unref();
     for (const proc of workers) proc.retireAndDrain(graceMs);
-    const poll = setInterval(() => {
-      if (this.activeRuns() === 0) {
-        clearInterval(poll);
-        finish();
-      }
-    }, 50);
-    poll.unref();
+    this.#checkDrained();
   }
 
   /** Stops and forgets any plugin process and MCP server bound to `project`. */
@@ -765,6 +775,11 @@ export class PluginProcesses {
   }
 
   stop(): void {
+    this.#onDrained = undefined;
+    if (this.#drainTimer) {
+      clearTimeout(this.#drainTimer);
+      this.#drainTimer = undefined;
+    }
     this.retire();
     for (const each of this.#all.values()) each.stop();
     this.#all.clear();

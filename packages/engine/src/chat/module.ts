@@ -953,6 +953,9 @@ export function chatModule(options: ChatOptions): EngineModule {
             const delivery = input.delivery ?? (input.now ? ("now" as const) : undefined);
             const root = await project(call.cwd);
             const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
+            if (found && input.panel !== undefined && found.meta.panel !== input.panel) {
+              throw new EngineError("unauthorized", `Chat ${found.meta.id} does not belong to panel ${input.panel}.`);
+            }
             chats.assertWritable(root, found?.meta.id);
             const base = found ? effectiveChatConfig(found.meta, found.visibleQueue()) : undefined;
             const named = input.agent ?? base?.agent ?? chats.defaultAgent;
@@ -1208,7 +1211,11 @@ export function chatModule(options: ChatOptions): EngineModule {
         }),
         async run(input, call) {
           const root = await project(call.cwd);
-          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, { agent: input.agent });
+          const found = input.chat === undefined && (input.agent !== undefined || input.panel !== undefined) ? undefined : chats.find(root, input.chat);
+          if (found && input.panel !== undefined && found.meta.panel !== input.panel) {
+            throw new EngineError("unauthorized", `Chat ${found.meta.id} does not belong to panel ${input.panel}.`);
+          }
+          const chat = found ?? chats.start(root, { agent: input.agent, ...(input.panel ? { panel: input.panel } : {}) });
           const { at, afterLimit } = laterTime(input.when, Date.now(), () => (isOwnModel(chat.meta.model ?? undefined) ? undefined : chats.limitAt(chat.meta.agent)));
           const item = later.add(chat.project, chat.meta.id, input.text?.trim() || CONTINUE, at, afterLimit);
           return { text: `${describeLater(item)} (omg chat unschedule ${item.id} takes it out)`, data: { later: item, chat: chat.summary() } };

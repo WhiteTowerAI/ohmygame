@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, type PluginCategoryGroup } from "@omg/protocol";
-import { parseStored, writeStored } from "../core/stored.ts";
+import { readStored, stringsOf, writeStored } from "../core/stored.ts";
 import { PROJECT_SKILLS } from "../skills/library.ts";
 
 const CATEGORY_GROUP_LABELS: Record<PluginCategoryGroup, string> = {
@@ -59,27 +59,20 @@ interface PluginSkillSyncState {
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
-function readSyncState(projectRoot: string): { state: PluginSkillSyncState; unreadable: boolean; existed: boolean } {
+function readSyncState(projectRoot: string): { state: PluginSkillSyncState; unreadable: boolean } {
   const file = path.join(projectRoot, SYNC_RECORD_REL);
-  if (!existsSync(file)) return { state: { version: SYNC_RECORD_VERSION, files: {} }, unreadable: false, existed: false };
-  const raw = (() => {
-    try {
-      return readFileSync(file, "utf8");
-    } catch {
-      return undefined;
-    }
-  })();
-  const stored = parseStored<PluginSkillSyncState>(raw, { version: SYNC_RECORD_VERSION, files: {} }, (parsed) => {
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    const files = (parsed as { files?: unknown }).files;
-    if (!files || typeof files !== "object" || Array.isArray(files)) return undefined;
-    const clean: Record<string, string> = {};
-    for (const [k, v] of Object.entries(files as Record<string, unknown>)) {
-      if (typeof v === "string") clean[k] = v;
-    }
-    return { version: SYNC_RECORD_VERSION, files: clean };
-  });
-  return { state: stored.value, unreadable: Boolean(stored.unreadable), existed: true };
+  try {
+    const stored = readStored<PluginSkillSyncState>(file, { version: SYNC_RECORD_VERSION, files: {} }, (parsed) => {
+      if (parsed.version !== SYNC_RECORD_VERSION) return undefined;
+      const rawFiles = parsed.files;
+      if (!rawFiles || typeof rawFiles !== "object" || Array.isArray(rawFiles)) return undefined;
+      const files = stringsOf(rawFiles as Record<string, unknown>);
+      return files ? { version: SYNC_RECORD_VERSION, files: { ...files } } : undefined;
+    });
+    return { state: stored.value, unreadable: Boolean(stored.unreadable) };
+  } catch {
+    return { state: { version: SYNC_RECORD_VERSION, files: {} }, unreadable: true };
+  }
 }
 
 function writeSyncState(projectRoot: string, files: Record<string, string>): void {
@@ -256,7 +249,7 @@ const token = (name) => getComputedStyle(document.documentElement).getPropertyVa
 addEventListener("omg-theme-change", () => redrawCanvas()); // Canvas 2D reads token("--color-text"), never matchMedia()
 
 resetBtn.addEventListener("click", async () => {
-  const ok = await omg.confirm({ title: "Reset edits?", confirmLabel: "Reset", tone: "danger" });
+  const ok = await omg.confirm({ heading: "Reset edits?", confirmLabel: "Reset", danger: true });
   if (!ok) return;
   resetEdits();
   omg.toast("Restored original sprite", { tone: "good" });
@@ -332,8 +325,8 @@ Include the literal kit tags in \`<head>\` (OhMyGame inlines them at load; never
 - **Interactive & status**: \`--color-accent\`, \`--color-on-accent\`, \`--color-link\`, \`--color-focus\`, \`--color-control-thumb\`, \`--color-success\`, \`--color-warning\`, \`--color-danger\`
 - **Media hues** (\`plugin-ui.css\`): \`--hue-audio\`, \`--hue-code\`, \`--hue-data\`, \`--hue-doc\`, \`--hue-image\`, \`--hue-model\`, \`--hue-video\`, \`--hue-danger\`, \`--hue-success\`, \`--hue-warning\`
 - **Typography, radii, spacing & shadows**: \`--font-sans\`, \`--font-mono\`, \`--text-xs\` (11px), \`--text-sm\` (12px), \`--text-md\` (13px), \`--text-lg\` (15px), \`--text-xl\` (20px), \`--radius-sm\` (6px), \`--radius-md\` (8px), \`--radius-lg\` (12px), \`--radius-pill\`, \`--space-1\`–\`--space-6\`, \`--shadow-segment\`, \`--shadow-surface\`, \`--shadow-float\`, \`--shadow-hairline\`
-- **Component custom properties**: \`--omg-accent\`, \`--omg-on-accent\`, \`--omg-label-width\` (inline inspector label column, default \`92px\`), \`--omg-log-height\`, \`--omg-image-radius\`
-- **Utility classes**: \`.omg-toolbar\` (compact horizontal control strip), \`.omg-inspector\` (compact stacked inline rows), \`.omg-chip\` (compact clickable pill), and \`<dl class="omg-kv">\` (\`<dt>\`/\`<dd>\`).
+- **Component custom properties**: \`--omg-accent\`, \`--omg-on-accent\`, \`--omg-label-width\` (inline inspector label column, default \`82px\`), \`--omg-log-height\`, \`--omg-image-radius\`
+- **Utility classes**: \`.omg-toolbar\` (compact horizontal control strip), \`.omg-inspector\` (compact stacked inline rows), \`.omg-chip\` (compact floating badge), and \`<dl class="omg-kv">\` (\`<dt>\`/\`<dd>\`).
 
 ---
 
@@ -413,8 +406,8 @@ All form elements support \`label\`, \`hint\`, \`error\`, \`disabled\`, \`aria-l
 | \`omg.subscribe\` | \`omg.subscribe(["job.finished", "chat.finished", "process.changed", "secret.changed"], fn)\` | Returns unsubscribe fn. Re-subscribing replaces the event list. |
 | \`omg.attach\` / \`omg.drag\` | \`omg.attach({ name, imageUrl?, text? })\`; \`omg.drag(el, getItem)\` | Project pages only. \`imageUrl\` must be \`data:image/(png\\|jpeg\\|webp\\|gif);base64,...\` (**≤ 10 MB string**); \`text\` sliced to 2,000 chars. |
 | \`omg.copy\` | \`await omg.copy(text \\| { text?, imageUrl? })\` | \`text\` rejects above **10,000 chars**; \`imageUrl\` ≤ 10 MB string. |
-| \`omg.toast\` | \`omg.toast(message, { tone?, durationMs?, action? })\` | Local non-blocking toast inside the iframe (\`tone\`: \`neutral|good|warning|bad\`, default \`3000ms\`, optional \`action: { label, onClick }\`). |
-| \`omg.confirm\` | \`await omg.confirm({ title, description?, confirmLabel?, cancelLabel?, tone? })\` | Local accessible modal dialog inside the iframe returning \`Promise<boolean>\` (Cancel focused by default; never use \`window.confirm\`). |
+| \`omg.toast\` | \`omg.toast(message, { tone?, duration? })\` | Local non-blocking toast inside the iframe (\`tone\`: \`neutral\\|info\\|good\\|warning\\|bad\`, default \`2400\` ms, clamped \`800–10000\` ms). |
+| \`omg.confirm\` | \`await omg.confirm({ heading, description?, confirmLabel?, cancelLabel?, danger? })\` | Local accessible modal dialog inside the iframe returning \`Promise<boolean>\` (Cancel focused automatically when \`danger: true\`; never use \`window.confirm\`). |
 | \`omg.openUrl\` | \`await omg.openUrl(url)\` | Prompts host confirmation before opening \`https://\` (or loopback \`http://\`); rejects credentials, OhMyGame's own origin, and > 4,096 chars. |
 | \`omg.openPage\` / \`omg.openSettings\` | \`await omg.openPage(pageId)\`; \`await omg.openSettings()\` | Jumps to another page of **this plugin** or opens its native Settings/Secrets tab (unavailable during \`plugin shot\`). |
 | \`omg.menu\` / \`omg.closeMenu\` | \`omg.menu(mouseEvent \\| x, y, items)\` | Viewport-clamped context menu (\`items: [{ label, danger?, disabled?, onSelect }]\`). |
@@ -457,7 +450,7 @@ export default [
         text: "Packed 8 sprites.",
         data: { count: 8 },
         files: [],
-        // links: [{ label: "Docs", url: "https://example.com" }], // optional structured CallResult links
+        // links: ["https://example.com"], // optional URL strings surfaced by CLI/MCP
       };
     },
   },
@@ -540,11 +533,12 @@ export function writePluginSkillFiles(projectRoot: string): void {
  * Refreshes `.agents/skills/ohmygame-plugin/` in place if the project already carries it, while preserving any file
  * whose on-disk SHA-256 differs from the last managed hash written by OhMyGame (user edits are never silently clobbered).
  */
-export function syncPluginSkillSync(projectRoot: string): { updated: string[]; preserved: string[] } {
+export function syncPluginSkill(projectRoot: string): { updated: string[]; preserved: string[] } {
   const skillRoot = path.join(projectRoot, PLUGIN_SKILL_DIR);
   if (!existsSync(path.join(skillRoot, "SKILL.md"))) return { updated: [], preserved: [] };
 
   const { state, unreadable } = readSyncState(projectRoot);
+  if (unreadable) return { updated: [], preserved: [] };
   const nextHashes: Record<string, string> = { ...state.files };
   const updated: string[] = [];
   const preserved: string[] = [];
@@ -590,7 +584,7 @@ export function syncPluginSkillSync(projectRoot: string): { updated: string[]; p
     }
   }
 
-  if (dirtyHashes && !unreadable) {
+  if (dirtyHashes) {
     try {
       writeSyncState(projectRoot, nextHashes);
     } catch {
@@ -600,7 +594,18 @@ export function syncPluginSkillSync(projectRoot: string): { updated: string[]; p
   return { updated, preserved };
 }
 
-/** Async wrapper around `syncPluginSkillSync` for existing async callers (`project_plugin`). */
-export async function syncPluginSkill(projectRoot: string): Promise<{ updated: string[]; preserved: string[] }> {
-  return syncPluginSkillSync(projectRoot);
+/** Short per-chat digest of Plugin Studio authoring instructions plus on-disk Skill files for ACP resume refresh. */
+export function pluginStudioDigest(projectRoot: string, options: { relativeFolder: string; usesMcp: boolean }): string {
+  const hash = createHash("sha256");
+  hash.update(pluginAuthoringInstructions(options), "utf8");
+  const skillRoot = path.join(projectRoot, PLUGIN_SKILL_DIR);
+  for (const relative of Object.keys(pluginSkillFiles())) {
+    hash.update(`\0${relative}\0`, "utf8");
+    try {
+      hash.update(readFileSync(path.join(skillRoot, relative), "utf8"), "utf8");
+    } catch {
+      // Missing optional reference file contributes empty content.
+    }
+  }
+  return hash.digest("hex").slice(0, 16);
 }

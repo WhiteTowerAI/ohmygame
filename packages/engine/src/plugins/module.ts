@@ -42,7 +42,7 @@ import { folderProblems } from "./check.ts";
 import { publishPlugin } from "./publish.ts";
 import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
-import { copyProjectToSandbox, ensurePluginSandbox, resetPluginSandbox, resolvePluginTarget } from "./lab.ts";
+import { copyProjectToSandbox, ensurePluginSandbox, resetPluginSandbox, resolvePluginTarget, validateSandboxCopySource } from "./lab.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { REPOSITORY_NAME_PATTERN } from "../github/commit.ts";
 import { cleanUserPath, expandTilde, isWithinPath, relativePath, samePath, shellPath } from "../core/relative.ts";
@@ -765,8 +765,11 @@ export function pluginsModule(): EngineModule {
       bumpModelEpoch(name);
       await deleteModelsCache(name);
       const changed = resetModels ? restoreBaselineEntries(name) : false;
+      const current = loaded.get(name);
+      const installed = loadState().value.plugins[name];
+      if (current?.scopeKey || installed?.studio) return;
       const providesMedia = Boolean(
-        loaded.get(name)?.entries.some((entryName) => catalog.get(entryName)?.descriptor.provides) || loadState().value.plugins[name]?.provides?.length,
+        current?.entries.some((entryName) => catalog.getForScope(entryName, current.scopeKey)?.descriptor.provides) || installed?.provides?.length,
       );
       if (changed || (notifyProviders && providesMedia)) publish("providers.changed", { provider: name });
     };
@@ -893,8 +896,8 @@ export function pluginsModule(): EngineModule {
         if (closing) return undefined;
         pageFiles.clearPlugin(name);
         await recordSpec(null);
-        if (scopeKey) catalog.clearScopedGroup(group);
-        else catalog.replaceGroup(group, []);
+        catalog.clearScopedGroup(group);
+        catalog.replaceGroup(group, []);
         const revision = nextRevision(name);
         const state: Loaded = {
           manifest,
@@ -1437,7 +1440,11 @@ export function pluginsModule(): EngineModule {
 
     const updates = async (only: string | undefined, cwd: string | undefined): Promise<UpdatePlan[]> => {
       const state = await readState();
-      if (only && !installedOf(state, only)) throw new EngineError("not_found", `${only} isn't installed`, { next: "omg plugin list" });
+      if (only) {
+        const target = installedOf(state, only);
+        if (!target) throw new EngineError("not_found", `${only} isn't installed`, { next: "omg plugin list" });
+        await assertStudioAccess(target, cwd, only);
+      }
       const bundled = new Map(bundledPluginsSync(release).map((plugin) => [plugin.manifest.name, plugin.manifest]));
       const marketVersions = cachedMarketVersions();
       const githubCache = readGitHubCache();
@@ -1599,6 +1606,7 @@ export function pluginsModule(): EngineModule {
       let timer: NodeJS.Timeout | undefined;
       let stopped = false;
       const dirtyFiles = new Set<string>();
+      let unknownDirty = false;
       const stopWatch = () => {
         if (stopped) return;
         stopped = true;
@@ -1610,8 +1618,12 @@ export function pluginsModule(): EngineModule {
         if (normalized === MANIFEST) return false;
         const entriesRel = manifest.entries?.replace(/^\.\//, "");
         if (entriesRel && normalized === entriesRel) return false;
+        const iconRel = manifest.icon?.replace(/^\.\//, "");
+        if (iconRel && normalized === iconRel) return false;
         const skillsRel = manifest.skills?.replace(/^\.\//, "").replace(/\/+$/, "");
         if (skillsRel && (normalized === skillsRel || normalized.startsWith(`${skillsRel}/`))) return false;
+        const templatesRel = manifest.templates?.replace(/^\.\//, "").replace(/\/+$/, "");
+        if (templatesRel && (normalized === templatesRel || normalized.startsWith(`${templatesRel}/`))) return false;
         return /\.(?:html?|css|svg|png|jpe?g|webp|gif|woff2?|ttf|wasm)$/i.test(normalized);
       };
       const touchesSkills = (files: readonly string[], manifest: Manifest): boolean => {
@@ -1638,18 +1650,22 @@ export function pluginsModule(): EngineModule {
         exclusive(async () => {
           if (stopped || closing || !watchers.has(name)) return;
           const touched = [...dirtyFiles];
+          const hadUnknown = unknownDirty;
           dirtyFiles.clear();
+          unknownDirty = false;
           const currentBefore = loaded.get(name);
           const stateBefore = await readState();
           const installedBefore = stateBefore.plugins[name];
           const scopeOfInstalled = (rec: Installed | undefined): { scope?: "studio" | "global"; studio?: string } =>
             rec?.studio ? { scope: "studio", studio: rec.studio } : { scope: "global" };
-          // Fast path: pure HTML/CSS/asset page edit when already loaded cleanly — rotate capability token and bump
-          // revision without respawning the Node worker or touching catalog/chat agents.
+          // Fast path: pure HTML/CSS/asset page edit when already loaded cleanly (with zero prior load errors) —
+          // rotate capability token and bump revision without respawning the Node worker or touching catalog/chat agents.
           if (
             currentBefore &&
             !currentBefore.fatalProblem &&
             !currentBefore.incompatible &&
+            !currentBefore.problems.length &&
+            !hadUnknown &&
             touched.length > 0 &&
             touched.every((file) => isPurePageFile(file, currentBefore.manifest))
           ) {
@@ -1787,7 +1803,7 @@ export function pluginsModule(): EngineModule {
           if (parts.some((part) => part.startsWith(".") || part === "node_modules") || !edited(event, file)) return;
           dirtyFiles.add(file);
         } else {
-          dirtyFiles.clear();
+          unknownDirty = true;
         }
         clearTimeout(timer);
         timer = setTimeout(() => void reload(), 200);
@@ -1942,19 +1958,20 @@ export function pluginsModule(): EngineModule {
       return { ...found, root, tried, size };
     };
 
-    const providesFromEntries = (entries: readonly string[]): MediaKind[] => [
+    const providesFromEntries = (entries: readonly string[], scopeKey?: string): MediaKind[] => [
       ...new Set(
         entries.flatMap((entryName) => {
-          const kind = catalog.get(entryName)?.descriptor.provides;
+          const kind = catalog.getForScope(entryName, scopeKey)?.descriptor.provides;
           return kind && (MEDIA as readonly string[]).includes(kind) ? [kind] : [];
         }),
       ),
     ];
 
-    /** Deterministic fingerprint binding a previewed add/update candidate to the exact bytes & permissions reviewed. */
+    /** Deterministic fingerprint binding a previewed add/update/dev candidate to the exact bytes, scope, and permissions reviewed. */
     const candidateFingerprint = async (
       staged: { root: string; manifest: Manifest; source: string },
       earlier: Installed | undefined,
+      scope: "global" | "studio" = "global",
     ): Promise<string> => {
       const sha256 = await hashFolder(staged.root);
       return createHash("sha256")
@@ -1963,6 +1980,7 @@ export function pluginsModule(): EngineModule {
             name: staged.manifest.name,
             version: staged.manifest.version,
             source: staged.source,
+            scope,
             sha256,
             earlier: earlier ? { source: earlier.source, version: earlier.version, sha256: earlier.sha256 } : null,
             secrets: staged.manifest.secrets,
@@ -2137,7 +2155,13 @@ export function pluginsModule(): EngineModule {
             if (previous.dev && existsSync(previous.source)) watchDev(manifest.name, previous.source);
             const reloaded = await load(manifest.name).catch(() => undefined);
             // Notify panels so they pick up the freshly issued per-plugin capability token after unload/reload.
-            publish("plugin.changed", { name: manifest.name, version: previous.version, problems: reloaded?.problems ?? [] });
+            publish("plugin.changed", {
+              name: manifest.name,
+              version: previous.version,
+              problems: reloaded?.problems ?? [],
+              revision: reloaded?.revision ?? revisionOf(manifest.name),
+              ...(previous.studio ? { scope: "studio" as const, studio: previous.studio } : { scope: "global" as const }),
+            } satisfies PluginChangedEvent);
           }
         }
         throw cause;
@@ -2284,7 +2308,13 @@ export function pluginsModule(): EngineModule {
               watchDev(pluginName, current.source);
               const result = await load(pluginName);
               if (!result || closing) return;
-              publish("plugin.changed", { name: pluginName, version: result.manifest.version, problems: result.problems });
+              publish("plugin.changed", {
+                name: pluginName,
+                version: result.manifest.version,
+                problems: result.problems,
+                revision: result.revision,
+                ...(current.studio ? { scope: "studio" as const, studio: current.studio } : { scope: "global" as const }),
+              } satisfies PluginChangedEvent);
             }
           }),
       },
@@ -2307,8 +2337,15 @@ export function pluginsModule(): EngineModule {
     pageCalls(async (page, entry, input, cwd) => {
       const [name = "", pageId] = page.split("/");
       const current = await resolvePluginRuntime(name, cwd, { wake: true });
-      if (!current || current.incompatible || !current.manifest.pages?.some((each) => each.id === pageId)) {
+      const pageSpec = current && !current.incompatible ? current.manifest.pages?.find((each) => each.id === pageId) : undefined;
+      if (!current || !pageSpec) {
         throw new EngineError("not_found", `No plugin page ${page}`);
+      }
+      if (pageSpec.place !== "project" && entry.descriptor.scope === "project") {
+        throw new EngineError(
+          "invalid_input",
+          `The ${name} page (${pageSpec.place}) has no active project and cannot call project-scoped entry ${entry.descriptor.name}.`,
+        );
       }
       const { ask: why } = pageCall(name, current.manifest, entry.descriptor.name, input);
       let given =
@@ -2537,6 +2574,7 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const state = await readState();
           const installed = Object.hasOwn(state.plugins, input.plugin) ? state.plugins[input.plugin] : undefined;
+          await assertStudioAccess(installed, context.cwd, input.plugin);
           const sourceFolder = installed
             ? installed.dev
               ? installed.source
@@ -2710,16 +2748,19 @@ export function pluginsModule(): EngineModule {
               const raw = parseJson(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
               raw.name = finalName;
               await writeFile(manifestPath, `${JSON.stringify(raw, null, 2)}\n`);
-              // Rewrite self-entry command prefixes (`<old>_` -> `<new>_`) in forked page files so panels work immediately.
+              // Rewrite self-entry command prefixes (`<old>_` -> `<new>_`) at identifier boundaries in forked page files so panels work immediately.
               const oldPrefix = `${entryPrefix(baseName)}_`;
               const newPrefix = `${entryPrefix(finalName)}_`;
               if (oldPrefix !== newPrefix) {
+                const escaped = oldPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                const prefixPattern = new RegExp(`(?<![A-Za-z0-9_])${escaped}`, "g");
                 for (const file of files) {
                   if (!/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
                   const dest = path.join(targetPluginDir, file);
                   const text = await readFile(dest, "utf8").catch(() => undefined);
-                  if (text && text.includes(oldPrefix)) {
-                    await writeFile(dest, text.split(oldPrefix).join(newPrefix));
+                  if (text && prefixPattern.test(text)) {
+                    prefixPattern.lastIndex = 0;
+                    await writeFile(dest, text.replace(prefixPattern, newPrefix));
                   }
                 }
               }
@@ -2872,7 +2913,7 @@ export function pluginsModule(): EngineModule {
           const root = await projectRoot(context.cwd!);
           const found = await chosenPlugin(root);
           if (!found) return { text: 'This project doesn\'t make a plugin: its ohmygame.json names no "plugin" folder.', data: { plugin: null } };
-          await syncPluginSkill(root);
+          syncPluginSkill(root);
           const target = await ensurePluginSandbox(root);
           const relative = relativePath(root, found);
           let manifest: Manifest;
@@ -2976,7 +3017,7 @@ export function pluginsModule(): EngineModule {
             };
           }
           if (!input.project) throw new EngineError("invalid_input", "--action copy requires --project <folder>.");
-          const source = folderOf(input.project, context.cwd);
+          const { root: source } = await validateSandboxCopySource(root, folderOf(input.project, context.cwd));
           return {
             text: `Copy ${source} into ${path.join(root, "sandbox")} (skipping .git, node_modules, .ohmygame, and .env*). Any changes inside sandbox/ will be replaced.`,
             data: { action: "copy", project: source, root: path.join(root, "sandbox") },
@@ -3028,13 +3069,22 @@ export function pluginsModule(): EngineModule {
         }),
         preview: async (input, context) => {
           const root = await existingFolder(input.folder, context.cwd);
+          if (input.studio) {
+            const candidate = await findProject(root);
+            const studioPlugin = candidate ? await chosenPlugin(candidate) : undefined;
+            const realStudioPlugin = studioPlugin ? await realpath(studioPlugin).catch(() => studioPlugin) : undefined;
+            if (!candidate || !realStudioPlugin || !samePath(realStudioPlugin, root)) {
+              throw new EngineError("invalid_input", "--studio requires the folder to match the Plugin Studio project's configured plugin folder.");
+            }
+          }
           const manifest = await readManifest(root);
           runnable(manifest);
           await replaceable(manifest.name, root);
           const earlier = installedOf(await readState(), manifest.name);
           const templates = (await templatesOf(root, manifest)).map(({ name, title }) => ({ name, title }));
           const skills = skillsOf(root, manifest.skills);
-          const reviewId = reviews.issue("dev", await candidateFingerprint({ root, manifest, source: root }, earlier));
+          const scope = input.studio ? "studio" : "global";
+          const reviewId = reviews.issue("dev", await candidateFingerprint({ root, manifest, source: root }, earlier, scope));
           return {
             text: [
               describe(manifest, root, earlier),
@@ -3049,12 +3099,13 @@ export function pluginsModule(): EngineModule {
               version: manifest.version,
               description: manifest.description,
               source: root,
-              scope: input.studio ? "studio" : "global",
+              scope,
               ...(earlier ? { replaces: earlier.version } : {}),
               programs: Object.keys(manifest.programs),
               ...previewAgents(manifest),
               secrets: Object.keys(manifest.secrets),
               ...keyFacts(manifest),
+              ...(manifest.endpoints ? { endpoints: manifest.endpoints } : {}),
               uses: usesOf(manifest),
               code: Boolean(manifest.entries),
               ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
@@ -3090,7 +3141,7 @@ export function pluginsModule(): EngineModule {
             const previousRetained = stateBefore.retained ? { ...stateBefore.retained } : undefined;
             const reviewId = context.approvedReviewId ?? input.reviewId;
             if (reviewId) {
-              const mismatch = reviews.verify(reviewId, "dev", await candidateFingerprint({ root, manifest, source: root }, previous));
+              const mismatch = reviews.verify(reviewId, "dev", await candidateFingerprint({ root, manifest, source: root }, previous, studioRoot ? "studio" : "global"));
               if (mismatch) throw new EngineError("conflict", mismatch);
             }
             await mkdir(folder, { recursive: true });
@@ -3163,7 +3214,13 @@ export function pluginsModule(): EngineModule {
                 if (!closing && previous && !previous.disabled && (!movedPrev || restoredPrev)) {
                   if (previous.dev && existsSync(previous.source)) watchDev(manifest.name, previous.source);
                   const reloaded = await load(manifest.name).catch(() => undefined);
-                  publish("plugin.changed", { name: manifest.name, version: previous.version, problems: reloaded?.problems ?? [] });
+                  publish("plugin.changed", {
+                    name: manifest.name,
+                    version: previous.version,
+                    problems: reloaded?.problems ?? [],
+                    revision: reloaded?.revision ?? revisionOf(manifest.name),
+                    ...(previous.studio ? { scope: "studio" as const, studio: previous.studio } : { scope: "global" as const }),
+                  } satisfies PluginChangedEvent);
                 }
               }
               throw cause;
@@ -3418,8 +3475,8 @@ export function pluginsModule(): EngineModule {
             )
             : undefined;
           const extra = { ...(available ? { available } : {}), ...(project ? { project, starred } : {}) };
-          const missingStarred = project ? starred.filter((name) => !state.plugins[name]) : [];
-          const disabledStarred = project ? starred.filter((name) => state.plugins[name]?.disabled) : [];
+          const missingStarred = project ? starred.filter((name) => !state.plugins[name] || Boolean(state.plugins[name]?.studio)) : [];
+          const disabledStarred = project ? starred.filter((name) => Boolean(state.plugins[name]?.disabled && !state.plugins[name]?.studio)) : [];
           const starredNotes = [
             ...(missingStarred.length ? [`Starred in ${path.basename(project!)} (not installed): ${missingStarred.join(", ")} (omg plugin add <name>)`] : []),
             ...(disabledStarred.length ? [`Starred in ${path.basename(project!)} (disabled): ${disabledStarred.join(", ")} (omg plugin enable <name>)`] : []),
@@ -3658,12 +3715,13 @@ export function pluginsModule(): EngineModule {
           name: Type.String({ minLength: 1 }),
           enabled: Type.Boolean({ default: true, description: "Use --no-enabled to disable" }),
         }),
-        run: (input) => exclusive(async () => {
+        run: (input, context) => exclusive(async () => {
           const stored = loadState();
           refuseUnreadable(stored, stateFile);
           const state = stored.value;
           const installed = installedOf(state, input.name);
           if (!installed) throw new EngineError("not_found", `No installed plugin ${input.name}`, { next: "omg plugin list" });
+          await assertStudioAccess(installed, context.cwd, input.name);
           if (input.enabled) {
             const wasDisabled = installed.disabled;
             delete installed.disabled;
@@ -3680,7 +3738,7 @@ export function pluginsModule(): EngineModule {
             }
             if (!result) throw new EngineError("cancelled", "OhMyGame is stopping.");
             if (!result.fatalProblem) {
-              await persistProvides(input.name, providesFromEntries(result.entries));
+              await persistProvides(input.name, providesFromEntries(result.entries, result.scopeKey));
             }
             if (installed.dev && existsSync(installed.source)) watchDev(input.name, installed.source);
             publish("plugin.changed", {
@@ -3724,9 +3782,10 @@ export function pluginsModule(): EngineModule {
           if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder" });
           if (!PLUGIN_NAME.test(input.name) || input.name.length > 40) throw new EngineError("invalid_input", `Invalid plugin name: ${input.name}`);
           if (input.starred) {
-            const current = loaded.get(input.name);
+            const installed = installedOf(await readState(), input.name);
+            const current = installed?.studio ? undefined : loaded.get(input.name);
             const seed = bundledPluginsSync(release).find((each) => each.manifest.name === input.name);
-            const manifest = current?.manifest ?? (await readManifest(path.join(folder, input.name)).catch(() => undefined)) ?? seed?.manifest;
+            const manifest = current?.manifest ?? (installed && !installed.studio ? await readManifest(path.join(folder, input.name)).catch(() => undefined) : undefined) ?? seed?.manifest;
             const provides = (current?.entries ?? []).flatMap((entry) => {
               const made = catalog.get(entry)?.descriptor.provides;
               return made ? [made] : [];
@@ -3783,7 +3842,7 @@ export function pluginsModule(): EngineModule {
           const installed = installedOf(state, input.name);
           if (!installed) throw new EngineError("not_found", `No installed plugin ${input.name}`, { next: "omg plugin list" });
           await assertStudioAccess(installed, context.cwd, input.name);
-          if (context.chat && (input.clear || input.message !== undefined)) {
+          if ((context.chat || context.mcpClient) && (input.clear || input.message !== undefined)) {
             throw new EngineError("unauthorized", "Only the person or a plugin page can clear or write plugin logs; agents can only read them.");
           }
           const revision = revisionOf(input.name);
@@ -3906,10 +3965,11 @@ export function pluginsModule(): EngineModule {
         scope: "global",
         positional: ["name"],
         input: Type.Object({ name: Type.String({ minLength: 1 }) }),
-        run: async (input) => {
+        run: async (input, context) => {
           const state = await readState();
           const installed = installedOf(state, input.name);
           if (!installed) throw new EngineError("not_found", `No installed plugin ${input.name}`, { next: "omg plugin list" });
+          await assertStudioAccess(installed, context.cwd, input.name);
           const target = installed.dev ? installed.source : path.join(folder, input.name);
           if (!existsSync(target)) throw new EngineError("not_found", `Folder ${target} does not exist.`);
           await openFolder(target);
@@ -3997,6 +4057,10 @@ export function pluginsModule(): EngineModule {
             let current = loaded.get(input.plugin);
             const state = await readState();
             const installedState = installedOf(state, input.plugin);
+            if (installedState?.studio) {
+              await assertStudioAccess(installedState, context.cwd, input.plugin);
+              if (!current && !installedState.disabled) current = await ensureStudioLoaded(input.plugin);
+            }
             if (context.officialSeedOnly && installedState && !isOfficialSource(input.plugin, installedState.source)) {
               return { text: "", data: { set: false, skipped: true } };
             }
@@ -4400,8 +4464,8 @@ export function pluginsModule(): EngineModule {
               if (liveCacheKey) {
                 await setModelsCache(name, { version: expectedVersion, sha256: liveCacheKey, entries: overlays });
               }
-              await persistProvides(name, providesFromEntries(live.entries));
-              publish("providers.changed", { provider: name });
+              await persistProvides(name, providesFromEntries(live.entries, live.scopeKey));
+              if (!live.scopeKey) publish("providers.changed", { provider: name });
 
               const afterModels = descriptorModelIds(prepared.entries);
               const afterSet = new Set(afterModels);

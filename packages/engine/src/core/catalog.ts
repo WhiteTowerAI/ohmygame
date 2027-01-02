@@ -196,6 +196,54 @@ export class EntryCatalog {
     return this;
   }
 
+  #prepareReplacement(
+    group: string,
+    entries: Entry[],
+    previousEntries: Map<string, Entry>,
+    previousNames: readonly string[],
+    takenEntries: Map<string, Entry>,
+    takenCommands: Map<string, string>,
+  ): PreparedGroupReplacement {
+    const valid: Entry[] = [];
+    const problems: string[] = [];
+    for (const entry of entries) {
+      const problem = this.#entryProblem(entry, takenEntries, takenCommands);
+      if (problem) {
+        problems.push(problem);
+        continue;
+      }
+      takenEntries.set(entry.descriptor.name, entry);
+      takenCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+      valid.push(entry);
+    }
+    const previousDescriptors = previousNames
+      .map((name) => previousEntries.get(name)?.descriptor)
+      .filter((descriptor): descriptor is NonNullable<typeof descriptor> => Boolean(descriptor));
+    const nextDescriptors = valid.map((entry) => entry.descriptor);
+    const changed = JSON.stringify(previousDescriptors) !== JSON.stringify(nextDescriptors);
+    return { group, entries: valid, problems, changed };
+  }
+
+  #swapBucket(
+    bucket: { entries: Map<string, Entry>; commands: Map<string, string>; groups: Map<string, string[]> },
+    prepared: PreparedGroupReplacement,
+  ): void {
+    const previous = bucket.groups.get(prepared.group) ?? [];
+    for (const name of previous) {
+      const entry = bucket.entries.get(name);
+      if (entry) bucket.commands.delete(entry.descriptor.command.join(" "));
+      bucket.entries.delete(name);
+    }
+    const names: string[] = [];
+    for (const entry of prepared.entries) {
+      bucket.entries.set(entry.descriptor.name, entry);
+      bucket.commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+      names.push(entry.descriptor.name);
+    }
+    if (names.length) bucket.groups.set(prepared.group, names);
+    else bucket.groups.delete(prepared.group);
+  }
+
   /**
    * Stage 1 of atomic group replacement: validates `entries` against all entries outside `group` without mutating
    * the catalog, and detects whether the group's descriptors actually changed.
@@ -210,24 +258,7 @@ export class EntryCatalog {
       takenEntries.set(name, entry);
       takenCommands.set(entry.descriptor.command.join(" "), name);
     }
-    const valid: Entry[] = [];
-    const problems: string[] = [];
-    for (const entry of entries) {
-      const problem = this.#entryProblem(entry, takenEntries, takenCommands);
-      if (problem) {
-        problems.push(problem);
-        continue;
-      }
-      takenEntries.set(entry.descriptor.name, entry);
-      takenCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
-      valid.push(entry);
-    }
-    const previousDescriptors = previousNames
-      .map((name) => this.#entries.get(name)?.descriptor)
-      .filter((descriptor): descriptor is NonNullable<typeof descriptor> => Boolean(descriptor));
-    const nextDescriptors = valid.map((entry) => entry.descriptor);
-    const changed = JSON.stringify(previousDescriptors) !== JSON.stringify(nextDescriptors);
-    return { group, entries: valid, problems, changed };
+    return this.#prepareReplacement(group, entries, this.#entries, previousNames, takenEntries, takenCommands);
   }
 
   /**
@@ -236,20 +267,7 @@ export class EntryCatalog {
    */
   commitGroupReplacement(prepared: PreparedGroupReplacement): boolean {
     this.clearScopedGroup(prepared.group);
-    const previous = this.#groups.get(prepared.group) ?? [];
-    for (const name of previous) {
-      const entry = this.#entries.get(name);
-      if (entry) this.#commands.delete(entry.descriptor.command.join(" "));
-      this.#entries.delete(name);
-    }
-    const names: string[] = [];
-    for (const entry of prepared.entries) {
-      this.#entries.set(entry.descriptor.name, entry);
-      this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
-      names.push(entry.descriptor.name);
-    }
-    if (names.length) this.#groups.set(prepared.group, names);
-    else this.#groups.delete(prepared.group);
+    this.#swapBucket({ entries: this.#entries, commands: this.#commands, groups: this.#groups }, prepared);
     this.#invalidateAllCaches();
     if (prepared.changed) this.onChange?.();
     return prepared.changed;
@@ -278,24 +296,7 @@ export class EntryCatalog {
         takenCommands.set(entry.descriptor.command.join(" "), name);
       }
     }
-    const valid: Entry[] = [];
-    const problems: string[] = [];
-    for (const entry of entries) {
-      const problem = this.#entryProblem(entry, takenEntries, takenCommands);
-      if (problem) {
-        problems.push(problem);
-        continue;
-      }
-      takenEntries.set(entry.descriptor.name, entry);
-      takenCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
-      valid.push(entry);
-    }
-    const previousDescriptors = previousNames
-      .map((name) => bucket?.entries.get(name)?.descriptor)
-      .filter((descriptor): descriptor is NonNullable<typeof descriptor> => Boolean(descriptor));
-    const nextDescriptors = valid.map((entry) => entry.descriptor);
-    const changed = JSON.stringify(previousDescriptors) !== JSON.stringify(nextDescriptors);
-    return { group, entries: valid, problems, changed };
+    return this.#prepareReplacement(group, entries, bucket?.entries ?? new Map(), previousNames, takenEntries, takenCommands);
   }
 
   /**
@@ -305,9 +306,12 @@ export class EntryCatalog {
    */
   commitScopedGroupReplacement(scopeKey: string, prepared: PreparedGroupReplacement): boolean {
     if (this.#groups.has(prepared.group)) {
-      this.replaceGroup(prepared.group, []);
+      const removedGlobal = this.prepareGroupReplacement(prepared.group, []);
+      this.#swapBucket({ entries: this.#entries, commands: this.#commands, groups: this.#groups }, removedGlobal);
+      this.#invalidateAllCaches();
+      if (removedGlobal.changed) this.onChange?.();
     }
-    for (const [otherScope] of this.#scoped) {
+    for (const otherScope of this.#scoped.keys()) {
       if (otherScope !== scopeKey) this.#clearScopedGroupIn(otherScope, prepared.group);
     }
     let bucket = this.#scoped.get(scopeKey);
@@ -316,32 +320,11 @@ export class EntryCatalog {
       this.#scoped.set(scopeKey, bucket);
     }
     if (bucket) {
-      const previous = bucket.groups.get(prepared.group) ?? [];
-      for (const name of previous) {
-        const entry = bucket.entries.get(name);
-        if (entry) bucket.commands.delete(entry.descriptor.command.join(" "));
-        bucket.entries.delete(name);
-      }
-      const names: string[] = [];
-      for (const entry of prepared.entries) {
-        bucket.entries.set(entry.descriptor.name, entry);
-        bucket.commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
-        names.push(entry.descriptor.name);
-      }
-      if (names.length) bucket.groups.set(prepared.group, names);
-      else bucket.groups.delete(prepared.group);
+      this.#swapBucket(bucket, prepared);
       bucket.cachedSerialized = undefined;
       if (!bucket.entries.size) this.#scoped.delete(scopeKey);
     }
     return prepared.changed;
-  }
-
-  /** Replaces an owner-scoped group (e.g. a Studio-only dev plugin). */
-  replaceScopedGroup(scopeKey: string, group: string, entries: Entry[], options?: { strict?: boolean }): string[] {
-    const prepared = this.prepareScopedGroupReplacement(scopeKey, group, entries);
-    if (options?.strict && prepared.problems.length) return prepared.problems;
-    this.commitScopedGroupReplacement(scopeKey, prepared);
-    return prepared.problems;
   }
 
   #clearScopedGroupIn(scopeKey: string, group: string): boolean {
@@ -490,17 +473,7 @@ export class EntryCatalog {
 
   /** Looks up `name` in `scopeKey` (when provided) before falling back to the global catalog. */
   getForScope(name: string, scopeKey?: string): Entry | undefined {
-    return (scopeKey ? this.#scoped.get(scopeKey)?.entries.get(name) : undefined) ?? this.#entries.get(name);
-  }
-
-  /** Entries registered in `scopeKey` (optionally restricted to one `group`). */
-  entriesInScope(scopeKey: string, group?: string): Entry[] {
-    const bucket = this.#scoped.get(scopeKey);
-    if (!bucket) return [];
-    if (!group) return [...bucket.entries.values()];
-    return (bucket.groups.get(group) ?? [])
-      .map((name) => bucket.entries.get(name))
-      .filter((entry): entry is Entry => Boolean(entry));
+    return this.#entries.get(name) ?? (scopeKey ? this.#scoped.get(scopeKey)?.entries.get(name) : undefined);
   }
 
   /** Pre-serialized JSON and UTF-8 byte length of `document()`, invalidated whenever entries change. */
@@ -531,12 +504,15 @@ export class EntryCatalog {
     return { protocolVersion: PROTOCOL_VERSION, engineVersion: this.engineVersion, entries };
   }
 
-  /** Global catalog merged with owner-scoped entries for `scopeKey` (sorted identically to `document()`). */
+  /** Global catalog merged with non-colliding owner-scoped entries for `scopeKey` (sorted identically to `document()`). */
   documentForScope(scopeKey?: string): Catalog {
     if (!scopeKey) return this.document();
     const bucket = this.#scoped.get(scopeKey);
     if (!bucket || !bucket.entries.size) return this.document();
-    const entries = [...this.#entries.values(), ...bucket.entries.values()]
+    const scopedOnly = [...bucket.entries.values()].filter(
+      (entry) => !this.#entries.has(entry.descriptor.name) && !this.#commands.has(entry.descriptor.command.join(" ")),
+    );
+    const entries = [...this.#entries.values(), ...scopedOnly]
       .map((entry) => entry.descriptor)
       .sort((a, b) => a.command.join(" ").localeCompare(b.command.join(" ")));
     return { protocolVersion: PROTOCOL_VERSION, engineVersion: this.engineVersion, entries };

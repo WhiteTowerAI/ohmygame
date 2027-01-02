@@ -31,7 +31,7 @@ import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { wordsIn } from "../plugins/manifest.ts";
-import { pluginAuthoringInstructions, syncPluginSkillSync } from "../plugins/plugin-skill.ts";
+import { pluginAuthoringInstructions, pluginStudioDigest, syncPluginSkill } from "../plugins/plugin-skill.ts";
 
 /** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
 export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped before finishing.]";
@@ -331,6 +331,8 @@ export class Chat {
   designTold?: string;
   /** The open canvas board as the agent was last told of it (board id, revision hash, and selected node ids). */
   canvasTold?: CanvasStamp;
+  /** Digest of Plugin Studio authoring instructions + Skill files loaded into the current agent session. */
+  pendingStudioDigest?: string;
   /** Live ephemeral progress for delegated worker items (persists across parent turn completion until each child settles). */
   readonly delegateHelpers = createHelperProgressBucket();
   /** Monotonic next numeric item id so torn-JSONL gaps never collide with existing ids. */
@@ -424,9 +426,10 @@ export class Chats {
         const { project } = event.data as { project?: string };
         if (project) {
           const nextActive = [...activeProjectPlugins(this.#context.home, project)].sort().join("\0");
-          const prevActive = this.#lastActiveProjectPlugins.get(project) ?? "";
+          const hadPrev = this.#lastActiveProjectPlugins.has(project);
+          const prevActive = this.#lastActiveProjectPlugins.get(project);
           this.#lastActiveProjectPlugins.set(project, nextActive);
-          if (prevActive === nextActive) return;
+          if (hadPrev && prevActive === nextActive) return;
         }
         this.#clearCommands(project);
         this.#restartAgents(project ? (_agent, chatProject) => chatProject === project : undefined);
@@ -454,6 +457,12 @@ export class Chats {
         // Studio-only dev reloads never affect external projects, and routine UI/entry edits inside the owning Studio
         // must not tear down the agent actively developing the plugin.
         if (data.scope === "studio") {
+          const nextGlobal = this.#pluginInstructions();
+          if (nextGlobal !== this.#lastPlugins) {
+            this.#lastPlugins = nextGlobal;
+            this.#clearCommands();
+            this.#restartAgents((_agent, chatProject) => chatProject !== data.studio);
+          }
           if (data.studio && (data.changed?.skills || data.changed?.agents)) {
             this.#clearCommands(data.studio);
             if (data.changed?.agents) {
@@ -1956,6 +1965,14 @@ export class Chats {
         if (turn) turn.sent = true;
         agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
+        if (!control && chat.pendingStudioDigest && chat.meta.studioDigest !== chat.pendingStudioDigest) {
+          chat.meta.studioDigest = chat.pendingStudioDigest;
+          try {
+            appendMeta(chat.project, chat.meta.id, { studioDigest: chat.pendingStudioDigest });
+          } catch (cause) {
+            this.#context.log(`chat ${chat.meta.id}: studioDigest not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+        }
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
       }
@@ -2888,6 +2905,7 @@ export class Chats {
       forgetProjectHashes(project);
       forgetProjectChats(project);
       this.#dirtyObjects.delete(project);
+      this.#lastActiveProjectPlugins.delete(project);
       return undefined;
     } finally {
       this.#releasing.delete(project);
@@ -3187,10 +3205,17 @@ export class Chats {
       },
     };
     try {
+      this.#lastActiveProjectPlugins.set(chat.project, [...activeProjectPlugins(this.#context.home, chat.project)].sort().join("\0"));
       const plugins = this.#pluginInstructions(chat.project, driver.usesMcp);
       const pluginFolder = !chat.meta.panel ? chosenPluginSync(chat.project) : undefined;
-      const skillSync = pluginFolder ? syncPluginSkillSync(chat.project) : undefined;
-      const studio = pluginFolder ? pluginAuthoringInstructions({ relativeFolder: relativePath(chat.project, pluginFolder) || "plugin", usesMcp: Boolean(driver.usesMcp) }) : undefined;
+      if (pluginFolder) syncPluginSkill(chat.project);
+      const studioOptions = pluginFolder
+        ? { relativeFolder: relativePath(chat.project, pluginFolder) || "plugin", usesMcp: Boolean(driver.usesMcp) }
+        : undefined;
+      const studio = studioOptions ? pluginAuthoringInstructions(studioOptions) : undefined;
+      const studioDigest = studioOptions ? pluginStudioDigest(chat.project, studioOptions) : undefined;
+      const resuming = Boolean(!chat.meta.fork && chat.meta.session);
+      const refreshInstructions = Boolean(resuming && studioDigest && chat.meta.studioDigest !== studioDigest);
       session = driver.start(
         {
           cwd: runCwd,
@@ -3206,10 +3231,11 @@ export class Chats {
           ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
           ...(plugins ? { plugins } : {}),
           ...(studio ? { studio } : {}),
-          ...(skillSync?.updated.length ? { refreshInstructions: true } : {}),
+          ...(refreshInstructions ? { refreshInstructions: true } : {}),
         },
         sink,
       );
+      chat.pendingStudioDigest = studioDigest;
     } catch (cause) {
       chat.agent = undefined;
       throw cause;

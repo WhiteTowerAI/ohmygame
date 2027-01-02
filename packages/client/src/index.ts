@@ -59,20 +59,20 @@ export class ConfirmRequired extends Error {
 
 export class EngineClient {
   readonly url: string;
+  readonly cwd: string | undefined;
   readonly #token: string | undefined;
-  readonly #cwd: string | undefined;
   readonly #fetch: typeof fetch;
 
   constructor(options: ClientOptions) {
     this.url = options.url.replace(/\/$/, "");
     this.#token = options.token;
-    this.#cwd = options.cwd;
+    this.cwd = options.cwd;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
   async #request<T>(method: string, pathname: string, body?: unknown, signal?: AbortSignal, more: Record<string, string> = {}): Promise<T> {
     const headers: Record<string, string> = { "content-type": "application/json", ...this.#auth(), ...more };
-    if (this.#cwd) headers[CWD_HEADER] = encodeURIComponent(this.#cwd);
+    if (this.cwd) headers[CWD_HEADER] = encodeURIComponent(this.cwd);
     const response = await this.#fetch(`${this.url}${pathname}`, {
       method,
       headers,

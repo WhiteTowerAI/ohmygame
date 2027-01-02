@@ -281,6 +281,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     if cfg!(windows) && entry.name == "project_rename" {
         let _ = std::env::set_current_dir(home);
     }
+    let idempotent = entry.risk == "read" && is_idempotent_read(&entry.name, &input);
     let mut note = |message: &str| out.note(message);
     let mut reply = client.call(&entry.name, &input, globals.yes, globals.wait, (!out.json).then_some(&mut note as &mut dyn FnMut(&str)));
     // One retry where it is safe: the engine restarted, or the call never left.
@@ -288,7 +289,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
         Reply::TooLarge(_) => false,
-        Reply::Lost(_) => entry.risk == "read" && is_idempotent_read(&entry.name, &input),
+        Reply::Lost(_) => idempotent,
         Reply::Answer(..) => false,
     };
     if retry {
@@ -300,7 +301,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         _ => false,
     };
     // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
-    let exit = answer(out, reply, &entry.risk)?;
+    let exit = answer(out, reply, idempotent)?;
     // `omg stop` returns once the engine is gone, so what comes next (deleting its home, replacing the install) finds
     // nothing of it still open. `--if-update-ready` leaves the engine running (`stopped: false`) when not eligible.
     if entry.name == "engine_stop" && exit == Exit::Ok && stopped_engine {
@@ -309,7 +310,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     Ok(if exit == Exit::Running && globals.wait.is_zero() { Exit::Ok } else { exit })
 }
 
-fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
+fn answer(out: &Output, reply: Reply, idempotent: bool) -> Result<Exit, CliError> {
     match reply {
         Reply::Answer(_, body) => Ok(if body["ok"] == true && body.get("result").is_some() {
             out.result(&body);
@@ -322,13 +323,13 @@ fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
             out.engine_error(&body, &args::flag_for_path)
         }),
         Reply::NotSent(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
-        Reply::TooLarge(message) if risk == "read" => Err(CliError::new(Exit::Failed, format!("The engine's answer was too large ({message})."))),
+        Reply::TooLarge(message) if idempotent => Err(CliError::new(Exit::Failed, format!("The engine's answer was too large ({message})."))),
         Reply::TooLarge(message) => Err(CliError::new(
             Exit::UnknownOutcome,
             format!("The engine's answer was too large ({message}). It may or may not have done it; this was not retried."),
         )
         .next("check with `omg jobs` before running it again")),
-        Reply::Lost(message) if risk == "read" => Err(CliError::new(Exit::Unavailable, format!("Lost the engine's answer: {message}"))),
+        Reply::Lost(message) if idempotent => Err(CliError::new(Exit::Unavailable, format!("Lost the engine's answer: {message}"))),
         Reply::Lost(message) => Err(CliError::new(
             Exit::UnknownOutcome,
             format!("Lost the engine's answer ({message}). It may or may not have done it; this was not retried."),
@@ -355,7 +356,7 @@ fn job(out: &Output, globals: &Globals, home: &Path, rest: &[String]) -> Result<
             "get" => client.job(id, Duration::ZERO, None),
             _ => client.cancel(id),
         };
-        exits.push(answer(out, reply, "read")?);
+        exits.push(answer(out, reply, true)?);
     }
     // A failure says the most, then a job still running.
     Ok(exits.iter().copied().find(|exit| !matches!(exit, Exit::Ok | Exit::Running)).or_else(|| exits.iter().copied().find(|exit| *exit == Exit::Running)).unwrap_or(Exit::Ok))

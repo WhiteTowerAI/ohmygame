@@ -9,7 +9,7 @@ import type { AskInChat, PageCalls } from "./consent.ts";
 import type { RouteHandler } from "./server.ts";
 
 /** Resolves an owner catalog scope key (e.g. canonical Plugin Studio root) for a caller working folder, optionally waking dormant Studio plugins. */
-export type ScopeResolver = (cwd: string | undefined, options?: { wake?: boolean; entryName?: string }) => Promise<string | undefined>;
+export type ScopeResolver = (cwd: string | undefined, options?: { wake?: boolean }) => Promise<string | undefined>;
 
 /** One line of `omg doctor`: something this computer has or lacks, and how to fix it. */
 export interface Check {

@@ -11,6 +11,7 @@ import { Check, Copy, RefreshCw, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SegmentedControl, type useConfirm } from "../ui/index.ts";
 import { cleanSkillReadme, stripSkillFrontmatter } from "./skill-docs.ts";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
@@ -198,18 +199,26 @@ export function PluginLogsDialog({
     setBusy(undefined);
   }, [client, plugin]);
 
+  const scheduleLoad = useCoalescedLoader(load);
+
   useEffect(() => {
-    void load();
-  }, [load]);
+    scheduleLoad();
+  }, [scheduleLoad]);
 
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type !== "plugin.logs") return;
-        const data = event.data as PluginLogsEvent;
-        if (data.plugin === plugin) void load();
+        if (event.type === "plugin.logs") {
+          const data = event.data as PluginLogsEvent;
+          if (data.plugin === plugin) scheduleLoad();
+          return;
+        }
+        if (event.type === "plugin.changed") {
+          const data = event.data as { name?: string };
+          if (data.name === plugin) scheduleLoad();
+        }
       }),
-    [plugin, load],
+    [plugin, scheduleLoad],
   );
 
   const clear = async () => {

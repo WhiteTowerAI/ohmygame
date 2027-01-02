@@ -13,7 +13,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { launchBrowser } from "../preview/browser.ts";
 import { parseSteps, STEP_HELP } from "../preview/play.ts";
-import { chosenPlugin, findProject } from "../project/paths.ts";
+import { chatOwnerProjectSync, chosenPlugin, findProject } from "../project/paths.ts";
 import type { WebAccess } from "../core/web.ts";
 import { resolvePluginTarget } from "./lab.ts";
 
@@ -63,7 +63,10 @@ async function settled(
   if (expectedRevision !== undefined) {
     const actualRev = await frame.getAttribute("data-revision").catch(() => null);
     if (actualRev && Number(actualRev) !== expectedRevision) {
-      await page.waitForTimeout(100);
+      await page
+        .locator(`iframe.plugin-panel[data-revision="${expectedRevision}"]`)
+        .waitFor({ state: "attached", timeout: 2_000 })
+        .catch(() => {});
     }
   }
   const iframe = page.frameLocator("iframe.plugin-panel");
@@ -168,7 +171,6 @@ async function auditIframe(page: Page): Promise<LayoutAudit | undefined> {
               btn.getAttribute("aria-label")?.trim() ||
                 btn.getAttribute("title")?.trim() ||
                 innerBtn?.getAttribute("aria-label")?.trim() ||
-                btn.closest("omg-tooltip")?.getAttribute("content")?.trim() ||
                 btn.textContent?.trim(),
             );
             if (!hasLabel) unlabeledIconButtons++;
@@ -178,7 +180,7 @@ async function auditIframe(page: Page): Promise<LayoutAudit | undefined> {
           uiWarnings.push("UI_PRIMARY_MULTIPLE: " + visiblePrimary + " visible primary buttons rendered simultaneously; keep at most one variant=\\"primary\\" per view.");
         }
         if (unlabeledIconButtons > 0) {
-          uiWarnings.push("UI_ICON_BUTTON_UNLABELED: " + unlabeledIconButtons + " icon-only button(s) lack aria-label or omg-tooltip content.");
+          uiWarnings.push("UI_ICON_BUTTON_UNLABELED: " + unlabeledIconButtons + " icon-only button(s) lack aria-label or title.");
         }
         const knownIcons = new Set(${JSON.stringify(PLUGIN_UI_ICONS)});
         const unknownIcons = [];
@@ -191,6 +193,14 @@ async function auditIframe(page: Page): Promise<LayoutAudit | undefined> {
             unknownIcons.push(iconName || "(empty)");
           }
         }
+        for (const opt of document.querySelectorAll("omg-segmented option[data-icon]")) {
+          const seg = opt.closest("omg-segmented");
+          if (!seg || !isVisible(seg)) continue;
+          const iconName = (opt.getAttribute("data-icon") || "").trim();
+          if (iconName && !knownIcons.has(iconName)) {
+            unknownIcons.push(iconName);
+          }
+        }
         if (unknownIcons.length) {
           uiWarnings.push("UI_ICON_UNKNOWN: rendered unknown <omg-icon> name(s): " + [...new Set(unknownIcons)].slice(0, 5).join(", ") + ".");
         }
@@ -201,14 +211,18 @@ async function auditIframe(page: Page): Promise<LayoutAudit | undefined> {
 }
 
 /** Resolves a plugin's `store.json` path so `--step` runs can snapshot & restore it between appearances. */
-async function snapshotPluginStore(home: string, plugin: string): Promise<{ file: string; existed: boolean; bytes?: Buffer }> {
+async function snapshotPluginStore(home: string, plugin: string): Promise<{ file: string; existed: boolean; bytes?: Buffer; readFailed?: boolean }> {
   const file = path.join(home, "plugin-data", plugin, "store.json");
   if (!existsSync(file)) return { file, existed: false };
-  const bytes = await readFile(file).catch(() => undefined);
-  return bytes ? { file, existed: true, bytes } : { file, existed: false };
+  try {
+    return { file, existed: true, bytes: await readFile(file) };
+  } catch {
+    return { file, existed: true, readFailed: true };
+  }
 }
 
-async function restorePluginStore(snap: { file: string; existed: boolean; bytes?: Buffer }): Promise<void> {
+async function restorePluginStore(snap: { file: string; existed: boolean; bytes?: Buffer; readFailed?: boolean }): Promise<void> {
+  if (snap.readFailed) return;
   if (snap.existed && snap.bytes) {
     await mkdir(path.dirname(snap.file), { recursive: true });
     await writeFile(snap.file, snap.bytes).catch(() => {});
@@ -274,15 +288,19 @@ async function runIframeSteps(
           break;
         case "expectFocused": {
           const el = iframe.locator(step.selector).first();
-          const focused = await el.evaluate((node) => {
-            const target = node as unknown as { ownerDocument?: { activeElement?: unknown } };
-            let active = target.ownerDocument?.activeElement as { shadowRoot?: { activeElement?: unknown } } | null | undefined;
-            while (active) {
-              if (active === target) return true;
-              active = active.shadowRoot?.activeElement as { shadowRoot?: { activeElement?: unknown } } | null | undefined;
-            }
-            return false;
-          });
+          const focused = await el.evaluate(
+            (node) => {
+              const target = node as unknown as { ownerDocument?: { activeElement?: unknown } };
+              let active = target.ownerDocument?.activeElement as { shadowRoot?: { activeElement?: unknown } } | null | undefined;
+              while (active) {
+                if (active === target) return true;
+                active = active.shadowRoot?.activeElement as { shadowRoot?: { activeElement?: unknown } } | null | undefined;
+              }
+              return false;
+            },
+            undefined,
+            { timeout: remaining },
+          );
           if (!focused) throw new Error(`Expected ${step.selector} to be focused`);
           break;
         }
@@ -348,14 +366,16 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
       ).data as { page: string; place?: keyof typeof PLUGIN_PAGE_VIEWPORTS; revision?: number };
 
       const callerProject = context.cwd ? await findProject(context.cwd).catch(() => undefined) : undefined;
-      const studioRoot = callerProject && (await chosenPlugin(callerProject)) ? callerProject : undefined;
+      const ownerProject = callerProject ? chatOwnerProjectSync(callerProject) : undefined;
+      const studioRoot = ownerProject && (await chosenPlugin(ownerProject)) ? ownerProject : undefined;
       const pageRoot = place === "project" ? await resolvePluginTarget(context.cwd, "project").catch(() => undefined) : undefined;
 
       const runId = `${input.plugin}-${pageId}-${Date.now().toString(36)}-${randomBytes(2).toString("hex")}`;
+      const shotOwner = studioRoot ?? callerProject;
       const baseOut = input.out
         ? path.resolve(context.cwd ?? context.home, input.out)
-        : callerProject
-          ? path.join(callerProject, ".ohmygame", "shots", runId)
+        : shotOwner
+          ? path.join(shotOwner, ".ohmygame", "shots", runId)
           : path.join(context.home, "shots", runId);
       await mkdir(baseOut, { recursive: true });
 

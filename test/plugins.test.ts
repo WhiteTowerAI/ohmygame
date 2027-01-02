@@ -25,7 +25,7 @@ import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
 import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
-import { PLUGIN_PROJECT_NOTES, pluginAuthoringInstructions, pluginSkillFiles, syncPluginSkillSync } from "../packages/engine/src/plugins/plugin-skill.ts";
+import { PLUGIN_PROJECT_NOTES, pluginAuthoringInstructions, pluginSkillFiles, syncPluginSkill } from "../packages/engine/src/plugins/plugin-skill.ts";
 import { scaffold } from "../packages/engine/src/plugins/scaffold.ts";
 import { readPluginSnapshot } from "../packages/engine/src/plugins/inventory.ts";
 import { readIndex, trustedMarketKeys } from "../packages/engine/src/plugins/market.ts";
@@ -1642,11 +1642,19 @@ describe("working on a plugin", () => {
     const syncRecord = JSON.parse(readFileSync(syncFile, "utf8")) as { version: number; files: Record<string, string> };
     syncRecord.files["references/host-api.md"] = createHash("sha256").update("stale", "utf8").digest("hex");
     writeFileSync(syncFile, `${JSON.stringify(syncRecord, null, 2)}\n`);
-    const syncRes = syncPluginSkillSync(root);
+    const syncRes = syncPluginSkill(root);
     expect(syncRes.preserved).toEqual(["SKILL.md"]);
     expect(syncRes.updated).toEqual(["references/host-api.md"]);
     expect(readFileSync(path.join(skillDir, "SKILL.md"), "utf8")).toBe(userCustomSkill);
     expect(readFileSync(path.join(skillDir, "references", "host-api.md"), "utf8")).toBe(skillFiles["references/host-api.md"]);
+    // Corrupt or future-version sync state must preserve both the record and every Skill file untouched.
+    const savedSync = readFileSync(syncFile, "utf8");
+    writeFileSync(syncFile, JSON.stringify({ version: 99, files: {} }));
+    writeFileSync(path.join(skillDir, "references", "host-api.md"), "future-edited");
+    expect(syncPluginSkill(root)).toEqual({ updated: [], preserved: [] });
+    expect(readFileSync(path.join(skillDir, "references", "host-api.md"), "utf8")).toBe("future-edited");
+    writeFileSync(syncFile, savedSync);
+    writeFileSync(path.join(skillDir, "references", "host-api.md"), skillFiles["references/host-api.md"]!);
 
     // Newly created plugin projects start in Studio-only mode: previewable & testable inside their Studio while invisible to global `plugin_list`, game projects, and boot autoload.
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({
@@ -8700,7 +8708,10 @@ export default [
     await client().run("plugin_dev", { folder: studioPlug, studio: true }, { yes: true });
     await expect(client().run("studio_sec_has", {})).rejects.toMatchObject({ body: { code: "not_found" } });
     expect((await client(studioProj).run("studio_sec_has", {})).data).toEqual({ has: false });
-    await client().run("plugin_config", { plugin: "studio-sec", key: "token", value: "tok-123456" });
+    await expect(client().run("plugin_config", { plugin: "studio-sec", key: "token", value: "tok-123456" })).rejects.toMatchObject({
+      body: { code: "not_found" },
+    });
+    await client(studioProj).run("plugin_config", { plugin: "studio-sec", key: "token", value: "tok-123456" });
     expect((await client(studioProj).run("studio_sec_has", {})).data).toEqual({ has: true });
 
     // Clear key and verify shared provider key change emits secret.changed without spurious non-key emissions.
@@ -9365,9 +9376,12 @@ export default [
         name: "pixel-studio",
         version: "0.2.0",
         description: "Studio runtime verification plugin",
-        uses: ["chat_start", "chat_send_now", "chat_stop"],
+        uses: ["chat_start", "chat_send", "chat_later", "chat_send_now", "chat_stop"],
         entries: "./entries.mjs",
-        pages: [{ id: "panel", place: "project", file: "panel.html", title: "Panel" }],
+        pages: [
+          { id: "panel", place: "project", file: "panel.html", title: "Panel" },
+          { id: "card", place: "home", file: "panel.html", title: "Card" },
+        ],
       },
       `
 import fs from "node:fs";
@@ -9441,7 +9455,7 @@ export default [
     await expect(client(studioRoot).run("pixel_studio_bad_call", { entry: "chat_stop" })).rejects.toThrow(/only the person|not a plugin|unauthorized/i);
     await expect(client(studioRoot).run("pixel_studio_bad_call", { entry: "chat_start", mode: "bypass" })).rejects.toThrow(/bypass|unauthorized/i);
 
-    // `plugin_logs` is readable from a chat (`X-OMG-Chat`) while write/clear from a chat is rejected.
+    // `plugin_logs` is readable from a chat (`X-OMG-Chat`) or external MCP (`X-OMG-MCP-Client`), while write/clear are rejected.
     const chatHeaders = { authorization: `Bearer ${engine!.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(studioRoot), "x-omg-chat": "chat123" };
     const chatReadRes = await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: chatHeaders, body: JSON.stringify({ name: "pixel-studio" }) });
     expect(chatReadRes.status).toBe(200);
@@ -9449,6 +9463,24 @@ export default [
     expect(chatClearRes.status).toBe(401);
     const chatWriteRes = await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: chatHeaders, body: JSON.stringify({ name: "pixel-studio", message: "spoof" }) });
     expect(chatWriteRes.status).toBe(401);
+    const mcpHeaders = { authorization: `Bearer ${engine!.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(studioRoot), "x-omg-mcp-client": "codex-mcp" };
+    expect((await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: mcpHeaders, body: JSON.stringify({ name: "pixel-studio" }) })).status).toBe(200);
+    expect((await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: mcpHeaders, body: JSON.stringify({ name: "pixel-studio", clear: true }) })).status).toBe(401);
+    expect((await fetch(`${engine!.url}/v1/call/plugin_logs`, { method: "POST", headers: mcpHeaders, body: JSON.stringify({ name: "pixel-studio", message: "spoof" }) })).status).toBe(401);
+
+    // Global (`home`) page inside a Studio cannot call project-scoped entries even with Studio cwd.
+    await expect(client(studioRoot).run("pixel_studio_where", {}, { page: "pixel-studio/card" })).rejects.toMatchObject({
+      body: { code: "invalid_input" },
+    });
+
+    // Cross-panel chat boundary: a panel page cannot send or queue into a main (non-panel) chat id.
+    const mainChatId = ((await client(sandboxRoot).run("chat_start", { agent: "fake" })).data as { id: string }).id;
+    await expect(client(sandboxRoot).run("chat_send", { chat: mainChatId, text: "hijack" }, { page: "pixel-studio/panel", yes: true })).rejects.toMatchObject({
+      body: { code: "unauthorized" },
+    });
+    await expect(client(sandboxRoot).run("chat_later", { when: "30m", chat: mainChatId, text: "hijack" }, { page: "pixel-studio/panel", yes: true })).rejects.toMatchObject({
+      body: { code: "unauthorized" },
+    });
 
     // 3. Restart engine: Studio plugin stays dormant, then lazily wakes on a DIRECT entry call from the Studio (and still fails externally).
     await engine!.close();
@@ -9539,6 +9571,14 @@ export default [
     expect(existsSync(path.join(sandboxRoot, "index.html"))).toBe(true);
     expect(existsSync(path.join(sandboxRoot, ".env"))).toBe(false);
     expect(existsSync(path.join(sandboxRoot, ".git"))).toBe(false);
+    const notAProject = path.join(home, "not-a-project");
+    mkdirSync(notAProject, { recursive: true });
+    writeFileSync(path.join(notAProject, "README.txt"), "hello");
+    await expect(client(studioRoot).run("plugin_lab", { action: "copy", project: notAProject }, { yes: true })).rejects.toThrow(/ohmygame\.json/i);
+    const skillStudio = path.join(home, "a-skill-studio");
+    mkdirSync(path.join(skillStudio, "skills"), { recursive: true });
+    writeFileSync(path.join(skillStudio, "ohmygame.json"), JSON.stringify({ skill: "skills" }));
+    await expect(client(studioRoot).run("plugin_lab", { action: "copy", project: skillStudio }, { yes: true })).rejects.toThrow(/not a skill studio/i);
     const resetSample = (await client(studioRoot).run("plugin_lab", { action: "reset", fixture: "sample" }, { yes: true })).data as { target: { mode: string; hasGame: boolean } };
     expect(resetSample.target).toMatchObject({ mode: "fixture", hasGame: true });
 
@@ -9596,7 +9636,7 @@ export default [
       </head><body>
         <h1>Noisy UI</h1>
         <omg-icon name="refesh"></omg-icon>
-        <omg-icon></omg-icon>
+        <omg-icon name=""></omg-icon>
         <omg-button variant="primary">↺ Reset</omg-button>
         <omg-button variant="primary"><svg width="16" height="16"><path d="M0 0"/></svg> Save</omg-button>
         <omg-button icon><omg-icon name="refesh" size="sm"></omg-icon></omg-button>
@@ -9614,6 +9654,8 @@ export default [
         <omg-section heading="S2" description="${"B".repeat(120)}"></omg-section>
         <omg-section heading="S3" description="${"C".repeat(120)}"></omg-section>
         <omg-section heading="S4"></omg-section>
+        <omg-icon data-name="not-an-icon" name="plus"></omg-icon>
+        <omg-popover><span slot="trigger"><omg-icon name="sliders" size="sm"></omg-icon></span><svg width="80" height="30"><rect width="80" height="30"/></svg></omg-popover>
         <div class="diagram"><svg width="100" height="40"><circle cx="20" cy="20" r="10"/></svg></div>
       </body></html>`,
     );

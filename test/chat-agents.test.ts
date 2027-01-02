@@ -5399,7 +5399,7 @@ rl.on("line", (line) => {
 
     let seenCliStudio: string | undefined;
     let seenMcpStudio: string | undefined;
-    let seenRefresh: boolean | undefined;
+    const seenMcpRefreshes: (boolean | undefined)[] = [];
     const captureDriver = (usesMcp: boolean): AgentDriver => ({
       title: usesMcp ? "MCP Agent" : "CLI Agent",
       instructions: "Base instructions.",
@@ -5408,12 +5408,13 @@ rl.on("line", (line) => {
       start(opts, sink) {
         if (usesMcp) {
           seenMcpStudio = opts.studio;
-          seenRefresh = opts.refreshInstructions;
+          seenMcpRefreshes.push(opts.refreshInstructions);
         } else {
           seenCliStudio = opts.studio;
         }
         return {
           send: () => {
+            if (!opts.resume) sink.session(`sess-${usesMcp ? "mcp" : "cli"}-${seenMcpRefreshes.length}`);
             sink.text("t1", "ok");
             sink.ended({});
           },
@@ -5448,12 +5449,31 @@ rl.on("line", (line) => {
       expect(mcpInstr.instructions).toContain("`plugin_shot`");
       await studioClient.run("chat_send", { chat: mcpChat, text: "hi" });
       expect(seenMcpStudio).toContain("`plugin_check`");
-      expect(seenRefresh).toBeUndefined(); // Already synced during cliChat start
+      expect(seenMcpRefreshes).toEqual([undefined]); // Fresh session already sends full instructions
 
+      // Pre-upgrade resumed chat (has session, no `studioDigest`) STILL sets `refreshInstructions: true` even though
+      // workspace Skill files were already synced earlier — and a second chat does the same without starvation.
+      const legacy1 = path.join(studio, ".ohmygame", "chats", "legacy1.jsonl");
+      const legacy2 = path.join(studio, ".ohmygame", "chats", "legacy2.jsonl");
+      writeFileSync(legacy1, `${JSON.stringify({ meta: { version: 1, id: "legacy1", agent: "mcp", title: "Legacy 1", createdAt: "2026-01-01T00:00:00.000Z", session: "old-s1" } })}\n`);
+      writeFileSync(legacy2, `${JSON.stringify({ meta: { version: 1, id: "legacy2", agent: "mcp", title: "Legacy 2", createdAt: "2026-01-01T00:00:00.000Z", session: "old-s2" } })}\n`);
+      await studioClient.run("chat_send", { chat: "legacy1", text: "resume 1" });
+      await studioClient.run("chat_send", { chat: "legacy2", text: "resume 2" });
+      expect(seenMcpRefreshes).toEqual([undefined, true, true]);
       // Ordinary game project does NOT receive Plugin Studio authoring instructions.
       const gameChat = ((await gameClient.run("chat_start", { agent: "cli" })).data as { id: string }).id;
       const gameInstr = (await gameClient.run("chat_instructions", { chat: gameChat })).data as { instructions?: string };
       expect(gameInstr.instructions ?? "").not.toContain("Plugin Studio workspace");
+
+      // After engine restart with unchanged Skill/instructions, `legacy1` already recorded `studioDigest` and does NOT re-refresh.
+      await engine.close();
+      engine = await startEngine({
+        home,
+        modules: [projectModule(), chatModule({ drivers: { cli: captureDriver(false), mcp: captureDriver(true) } })],
+      });
+      const restartedStudioClient = new EngineClient({ url: engine.url, token: engine.token, cwd: studio });
+      await restartedStudioClient.run("chat_send", { chat: "legacy1", text: "resume again" });
+      expect(seenMcpRefreshes).toEqual([undefined, true, true, undefined]);
 
       // ACP without `additionalDirectories` lists workspace-local Skill by project-relative path and re-injects once on resume when `refreshInstructions: true`.
       const acpScript = path.join(temp, "fake-acp-skills.mjs");

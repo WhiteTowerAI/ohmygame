@@ -82,10 +82,7 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
       const payload = (await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null; target?: PluginLabTarget };
       const found = payload.plugin;
       if (seq !== loadSeq.current) return undefined;
-      const nextCommands =
-        found && found.problem === undefined && found.linked
-          ? (found.descriptors ?? (await client.catalog({ scope: "project" })).entries.filter((entry) => found.entries.includes(entry.name)))
-          : [];
+      const nextCommands = found && found.problem === undefined && found.linked ? (found.descriptors ?? []) : [];
       if (seq !== loadSeq.current) return undefined;
       setPlugin(found);
       setTarget(payload.target);

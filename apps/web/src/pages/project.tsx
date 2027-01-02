@@ -1672,7 +1672,7 @@ function Workspace({
                       {...(isProjectPage ? { root: ownPluginTarget?.root ?? project.root, onAttach: attachToChat } : {})}
                       plugin={validOwnPlugin.name}
                       page={each.id}
-                      reloadKey={(previewReloads[each.id] ?? 0) + (ownPluginTarget?.revision ?? 0) * 10_000}
+                      reloadKey={(previewReloads[each.id] ?? 0) + (isProjectPage ? (ownPluginTarget?.revision ?? 0) * 10_000 : 0)}
                       deferProject={project.root}
                       onOpenPage={(targetPage) => {
                         if (targetPage === undefined) {
