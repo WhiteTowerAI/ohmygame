@@ -35,6 +35,7 @@
   --color-stage: var(--gray-1);
   --color-surface: var(--gray-2);
   --color-surface-raised: var(--gray-3);
+  --color-float: var(--color-surface-raised);
   --color-fill: var(--gray-3);
   --color-hover: var(--gray-4);
   --color-selected: var(--gray-5);
@@ -112,6 +113,7 @@
   --hue-warning: #a8771f;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: #ffffff;
+  --color-float: var(--color-surface);
   --color-link: #2563eb;
   --color-segment: var(--gray-2);
   --scrollbar-thumb: rgb(0 0 0 / 10%);
@@ -169,6 +171,13 @@ body > :has(> omg-panel) { height: 100%; }
 
 .omg-row { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
 .omg-row + .omg-row { border-top: 1px solid var(--color-border); }
+.omg-toolbar { display: flex; align-items: center; gap: var(--space-1); min-width: 0; min-height: 32px; }
+.omg-inspector { display: grid; gap: 6px; min-width: 0; --omg-label-width: 82px; }
+.omg-chip {
+  display: inline-flex; align-items: center; gap: var(--space-1); height: 26px; padding: 0 var(--space-2);
+  border-radius: var(--radius-md); background: var(--color-float); box-shadow: var(--shadow-float);
+  font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-text);
+}
 .omg-muted { color: var(--color-text-secondary); }
 .omg-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px var(--space-4); margin: 0; font-size: var(--text-sm); }
 .omg-kv > dt { color: var(--color-text-secondary); }
@@ -315,12 +324,12 @@ input[type="checkbox"]:checked::before {
 
 .omg-menu {
   list-style: none; margin: 0; padding: var(--space-1); border-radius: var(--radius-lg);
-  background: var(--color-surface-raised); box-shadow: var(--shadow-float);
+  background: var(--color-float); box-shadow: var(--shadow-float);
 }
 .omg-menu > li { display: flex; align-items: center; min-height: 30px; padding: 0 var(--space-2); border-radius: var(--radius-sm); cursor: pointer; }
 .omg-menu > li:hover { background: var(--color-hover); }
 .omg-menu > li[aria-selected="true"] { background: var(--color-selected); }
 
 @media (prefers-reduced-motion: reduce) {
-  * { transition-duration: 1ms !important; animation-duration: 1ms !important; }
+  * { transition-duration: 0.01ms !important; }
 }

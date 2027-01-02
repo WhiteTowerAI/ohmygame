@@ -18,7 +18,7 @@
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { CWD_HEADER, type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData, WEB_HEADER } from "@omg/protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { canManageHost, fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { freshId } from "../fresh-id.ts";
@@ -26,81 +26,45 @@ import { language, t } from "../i18n.ts";
 import { findPluginPage, pluginPagePath, pluginSection, pluginSettingsPath } from "../plugin-pages.tsx";
 import { Button, Dialog, Empty, Loading, useConfirm } from "../ui/index.ts";
 import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
+import { buildFrameTokensMarkup, hasLiveThemeOptIn, KIT_CSS_TAG, KIT_SCRIPT_TAG, PLUGIN_HOST_TOKENS } from "./plugin-theme.ts";
 import { validatePluginOpenUrl } from "./plugin-url.ts";
 import { createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
 import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 
-const TOKENS = [
-  "--color-app",
-  "--color-stage",
-  "--color-surface",
-  "--color-surface-raised",
-  "--color-fill",
-  "--color-hover",
-  "--color-selected",
-  "--color-border",
-  "--color-border-strong",
-  "--color-hairline",
-  "--color-segment",
-  "--color-text",
-  "--color-text-secondary",
-  "--color-text-tertiary",
-  "--color-ink",
-  "--color-on-ink",
-  "--color-accent",
-  "--color-on-accent",
-  "--color-link",
-  "--color-focus",
-  "--color-control-thumb",
-  "--color-success",
-  "--color-warning",
-  "--color-danger",
-  "--shadow-segment",
-  "--shadow-surface",
-  "--shadow-float",
-  "--font-sans",
-  "--font-mono",
-  "--text-xs",
-  "--text-sm",
-  "--text-md",
-  "--text-lg",
-  "--radius-sm",
-  "--radius-md",
-  "--radius-lg",
-  "--space-1",
-  "--space-2",
-  "--space-3",
-  "--space-4",
-  "--space-6",
-  "--scrollbar-thumb",
-  "--scrollbar-thumb-hover",
-];
+function readHostThemeKey(): string {
+  const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
+  const palette = document.documentElement.dataset.palette ?? "neutral";
+  return `${appearance}:${palette}`;
+}
 
-const FRAME_SCROLLBAR = `@media (hover:hover){*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-track{background:transparent}*::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background-color:var(--scrollbar-thumb);background-clip:padding-box}*::-webkit-scrollbar-thumb:hover{background-color:var(--scrollbar-thumb-hover)}}@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent}}`;
-
-// Mirrors apps/web/src/ui/tokens.css so macOS WebKit plugin iframes resolve "OMG PingFang SC" in --font-sans.
-const FRAME_CJK_FONT = `@font-face{font-family:"OMG PingFang SC";src:local("PingFangSC-Regular"),local("PingFang SC");font-weight:100 400;font-style:normal;unicode-range:U+2E80-2EFF,U+3000-303F,U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+FF00-FFEF,U+20000-2A6DF}@font-face{font-family:"OMG PingFang SC";src:local("PingFangSC-Medium"),local("PingFang SC Medium");font-weight:500;font-style:normal;unicode-range:U+2E80-2EFF,U+3000-303F,U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+FF00-FFEF,U+20000-2A6DF}@font-face{font-family:"OMG PingFang SC";src:local("PingFangSC-Semibold"),local("PingFang SC Semibold");font-weight:600 900;font-style:normal;unicode-range:U+2E80-2EFF,U+3000-303F,U+3400-4DBF,U+4E00-9FFF,U+F900-FAFF,U+FF00-FFEF,U+20000-2A6DF}`;
+function readHostTheme(): { appearance: "light" | "dark"; palette: string; tokenMap: Record<string, string> } {
+  const style = getComputedStyle(document.documentElement);
+  const tokenMap: Record<string, string> = {};
+  for (const name of PLUGIN_HOST_TOKENS) tokenMap[name] = style.getPropertyValue(name).trim();
+  const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
+  const palette = document.documentElement.dataset.palette ?? "neutral";
+  return { appearance, palette, tokenMap };
+}
 
 /** The page's tokens as a stylesheet for the frame, as they are now (light or dark), its appearance for the kit's own, and the language (`<html lang>`) for its words. */
 function tokens(): string {
-  const style = getComputedStyle(document.documentElement);
-  const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
-  const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
-  const palette = document.documentElement.dataset.palette ?? "neutral";
-  return `<script>(function(){var r=document.documentElement;r.dataset.appearance="${appearance}";r.dataset.palette=${JSON.stringify(palette)};r.lang="${language()}";addEventListener("pointerdown",function(){r.style.setProperty("--_omg-focus-ring","none")},true);function k(e){if(e.key==="Tab"&&!e.metaKey&&!e.ctrlKey)r.style.removeProperty("--_omg-focus-ring")}addEventListener("keydown",k,true);addEventListener("keyup",k,true);addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)});var pe=0;function rep(m,s){if(++pe>20)return;parent.postMessage({type:"omg:page-error",message:String(m||"Unknown error").slice(0,1000),stack:s?String(s).slice(0,2000):""},"*")}addEventListener("error",function(e){var er=e.error;rep((er&&er.message)||e.message||er,(er&&er.stack)||(e.filename?e.filename+(e.lineno?":"+e.lineno+(e.colno?":"+e.colno:""):""):""))});addEventListener("unhandledrejection",function(e){var u=e.reason;rep((u&&u.message)||u,u&&u.stack)})})()</script><style>${FRAME_CJK_FONT}:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
+  const { appearance, palette, tokenMap } = readHostTheme();
+  return buildFrameTokensMarkup({ appearance, palette, lang: language(), tokenMap });
 }
 
 /**
  * OhMyGame's page stylesheet and components in place of the tags that load them. The stylesheet goes in a layer, so
  * the tokens above and the page's own styles win over it.
  */
-const KIT_CSS = /<link\b[^>]*href=["']\/_ohmygame\/plugin-ui\.css["'][^>]*>/gi;
-const KIT_SCRIPT = /<script\b[^>]*src=["']\/_ohmygame\/ui\/1\/index\.js["'][^>]*>\s*<\/script>/gi;
 /** Loaded only for a page that asks: it is about 100 KB. */
-async function withKit(html: string): Promise<string> {
-  if (!html.match(KIT_CSS) && !html.match(KIT_SCRIPT)) return html;
+async function withKit(html: string): Promise<{ html: string; liveTheme: boolean }> {
+  const liveTheme = hasLiveThemeOptIn(html);
+  if (!html.match(KIT_CSS_TAG) && !html.match(KIT_SCRIPT_TAG)) return { html, liveTheme };
   const kit = await import("virtual:plugin-ui");
-  return html.replace(KIT_CSS, () => `<style>@layer ohmygame{${kit.css}}</style>`).replace(KIT_SCRIPT, () => `<script type="module">${kit.script}</script>`);
+  return {
+    html: html.replace(KIT_CSS_TAG, () => `<style>@layer ohmygame{${kit.css}}</style>`).replace(KIT_SCRIPT_TAG, () => `<script type="module">${kit.script}</script>`),
+    liveTheme,
+  };
 }
 
 /** The page's folder as its base, then the tokens, at the top of the head, so a doctype stays first. */
@@ -133,7 +97,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, deferProject, trackPresence = true, onAttach, onOpenPage }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; deferProject?: string; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void; onOpenPage?: (pageId?: string) => string | undefined | Promise<string | undefined> }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
-  const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
+  const [page, setPage] = useState<{ html: string; base: string; page: string; load: number; liveTheme: boolean }>();
   // The page loaded now, which answers go to.
   const loaded = useRef(page);
   loaded.current = page;
@@ -150,7 +114,11 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const openUrlRef = useRef(openUrlRequest);
   openUrlRef.current = openUrlRequest;
   const [failed, setFailed] = useState<string>();
-  const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`);
+  const [appearanceKey, setAppearanceKey] = useState(readHostThemeKey);
+  const [langKey, setLangKey] = useState(() => document.documentElement.lang);
+  // Track the appearance baked into the loaded live-theme iframe so in-flight changes sync on load instead of posting into an unready frame.
+  const syncedAppearance = useRef(appearanceKey);
+  const frameLoaded = useRef(false);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
   const [calls, setCalls] = useState(0);
   // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew (deferred while a Studio turn is active).
@@ -191,7 +159,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       .run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) })
       .then(async (result) => {
         const data = result.data as { html: string; base: string; page: string };
-        return { ...data, html: await withKit(data.html) };
+        return { ...data, ...(await withKit(data.html)) };
       })
       .then(
         (nextPage) => {
@@ -210,12 +178,41 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     };
   }, [client, plugin, pageId, reloads, reloadKey]);
 
-  // Light, dark, palette, or language changed: the frame starts again with the new tokens and <html lang>.
+  // Light, dark, palette, or language changed: language always reloads so startup locale tables refresh;
+  // appearance/palette reloads legacy frames and updates opt-in `data-live-theme` frames in place.
   useEffect(() => {
-    const observer = new MutationObserver(() => setThemeKey(`${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`));
+    const observer = new MutationObserver(() => {
+      setAppearanceKey(readHostThemeKey());
+      setLangKey(document.documentElement.lang);
+    });
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance", "data-palette", "lang"] });
     return () => observer.disconnect();
   }, []);
+
+  const pushLiveTheme = () => {
+    if (!page?.liveTheme || !frameLoaded.current) return;
+    const win = frame.current?.contentWindow;
+    if (!win) return;
+    const { appearance, palette, tokenMap } = readHostTheme();
+    syncedAppearance.current = `${appearance}:${palette}`;
+    win.postMessage({ omg: "theme", appearance, palette, tokens: tokenMap }, "*");
+  };
+
+  const remountAppearanceKey = page?.liveTheme ? "live" : appearanceKey;
+  const renderedFrame = useMemo(() => {
+    if (!page) return { srcDoc: "", bakedAppearance: "" };
+    return { srcDoc: withTokens(page.html, page.base), bakedAppearance: readHostThemeKey() };
+  }, [page, langKey, remountAppearanceKey]);
+
+  useEffect(() => {
+    frameLoaded.current = false;
+    syncedAppearance.current = renderedFrame.bakedAppearance;
+  }, [renderedFrame]);
+
+  useEffect(() => {
+    if (!page?.liveTheme || !frameLoaded.current || syncedAppearance.current === appearanceKey) return;
+    pushLiveTheme();
+  }, [page, appearanceKey]);
 
   useEffect(() => {
     if (!page) return;
@@ -492,7 +489,19 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   if (!page) return <Loading />;
   return (
     <>
-      <iframe key={`${themeKey} ${page.load}`} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
+      <iframe
+        key={`${langKey} ${remountAppearanceKey} ${page.load}`}
+        ref={frame}
+        className="plugin-panel"
+        title={plugin}
+        data-calls={calls}
+        sandbox="allow-scripts allow-forms"
+        srcDoc={renderedFrame.srcDoc}
+        onLoad={() => {
+          frameLoaded.current = true;
+          if (page.liveTheme && syncedAppearance.current !== appearanceKey) pushLiveTheme();
+        }}
+      />
       {confirmDialog}
       <Dialog
         open={Boolean(openUrlRequest)}

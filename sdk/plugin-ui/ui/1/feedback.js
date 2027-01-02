@@ -1,5 +1,6 @@
-// Feedback: a status line, a banner, a log and a list of steps.
+// Feedback: a status line, a banner, a log, a list of steps, and transient toasts.
 import { OmgElement, css, define, filled, text } from "./base.js";
+import { CHECK_CIRCLE_SHAPES, createIconSvg, renderIconShapes } from "./icon.js";
 
 const TONES = css(`
   :host { --tone: var(--color-border-strong); --tone-fill: var(--tone); }
@@ -51,6 +52,13 @@ class OmgStatus extends OmgElement {
   }
 }
 
+function bannerIcon(doc, tone) {
+  if (tone === "good") return renderIconShapes(doc, CHECK_CIRCLE_SHAPES, "md", { "aria-hidden": "true" });
+  if (tone === "warning" || tone === "bad") return createIconSvg(doc, "warning", "md");
+  if (tone === "info") return createIconSvg(doc, "info", "md");
+  return null;
+}
+
 /**
  * `<omg-banner tone="info|good|warning|bad" heading>`: a message across the
  * page, such as a failure and what to do about it. Slots: the message, and
@@ -65,14 +73,6 @@ class OmgStatus extends OmgElement {
  * @part message - The message.
  * @part actions - The buttons' row; hidden when empty.
  */
-const DANGER_TRIANGLE_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.6363 21H12.3637C17.7864 21 20.4978 21 21.5937 19.428C22.6897 17.856 21.4771 15.7061 19.0519 11.4063L18.6883 10.7615C15.7699 5.58716 14.3107 3 12 3C9.68925 3 8.23007 5.58716 5.31171 10.7615L4.94805 11.4063C2.52291 15.7061 1.31034 17.856 2.40626 19.428C3.50217 21 6.21356 21 11.6363 21Z"/><path d="M12 8V13"/><path d="M12 16H12.0001"/></svg>`;
-const BANNER_ICONS = {
-  good: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5L10.5 14.5L15.5 9.5"/></svg>`,
-  warning: DANGER_TRIANGLE_ICON,
-  bad: DANGER_TRIANGLE_ICON,
-  info: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 17V11"/><path d="M12 8H12.01"/></svg>`,
-};
-
 class OmgBanner extends OmgElement {
   static observedAttributes = ["tone", "heading"];
   static styles = [
@@ -103,9 +103,9 @@ class OmgBanner extends OmgElement {
     const tone = this.getAttribute("tone") ?? "";
     announce(this, tone === "bad" ? "alert" : "status");
     const icon = this.part("icon");
-    const markup = BANNER_ICONS[tone];
-    icon.hidden = !markup;
-    icon.innerHTML = markup ?? "";
+    const svg = bannerIcon(this.ownerDocument, tone);
+    icon.hidden = !svg;
+    icon.replaceChildren(...(svg ? [svg] : []));
     text(this.part("heading"), this.getAttribute("heading"));
     this.part("actions").hidden = !filled(this.shadowRoot.querySelector('slot[name="actions"]'));
   }
@@ -179,8 +179,6 @@ class OmgLog extends OmgElement {
     }
   }
 }
-
-const CHECK = `<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 /**
  * `<omg-steps>`: the steps of a flow, numbered in order. Each is an
@@ -267,7 +265,7 @@ class OmgStep extends OmgElement {
     if (state === "current") this.setAttribute("aria-current", "step");
     else this.removeAttribute("aria-current");
     const badge = this.part("marker");
-    if (state === "done") badge.innerHTML = CHECK;
+    if (state === "done") badge.replaceChildren(createIconSvg(this.ownerDocument, "check", "xs"));
     else badge.textContent = state === "error" ? "!" : (this.getAttribute("number") ?? "");
     text(this.part("heading"), this.getAttribute("heading"));
     this.part("summary").hidden = !filled(this.shadowRoot.querySelector('slot[name="summary"]'));
@@ -316,6 +314,9 @@ class OmgProgress extends OmgElement {
       .bar { height: 100%; border-radius: inherit; background: var(--color-ink); transition: width var(--duration-base) var(--ease-out); }
       @keyframes omg-progress { from { translate: -100%; } to { translate: 250%; } }
       .bar.moving { width: 40%; animation: omg-progress 1.4s ease-in-out infinite; }
+      @media (prefers-reduced-motion: reduce) {
+        .bar.moving { animation: none; width: 40%; opacity: 0.7; }
+      }
     `),
   ];
   static template = `<span class="label" part="label"></span><div class="track" part="track" role="progressbar"><div class="bar" part="bar"></div></div>`;
@@ -354,3 +355,77 @@ define("omg-steps", OmgSteps);
 define("omg-step", OmgStep);
 define("omg-badge", OmgBadge);
 define("omg-progress", OmgProgress);
+
+/** @type {HTMLDivElement | undefined} */
+let toastRegion;
+/** @type {Map<string, { el: HTMLDivElement; timer: ReturnType<typeof setTimeout> }>} */
+const activeToasts = new Map();
+
+function ensureToastRegion(doc) {
+  if (toastRegion?.isConnected) return toastRegion;
+  const region = doc.createElement("div");
+  region.className = "omg-toasts";
+  region.setAttribute("role", "status");
+  region.setAttribute("aria-live", "polite");
+  region.setAttribute("aria-atomic", "false");
+  region.style.cssText =
+    "position:fixed;right:12px;bottom:12px;z-index:1100;display:flex;flex-direction:column;align-items:flex-end;gap:6px;pointer-events:none;max-width:min(340px,calc(100vw - 24px));";
+  doc.body.append(region);
+  toastRegion = region;
+  return region;
+}
+
+const TOAST_TONE_COLOR = {
+  good: "var(--color-success)",
+  warning: "var(--color-warning)",
+  bad: "var(--color-danger)",
+  info: "var(--color-link, var(--color-accent))",
+};
+
+/**
+ * Shows a brief, non-blocking toast inside the plugin iframe. Coalesces repeated
+ * identical messages and never steals focus.
+ * @param {string} message
+ * @param {{ tone?: "neutral" | "info" | "good" | "warning" | "bad"; duration?: number }} [options]
+ */
+export function showToast(message, options = undefined) {
+  const label = String(message ?? "").trim();
+  if (!label || typeof document === "undefined" || !document.body) return;
+  const tone = options?.tone ?? "neutral";
+  const duration = Math.max(800, Math.min(10_000, Number(options?.duration) || 2400));
+  const key = `${tone}:${label}`;
+  const existing = activeToasts.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+    if (existing.el.isConnected) {
+      existing.timer = setTimeout(() => {
+        existing.el.remove();
+        activeToasts.delete(key);
+      }, duration);
+      return;
+    }
+    activeToasts.delete(key);
+  }
+  const region = ensureToastRegion(document);
+  const el = document.createElement("div");
+  el.className = "omg-toast";
+  el.dataset.tone = tone;
+  el.style.cssText =
+    "display:inline-flex;align-items:center;gap:8px;padding:7px 11px;border-radius:var(--radius-md,8px);background:var(--color-float,var(--color-surface-raised));color:var(--color-text);box-shadow:var(--shadow-float);font-size:var(--text-sm,12px);font-weight:var(--weight-medium,500);line-height:1.4;pointer-events:auto;max-width:100%;overflow-wrap:anywhere;";
+  const iconSvg = bannerIcon(document, tone);
+  if (iconSvg) {
+    const iconWrap = document.createElement("span");
+    iconWrap.style.cssText = `display:inline-flex;flex:none;color:${TOAST_TONE_COLOR[tone] ?? "var(--color-text-secondary)"};`;
+    iconWrap.append(iconSvg);
+    el.append(iconWrap);
+  }
+  const span = document.createElement("span");
+  span.textContent = label;
+  el.append(span);
+  region.append(el);
+  const timer = setTimeout(() => {
+    el.remove();
+    activeToasts.delete(key);
+  }, duration);
+  activeToasts.set(key, { el, timer });
+}

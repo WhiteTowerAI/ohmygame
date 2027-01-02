@@ -13,9 +13,15 @@ function newest(folder: string): number {
 export function assertWebBuilt(root: string): void {
   const web = path.join(root, "apps/web");
   const built = path.join(web, "dist/index.html");
-  const sources = Math.max(newest(path.join(web, "src")), statSync(path.join(web, "index.html")).mtimeMs, statSync(path.join(web, "package.json")).mtimeMs);
+  const pluginUi = path.join(root, "sdk/plugin-ui");
+  const sources = Math.max(
+    newest(path.join(web, "src")),
+    statSync(path.join(web, "index.html")).mtimeMs,
+    statSync(path.join(web, "package.json")).mtimeMs,
+    existsSync(pluginUi) ? newest(pluginUi) : 0,
+  );
   if (!existsSync(built) || statSync(built).mtimeMs < sources) {
-    console.error("apps/web/dist is older than apps/web/src: run `bun run build:web` first.");
+    console.error("apps/web/dist is older than apps/web/src or sdk/plugin-ui: run `bun run build:web` first.");
     process.exit(2);
   }
 }

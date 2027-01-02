@@ -118,6 +118,11 @@ let toastTimer;
 
 function showToast(message, tone = "success") {
   if (!message) return;
+  if (typeof globalThis.omg?.toast === "function") {
+    const mapped = tone === "danger" || tone === "bad" ? "bad" : tone === "warning" ? "warning" : tone === "info" ? "info" : "good";
+    globalThis.omg.toast(String(message), { tone: mapped });
+    return;
+  }
   if (!toastBox) {
     toastBox = document.createElement("div");
     toastBox.setAttribute("role", "status");
@@ -158,6 +163,16 @@ function showToast(message, tone = "success") {
 }
 
 function confirmDialog({ title, message, confirmLabel, cancelLabel, locale }) {
+  if (typeof globalThis.omg?.confirm === "function") {
+    const isZh = locale === "zh-CN";
+    return globalThis.omg.confirm({
+      heading: title || "",
+      ...(message ? { description: message } : {}),
+      confirmLabel: confirmLabel || (isZh ? "确认" : "Confirm"),
+      cancelLabel: cancelLabel || (isZh ? "取消" : "Cancel"),
+      danger: true,
+    });
+  }
   return new Promise((resolve) => {
     const isZh = locale === "zh-CN";
     const dialog = document.createElement("omg-dialog");

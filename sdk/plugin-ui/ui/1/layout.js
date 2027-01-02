@@ -1,5 +1,5 @@
 // Layout: a page, its sections, and how their contents are arranged.
-import { OmgElement, css, define, filled, text } from "./base.js";
+import { OmgElement, css, define, filled, text, visibleSlot } from "./base.js";
 
 const HEADING = css(`
   .header { display: flex; align-items: flex-start; gap: var(--space-3); }
@@ -63,13 +63,6 @@ class OmgPage extends OmgElement {
   update() {
     updateHeader(this);
   }
-}
-
-/** Whether a slot has at least one non-hidden element or non-blank text node assigned. */
-function visibleSlot(slot) {
-  return slot
-    .assignedNodes({ flatten: true })
-    .some((node) => (node.nodeType === Node.ELEMENT_NODE && !/** @type {HTMLElement} */ (node).hidden) || (node.nodeType === Node.TEXT_NODE && node.textContent.trim()));
 }
 
 /**

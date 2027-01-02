@@ -136,31 +136,33 @@ Seven additional host messages operate without calling a catalog entry:
 
 Any unknown request carrying an `id` (such as one added in a newer OhMyGame release) receives `{ omg: "error", id, message }` immediately so pages never hang; plugins relying on newer host messages set `minAppVersion`.
 
-The active UI locale is set on `<html lang>` (`en` or `zh-CN`), alongside `data-appearance` (`light` or `dark`) and `data-palette` (`neutral`, `warm`, or `contrast`) on `<html>`, and the iframe reloads when the user switches language, appearance, or palette. Theme tokens for colors, shadows, typography, radii, spacing, and scrollbars are injected as CSS custom properties at the top of `<head>`: `--color-app`, `--color-stage`, `--color-surface`, `--color-surface-raised`, `--color-fill`, `--color-hover`, `--color-selected`, `--color-segment`, `--color-border`, `--color-border-strong`, `--color-hairline`, `--color-text`, `--color-text-secondary`, `--color-text-tertiary`, `--color-ink`, `--color-on-ink`, `--color-accent`, `--color-on-accent`, `--color-link`, `--color-focus`, `--color-control-thumb`, `--color-success`, `--color-warning`, `--color-danger`, `--shadow-segment`, `--shadow-surface`, `--shadow-float`, `--font-sans`, `--font-mono`, `--text-xs`, `--text-sm`, `--text-md`, `--text-lg`, `--radius-sm`, `--radius-md`, `--radius-lg`, `--space-1`–`--space-6`, `--scrollbar-thumb`, and `--scrollbar-thumb-hover`.
+The active UI locale is set on `<html lang>` (`en` or `zh-CN`), alongside `data-appearance` (`light` or `dark`) and `data-palette` (`neutral`, `warm`, or `contrast`) on `<html>`. By default, the iframe reloads when the user switches language, appearance, or palette; pages opting into live theme updates via `<script type="module" src="/_ohmygame/ui/1/index.js" data-live-theme></script>` receive updated host tokens in place and a `window` `omg-theme-change` event (`{ appearance, palette }`) without losing canvas or form state (language changes still reload). Theme tokens for colors, shadows, typography, radii, spacing, and scrollbars are injected as CSS custom properties at the top of `<head>`: `--color-app`, `--color-stage`, `--color-surface`, `--color-surface-raised`, `--color-float`, `--color-fill`, `--color-hover`, `--color-selected`, `--color-segment`, `--color-border`, `--color-border-strong`, `--color-hairline`, `--color-text`, `--color-text-secondary`, `--color-text-tertiary`, `--color-ink`, `--color-on-ink`, `--color-accent`, `--color-on-accent`, `--color-link`, `--color-focus`, `--color-control-thumb`, `--color-success`, `--color-warning`, `--color-danger`, `--shadow-segment`, `--shadow-surface`, `--shadow-float`, `--font-sans`, `--font-mono`, `--text-xs`, `--text-sm`, `--text-md`, `--text-lg`, `--radius-sm`, `--radius-md`, `--radius-lg`, `--space-1`–`--space-6`, `--scrollbar-thumb`, and `--scrollbar-thumb-hover`.
 
 ### OhMyGame components & `window.omg` bridge
 
-To build native-looking pages without writing custom CSS or `postMessage` plumbing, load OhMyGame's built-in plugin UI kit (source in [`sdk/plugin-ui`](../sdk/plugin-ui/), bundled directly with the app; [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) `0.1.2+` on npm provides editor TypeScript definitions for elements, `window.omg`, and `postMessage` payloads, while `2.x` belonged to the legacy app): include the two tags below in `<head>`, which OhMyGame replaces inline on load (only pages requesting them pay the ~100 KB bundle). Styles live inside a CSS `@layer` so any custom page rules override them cleanly.
+To build native-looking pages without writing custom CSS or `postMessage` plumbing, load OhMyGame's built-in plugin UI kit (source in [`sdk/plugin-ui`](../sdk/plugin-ui/), bundled directly with the app; [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) provides editor TypeScript definitions for elements, `window.omg`, and `postMessage` payloads, while `2.x` belonged to the legacy app): include the two tags below in `<head>`, which OhMyGame replaces inline on load (only pages requesting them pay the bundle). Styles live inside a CSS `@layer` so any custom page rules override them cleanly.
 
 ```html
 <!doctype html>
 <html>
   <head>
     <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
-    <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+    <script type="module" src="/_ohmygame/ui/1/index.js" data-live-theme></script>
   </head>
   <body>
-    <omg-panel>
-      <omg-input slot="header" id="name" value="Dusk" aria-label="Palette name"></omg-input>
-      <omg-command-button slot="header" variant="primary" command="palette_make">Make</omg-command-button>
+    <omg-panel flush>
+      <div slot="header" class="omg-toolbar">
+        <omg-input id="name" size="sm" value="Dusk" aria-label="Palette name"></omg-input>
+        <omg-command-button size="sm" variant="primary" command="palette_make">Make</omg-command-button>
+      </div>
       <omg-empty heading="No palettes yet" description="Palettes you make show here."></omg-empty>
     </omg-panel>
   </body>
 </html>
 ```
 
-- Element names, attributes, and examples are documented in `ui/1/custom-elements.json` (for editor autocomplete) and `ui/1/index.d.ts`: shells & layout (`omg-panel` for full-height dock toolbars + scroll panes + docked footers; `omg-page`, `omg-section`, `omg-stack`, `omg-grid`, `omg-card`, `omg-list`, `.omg-kv`), navigation & overlays (`omg-tabs`, `omg-disclosure`, `omg-dialog`, `omg-menu`), forms (`omg-input`, `omg-textarea`, `omg-select`, `omg-segmented`, `omg-switch`, `omg-checkbox`, `omg-slider`), buttons, badges/status/banners/logs/steps, and media (`omg-image`, `omg-tile`).
-- Loading `/_ohmygame/ui/1/index.js` exposes `window.omg` wrapping the `postMessage` protocol above: `omg.call(entry, input, onProgress)`, `omg.store.get/set/remove`, `omg.state(summary, state)`, `omg.subscribe(events, fn)`, `omg.file(path)` / `omg.fileUrl(path)`, `omg.attach(item)`, `omg.copy(payload)`, `omg.openUrl(url)`, `omg.openPage(pageId)`, `omg.openSettings()`, `omg.drag(el, getItem)`, and `omg.menu(event, items)`.
+- Element names, attributes, and examples are documented in `ui/1/custom-elements.json` (for editor autocomplete) and `ui/1/index.d.ts` (kept synchronized by `bun run plugin-ui:contract`): shells & layout (`omg-panel` for full-height dock toolbars + scroll panes + docked footers; `omg-page`, `omg-section`, `omg-stack`, `omg-grid`, `omg-card`, `omg-list`, `.omg-kv`, `.omg-toolbar`, `.omg-inspector`, `.omg-chip`), icons (`<omg-icon name size="xs|sm|md|lg">` drawing 58 curated Solar Linear glyphs with optical stroke scaling), navigation & overlays (`omg-tabs`, `omg-disclosure`, `omg-dialog`, `omg-menu`, `omg-popover`, `omg-tooltip`), forms (`omg-input`, `omg-textarea`, `omg-select`, `omg-combobox`, `omg-segmented` with `data-icon`, `omg-switch`, `omg-checkbox`, `omg-slider` with `unit`, plus `inline` inspector layout), buttons (`omg-button` forwarding `aria-label`/`aria-pressed`, `omg-command-button`), badges/status/banners/logs/steps, and media (`omg-image`, `omg-tile`, `omg-image-preview`).
+- Loading `/_ohmygame/ui/1/index.js` exposes `window.omg` wrapping the `postMessage` protocol above plus local helpers: `omg.call(entry, input, onProgress)`, `omg.store.get/set/remove`, `omg.state(summary, state)`, `omg.subscribe(events, fn)`, `omg.file(path)` / `omg.fileUrl(path)`, `omg.attach(item)`, `omg.copy(payload)`, `omg.openUrl(url)`, `omg.openPage(pageId)`, `omg.openSettings()`, `omg.drag(el, getItem)`, `omg.menu(event, items)`, `omg.toast(message, options)`, and `omg.confirm(options)`.
 - `<omg-command-button command="<entry>">` invokes that entry on click (from this plugin or `uses`, following the rules above), displays inline progress, and dispatches `omg-command-result` with `detail.result`.
 - `<omg-image file="<path>">` loads and renders a project file (available in `place: "project"` panels).
 - Legacy v2 bridge APIs (`connect()`, `host.request`) do not exist.

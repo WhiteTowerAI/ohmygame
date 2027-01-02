@@ -135,6 +135,7 @@ class OmgTabs extends OmgElement {
  *
  * @attr {string} name - What `value` on the `omg-tabs` calls it; unique among its tabs.
  * @attr {string} heading - The text of its heading, and its name for screen readers.
+ * @attr {string} label - Alias for `heading`.
  * @attr {boolean} disabled - It can't be opened.
  * @slot - The view.
  */

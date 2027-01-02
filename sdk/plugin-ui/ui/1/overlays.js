@@ -5,10 +5,11 @@ import {
   text,
   activeElement,
   containsFocus,
-  filled,
+  visibleSlot,
   uiText,
 } from "./base.js";
 import { Floating, FLOATING } from "./floating.js";
+import { createIconSvg } from "./icon.js";
 
 const TRIGGER = css(`
   :host { display: inline-block; min-width: 0; max-width: 100%; }
@@ -17,24 +18,30 @@ const TRIGGER = css(`
     min-height: 30px; max-width: 100%; padding: 0 var(--space-2); border: 0;
     border-radius: var(--radius-md); background: transparent; color: var(--color-text);
     font: inherit; font-weight: var(--weight-medium); cursor: pointer;
+    transition: background var(--duration-fast), color var(--duration-fast);
   }
-  .trigger:hover, .trigger[aria-expanded="true"] { background: var(--color-hover); }
+  :host([size="sm"]) .trigger { min-height: 26px; font-size: var(--text-sm); border-radius: var(--radius-sm); gap: var(--space-1); }
+  :host([icon]) .trigger { width: 32px; height: 32px; padding: 0; color: var(--color-text-secondary); }
+  :host([size="sm"][icon]) .trigger { width: 26px; height: 26px; padding: 0; }
+  .trigger:hover, .trigger[aria-expanded="true"] { background: var(--color-hover); color: var(--color-text); }
   .trigger:disabled { opacity: .4; cursor: default; }
   .content { padding: var(--space-2); min-width: min(240px, calc(100vw - 16px)); }
 `);
 
 /**
- * `<omg-popover label>`: a non-modal panel opened by its labelled button.
+ * `<omg-popover label size icon>`: a non-modal panel opened by its labelled button.
  * Content remains mounted. Esc returns focus; outside clicks and Tab leave it
  * where the person moved. Floating content stays within the plugin viewport.
  *
  * @attr {string} label - Trigger and panel accessible name.
+ * @attr {"md" | "sm"} size - Medium (30px) trigger by default; `sm` is 26px.
+ * @attr {boolean} icon - Compact square icon trigger (32×32, or 26×26 when `size="sm"`).
  * @attr {boolean} open - Shows the panel.
  * @attr {boolean} disabled - Disables the trigger and closes the panel.
  * @attr {"bottom-start" | "bottom-end" | "top-start" | "top" | "bottom"} placement - Preferred placement, bottom-start by default.
  * @prop {boolean} open - Showing state; programmatic changes are silent.
  * @fires {{ open: boolean }} omg-toggle - User opened or dismissed the panel.
- * @slot trigger - Optional text or decorative icon inside the trigger; no interactive children.
+ * @slot trigger - Optional text or `<omg-icon>` inside the trigger; no interactive children.
  * @part label - Default trigger label.
  * @part button - Trigger button.
  * @part panel - Floating panel.
@@ -219,8 +226,8 @@ class OmgMenu extends OmgOverlay {
         button.append(words);
         if (item.checked) {
           const check = document.createElement("span");
-          check.textContent = "✓";
-          check.setAttribute("aria-hidden", "true");
+          check.style.display = "inline-flex";
+          check.append(createIconSvg(this.ownerDocument, "check", "sm"));
           button.append(check);
         }
         button.addEventListener("click", () => {
@@ -255,11 +262,17 @@ class OmgMenu extends OmgOverlay {
   }
 }
 
+/** Matches apps/web/src/ui/tooltip-layer.tsx: brief hover delay with warm-group scrubbing across sibling controls. */
+const TOOLTIP_DELAY_MS = 550;
+const TOOLTIP_WARM_MS = 400;
+let tooltipWarmUntil = 0;
+let tooltipWarmParent = null;
+
 /**
  * `<omg-tooltip content>` around a focusable control: a brief non-interactive
- * hint immediately on hover or focus. Activation and Esc dismiss it. The text
- * is also attached as aria-description to the actual focused control, across
- * custom-element shadow roots, preserving any existing description.
+ * hint on hover (warm-grouped across sibling toolbar controls) or keyboard
+ * focus. Activation and Esc dismiss it. When the hint adds information beyond
+ * the control's accessible name, it is attached as `aria-description`.
  *
  * @attr {string} content - Plain text hint; never essential instructions.
  * @attr {"top" | "bottom" | "top-start" | "bottom-start" | "bottom-end"} placement - Preferred placement; top by default.
@@ -279,6 +292,8 @@ class OmgTooltip extends OmgElement {
   #described;
   #previous;
   #description;
+  #timer;
+  #shown = false;
 
   constructor() {
     super();
@@ -290,11 +305,12 @@ class OmgTooltip extends OmgElement {
       () => this.getAttribute("placement") || "top",
     );
     this.addEventListener("pointerenter", () => {
-      this.#show();
+      this.#scheduleShow();
     });
     this.addEventListener("pointerleave", () => {
       this.#hide();
     });
+    this.addEventListener("pointerdown", () => this.#hide());
     this.addEventListener("focusin", (event) => {
       this.#restore();
       this.#described = event.composedPath()[0];
@@ -311,14 +327,26 @@ class OmgTooltip extends OmgElement {
 
   #describe() {
     if (!this.#described) return;
-    this.#description = [this.#previous, this.getAttribute("content")]
-      .filter(Boolean)
-      .join(". ");
+    const tip = (this.getAttribute("content") || "").trim();
+    const existingName = (
+      this.#described.getAttribute("aria-label") ||
+      this.#described.textContent ||
+      ""
+    ).trim();
+    // Avoid reading identical text twice when an icon button's aria-label already matches its tooltip.
+    if (!tip || tip.toLowerCase() === existingName.toLowerCase()) {
+      if (this.#previous === null) this.#described.removeAttribute("aria-description");
+      else this.#described.setAttribute("aria-description", this.#previous);
+      this.#description = undefined;
+      return;
+    }
+    this.#description = [this.#previous, tip].filter(Boolean).join(". ");
     this.#described.setAttribute("aria-description", this.#description);
   }
   #restore() {
     if (
       this.#described &&
+      this.#description !== undefined &&
       this.#described.getAttribute("aria-description") === this.#description
     ) {
       if (this.#previous === null)
@@ -326,11 +354,29 @@ class OmgTooltip extends OmgElement {
       else this.#described.setAttribute("aria-description", this.#previous);
     }
     this.#described = undefined;
+    this.#description = undefined;
+  }
+  #scheduleShow() {
+    clearTimeout(this.#timer);
+    if (!this.isConnected || !this.getAttribute("content")) return;
+    const warm = Date.now() < tooltipWarmUntil && tooltipWarmParent === this.parentElement;
+    if (warm) this.#show();
+    else this.#timer = setTimeout(() => this.#show(), TOOLTIP_DELAY_MS);
   }
   #show() {
-    if (this.isConnected && this.getAttribute("content")) this.floating.show();
+    clearTimeout(this.#timer);
+    if (this.isConnected && this.getAttribute("content")) {
+      this.#shown = true;
+      this.floating.show();
+    }
   }
   #hide() {
+    clearTimeout(this.#timer);
+    if (this.#shown) {
+      this.#shown = false;
+      tooltipWarmUntil = Date.now() + TOOLTIP_WARM_MS;
+      tooltipWarmParent = this.parentElement;
+    }
     this.floating.hide();
   }
   disconnectedCallback() {
@@ -350,14 +396,16 @@ define("omg-menu", OmgMenu);
 define("omg-tooltip", OmgTooltip);
 
 /**
- * `<omg-dialog heading open>`: custom modal content inside the plugin iframe.
+ * `<omg-dialog heading size open>`: custom modal content inside the plugin iframe.
  * Native dialog owns focus trapping and Escape; content remains mounted.
  * Programmatic open changes are silent.
  *
  * @attr {string} heading - Dialog title and accessible name.
  * @attr {string} description - Optional description below the title.
+ * @attr {"sm" | "md" | "lg"} size - Max width: `sm` (420px), `md` (520px, default), or `lg` (680px).
  * @attr {boolean} open - Shows the modal.
  * @attr {string} close-label - Close button name; defaults to Close.
+ * @attr {string} aria-label - Accessible name when no visible heading is set.
  * @prop {boolean} open - Modal visibility.
  * @fires {{ reason: "escape" | "backdrop" | "button" }} omg-close - Cancelable user close request; preventDefault keeps the dialog open.
  * @slot - Modal content, retained while closed.
@@ -370,11 +418,13 @@ define("omg-tooltip", OmgTooltip);
  * @part close - Close button.
  */
 class OmgDialog extends OmgElement {
-  static observedAttributes = ["heading", "description", "open", "close-label"];
+  static observedAttributes = ["heading", "description", "open", "close-label", "aria-label"];
   static styles = [
     css(`
     :host { display: contents; }
     dialog { width: calc(100% - 32px); max-width: 520px; max-height: calc(100% - 32px); margin: auto; padding: 0; border: 0; border-radius: 14px; background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-float); font: inherit; overflow: hidden; }
+    :host([size="sm"]) dialog { max-width: 420px; }
+    :host([size="lg"]) dialog { max-width: 680px; }
     dialog[open] { display: flex; flex-direction: column; }
     dialog::backdrop { background: rgb(0 0 0 / 45%); }
     header { display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-2); }
@@ -384,22 +434,25 @@ class OmgDialog extends OmgElement {
     footer { display: flex; flex: none; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); }
     button { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
     button:hover { background: var(--color-hover); color: var(--color-text); }
-    button svg { width: 16px; height: 16px; }
   `),
   ];
-  static template = `<dialog part="panel" aria-labelledby="heading"><header><div><h2 id="heading" part="heading"></h2><p id="description" part="description"></p></div><button type="button" part="close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header><div class="body" part="body"><slot></slot></div><footer part="footer"><slot name="footer"></slot></footer></dialog>`;
+  static template = `<dialog part="panel" tabindex="-1"><header><div><h2 id="heading" part="heading"></h2><p id="description" part="description"></p></div><button type="button" part="close"></button></header><div class="body" part="body"><slot></slot></div><footer part="footer"><slot name="footer"></slot></footer></dialog>`;
   #opener;
+  #observer = new MutationObserver((records) => {
+    if (records.some((record) => (record.type === "childList" ? record.target === this : record.target.parentElement === this))) this.update();
+  });
 
   constructor() {
     super();
     const panel = this.part("panel");
+    this.part("close").append(createIconSvg(this.ownerDocument, "x", "md"));
     this.part("close").addEventListener("click", () => this.#dismiss("button"));
     panel.addEventListener("cancel", (event) => {
       event.preventDefault();
       this.#dismiss("escape");
     });
     panel.addEventListener("pointerdown", (event) => {
-      if (event.target !== panel) return;
+      if (event.button !== 0 || event.target !== panel) return;
       const bounds = panel.getBoundingClientRect();
       if (
         event.clientX < bounds.left ||
@@ -413,6 +466,10 @@ class OmgDialog extends OmgElement {
       if (this.isConnected && !panel.open) this.open = false;
     });
     this.shadowRoot.addEventListener("slotchange", () => this.update());
+  }
+  connectedCallback() {
+    this.#observer.observe(this, { childList: true, attributes: true, attributeFilter: ["hidden", "slot"], subtree: true });
+    super.connectedCallback();
   }
   get open() {
     return this.hasAttribute("open");
@@ -434,13 +491,24 @@ class OmgDialog extends OmgElement {
       this.open = false;
   }
   disconnectedCallback() {
+    this.#observer.disconnect();
     this.part("panel").close();
     this.#opener = undefined;
   }
   update() {
     const panel = this.part("panel");
-    text(this.part("heading"), this.getAttribute("heading"));
+    const heading = this.getAttribute("heading");
+    text(this.part("heading"), heading);
     text(this.part("description"), this.getAttribute("description"));
+    if (heading) {
+      panel.setAttribute("aria-labelledby", "heading");
+      panel.removeAttribute("aria-label");
+    } else {
+      panel.removeAttribute("aria-labelledby");
+      const label = this.getAttribute("aria-label");
+      if (label) panel.setAttribute("aria-label", label);
+      else panel.removeAttribute("aria-label");
+    }
     if (this.getAttribute("description"))
       panel.setAttribute("aria-describedby", "description");
     else panel.removeAttribute("aria-describedby");
@@ -448,12 +516,17 @@ class OmgDialog extends OmgElement {
       "aria-label",
       this.getAttribute("close-label") || uiText(this.ownerDocument, "close"),
     );
-    this.part("footer").hidden = !filled(
+    this.part("body").hidden = !visibleSlot(this.shadowRoot.querySelector("slot:not([name])"));
+    this.part("footer").hidden = !visibleSlot(
       this.shadowRoot.querySelector('slot[name="footer"]'),
     );
     if (this.open && !panel.open) {
       this.#opener = activeElement(this.ownerDocument);
       panel.showModal();
+      // Avoid leaving focus on the close icon button where Enter/Space accidentally dismisses the dialog.
+      const preferred = this.querySelector("[autofocus]");
+      if (preferred instanceof HTMLElement) preferred.focus({ preventScroll: true });
+      else if (activeElement(this.ownerDocument) === this.part("close")) panel.focus({ preventScroll: true });
     } else if (!this.open && panel.open) {
       panel.close();
       if (this.#opener?.isConnected)

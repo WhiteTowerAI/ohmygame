@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
-<script type="module" src="/_ohmygame/ui/1/index.js"></script>
+<script type="module" src="/_ohmygame/ui/1/index.js" data-live-theme></script>
 <style>
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; padding: 12px; }
   button.card { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: pan-y; }
@@ -42,7 +42,9 @@
         <div id="detail-title" class="detail-title"></div>
         <div id="detail-sub" class="detail-sub"></div>
       </div>
-      <omg-button id="close" variant="ghost" size="sm" icon>×</omg-button>
+      <omg-tooltip id="close-tip">
+        <omg-button id="close" variant="ghost" size="sm" icon><omg-icon name="x" size="sm"></omg-icon></omg-button>
+      </omg-tooltip>
     </div>
     <div class="detail-actions">
       <omg-button id="add" variant="primary" size="sm"></omg-button>
@@ -88,6 +90,7 @@
   const sendButton = document.getElementById("send");
   const openLink = document.getElementById("open");
   const closeButton = document.getElementById("close");
+  const closeTip = document.getElementById("close-tip");
   const status = document.getElementById("status");
 
   query.setAttribute("placeholder", text.example);
@@ -97,6 +100,7 @@
   sendButton.textContent = text.sendToChat;
   openLink.textContent = text.open;
   closeButton.setAttribute("aria-label", text.close);
+  closeTip.setAttribute("content", text.close);
 
   let searchId = 0;
   let selected = null;
@@ -178,7 +182,11 @@
     if (!item) return;
     try {
       await omg.attach(dragPayload(item));
-      report(item, text.sentToChat);
+      if (typeof omg.toast === "function") {
+        feedback.delete(item.id);
+        syncDetail();
+        omg.toast(text.sentToChat, { tone: "good" });
+      } else report(item, text.sentToChat);
     } catch (error) {
       report(item, error.message, true);
     }
@@ -187,7 +195,11 @@
   async function copyTextValue(item, value, doneMessage) {
     try {
       await omg.copy(String(value));
-      report(item, doneMessage);
+      if (typeof omg.toast === "function") {
+        feedback.delete(item.id);
+        syncDetail();
+        omg.toast(doneMessage, { tone: "good" });
+      } else report(item, doneMessage);
     } catch (error) {
       report(item, error.message, true);
     }

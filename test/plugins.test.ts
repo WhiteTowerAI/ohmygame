@@ -39,6 +39,9 @@ import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
 import { PROVIDERS, SEEDED_PROVIDER_PLUGINS } from "../packages/engine/src/providers/specs.ts";
 import { GitHubAccount } from "../packages/engine/src/github/account.ts";
 import { githubRateLimitError } from "../packages/engine/src/github/rate-limit.ts";
+import { launchBrowser } from "../packages/engine/src/preview/browser.ts";
+import { buildFrameTokensMarkup, hasLiveThemeOptIn } from "../apps/web/src/pages/plugin-theme.ts";
+import { CURATED_ICONS } from "../scripts/plugin-ui-contract.ts";
 import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, generateModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -8992,5 +8995,271 @@ export default [
     expect(withDefaults(inputSchema, { prompt: "cat", model: "portrait" })).toEqual({ prompt: "cat", model: "portrait", aspectRatio: "9:16", resolution: "720p" });
     expect(withDefaults(inputSchema, { prompt: "cat", model: "portrait-open" })).toEqual({ prompt: "cat", model: "portrait-open", resolution: "720p" });
     expect(withDefaults(inputSchema, { prompt: "cat", model: "fixed" })).toEqual({ prompt: "cat", model: "fixed", aspectRatio: "1:1" });
+  });
+
+  test("plugin UI kit renders all 58 <omg-icon> glyphs, compact inspector controls, local toast/confirm, and live theme sync in Chromium", async () => {
+    expect(hasLiveThemeOptIn('<script type="module" src="/_ohmygame/ui/1/index.js" data-live-theme></script>')).toBe(true);
+    expect(hasLiveThemeOptIn('<script data-live-theme type="module" src="/_ohmygame/ui/1/index.js"></script>')).toBe(true);
+    expect(hasLiveThemeOptIn('<script type="module" src="/_ohmygame/ui/1/index.js"></script>')).toBe(false);
+
+    const kitRoot = path.resolve(import.meta.dirname, "../sdk/plugin-ui");
+    const bootstrap = buildFrameTokensMarkup({
+      appearance: "dark",
+      palette: "neutral",
+      lang: "en",
+      tokenMap: { "--color-surface": "#1c1c1c", "--color-surface-raised": "#242424", "--color-float": "#242424", "--color-text": "#ececec", "--color-accent": "#2563eb", "--color-warning": "" },
+    });
+    const hostPage = `<!doctype html><html><body style="margin:0"><iframe id="f" style="width:420px;height:760px;border:0"></iframe><script>
+      const iframe = document.getElementById("f");
+      iframe.src = "/frame.html";
+      window.pushTheme = (appearance, palette, tokens) => iframe.contentWindow.postMessage({ omg: "theme", appearance, palette, tokens }, "*");
+    </script></body></html>`;
+    const framePage = `<!doctype html><html><head><meta charset="utf-8">${bootstrap}
+      <link rel="stylesheet" href="/plugin-ui.css">
+      <style>:root { --color-accent: #14b8a6; }</style>
+      <script type="module" src="/ui/1/index.js"></script>
+    </head><body>
+      <div id="icons"></div>
+      <omg-icon id="bad-icon" name="not-a-real-icon" size="sm"></omg-icon>
+      <omg-button id="icon-btn" variant="ghost" size="sm" icon aria-label="Copy" aria-pressed="true"><omg-icon name="copy" size="sm"></omg-icon></omg-button>
+      <omg-command-button id="full-cmd" full command="demo_run">Run</omg-command-button>
+      <div class="omg-inspector">
+        <omg-input id="inline-in" inline size="sm" label="Name" value="Hero"></omg-input>
+        <omg-checkbox id="inline-chk" inline label="Snap"></omg-checkbox>
+        <omg-file-picker id="inline-fp" inline label="Sprite"></omg-file-picker>
+        <omg-slider id="slider" inline label="Opacity" min="0" max="100" value="80" unit="%"></omg-slider>
+        <omg-segmented id="seg" inline size="sm" label="View" value="grid">
+          <option value="grid" data-icon="grid">Grid</option>
+          <option value="list" data-icon="list">List</option>
+        </omg-segmented>
+        <omg-combobox id="combo" size="sm" label="Asset" value="cat">
+          <option value="fox">Fox</option>
+          <option value="cat">Cat</option>
+          <option value="owl">Owl</option>
+        </omg-combobox>
+      </div>
+      <omg-tile id="img-tile" alt="Fox sprite" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" ratio="1" fit="contain" checker pixelated></omg-tile>
+      <omg-dialog id="dlg" size="sm" aria-label="Quick edit"><p>Body</p><div slot="footer" id="hidden-foot" hidden><omg-button>Save</omg-button></div></omg-dialog>
+      <script type="module">
+        import { OMG_ICON_NAMES } from "/ui/1/index.js";
+        const box = document.getElementById("icons");
+        for (const name of OMG_ICON_NAMES) {
+          const el = document.createElement("omg-icon");
+          el.setAttribute("name", name);
+          box.append(el);
+        }
+        window.__themeEvents = [];
+        window.__state = "preserved";
+        window.addEventListener("omg-theme-change", (e) => window.__themeEvents.push(e.detail));
+      </script>
+    </body></html>`;
+
+    const kitServer = createServer((req, res) => {
+      const url = (req.url ?? "/").split("?")[0]!;
+      if (url === "/") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(hostPage);
+        return;
+      }
+      if (url === "/frame.html") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(framePage);
+        return;
+      }
+      const target = path.resolve(kitRoot, url.replace(/^\/+/, ""));
+      if (!target.startsWith(kitRoot) || !existsSync(target)) {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      const ext = path.extname(target);
+      const mime = ext === ".js" ? "application/javascript; charset=utf-8" : ext === ".css" ? "text/css; charset=utf-8" : "application/octet-stream";
+      res.writeHead(200, { "content-type": mime });
+      res.end(ext === ".css" ? `@layer ohmygame { ${readFileSync(target, "utf8")} }` : readFileSync(target));
+    });
+    await new Promise<void>((resolve) => kitServer.listen(0, "127.0.0.1", resolve));
+    const port = (kitServer.address() as AddressInfo).port;
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ viewport: { width: 460, height: 800 } });
+      await page.goto(`http://127.0.0.1:${port}/`);
+      const frame = page.frameLocator("#f");
+      await frame.locator("#icons omg-icon").nth(CURATED_ICONS.length - 1).waitFor({ state: "attached" });
+
+      const uiCheck = await page.evaluate(`(async () => {
+        const iframe = document.getElementById("f");
+        const win = iframe.contentWindow;
+        const doc = iframe.contentDocument;
+        const icons = [...doc.querySelectorAll("#icons omg-icon")];
+        const validIcons = icons.filter((el) => {
+          const svg = el.shadowRoot?.querySelector('svg[part="svg"]');
+          return Boolean(svg && !svg.classList.contains("missing") && svg.children.length > 0 && svg.getAttribute("stroke-width") === "1.875");
+        }).length;
+        const badMissing = Boolean(doc.querySelector("#bad-icon")?.shadowRoot?.querySelector("svg.missing"));
+
+        const iconBtn = doc.getElementById("icon-btn");
+        const nativeIconBtn = iconBtn.shadowRoot.querySelector("button");
+        const iconBtnLabel = nativeIconBtn.getAttribute("aria-label");
+        const iconBtnPressed = nativeIconBtn.getAttribute("aria-pressed");
+        iconBtn.setAttribute("busy", "");
+        const busySlotHidden = win.getComputedStyle(iconBtn.shadowRoot.querySelector(".label")).display === "none";
+
+        const fullCmd = doc.getElementById("full-cmd");
+        const fullCmdWidth = fullCmd.shadowRoot.querySelector("button").getBoundingClientRect().width;
+        const fullCmdHostWidth = fullCmd.getBoundingClientRect().width;
+
+        const inlineInput = doc.getElementById("inline-in");
+        const inlineDisplay = win.getComputedStyle(inlineInput.shadowRoot.querySelector(".field")).display;
+        const inlineChkDir = win.getComputedStyle(doc.getElementById("inline-chk").shadowRoot.querySelector(".field")).flexDirection;
+        const inlineFpCol = win.getComputedStyle(doc.getElementById("inline-fp").shadowRoot.querySelector(".selection")).gridColumnStart;
+        const pluginAccentOverride = win.getComputedStyle(doc.documentElement).getPropertyValue("--color-accent").trim();
+        const emptyTokenDidNotClobber = Boolean(win.getComputedStyle(doc.documentElement).getPropertyValue("--color-warning").trim());
+
+        const slider = doc.getElementById("slider");
+        const sliderOut = slider.shadowRoot.querySelector("output").textContent;
+        const sliderValuetext = slider.shadowRoot.querySelector("input").getAttribute("aria-valuetext");
+        const sliderHeight = slider.shadowRoot.querySelector("input").getBoundingClientRect().height;
+
+        const seg = doc.getElementById("seg");
+        const segIcons = seg.shadowRoot.querySelectorAll(".seg-icon svg").length;
+        const segSr = seg.shadowRoot.querySelector(".sr-only")?.textContent;
+
+        const combo = doc.getElementById("combo");
+        let comboChanges = 0;
+        combo.addEventListener("change", () => comboChanges++);
+        const comboInput = combo.shadowRoot.querySelector("input");
+        comboInput.focus();
+        comboInput.click();
+        const comboPlaceholderOpen = comboInput.placeholder;
+        comboInput.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        const comboActiveOnUp = comboInput.getAttribute("aria-activedescendant");
+        // Re-picking the committed "cat" value should not emit change.
+        const catOption = [...combo.shadowRoot.querySelectorAll('[role="option"]')][1];
+        catOption.click();
+
+        const tile = doc.getElementById("img-tile");
+        const tileTextHidden = tile.shadowRoot.querySelector(".text").hidden;
+        const tileAria = tile.shadowRoot.querySelector("button").getAttribute("aria-label");
+
+        const dlg = doc.getElementById("dlg");
+        dlg.open = true;
+        const dlgFooterHidden = dlg.shadowRoot.querySelector("footer").hidden;
+        const dlgFocusedClose = dlg.shadowRoot.activeElement === dlg.shadowRoot.querySelector('[part="close"]');
+        const dlgPanel = dlg.shadowRoot.querySelector("dialog");
+        dlgPanel.dispatchEvent(new win.PointerEvent("pointerdown", { button: 2, clientX: 0, clientY: 0 }));
+        const dlgStillOpenOnRightClick = dlg.open;
+        dlg.open = false;
+
+        // Toast coalescing & recovery if toast region is detached
+        win.omg.toast("Copied", { tone: "good" });
+        win.omg.toast("Copied", { tone: "good" });
+        const toastCount = doc.querySelectorAll(".omg-toast").length;
+        doc.querySelector(".omg-toast")?.parentElement?.remove();
+        win.omg.toast("Copied", { tone: "good" });
+        const toastReattached = doc.querySelectorAll(".omg-toast").length;
+
+        // Local danger confirm focuses Cancel and cleans up DOM
+        const pendingConfirm = win.omg.confirm({ heading: "Remove sprite?", danger: true });
+        const confirmDlg = doc.querySelector("omg-dialog[size='sm']:last-of-type");
+        const confirmButtons = [...confirmDlg.querySelectorAll("omg-button")];
+        const cancelAutofocus = confirmButtons[0].hasAttribute("autofocus");
+        confirmButtons[0].click();
+        const confirmResult = await pendingConfirm;
+        const confirmCleanedUp = !confirmDlg.isConnected;
+
+        // Context menu ArrowUp from unfocused picks last item
+        win.omg.menu(10, 10, [{ label: "First" }, { label: "Last" }]);
+        win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        const menuFocused = doc.activeElement?.textContent;
+
+        // Live theme update preserves iframe identity & JS state
+        window.pushTheme("light", "warm", {
+          "--color-surface": "#fdfcf9",
+          "--color-float": "#fdfcf9",
+        });
+        await new Promise((r) => setTimeout(r, 30));
+
+        return {
+          iconCount: icons.length,
+          validIcons,
+          badMissing,
+          iconBtnLabel,
+          iconBtnPressed,
+          busySlotHidden,
+          fullCmdMatchesHost: Math.abs(fullCmdWidth - fullCmdHostWidth) < 2,
+          inlineDisplay,
+          inlineChkDir,
+          inlineFpCol,
+          pluginAccentOverride,
+          emptyTokenDidNotClobber,
+          sliderOut,
+          sliderValuetext,
+          sliderHeight,
+          segIcons,
+          segSr,
+          comboPlaceholderOpen,
+          comboActiveOnUp,
+          comboChanges,
+          tileTextHidden,
+          tileAria,
+          dlgFooterHidden,
+          dlgFocusedClose,
+          dlgStillOpenOnRightClick,
+          toastCount,
+          toastReattached,
+          cancelAutofocus,
+          confirmResult,
+          confirmCleanedUp,
+          menuFocused,
+          appearanceAfter: doc.documentElement.dataset.appearance,
+          paletteAfter: doc.documentElement.dataset.palette,
+          floatTokenAfter: win.getComputedStyle(doc.documentElement).getPropertyValue("--color-float").trim(),
+          themeEvents: win.__themeEvents,
+          statePreserved: win.__state,
+        };
+      })()`);
+
+      expect(uiCheck).toEqual({
+        iconCount: CURATED_ICONS.length,
+        validIcons: CURATED_ICONS.length,
+        badMissing: true,
+        iconBtnLabel: "Copy",
+        iconBtnPressed: "true",
+        busySlotHidden: true,
+        fullCmdMatchesHost: true,
+        inlineDisplay: "grid",
+        inlineChkDir: "row-reverse",
+        inlineFpCol: "2",
+        pluginAccentOverride: "#14b8a6",
+        emptyTokenDidNotClobber: true,
+        sliderOut: "80%",
+        sliderValuetext: "80%",
+        sliderHeight: 26,
+        segIcons: 2,
+        segSr: "Grid",
+        comboPlaceholderOpen: "Cat",
+        comboActiveOnUp: "option-2",
+        comboChanges: 0,
+        tileTextHidden: true,
+        tileAria: "Fox sprite",
+        dlgFooterHidden: true,
+        dlgFocusedClose: false,
+        dlgStillOpenOnRightClick: true,
+        toastCount: 1,
+        toastReattached: 1,
+        cancelAutofocus: true,
+        confirmResult: false,
+        confirmCleanedUp: true,
+        menuFocused: "Last",
+        appearanceAfter: "light",
+        paletteAfter: "warm",
+        floatTokenAfter: "#fdfcf9",
+        themeEvents: [{ appearance: "light", palette: "warm" }],
+        statePreserved: "preserved",
+      });
+    } finally {
+      await browser.close().catch(() => {});
+      await new Promise<void>((resolve) => kitServer.close(() => resolve()));
+    }
   });
 });

@@ -40,7 +40,8 @@ const IMAGE = css(`
   img { display: block; max-width: 100%; max-height: 100%; height: auto; transition: opacity var(--duration-fast); }
   /* Out of the flow, so the frame's shape alone sets its height. */
   .frame.sized img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  :host([fit="cover"]) .frame.sized img { object-fit: cover; }
+  :host([fit="cover"]) .frame img { width: 100%; height: 100%; object-fit: cover; }
+  :host([fit="contain"]) .frame img { object-fit: contain; }
   :host([pixelated]) img { image-rendering: pixelated; }
   /* Not yet drawn, or not drawable: kept in the page for its alt text, but not seen. */
   .frame:not(.loaded) img { opacity: 0; }
@@ -60,6 +61,7 @@ const IMAGE = css(`
  * @attr {string} alt - What it shows, for people who can't see it; leave it empty for a decoration.
  * @attr {string} ratio - The frame's shape, such as `16/9` or `1`; the picture's own by default.
  * @attr {"contain" | "cover"} fit - How the picture fills a frame of another shape: whole, or cropped to fill it. Whole by default.
+ * @attr {"lazy" | "eager"} loading - Loading strategy; `lazy` by default, `eager` for primary stage artwork.
  * @attr {boolean} pixelated - Scales pixel art without smoothing it.
  * @attr {boolean} checker - Draws a checkerboard behind it, to show where it is transparent.
  * @readonly {boolean} complete - It has loaded, or failed to.
@@ -73,7 +75,7 @@ const IMAGE = css(`
  * @cssprop --omg-image-radius - The frame's corners; the app's large radius by default.
  */
 class OmgImage extends OmgElement {
-  static observedAttributes = ["src", "file", "alt", "ratio"];
+  static observedAttributes = ["src", "file", "alt", "ratio", "loading"];
   static styles = [IMAGE];
   static template = `
     <div class="frame" part="frame">
@@ -141,6 +143,7 @@ class OmgImage extends OmgElement {
     frame.classList.toggle("sized", Boolean(ratio));
     frame.style.aspectRatio = ratio ?? "";
     image.alt = this.getAttribute("alt") ?? "";
+    image.loading = this.getAttribute("loading") === "eager" ? "eager" : "lazy";
     if (!this.#reload) return;
     this.#reload = false;
     const file = this.getAttribute("file") ?? "";
@@ -220,6 +223,7 @@ class OmgImage extends OmgElement {
  * @attr {boolean} checker - As for `omg-image`.
  * @attr {boolean} selected - It is the one picked.
  * @attr {boolean} disabled - It can't be picked.
+ * @attr {string} aria-label - Accessible name when `heading` is omitted (falls back to `alt`).
  * @prop {boolean} disabled - The `disabled` attribute.
  * @prop {boolean} selected - The `selected` attribute.
  * @slot media - Drawn in place of the picture, such as a video or a canvas.
@@ -231,7 +235,7 @@ class OmgImage extends OmgElement {
  * @part description - The line under the name; hidden when empty.
  */
 class OmgTile extends OmgElement {
-  static observedAttributes = ["heading", "description", "badge", "src", "file", "alt", "ratio", "fit", "pixelated", "checker", "selected", "disabled"];
+  static observedAttributes = ["heading", "description", "badge", "src", "file", "alt", "ratio", "fit", "pixelated", "checker", "selected", "disabled", "aria-label"];
   static delegatesFocus = true;
   static styles = [
     css(`
@@ -254,6 +258,7 @@ class OmgTile extends OmgElement {
       omg-image { position: absolute; inset: 0; --omg-image-radius: 0; }
       omg-image::part(frame) { width: 100%; height: 100%; }
       ::slotted(*) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+      :host([fit="contain"]) ::slotted(*) { object-fit: contain; }
       .badge {
         position: absolute; top: var(--space-2); right: var(--space-2); max-width: calc(100% - 2 * var(--space-2));
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -336,11 +341,16 @@ class OmgTile extends OmgElement {
     if (this.selected) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
     const heading = this.getAttribute("heading");
+    const description = this.getAttribute("description");
     text(this.part("heading"), heading);
     // The name may be cut short; its whole shows on hover.
     if (heading) this.part("heading").title = heading;
     else this.part("heading").removeAttribute("title");
-    text(this.part("description"), this.getAttribute("description"));
+    text(this.part("description"), description);
+    this.shadowRoot.querySelector(".text").hidden = !heading && !description;
+    const accessible = this.getAttribute("aria-label") || (!heading ? this.getAttribute("alt") : null);
+    if (accessible) button.setAttribute("aria-label", accessible);
+    else button.removeAttribute("aria-label");
     text(this.part("badge"), this.getAttribute("badge"));
     this.part("preview").style.aspectRatio = aspect(this.getAttribute("ratio")) ?? "4 / 3";
     const image = this.part("image");

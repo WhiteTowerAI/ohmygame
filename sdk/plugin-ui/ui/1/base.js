@@ -43,14 +43,15 @@ const BASE = css(`
     animation: omg-spin 0.8s linear infinite;
   }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; }
+    *, *::before, *::after { transition-duration: 0.01ms !important; }
+    .spinner { animation-duration: 2.4s; }
   }
 `);
 
 const warned = new Set();
 
 /** Tells a plugin's author once, in the page's console. */
-function warnOnce(message) {
+export function warnOnce(message) {
   if (warned.has(message)) return;
   warned.add(message);
   console.warn(`[OhMyGame] ${message}`);
@@ -152,6 +153,13 @@ export function filled(slot) {
     .some((node) => node.nodeType === Node.ELEMENT_NODE || node.textContent.trim());
 }
 
+/** Whether a slot has at least one non-hidden element or non-blank text node assigned. */
+export function visibleSlot(slot) {
+  return slot
+    .assignedNodes({ flatten: true })
+    .some((node) => (node.nodeType === Node.ELEMENT_NODE && !/** @type {HTMLElement} */ (node).hidden) || (node.nodeType === Node.TEXT_NODE && node.textContent.trim()));
+}
+
 /** Defines a component once, so a page may load the components twice. */
 export function define(name, component) {
   if (!customElements.get(name)) customElements.define(name, component);
@@ -188,6 +196,8 @@ const UI_WORDS = {
     clear: "Clear",
     rejectedFiles: "Check the file type and number of files.",
     previewImage: "Preview image",
+    confirm: "Confirm",
+    cancel: "Cancel",
   },
   "zh-CN": {
     close: "关闭",
@@ -202,6 +212,8 @@ const UI_WORDS = {
     clear: "清除",
     rejectedFiles: "请检查文件类型与数量。",
     previewImage: "预览图片",
+    confirm: "确认",
+    cancel: "取消",
   },
 };
 

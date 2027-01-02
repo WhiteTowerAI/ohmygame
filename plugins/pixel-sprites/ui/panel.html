@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
-<script type="module" src="/_ohmygame/ui/1/index.js"></script>
+<script type="module" src="/_ohmygame/ui/1/index.js" data-live-theme></script>
 <style>
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; padding: 12px; }
   button.sprite { display: grid; gap: 4px; padding: 8px; border: 1px solid transparent; border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: center; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: pan-y; }
@@ -44,12 +44,16 @@
         <div id="detail-title" class="detail-title"></div>
         <div id="detail-sub" class="detail-sub"></div>
       </div>
-      <omg-button id="close" variant="ghost" size="sm" icon>×</omg-button>
+      <omg-tooltip id="close-tip">
+        <omg-button id="close" variant="ghost" size="sm" icon><omg-icon name="x" size="sm"></omg-icon></omg-button>
+      </omg-tooltip>
     </div>
     <div class="detail-actions">
       <omg-button id="add" variant="primary" size="sm"></omg-button>
       <omg-button id="send" size="sm"></omg-button>
-      <omg-button id="copy" size="sm"></omg-button>
+      <omg-tooltip id="copy-tip">
+        <omg-button id="copy" variant="ghost" size="sm" icon><omg-icon name="copy" size="sm"></omg-icon></omg-button>
+      </omg-tooltip>
     </div>
     <div id="status" class="status"></div>
   </section>
@@ -94,7 +98,9 @@
   const addButton = document.getElementById("add");
   const sendButton = document.getElementById("send");
   const copyButton = document.getElementById("copy");
+  const copyTip = document.getElementById("copy-tip");
   const closeButton = document.getElementById("close");
+  const closeTip = document.getElementById("close-tip");
   const status = document.getElementById("status");
 
   let search = 0;
@@ -110,8 +116,10 @@
   scale.setAttribute("aria-label", text.scale);
   scale.append(...Object.entries(text.scales).map(([value, name]) => new Option(name, value, value === "4", value === "4")));
   sendButton.textContent = text.sendToChat;
-  copyButton.textContent = text.copyImage;
+  copyButton.setAttribute("aria-label", text.copyImage);
+  copyTip.setAttribute("content", text.copyImage);
   closeButton.setAttribute("aria-label", text.close);
+  closeTip.setAttribute("content", text.close);
 
   function fileNameFor(item, factor) {
     const words = String(item.name ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
@@ -180,6 +188,12 @@
   omg.drag(detailThumb, () => (selected ? dragPayload(selected) : null));
 
   function report(item, message, error = false) {
+    if (!error && typeof omg.toast === "function") {
+      feedback.delete(item.id);
+      if (selected?.id === item.id) syncDetail();
+      omg.toast(message, { tone: "good" });
+      return;
+    }
     feedback.set(item.id, { text: message, error });
     if (selected?.id === item.id) syncDetail();
   }

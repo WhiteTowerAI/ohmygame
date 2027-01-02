@@ -2,7 +2,7 @@
 // (OMG_ENGINE_URL, from `omg status --json`). Sign in with `omg open --no-browser`,
 // then open the printed /login#… path on the dev server's address instead.
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { sentryVitePlugin } from "@sentry/vite-plugin";
 import react from "@vitejs/plugin-react";
@@ -27,15 +27,21 @@ function pluginUi(): Plugin {
       if (resolved !== `\0${id}`) return undefined;
       const root = path.resolve(import.meta.dirname, "../../sdk/plugin-ui");
       const stylesheet = path.join(root, "plugin-ui.css");
+      const uiDir = path.join(root, "ui/1");
+      this.addWatchFile(stylesheet);
+      for (const file of await readdir(uiDir)) {
+        if (file.endsWith(".js")) this.addWatchFile(path.join(uiDir, file));
+      }
       const bundled = await build({
         configFile: false,
         logLevel: "silent",
-        build: { write: false, minify: true, target: "es2023", lib: { entry: path.join(root, "ui/1/index.js"), formats: ["es"], fileName: "ui" } },
+        build: { write: false, minify: true, target: "es2023", lib: { entry: path.join(uiDir, "index.js"), formats: ["es"], fileName: "ui" } },
       });
       const output = (Array.isArray(bundled) ? bundled[0] : bundled) as { output: { type: string; code?: string }[] };
       const script = output.output.filter((chunk) => chunk.type === "chunk").map((chunk) => chunk.code).join("\n");
+      const css = await readFile(stylesheet, "utf8");
       // In a <script> element the text can't hold its end tag.
-      return `export const css = ${JSON.stringify(await readFile(stylesheet, "utf8"))};\nexport const script = ${JSON.stringify(script.replaceAll("</script", "<\\/script"))};`;
+      return `export const css = ${JSON.stringify(css)};\nexport const script = ${JSON.stringify(script.replaceAll("</script", "<\\/script"))};`;
     },
   };
 }
