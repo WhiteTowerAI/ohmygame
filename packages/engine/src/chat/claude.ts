@@ -2,7 +2,7 @@
 // stdout. Its permission requests come to us as `can_use_tool` control requests and become questions in the
 // chat. It runs in the project in the chat's permission mode (`auto` by default) with `omg` allowed, while
 // publishing still asks in the engine. The person's own Claude Code settings, sign-in and Skills apply.
-import { envValue, killProcessTree, spawnProgram, type Message, readRecords } from "../core/process.ts";
+import { abortError, envValue, killProcessTree, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import { getPiBuiltinModelIndex } from "../providers/pi-runtime.ts";
@@ -249,7 +249,7 @@ const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-r
 async function listModels(
   program: string,
   first: string[],
-  start: Omit<StartOptions, "resume" | "model">,
+  start: Omit<StartOptions, "resume" | "model"> & { signal?: AbortSignal },
 ): Promise<{ models: ChatModel[]; nativeEfforts: Map<string, NativeAgentModelEfforts> }> {
   const init = await initialize(program, first, start, "models");
   const listed: Message[] = init.models ?? [];
@@ -295,7 +295,7 @@ function parseClaudeCommands(listed: Message[] | undefined): ChatCommand[] {
     });
 }
 
-async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model"> & { signal?: AbortSignal }): Promise<ChatCommand[]> {
   return parseClaudeCommands((await initialize(program, first, start, "commands")).commands);
 }
 
@@ -304,7 +304,8 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
  * and `initialize` returns an empty model list, falls back to `list_models` (#1087). With `need === "usage"`, also
  * requests `get_usage` (the account's plan windows).
  */
-function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, need: "models" | "commands" | "usage"): Promise<Message> {
+function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model"> & { signal?: AbortSignal }, need: "models" | "commands" | "usage"): Promise<Message> {
+  if (start.signal?.aborted) return Promise.reject(abortError(start.signal));
   return new Promise((resolve, reject) => {
     const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], {
       cwd: start.cwd,
@@ -315,14 +316,17 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
     let stderr = "";
     let done = false;
     let exitDrain: NodeJS.Timeout | undefined;
+    const onAbort = () => finish(abortError(start.signal!));
     const finish = (error?: Error, answer?: Message) => {
       if (done) return;
       done = true;
+      start.signal?.removeEventListener("abort", onAbort);
       clearTimeout(timer);
       clearTimeout(exitDrain);
       child.stdin?.end();
       void killProcessTree(child, { graceMs: 1_500 }).finally(() => (error ? reject(error) : resolve(answer!)));
     };
+    start.signal?.addEventListener("abort", onAbort, { once: true });
     let listed: Message | undefined;
     const timer = setTimeout(() => {
       const said = diagnosticTail(stderr, 2);
@@ -332,6 +336,7 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
     timer.unref();
     child.once("error", (cause) => finish(new Error(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"))));
     child.stdin!.on("error", () => {});
+    child.stderr!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2_000)));
     const onClosed = (code: number | null) => {
       const said = diagnosticTail(stderr, 2);
@@ -343,43 +348,47 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
       exitDrain = setTimeout(() => onClosed(code), 250);
       exitDrain.unref();
     });
-    readRecords(child.stdout!, (message) => {
-      if (message.type !== "control_response") return;
-      const requestId = message.response?.request_id;
-      if (requestId === "usage" && listed) {
-        if (message.response.subtype !== "success") {
-          return finish(new Error(String(message.response.error ?? "Claude Code couldn't read usage limits.")));
+    readRecords(
+      child.stdout!,
+      (message) => {
+        if (message.type !== "control_response") return;
+        const requestId = message.response?.request_id;
+        if (requestId === "usage" && listed) {
+          if (message.response.subtype !== "success") {
+            return finish(new Error(String(message.response.error ?? "Claude Code couldn't read usage limits.")));
+          }
+          return finish(undefined, { ...listed, usage: message.response.response ?? {} });
         }
-        return finish(undefined, { ...listed, usage: message.response.response ?? {} });
-      }
-      if (requestId === "list_models" && listed) {
-        if (message.response.subtype !== "success") {
-          const reason = String(message.response.error ?? "");
-          if (/unknown|unsupported|unrecognized|not found/i.test(reason)) return finish(undefined, listed);
-          return finish(new Error(reason || "Claude Code couldn't list its models."));
+        if (requestId === "list_models" && listed) {
+          if (message.response.subtype !== "success") {
+            const reason = String(message.response.error ?? "");
+            if (/unknown|unsupported|unrecognized|not found/i.test(reason)) return finish(undefined, listed);
+            return finish(new Error(reason || "Claude Code couldn't list its models."));
+          }
+          const answer: Message = message.response.response ?? {};
+          return finish(undefined, { ...listed, models: Array.isArray(answer.models) ? answer.models : listed.models });
         }
+        if (requestId !== "models") return;
+        if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
         const answer: Message = message.response.response ?? {};
-        return finish(undefined, { ...listed, models: Array.isArray(answer.models) ? answer.models : listed.models });
-      }
-      if (requestId !== "models") return;
-      if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
-      const answer: Message = message.response.response ?? {};
-      listed = {
-        models: Array.isArray(answer.models) ? answer.models : [],
-        commands: Array.isArray(answer.commands) ? answer.commands : [],
-        ...(typeof answer.fast_mode_state === "string" ? { fast_mode_state: answer.fast_mode_state } : {}),
-        ...(typeof answer.fast_mode_disabled_reason === "string" ? { fast_mode_disabled_reason: answer.fast_mode_disabled_reason } : {}),
-      };
-      if (need === "models" && !listed.models.length) {
-        child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "list_models", request: { subtype: "list_models" } })}\n`);
-        return;
-      }
-      if (need === "usage") {
-        child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
-        return;
-      }
-      return finish(undefined, listed);
-    });
+        listed = {
+          models: Array.isArray(answer.models) ? answer.models : [],
+          commands: Array.isArray(answer.commands) ? answer.commands : [],
+          ...(typeof answer.fast_mode_state === "string" ? { fast_mode_state: answer.fast_mode_state } : {}),
+          ...(typeof answer.fast_mode_disabled_reason === "string" ? { fast_mode_disabled_reason: answer.fast_mode_disabled_reason } : {}),
+        };
+        if (need === "models" && !listed.models.length) {
+          child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "list_models", request: { subtype: "list_models" } })}\n`);
+          return;
+        }
+        if (need === "usage") {
+          child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
+          return;
+        }
+        return finish(undefined, listed);
+      },
+      { onError: (cause) => finish(cause instanceof Error ? cause : new Error(String(cause))) },
+    );
     child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
   });
 }
@@ -730,16 +739,18 @@ class ClaudeSession {
     const userRecord: Message = { type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } };
     if (this.#mode === "manual" && this.#modeReady) {
       const wait = this.#modeReady;
-      void wait.then(() => {
-        if (this.#gone) return;
-        if (this.#stopping) {
-          this.#busy = false;
-          this.#stopping = false;
-          this.#sink.ended({ stopped: true });
-          return;
-        }
-        this.#process.write(userRecord);
-      });
+      void wait
+        .then(() => {
+          if (this.#gone) return;
+          if (this.#stopping) {
+            this.#busy = false;
+            this.#stopping = false;
+            this.#sink.ended({ stopped: true });
+            return;
+          }
+          this.#process.write(userRecord);
+        })
+        .catch(() => {});
       return;
     }
     this.#process.write(userRecord);
@@ -974,7 +985,7 @@ class ClaudeSession {
       case "rate_limit_event":
         return this.#sink.limits?.(claudeLimits(message.rate_limit_info));
       case "control_request":
-        void this.#answer(message);
+        void this.#answer(message).catch(() => {});
         return;
       case "control_response": {
         const response = message.response ?? {};
@@ -1194,37 +1205,41 @@ class ClaudeSession {
   async #answer(message: Message): Promise<void> {
     const request: Message = message.request ?? {};
     const reply = (response: Message) => this.#process.write({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
-    if (request.subtype !== "can_use_tool") {
-      this.#process.write({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `OhMyGame doesn't handle ${request.subtype}.` } });
-      return;
+    try {
+      if (request.subtype !== "can_use_tool") {
+        this.#process.write({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `OhMyGame doesn't handle ${request.subtype}.` } });
+        return;
+      }
+      const input: Message = request.input ?? {};
+      if (request.tool_name === PLAN_TOOL) return reply({ behavior: "deny", message: PLAN_SHOWN });
+      if (request.tool_name === QUESTION_TOOL) {
+        // Questions with choices: the person's answers go back in the tool's input, by each question's words.
+        const questions = agentQuestions(input.questions, "claude");
+        if (!questions) return reply({ behavior: "deny", message: "OhMyGame couldn't show these questions as a card; ask them in your reply instead." });
+        const answers = await this.#sink.questions(questions);
+        if (!answers) return reply({ behavior: "deny", message: "The person skipped these questions, or the turn ended. No answer was given." });
+        return reply({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [question.question, (answers[question.id] ?? []).join(", ")])) } });
+      }
+      // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask.
+      if (isOhMyGameMcpTool(undefined, request.tool_name, request.tool_name === "Bash" ? String(input.command ?? "") : undefined, this.#start.ohmygameTools?.())) return reply({ behavior: "allow", updatedInput: input });
+      const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
+      const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
+      const mcp = parseMcpTool(undefined, request.tool_name);
+      const key =
+        request.tool_name === "Bash" && typeof input.command === "string"
+          ? commandPermissionKey("claude", input.command, this.#cwd)
+          : EDITING_TOOLS.has(request.tool_name) && typeof (input.file_path ?? input.notebook_path) === "string"
+            ? pathPermissionKey("claude", "edit", String(input.file_path ?? input.notebook_path))
+            : mcp.tool
+              ? mcpPermissionKey(mcp.server, mcp.tool)
+              : `claude\0${request.tool_name}\0${JSON.stringify(input)}`;
+      const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, key, step: toolStep(request.tool_name, input, this.#cwd) });
+      if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
+      const updatedPermissions = answer === "always" && Array.isArray(request.permission_suggestions) && request.permission_suggestions.length ? request.permission_suggestions : undefined;
+      reply({ behavior: "allow", updatedInput: input, ...(updatedPermissions ? { updatedPermissions } : {}) });
+    } catch {
+      reply({ behavior: "deny", message: "OhMyGame couldn't answer this request." });
     }
-    const input: Message = request.input ?? {};
-    if (request.tool_name === PLAN_TOOL) return reply({ behavior: "deny", message: PLAN_SHOWN });
-    if (request.tool_name === QUESTION_TOOL) {
-      // Questions with choices: the person's answers go back in the tool's input, by each question's words.
-      const questions = agentQuestions(input.questions, "claude");
-      if (!questions) return reply({ behavior: "deny", message: "OhMyGame couldn't show these questions as a card; ask them in your reply instead." });
-      const answers = await this.#sink.questions(questions);
-      if (!answers) return reply({ behavior: "deny", message: "The person skipped these questions, or the turn ended. No answer was given." });
-      return reply({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")])) } });
-    }
-    // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask.
-    if (isOhMyGameMcpTool(undefined, request.tool_name, request.tool_name === "Bash" ? String(input.command ?? "") : undefined, this.#start.ohmygameTools?.())) return reply({ behavior: "allow", updatedInput: input });
-    const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
-    const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
-    const mcp = parseMcpTool(undefined, request.tool_name);
-    const key =
-      request.tool_name === "Bash" && typeof input.command === "string"
-        ? commandPermissionKey("claude", input.command, this.#cwd)
-        : EDITING_TOOLS.has(request.tool_name) && typeof (input.file_path ?? input.notebook_path) === "string"
-          ? pathPermissionKey("claude", "edit", String(input.file_path ?? input.notebook_path))
-          : mcp.tool
-            ? mcpPermissionKey(mcp.server, mcp.tool)
-            : `claude\0${request.tool_name}\0${JSON.stringify(input)}`;
-    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, key, step: toolStep(request.tool_name, input, this.#cwd) });
-    if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
-    const updatedPermissions = answer === "always" && Array.isArray(request.permission_suggestions) && request.permission_suggestions.length ? request.permission_suggestions : undefined;
-    reply({ behavior: "allow", updatedInput: input, ...(updatedPermissions ? { updatedPermissions } : {}) });
   }
 }
 

@@ -36,7 +36,7 @@ const MAIN: &str = "main";
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
-static PENDING_NAVIGATE: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_NAVIGATE: Mutex<Option<(Option<String>, String)>> = Mutex::new(None);
 static LOADED_PAGES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static WINDOW_ROUTES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static WINDOW_TITLES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
@@ -806,7 +806,7 @@ fn notify_open_external_failed(app: &AppHandle, target: Option<&str>, url: &Url,
                     .find(|window| is_page_label(window.label()) && window.is_focused().unwrap_or(false))
                     .and_then(|window| handle.get_webview(window.label()))
             })
-            .or_else(|| handle.get_webview(MAIN));
+            .or_else(|| pick_page_window(&handle, false).and_then(|window| handle.get_webview(window.label())));
         if let Some(page) = page {
             let _ = page.eval(script);
         }
@@ -953,6 +953,24 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
         Ok(new_url) => {
             mark_engine_healthy();
             if same_origin(&new_url, &previous) {
+                let mut unloaded: Vec<String> = app
+                    .webviews()
+                    .keys()
+                    .filter(|label| is_page_label(label) && !is_page_loaded(label))
+                    .cloned()
+                    .collect();
+                unloaded.sort_by(|a, b| (a != MAIN).cmp(&(b != MAIN)).then_with(|| a.cmp(b)));
+                let mut reload_urls: HashMap<String, Url> = HashMap::with_capacity(unloaded.len());
+                for (index, label) in unloaded.into_iter().enumerate() {
+                    let target = if index == 0 {
+                        new_url.clone()
+                    } else if let Ok(extra) = sign_in_address_unchecked() {
+                        extra
+                    } else {
+                        new_url.clone()
+                    };
+                    reload_urls.insert(label, target);
+                }
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     for (label, page) in handle.webviews() {
@@ -960,7 +978,8 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
                             continue;
                         }
                         if !is_page_loaded(&label) {
-                            let dest = sign_in_with_route(new_url.clone(), page.url().ok().as_ref(), Some(&previous));
+                            let target = reload_urls.get(&label).cloned().unwrap_or_else(|| new_url.clone());
+                            let dest = sign_in_with_route(target, page.url().ok().as_ref(), Some(&previous));
                             let _ = page.navigate(dest);
                         } else if let Some((_, force)) = reload.as_ref().filter(|(target, _)| target == &label) {
                             reload_page_webview(&page, *force);
@@ -1196,9 +1215,20 @@ fn open_terminal(webview: tauri::Webview, command: Option<String>, cwd: Option<S
     }
 }
 
+fn strip_outer_quotes(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"')) || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+}
+
 fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
     initial.and_then(|raw| {
-        let trimmed = raw.trim();
+        let trimmed = strip_outer_quotes(&raw);
         let expanded = if let Some(rest) = trimmed.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\'])) {
             window_state::user_home().map(|home| home.join(rest.trim_start_matches(['/', '\\'])))
         } else if !trimmed.is_empty() {
@@ -1206,20 +1236,43 @@ fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
         } else {
             None
         };
-        // The Windows picker can't start in a folder written with `/`.
-        let expanded = if cfg!(windows) { expanded.map(|path| PathBuf::from(path.to_string_lossy().replace('/', "\\"))) } else { expanded };
-        expanded.filter(|path| path.is_dir())
+        // The Windows picker can't start in a folder written with `/` or a bare drive letter like `E:`.
+        let mut candidate = if cfg!(windows) {
+            expanded.map(|path| {
+                let mut text = path.to_string_lossy().replace('/', "\\");
+                if text.len() == 2 && text.as_bytes()[0].is_ascii_alphabetic() && text.as_bytes()[1] == b':' {
+                    text.push('\\');
+                }
+                PathBuf::from(text)
+            })
+        } else {
+            expanded
+        }?;
+        // Walk up to the nearest existing directory so an uncreated default (`~/Games`) or a file path opens its parent.
+        loop {
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+            match candidate.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() && parent != candidate => {
+                    candidate = parent.to_path_buf();
+                }
+                _ => return None,
+            }
+        }
     })
 }
 
 fn parse_picked_paths(raw: &str, delimiter: char, trim_trailing_slash: bool) -> Vec<String> {
-    let stripped = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(raw);
+    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let stripped = cleaned.strip_suffix("\r\n").or_else(|| cleaned.strip_suffix('\n')).unwrap_or(cleaned);
     stripped
         .split(delimiter)
         .filter(|entry| !entry.is_empty())
         .map(|entry| {
             if trim_trailing_slash && entry.len() > 1 {
-                entry.trim_end_matches('/').to_owned()
+                let trimmed = entry.trim_end_matches('/');
+                if trimmed.is_empty() { "/".to_owned() } else { trimmed.to_owned() }
             } else {
                 entry.to_owned()
             }
@@ -1304,7 +1357,7 @@ public static class OmgFolderPicker {
     private interface IItem {
         void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr result);
         void GetParent(out IItem parent);
-        void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+        [PreserveSig] int GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
         void GetAttributes(uint mask, out uint attrs);
         void Compare(IItem other, uint hint, out int order);
     }
@@ -1323,6 +1376,18 @@ public static class OmgFolderPicker {
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
     private static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IItem item);
 
+    private static string ReadPath(IItem item, string message) {
+        try {
+            string path;
+            if (item.GetDisplayName(0x80058000u, out path) != 0 || string.IsNullOrEmpty(path)) {
+                throw new InvalidOperationException(message);
+            }
+            return path;
+        } finally {
+            Marshal.ReleaseComObject(item);
+        }
+    }
+
     public static string[] Pick(string initial, bool multiple, long owner) {
         var dialog = (IOpenDialog)new DialogClass();
         try {
@@ -1339,27 +1404,34 @@ public static class OmgFolderPicker {
                     Marshal.ReleaseComObject(start);
                 }
             }
-            if (dialog.Show(new IntPtr(owner)) != 0) return new string[0];
-            var found = new List<string>();
-            IItemArray results;
-            dialog.GetResults(out results);
-            try {
-                uint count;
-                results.GetCount(out count);
-                for (uint i = 0; i < count; i++) {
-                    IItem item;
-                    results.GetItemAt(i, out item);
-                    try {
-                        string path;
-                        item.GetDisplayName(0x80058000u, out path);
-                        if (!string.IsNullOrEmpty(path)) found.Add(path);
-                    } finally {
-                        Marshal.ReleaseComObject(item);
-                    }
-                }
-            } finally {
-                Marshal.ReleaseComObject(results);
+            const int ERROR_CANCELLED = unchecked((int)0x800704C7);
+            int hr = dialog.Show(new IntPtr(owner));
+            if (hr != 0 && hr != ERROR_CANCELLED && owner != 0) {
+                hr = dialog.Show(IntPtr.Zero);
             }
+            if (hr == ERROR_CANCELLED) return new string[0];
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            var found = new List<string>();
+            if (!multiple) {
+                IItem item;
+                dialog.GetResult(out item);
+                found.Add(ReadPath(item, "Choose a regular folder on disk."));
+            } else {
+                IItemArray results;
+                dialog.GetResults(out results);
+                try {
+                    uint count;
+                    results.GetCount(out count);
+                    for (uint i = 0; i < count; i++) {
+                        IItem item;
+                        results.GetItemAt(i, out item);
+                        found.Add(ReadPath(item, "Choose regular folders on disk."));
+                    }
+                } finally {
+                    Marshal.ReleaseComObject(results);
+                }
+            }
+            if (found.Count == 0) throw new InvalidOperationException("Choose a regular folder on disk.");
             return found.ToArray();
         } finally {
             Marshal.ReleaseComObject(dialog);
@@ -1395,29 +1467,43 @@ fn pick_folders_blocking(initial: Option<&Path>, multiple: bool, owner: Option<i
                 return POSIX path of chosen\n\
             end run"
         };
-        let mut command = Command::new("osascript");
-        command.args(["-e", script, "--"]);
-        if let Some(dir) = initial {
-            command.arg(dir);
-        }
-        let output = command.output().map_err(|cause| cause.to_string())?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
-                return Ok(Vec::new());
+        let run = |dir: Option<&Path>| -> Result<Vec<String>, String> {
+            let mut command = Command::new("osascript");
+            command.args(["-e", script, "--"]);
+            if let Some(dir) = dir {
+                command.arg(dir);
             }
-            return Err(stderr.trim().to_owned());
+            let output = command.output().map_err(|cause| cause.to_string())?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
+                    return Ok(Vec::new());
+                }
+                return Err(stderr.trim().to_owned());
+            }
+            Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', true))
+        };
+        match run(initial) {
+            Err(_) if initial.is_some() => run(None),
+            other => other,
         }
-        Ok(parse_picked_paths(&String::from_utf8_lossy(&output.stdout), '\0', true))
     }
     #[cfg(windows)]
     {
-        let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+        // Write UTF-8 (without BOM) straight to redirected stdout so GUI builds without a console handle never fail
+        // `[Console]::OutputEncoding` or fall back to an OEM codepage that corrupts non-ASCII paths.
+        let script = "$ErrorActionPreference = 'Stop'; \
             Add-Type -TypeDefinition $env:OMG_PICK_CS; \
             $multi = $env:OMG_PICK_MULTI -eq '1'; \
             $init = if ($env:OMG_PICK_INITIAL -and (Test-Path -LiteralPath $env:OMG_PICK_INITIAL)) { $env:OMG_PICK_INITIAL } else { '' }; \
-            foreach ($p in [OmgFolderPicker]::Pick($init, $multi, [Int64]$env:OMG_PICK_OWNER)) { [Console]::Out.Write($p); [Console]::Out.Write([char]0) }";
-        let mut command = quiet("powershell.exe");
+            $out = [System.IO.StreamWriter]::new([Console]::OpenStandardOutput(), [System.Text.UTF8Encoding]::new($false)); \
+            foreach ($p in [OmgFolderPicker]::Pick($init, $multi, [Int64]$env:OMG_PICK_OWNER)) { $out.Write($p); $out.Write([char]0) }; \
+            $out.Flush()";
+        let powershell = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+            .filter(|candidate| candidate.is_file())
+            .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+        let mut command = quiet(powershell);
         command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
         command.env("OMG_PICK_CS", WIN_FOLDER_PICKER_CS);
         command.env("OMG_PICK_MULTI", if multiple { "1" } else { "0" });
@@ -1442,7 +1528,8 @@ fn pick_folders_blocking(initial: Option<&Path>, multiple: bool, owner: Option<i
             command.args(["--multiple", "--separator=\x1f"]);
         }
         if let Some(dir) = initial {
-            command.arg(format!("--filename={}/", dir.display()));
+            let text = dir.display().to_string();
+            command.arg(if text.ends_with('/') { format!("--filename={text}") } else { format!("--filename={text}/") });
         }
         let output = command.output().map_err(|cause| cause.to_string())?;
         if !output.status.success() {
@@ -2141,13 +2228,29 @@ fn page_navigation_stays(url: &Url, engine: &Url, main_frame: bool) -> bool {
         || (!main_frame && (loopback(url) || community_game(url)))
 }
 
-fn take_pending_navigate() -> Option<String> {
-    PENDING_NAVIGATE.lock().ok().and_then(|mut guard| guard.take())
+fn take_pending_navigate_for(label: &str) -> Option<String> {
+    let mut guard = PENDING_NAVIGATE.lock().ok()?;
+    let matches = guard.as_ref().is_some_and(|(target, _)| target.as_deref().is_none_or(|wanted| wanted == label));
+    if matches { guard.take().map(|(_, route)| route) } else { None }
+}
+
+fn clear_pending_navigate_for(label: &str) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        if guard.as_ref().is_some_and(|(target, _)| target.as_deref() == Some(label)) {
+            *guard = None;
+        }
+    }
 }
 
 fn queue_pending_navigate(route: String) {
     if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
-        *guard = Some(route);
+        *guard = Some((None, route));
+    }
+}
+
+fn queue_pending_navigate_for(label: String, route: String) {
+    if let Ok(mut guard) = PENDING_NAVIGATE.lock() {
+        *guard = Some((Some(label), route));
     }
 }
 
@@ -2168,6 +2271,9 @@ fn navigate_or_queue(app: &AppHandle, route: &str) {
                     navigate_page(&page, route);
                     return;
                 }
+            } else {
+                queue_pending_navigate_for(existing_label, route.to_owned());
+                return;
             }
         }
     }
@@ -2274,6 +2380,7 @@ fn attach_page_window_events(window: &tauri::WebviewWindow, initial_bounds: Opti
                     map.remove(label);
                 }
             }
+            clear_pending_navigate_for(label);
             clear_last_focused_if(label);
             if !SHOWING_MAIN.load(Ordering::Acquire) {
                 clear_crash_history(label);
@@ -2294,7 +2401,7 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
     let (url, engine) = match address {
         Ok(mut url) => {
             if url.path() == "/login" && !url.query_pairs().any(|(key, _)| key == "then") {
-                if let Some(route) = take_pending_navigate() {
+                if let Some(route) = take_pending_navigate_for(MAIN) {
                     url.query_pairs_mut().append_pair("then", &route);
                 }
             }
@@ -2533,7 +2640,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                 if zoom != 100 {
                     let _ = window.set_zoom(f64::from(zoom) / 100.0);
                 }
-                if let Some(route) = take_pending_navigate() {
+                if let Some(route) = take_pending_navigate_for(window.label()) {
                     navigate_page(window.as_ref(), &route);
                 }
             }
@@ -3643,5 +3750,28 @@ mod tests {
         assert_eq!(sanitize_window_title("  招财猫\n· 推币铺 — OhMyGame  "), "招财猫 · 推币铺 — OhMyGame");
         assert_eq!(sanitize_window_title("   \t\n  "), "OhMyGame");
         assert_eq!(sanitize_window_title(&"a".repeat(250)).chars().count(), 200);
+    }
+
+    #[test]
+    fn parse_picked_paths_strips_bom_and_preserves_root() {
+        assert_eq!(parse_picked_paths("\u{feff}E:\\MyGame\\foo\0E:\\MyGame\\bar\0", '\0', false), vec!["E:\\MyGame\\foo", "E:\\MyGame\\bar"]);
+        assert_eq!(parse_picked_paths("//\n", '\0', true), vec!["/"]);
+    }
+
+    #[test]
+    fn expand_initial_dir_strips_quotes_and_falls_back_to_nearest_parent() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("omg-expand-init-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("archive.zip");
+        std::fs::write(&file, b"zip").unwrap();
+        let missing_child = root.join("not-yet-created").join("nested");
+
+        assert_eq!(expand_initial_dir(Some(format!("\"{}\"", root.display()))), Some(root.clone()));
+        assert_eq!(expand_initial_dir(Some(file.display().to_string())), Some(root.clone()));
+        assert_eq!(expand_initial_dir(Some(missing_child.display().to_string())), Some(root.clone()));
+        assert_eq!(expand_initial_dir(Some("   ".to_owned())), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

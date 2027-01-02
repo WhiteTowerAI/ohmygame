@@ -542,6 +542,10 @@ describe("installing", () => {
     expect(bulkUnlisted.text).not.toContain("All market Skills");
     expect(bulkUnlisted.data).toMatchObject({ updated: [], unlisted: [{ name: "gone-skill", id: "ada/gone-skill" }] });
 
+    // Deleting a market Skill folder from disk while leaving its record in skills.json fails honestly when targeted by name.
+    rmSync(path.join(home, "skills/root-a"), { recursive: true, force: true });
+    await expect(client(temp).run("skill_update", { name: "root-a" })).rejects.toMatchObject({ body: { code: "not_found" } });
+
     await expect(add({ source: "ada/bent" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("didn't download as the market signed it") } });
     // An unsigned Skill isn't in the market: ada/sneaky is taken for a GitHub repository, which there is none of.
     process.env.OMG_GITHUB_API = origin;
@@ -1666,6 +1670,28 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
       expect(readFileSync(path.join(installHome, "skills", "alpha", "SKILL.md"), "utf8")).toContain("Version 1");
       expect(readdirSync(path.join(installHome, "skills")).filter((e) => e.startsWith(".ohmygame-"))).toEqual([]);
     }
+  });
+
+  test("skill_add strips quotes, skips non-skill folders, and preserves uploaded ZIP on failure for retry", async () => {
+    const c = new EngineClient({ url: engine.url, token: engine.token, cwd: game });
+    const src = path.join(temp, "中文技能");
+    skill(src, "zip-retry", "name: zip-retry\ndescription: Retryable skill");
+    const quotedInstall = await c.run("skill_add", { source: `"${src}"` }, { yes: true });
+    expect((quotedInstall.data as { skills: { name: string }[] }).skills.map((s) => s.name)).toEqual(["zip-retry"]);
+
+    // Pack the same skill into <home>/uploads/retry.zip: first install without replace fails with conflict,
+    // keeping the uploaded ZIP intact so retrying with replace succeeds and then removes the upload.
+    const uploads = path.join(home, "uploads");
+    mkdirSync(uploads, { recursive: true });
+    const zipPath = path.join(uploads, "retry.zip");
+    const skillMd = path.join(src, "zip-retry", "SKILL.md");
+    await writeZip(src, [{ path: "zip-retry/SKILL.md", bytes: readFileSync(skillMd).length, source: skillMd }], zipPath);
+    await expect(c.run("skill_add", { source: zipPath }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    expect(existsSync(zipPath)).toBe(true);
+
+    const retried = await c.run("skill_add", { source: zipPath, replace: true }, { yes: true });
+    expect((retried.data as { skills: { name: string }[] }).skills.map((s) => s.name)).toEqual(["zip-retry"]);
+    expect(existsSync(zipPath)).toBe(false);
   });
 });
 

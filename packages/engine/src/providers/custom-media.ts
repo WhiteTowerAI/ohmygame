@@ -8,8 +8,8 @@ import path from "node:path";
 import { crc32 } from "node:zlib";
 import { Type, type TSchema } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
-import { EngineError } from "../core/errors.ts";
-import { netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
+import { classifyDownloadError, EngineError } from "../core/errors.ts";
+import { netFetch, readResponseBytes } from "../core/network.ts";
 import { MAX_PICTURE_BYTES, readReferencePictures } from "../generate/codex-image.ts";
 import { pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot, resolveProjectInput } from "../project/paths.ts";
@@ -27,7 +27,7 @@ import {
 
 const MAX_VIDEO = 256 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 5 * 60_000;
-const DOWNLOAD_TIMEOUT_MS = 2 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const VIDEO_MAX_WAIT_MS = 15 * 60_000;
 const VIDEO_POLL_TIMEOUT_MS = 60_000;
 const MAX_POLL_FAILURES = 3;
@@ -161,15 +161,33 @@ async function fetchSafeRemote(
   throw new EngineError("failed", `${label} redirected too many times`);
 }
 
-async function downloadBytes(url: string, baseUrl: string, maxBytes: number, authHeaders: Record<string, string>, signal: AbortSignal, label: string): Promise<Buffer> {
-  const response = await fetchSafeRemote(url, baseUrl, authHeaders, AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]), label);
-  if (!response.ok) throw new EngineError("failed", `Couldn't download from ${label} (HTTP ${response.status})`);
+async function downloadBytes(
+  url: string,
+  baseUrl: string,
+  maxBytes: number,
+  authHeaders: Record<string, string>,
+  callerSignal: AbortSignal,
+  label: string,
+): Promise<Buffer> {
+  const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  const effective = AbortSignal.any([callerSignal, timeout]);
   try {
+    const response = await fetchSafeRemote(url, baseUrl, authHeaders, effective, label);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new EngineError("failed", `Couldn't download from ${label} (HTTP ${response.status})`, {
+        retryable: response.status === 429 || response.status >= 500,
+      });
+    }
     const raw = await readResponseBytes(response, maxBytes, label);
     return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
   } catch (cause) {
-    if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", `File returned by ${label} is too large`);
-    throw cause;
+    throw classifyDownloadError(cause, {
+      target: `from ${label}`,
+      callerSignal,
+      timeoutSignal: timeout,
+      tooLargeMessage: `File returned by ${label} is too large`,
+    });
   }
 }
 
@@ -288,8 +306,9 @@ async function runOpenAiImages(
   refs: { file: string; bytes: Buffer; type: PictureType }[],
   mask: Buffer | undefined,
   secret: string | undefined,
-  signal: AbortSignal,
+  callerSignal: AbortSignal,
 ): Promise<{ bytes: Buffer; type: PictureType }> {
+  const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
   const res = resolution && OPENAI_IMAGE_SIZES[resolution] ? resolution : "1K";
   const ratio = aspectRatio && OPENAI_IMAGE_SIZES[res]![aspectRatio] ? aspectRatio : "1:1";
   const size = OPENAI_IMAGE_SIZES[res]![ratio]!;
@@ -326,7 +345,7 @@ async function runOpenAiImages(
   }
   const body = (await response.json().catch(() => ({}))) as { data?: { b64_json?: unknown; url?: unknown }[]; error?: unknown };
   if (!response.ok) throwProviderHttpError(provider, response.status, body);
-  return decodeImagePayload(body.data?.[0], baseUrl, authHeaders, signal, provider.name);
+  return decodeImagePayload(body.data?.[0], baseUrl, authHeaders, callerSignal, provider.name);
 }
 
 async function runGeminiImages(
@@ -338,8 +357,9 @@ async function runGeminiImages(
   resolution: string | undefined,
   refs: { file: string; bytes: Buffer; type: PictureType }[],
   secret: string | undefined,
-  signal: AbortSignal,
+  callerSignal: AbortSignal,
 ): Promise<{ bytes: Buffer; type: PictureType }> {
+  const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
   const endpoint = geminiGenerateContentUrl(baseUrl, model);
   const googleNative = provider.api === "google-generative-ai" || matchesHostDomain(endpoint, "googleapis.com");
   const headers: Record<string, string> = {
@@ -399,8 +419,9 @@ async function runOpenRouterImages(
   resolution: string | undefined,
   refs: { file: string; bytes: Buffer; type: PictureType }[],
   secret: string | undefined,
-  signal: AbortSignal,
+  callerSignal: AbortSignal,
 ): Promise<{ bytes: Buffer; type: PictureType }> {
+  const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
   const authHeaders: Record<string, string> = secret ? { authorization: `Bearer ${secret}` } : {};
   const response = await netFetch(`${baseUrl}/images`, {
     method: "POST",
@@ -418,7 +439,7 @@ async function runOpenRouterImages(
   });
   const body = (await response.json().catch(() => ({}))) as { data?: { b64_json?: unknown; url?: unknown }[]; error?: unknown };
   if (!response.ok) throwProviderHttpError(provider, response.status, body);
-  return decodeImagePayload(body.data?.[0], baseUrl, authHeaders, signal, provider.name);
+  return decodeImagePayload(body.data?.[0], baseUrl, authHeaders, callerSignal, provider.name);
 }
 
 /** Extracts an image payload (data URI, base64, or URL) from an OpenAI Chat Completions response. */
@@ -470,8 +491,9 @@ async function runOpenAiChatImages(
   resolution: string | undefined,
   refs: { file: string; bytes: Buffer; type: PictureType }[],
   secret: string | undefined,
-  signal: AbortSignal,
+  callerSignal: AbortSignal,
 ): Promise<{ bytes: Buffer; type: PictureType }> {
+  const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
   const authHeaders: Record<string, string> = secret ? { authorization: `Bearer ${secret}` } : {};
   const promptText = [prompt, aspectRatio ? `Aspect ratio: ${aspectRatio}` : undefined, resolution ? `Resolution: ${resolution}` : undefined].filter(Boolean).join("\n");
   const content = refs.length
@@ -499,7 +521,7 @@ async function runOpenAiChatImages(
   if (!response.ok) throwProviderHttpError(provider, response.status, body);
   const extracted = extractChatImageRef(body.choices?.[0]?.message);
   if (!extracted) throw new EngineError("failed", `${provider.name} returned no picture in its chat reply`);
-  return decodeImagePayload(extracted, baseUrl, authHeaders, signal, provider.name);
+  return decodeImagePayload(extracted, baseUrl, authHeaders, callerSignal, provider.name);
 }
 
 function modelChoiceSchema(models: readonly { id: string; name?: string }[]): TSchema {
@@ -615,21 +637,20 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
       const effectiveRes = input.resolution ?? (allowedRes?.length && !allowedRes.includes("1K") ? allowedRes[0] : undefined);
       const baseUrl = (spec.usage.baseUrl ?? provider.url).replace(/\/+$/, "");
       const secret = key();
-      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
       context.progress(`${provider.name} is drawing`);
       let result: { bytes: Buffer; type: PictureType };
       switch (spec.usage.protocol) {
         case "gemini-generate-content":
-          result = await runGeminiImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, signal);
+          result = await runGeminiImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, context.signal);
           break;
         case "openrouter-images":
-          result = await runOpenRouterImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, signal);
+          result = await runOpenRouterImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, context.signal);
           break;
         case "openai-chat-images":
-          result = await runOpenAiChatImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, signal);
+          result = await runOpenAiChatImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, secret, context.signal);
           break;
         default:
-          result = await runOpenAiImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, mask, secret, signal);
+          result = await runOpenAiImages(provider, baseUrl, modelId, input.prompt, effectiveRatio, effectiveRes, refs, mask, secret, context.signal);
           break;
       }
       const file = path.join(root, ".ohmygame", "media", provider.id, `${safeFileSegment(modelId)}-${hashBytes(result.bytes)}.${result.type}`);

@@ -1,7 +1,7 @@
 {
   "name": "voxa3d",
   "displayName": "Voxa3D",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": {"en": "Voxa3D 3D models from a prompt or picture, on your Voxa3D account", "zh-CN": "Voxa3D 用文字或图片生成 3D 模型，使用你的 Voxa3D 账号"},
   "try": [{"en": "Use Voxa3D to create a 3D model of an antique brass camping lantern.", "zh-CN": "用 Voxa3D 制作一个复古黄铜露营灯的 3D 模型。"}],
   "icon": "assets/icon.svg",

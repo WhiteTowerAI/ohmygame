@@ -16,7 +16,9 @@ const HEADERS = {
 };
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const DOWNLOAD_FETCH = { timeoutMs: DOWNLOAD_TIMEOUT_MS, retries: 3 };
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const RECEIPTS_DIR = "pending-tasks";
 const HEX_KEY = /^[0-9a-f]{64}$/;
@@ -203,7 +205,7 @@ export default [
       if (typeof result?.b64_json === "string" && result.b64_json) bytes = Buffer.from(result.b64_json, "base64");
       else if (typeof result?.url === "string" && result.url.startsWith("https://")) {
         const sameOrigin = new URL(result.url).hostname === "openrouter.ai";
-        const file = sameOrigin ? await call(host, result.url, POLL_FETCH) : await host.fetch(result.url, { ...POLL_FETCH, signal: host.signal });
+        const file = sameOrigin ? await call(host, result.url, DOWNLOAD_FETCH) : await host.fetch(result.url, { ...DOWNLOAD_FETCH, signal: host.signal });
         if (!file.ok) throw new Error(`Could not download OpenRouter's picture (HTTP ${file.status})`);
         bytes = await file.arrayBuffer();
       }
@@ -319,7 +321,7 @@ export default [
           }
           host.progress("Downloading");
           // Always from OpenRouter itself, whatever other address it gives, so the plugin needs no other host.
-          const bytes = await (await call(host, `${job}/content`, POLL_FETCH)).arrayBuffer();
+          const bytes = await (await call(host, `${job}/content`, DOWNLOAD_FETCH)).arrayBuffer();
           await host.save(`${id.split("/").pop()}-${Date.now()}.mp4`, bytes);
           await clearReceipt(host, key);
           return { text: `Made it with ${model.name} on OpenRouter:`, data: { model: id, job: jobId } };

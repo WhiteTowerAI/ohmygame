@@ -14,7 +14,7 @@ const BLOCKED = new Set([
 export const rememberedHttpPort = (port?: number): number => (port && !BLOCKED.has(port) ? port : 0);
 
 /** Listens on `port` (0: any free one browsers will open) and gives the port. */
-export async function listenHttp(server: Server, host: string, port = 0): Promise<number> {
+export async function listenHttp(server: Server, host: string, port = 0, onError?: (cause: Error) => void): Promise<number> {
   if (BLOCKED.has(port)) throw new Error(`Browsers won't open port ${port}; choose another.`);
   for (let tries = 0; tries < 10; tries++) {
     const bound = await new Promise<number>((resolve, reject) => {
@@ -23,7 +23,12 @@ export async function listenHttp(server: Server, host: string, port = 0): Promis
         resolve((server.address() as AddressInfo).port);
       });
     });
-    if (!BLOCKED.has(bound)) return bound;
+    if (!BLOCKED.has(bound)) {
+      // Keep an error listener once bound so post-listen socket/network errors never become uncaughtExceptions.
+      if (onError) server.on("error", onError);
+      else if (server.listenerCount("error") === 0) server.on("error", () => {});
+      return bound;
+    }
     await new Promise((closed) => server.close(closed));
   }
   throw new Error("No free port that browsers will open.");
@@ -37,13 +42,13 @@ export const DEFAULT_PORT = 4399;
  * whether to remember it. The page keeps its choices for its address, so the port should stay: one taken only for
  * this run (the remembered one is in use) isn't remembered, and the next start tries the remembered one again.
  */
-export async function listenSteadily(server: Server, host: string, remembered?: number, first = 0): Promise<{ port: number; keep: boolean }> {
+export async function listenSteadily(server: Server, host: string, remembered?: number, first = 0, onError?: (cause: Error) => void): Promise<{ port: number; keep: boolean }> {
   const known = rememberedHttpPort(remembered);
   const wanted = known || rememberedHttpPort(first);
   try {
-    return { port: await listenHttp(server, host, wanted), keep: true };
+    return { port: await listenHttp(server, host, wanted, onError), keep: true };
   } catch (cause) {
     if (!wanted || !["EADDRINUSE", "EACCES"].includes((cause as NodeJS.ErrnoException).code ?? "")) throw cause;
-    return { port: await listenHttp(server, host), keep: !known };
+    return { port: await listenHttp(server, host, 0, onError), keep: !known };
   }
 }

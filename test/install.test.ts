@@ -298,7 +298,7 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     // A failed swap can leave only the backup, with the desktop app still running from it.
     renameSync(place(), old);
     startDesktop(old);
-    expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
+    expect(install("-Uninstall")).toMatchObject({ stderr: "", status: 0, stdout: expect.stringContaining("Removed omg.") });
     expect(existsSync(old)).toBe(false);
     expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
   }, 120_000);

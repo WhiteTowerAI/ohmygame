@@ -1299,7 +1299,7 @@ function ProviderFields({
           />
         );
       })}
-      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom && !hasSettingsPages ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom && !hasSettingsPages && !from?.endpointsSpec ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
     </>
   );
 }
@@ -1606,7 +1606,7 @@ function ProviderDetail({ id }: { id: string }) {
         ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
-      {hasConnectionFields || !hasDeclaredSettingsPages ? (
+      {hasConnectionFields || (!hasDeclaredSettingsPages && !from?.endpointsSpec) ? (
         <Group
           title={t("settings.providerConnection")}
           actions={

@@ -5,7 +5,9 @@
 // or one of them. A collection installs all its Skills; a Skill brings the ones it links to.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
-import { inShell, shellInvoke } from "../appearance.ts";
+import { inShell, pickDesktopFolder } from "../appearance.ts";
+import { useFileDrop } from "../file-drop.ts";
+import { cleanTypedPath } from "../paths.ts";
 import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { allWords, language, t, wordsIn } from "../i18n.ts";
@@ -1312,30 +1314,60 @@ export function MarketCover({ cover, motion, categories, large = false }: { cove
 /** `from`: a GitHub repository's address, or a folder or ZIP on this computer by its path or file picker. */
 export function AddSkill({ from, projects, onClose, onInstalled }: { from: "github" | "computer"; projects: Project[]; onClose: () => void; onInstalled: (name: string, target: Target) => void }) {
   const [source, setSource] = useState("");
+  const [sourcePicked, setSourcePicked] = useState(false);
   const [zipFile, setZipFile] = useState<File>();
   const zipInput = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
   const [place, setPlace] = useState("global");
   const [preview, setPreview] = useState<{ source: string; folder: string; skills: { name: string; description: string; scripts: boolean; replaces: boolean }[] }>();
   const [reviewed, setReviewed] = useState<{ source: string; target: Target }>();
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [failed, setFailed] = useState<GitHubRetryError>();
   const desktop = inShell();
   const choices = projects.filter((project) => isGameProject(project));
   const target: Target = place === "global" ? { scope: "global" } : { scope: "project", root: place };
-  const typed = source.trim();
+  const typed = from !== "computer" ? source.trim() : sourcePicked ? source : cleanTypedPath(source);
   const canContinue = Boolean(typed || (from === "computer" && zipFile));
 
-  const pickFolder = async () => {
-    try {
-      const picked = (await shellInvoke("pick_folder", { initial: typed || null })) as string | null;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useFileDrop(dialogRef, {
+    disabled: from !== "computer" || busy || Boolean(preview),
+    onHover: () => {},
+    onDrop: (entries) => {
+      const picked = entries.find((entry) => entry.dir || /\.zip$/i.test(entry.name));
       if (picked) {
+        setSource(picked.path);
+        setSourcePicked(true);
+        setZipFile(undefined);
+        setFailed(undefined);
+      }
+    },
+  });
+
+  const pickFolder = async () => {
+    if (picking) return;
+    setPicking(true);
+    try {
+      const picked = await pickDesktopFolder(typed || undefined);
+      if (mounted.current && picked) {
         setSource(picked);
+        setSourcePicked(true);
         setZipFile(undefined);
         setFailed(undefined);
       }
     } catch (cause) {
-      setFailed({ error: cause });
+      if (mounted.current) setFailed({ error: cause });
+    } finally {
+      if (mounted.current) setPicking(false);
     }
   };
 
@@ -1353,7 +1385,12 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
         setPreview(data);
         setReviewed({ source: resolvedSource, target: activeTarget });
         setSelectedNames(new Set(data.skills.map((skill) => skill.name)));
-      } else setFailed({ error: cause, retry: () => void review({ source: resolvedSource, target: activeTarget }) });
+      } else {
+        setFailed({
+          error: cause,
+          retry: () => void review(resolvedSource ? { source: resolvedSource, target: activeTarget } : undefined),
+        });
+      }
     }
     setBusy(false);
   };
@@ -1380,9 +1417,11 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
   const chosenSkills = preview ? (selectable ? preview.skills.filter((skill) => selectedNames.has(skill.name)) : preview.skills) : [];
   const replacing = chosenSkills.filter((skill) => skill.replaces);
   const reviewTarget = reviewed?.target ?? target;
+  const reviewProject = reviewTarget.scope === "project" ? choices.find((project) => project.root === reviewTarget.root) : undefined;
   return (
     <Dialog
       open
+      panelRef={dialogRef}
       onClose={() => !busy && onClose()}
       size="sm"
       title={t(from === "github" ? "skills.addFromGitHub" : "skills.addFromComputer")}
@@ -1396,7 +1435,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
               {replacing.length ? t("skillAdd.replace") : chosenSkills.length > 1 ? t("skillAdd.installCount", { count: chosenSkills.length }) : t("skillDiscover.install")}
             </Button>
           ) : (
-            <Button variant="primary" type="submit" form="add-skill" disabled={busy || !canContinue} icon={busy ? <Spinner size="sm" /> : undefined}>
+            <Button variant="primary" type="submit" form="add-skill" disabled={busy || picking || !canContinue} icon={busy ? <Spinner size="sm" /> : undefined}>
               {t("skillAdd.review")}
             </Button>
           )}
@@ -1444,7 +1483,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             <dt>{t("skills.source")}</dt>
             <dd>{zipFile && !typed ? zipFile.name : preview.source}</dd>
             <dt>{t("skillAdd.to")}</dt>
-            <dd>{reviewTarget.scope === "global" ? t("skills.everyProject") : (choices.find((project) => project.root === reviewTarget.root)?.name ?? reviewTarget.root)}</dd>
+            <dd>{reviewTarget.scope === "global" ? t("skills.everyProject") : (reviewProject ? projectDisplayName(reviewProject) : reviewTarget.root)}</dd>
           </dl>
           {replacing.length ? <p className="plugins-note">{t("skillAdd.replaces", { names: replacing.map((skill) => skill.name).join(", ") })}</p> : null}
           {chosenSkills.some((skill) => skill.scripts) ? <p className="plugins-note">{t("skillDiscover.scriptsHint")}</p> : null}
@@ -1468,6 +1507,7 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                   disabled={busy}
                   onChange={(event) => {
                     setSource(event.target.value);
+                    setSourcePicked(false);
                     if (event.target.value.trim()) setZipFile(undefined);
                     setFailed(undefined);
                   }}
@@ -1475,8 +1515,8 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                   spellCheck={false}
                 />
                 {from === "computer" && desktop ? (
-                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy} onClick={() => void pickFolder()}>
-                    {t("plugins.chooseFolder")}
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy || picking} onClick={() => void pickFolder()}>
+                    {t("skillAdd.chooseFolder")}
                   </Button>
                 ) : null}
               </div>
@@ -1487,13 +1527,13 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
             <div className="plugin-file-picker">
               <span className="plugin-file-picker-label">{t("skillAdd.zip")}</span>
               <div className="plugin-file-picker-control">
-                <button className="plugin-file-picker-button" type="button" disabled={busy} onClick={() => zipInput.current?.click()}>
+                <Button size="sm" variant="secondary" disabled={busy || picking} onClick={() => zipInput.current?.click()}>
                   {t("skillAdd.chooseZip")}
-                </button>
+                </Button>
                 <span className={`plugin-file-picker-name${zipFile ? "" : " is-empty"}`}>{zipFile?.name ?? t("skillAdd.noZip")}</span>
                 {zipFile ? (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setZipFile(undefined)}>
-                    {t("plugins.clearKey")}
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setZipFile(undefined); setFailed(undefined); }}>
+                    {t("skillAdd.clearZip")}
                   </Button>
                 ) : null}
               </div>
@@ -1504,9 +1544,10 @@ export function AddSkill({ from, projects, onClose, onInstalled }: { from: "gith
                 hidden
                 onChange={(event) => {
                   const picked = event.target.files?.[0];
-                  if (picked) {
+                  if (picked && /\.zip$/i.test(picked.name)) {
                     setZipFile(picked);
                     setSource("");
+                    setSourcePicked(false);
                     setFailed(undefined);
                   }
                   event.target.value = "";

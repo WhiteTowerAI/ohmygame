@@ -53,7 +53,11 @@ class McpConnection {
     this.#child.once("exit", stopped);
     this.#child.once("close", stopped);
     this.#child.stdin!.on("error", () => {});
-    readRecords(this.#child.stdout!, (record) => this.#handle(record));
+    readRecords(this.#child.stdout!, (record) => this.#handle(record), {
+      onError: (cause) => {
+        console.error(`[${new Date().toISOString()}] ${name} MCP record error: ${cause instanceof Error ? cause.message : String(cause)}`);
+      },
+    });
     this.ready = (async () => {
       const timer = AbortSignal.timeout(START_MS);
       await this.request("initialize", { protocolVersion: PROTOCOL, capabilities: { roots: {} }, clientInfo: { name: "ohmygame", version: "1" } }, timer);

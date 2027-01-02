@@ -515,6 +515,45 @@ describe("the gateway to OhMyGame's models", () => {
     expect(byId.has("veo-3")).toBe(false);
     expect(byId.has("hyper3d-rodin-v2")).toBe(false);
   });
+
+  test("Gateway.relay classifies signal timeouts as unavailable instead of cancelled across fetch and credential waits", async () => {
+    const cfg = new Config(home, { "cloud.url": cloud.url });
+    const acct = makeAccount(FAKE_USER.id);
+    const cc = new CloudClient({ config: cfg, account: acct });
+    const creds = new RelayCredentials({ home, cloud: cc });
+    const gw = new Gateway({
+      home,
+      cloud: cc,
+      credentials: creds,
+      token: "tok",
+      fetch: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new TypeError("terminated")), { once: true });
+        }),
+    });
+    const caller = new AbortController();
+    const timed = AbortSignal.any([caller.signal, AbortSignal.timeout(40)]);
+    await expect(gw.relay("/videos/vid_timeout", { method: "GET" }, timed)).rejects.toMatchObject({
+      code: "unavailable",
+      retryable: true,
+      message: expect.stringMatching(/took too long/i),
+    });
+
+    // Timeout while awaiting relay credential trade (withAbort) also maps to unavailable, not cancelled.
+    creds.forget();
+    const slowCloud = new CloudClient({
+      config: cfg,
+      account: acct,
+      fetch: () => new Promise<Response>(() => {}),
+    });
+    const slowCreds = new RelayCredentials({ home, cloud: slowCloud });
+    const slowGw = new Gateway({ home, cloud: slowCloud, credentials: slowCreds, token: "tok" });
+    await expect(slowGw.relay("/videos/vid_timeout", { method: "GET" }, AbortSignal.timeout(40))).rejects.toMatchObject({
+      code: "unavailable",
+      retryable: true,
+      message: expect.stringMatching(/took too long/i),
+    });
+  });
 });
 
 describe("omg gen on the account: images, cloud 3D, and explicit tombstone errors", () => {
@@ -974,6 +1013,198 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     cloud.cloudJobs.nextStatus = undefined;
     cloud.cloudJobs.nextMessage = undefined;
   }, 30_000);
+
+  test("Cloud 3D download errors and caller cancels preserve receipts for resume without starting a second job", async () => {
+    cloud.relay.models = [VOXA_MODEL];
+    signIn();
+    const root = game();
+    let mode: "reset" | "hang" | "ok" = "reset";
+    let downloadStarted!: () => void;
+    const waitDownloadStarted = new Promise<void>((resolve) => { downloadStarted = resolve; });
+    const progressMessages: string[] = [];
+    engine = await startEngine({
+      home,
+      modules: [projectModule()],
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/cjob_1/result")) {
+          if (mode === "reset") {
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new Uint8Array([0x67, 0x6c]));
+                  controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+                },
+              }),
+              { status: 200, headers: { "content-type": "model/gltf-binary" } },
+            );
+          }
+          if (mode === "hang") {
+            downloadStarted();
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new Uint8Array([0x67, 0x6c]));
+                  init?.signal?.addEventListener("abort", () => controller.error(new TypeError("terminated")), { once: true });
+                },
+              }),
+              { status: 200, headers: { "content-type": "model/gltf-binary" } },
+            );
+          }
+        }
+        return fetch(input, init);
+      },
+    });
+    await settled("ohmygame_3d", true);
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
+
+    // (a) Mid-stream ECONNRESET classifies as unavailable + retryable and preserves the receipt.
+    await expect(inGame.run("ohmygame_3d", { model: VOXA_MODEL.id, prompt: "lantern" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringMatching(/ECONNRESET.*resume the existing job/i) },
+    });
+    expect(cloud.cloudJobs.created).toHaveLength(1);
+    const receiptsFile = path.join(home, "ohmygame-receipts.json");
+    expect(Object.values(JSON.parse(readFileSync(receiptsFile, "utf8")).receipts)).toMatchObject([{ remoteJobId: "cjob_1" }]);
+
+    // (b) Caller cancel mid-download aborts via context.signal, maps to cancelled, and preserves the receipt.
+    mode = "hang";
+    const started = await inGame.call("ohmygame_3d", { model: VOXA_MODEL.id, prompt: "lantern" }, { wait: 0, yes: true });
+    if (!("job" in started)) throw new Error("expected running job");
+    await waitDownloadStarted;
+    const midJob = ((await inGame.job(started.job.id)) as { job: { progress?: { message?: string } } }).job;
+    if (midJob.progress?.message) progressMessages.push(midJob.progress.message);
+    await inGame.cancel(started.job.id);
+    expect(await inGame.job(started.job.id, 5000)).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    expect(cloud.cloudJobs.created).toHaveLength(1);
+    expect(progressMessages.join("\n")).toContain("Downloading");
+
+    // Re-running resumes cjob_1 and finishes without creating a second job.
+    mode = "ok";
+    const finished = await inGame.run("ohmygame_3d", { model: VOXA_MODEL.id, prompt: "lantern" }, { yes: true });
+    expect(cloud.cloudJobs.created).toHaveLength(1);
+    expect(readFileSync(finished.files![0]!)).toEqual(cloud.cloudJobs.glbBytes);
+    expect(JSON.parse(readFileSync(receiptsFile, "utf8")).receipts).toEqual({});
+  });
+
+  test("video and audio download stream errors, empty bodies, and size caps map to EngineError and preserve video receipts", async () => {
+    cloud.relay.models = [
+      { ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] },
+      AUDIO_MODEL,
+    ];
+    signIn();
+    const root = game();
+    let mode: "reset" | "oversize" | "empty" | "ok" = "reset";
+    let audioMode: "reset" | "oversize" | "ok" = "reset";
+    let directImmediate = false;
+    const original = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (directImmediate && url.endsWith("/videos") && init?.method === "POST") {
+        return Response.json({ status: "completed", url: "https://cdn.invalid/immediate.mp4" });
+      }
+      if (url === "https://cdn.invalid/immediate.mp4") {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([0, 0, 0, 0x20]));
+              controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+            },
+          }),
+          { status: 200, headers: { "content-type": "video/mp4" } },
+        );
+      }
+      if (url.endsWith("/videos/vid_test_1/content")) {
+        if (mode === "reset") {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array([0, 0, 0, 0x20]));
+                controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+              },
+            }),
+            { status: 200, headers: { "content-type": "video/mp4" } },
+          );
+        }
+        if (mode === "oversize") {
+          return new Response(new Uint8Array([1, 2]), {
+            status: 200,
+            headers: { "content-type": "video/mp4", "content-length": String(300 * 1024 * 1024) },
+          });
+        }
+        if (mode === "empty") {
+          return new Response(null, { status: 204 });
+        }
+      }
+      if (url.endsWith("/audio/speech")) {
+        if (audioMode === "reset") {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array([0x52, 0x49]));
+                controller.error(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+              },
+            }),
+            { status: 200, headers: { "content-type": "audio/wav" } },
+          );
+        }
+        if (audioMode === "oversize") {
+          return new Response(new Uint8Array([1, 2]), {
+            status: 200,
+            headers: { "content-type": "audio/wav", "content-length": String(300 * 1024 * 1024) },
+          });
+        }
+      }
+      return original(input, init);
+    });
+    engine = await startEngine({ home, modules: [projectModule()] });
+    await settled("ohmygame_video", true);
+    await settled("ohmygame_audio", true);
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
+    const run = () => inGame.run("ohmygame_video", { model: "video", prompt: "tides" }, { yes: true });
+
+    // Stream reset on /videos/:id/content -> unavailable + retryable, receipt preserved.
+    await expect(run()).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringMatching(/ECONNRESET.*resume the existing job/i) },
+    });
+
+    // Oversized Content-Length on /videos/:id/content -> failed + non-retryable, receipt preserved.
+    mode = "oversize";
+    await expect(run()).rejects.toMatchObject({
+      body: { code: "failed", retryable: false, message: expect.stringContaining("larger than 256 MB") },
+    });
+
+    // Empty 204 response on /videos/:id/content -> unavailable + retryable, receipt preserved (never saves empty file).
+    mode = "empty";
+    await expect(run()).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringMatching(/empty video.*resume the existing job/i) },
+    });
+
+    // Retry succeeds using the preserved receipt without a second POST /videos, then clears the receipt.
+    mode = "ok";
+    const done = await run();
+    expect(done.files?.[0]).toMatch(/\.mp4$/);
+    expect(cloud.relay.seen.filter((s) => s.method === "POST" && s.path === "/videos")).toHaveLength(1);
+    expect(JSON.parse(readFileSync(path.join(home, "ohmygame-receipts.json"), "utf8")).receipts).toEqual({});
+
+    // Immediate direct video URL without a task ID preserves classified download failure (not masked as submission_unknown)
+    // while retaining the protective submission receipt against duplicate charges.
+    directImmediate = true;
+    await expect(inGame.run("ohmygame_video", { model: "video", prompt: "immediate-clip" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringContaining("ECONNRESET") },
+    });
+    expect(Object.values(JSON.parse(readFileSync(path.join(home, "ohmygame-receipts.json"), "utf8")).receipts)).toMatchObject([
+      { submissionId: expect.any(String) },
+    ]);
+    directImmediate = false;
+
+    // Audio stream reset and oversize map cleanly to EngineError.
+    await expect(inGame.run("ohmygame_audio", { model: "seed-audio", prompt: "chime" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "unavailable", retryable: true, message: expect.stringContaining("ECONNRESET") },
+    });
+    audioMode = "oversize";
+    await expect(inGame.run("ohmygame_audio", { model: "seed-audio", prompt: "chime" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "failed", retryable: false, message: expect.stringContaining("larger than 256 MB") },
+    });
+  });
 });
 
 describe("account billing, plans, upgrades/downgrades, and provider toggling", () => {

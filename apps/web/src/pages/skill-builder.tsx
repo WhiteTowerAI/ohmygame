@@ -938,13 +938,14 @@ function AddCollectionSkillDialog({
           <Button variant="ghost" disabled={busy} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button variant="primary" disabled={busy || !valid} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void create()}>
+          <Button variant="primary" type="submit" form="skill-builder-add-skill" disabled={busy || !valid} icon={busy ? <Spinner size="sm" /> : undefined}>
             {t("skillBuilder.addSkillConfirm")}
           </Button>
         </>
       }
     >
       <form
+        id="skill-builder-add-skill"
         className="skill-builder-dialog"
         onSubmit={(event) => {
           event.preventDefault();

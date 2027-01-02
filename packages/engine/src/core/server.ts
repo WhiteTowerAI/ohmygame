@@ -602,6 +602,7 @@ export function createEngineServer(options: ServerOptions): Server {
       "content-type": "text/event-stream",
       "cache-control": "no-store",
       connection: "keep-alive",
+      "x-accel-buffering": "no",
       [EVENTS_BOOT_HEADER]: options.events.boot,
       [EVENTS_OLDEST_HEADER]: String(options.events.oldest),
       [EVENTS_LATEST_HEADER]: String(options.events.latest),
@@ -691,6 +692,14 @@ export function createEngineServer(options: ServerOptions): Server {
     });
     const history = options.events.since(since);
     void (async () => {
+      // Emit a comment frame on empty replay so proxies and WebViews flush the stream immediately without moving `lastSentId`.
+      if (!history.length) {
+        if (!safeWrite(": connected\n\n")) {
+          if (closed) return;
+          await waitDrain();
+          if (closed) return;
+        }
+      }
       let lastSentId = since;
       const sendBatch = async (batch: readonly { id: number; type: string }[]) => {
         for (const event of batch) {
@@ -720,7 +729,10 @@ export function createEngineServer(options: ServerOptions): Server {
         if (!closed) options.onActivity?.();
       }, HEARTBEAT_MS);
       heartbeat.unref();
-    })();
+    })().catch(() => {
+      cleanup();
+      response.destroy();
+    });
   }
 }
 

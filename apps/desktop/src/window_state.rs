@@ -120,9 +120,18 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
-/// The person's own folder: `HOME`, or `USERPROFILE` on Windows.
+/// The person's own folder: `HOME`, or `USERPROFILE` on Windows (avoiding POSIX-style Git Bash `HOME` like `/c/Users/...`).
 pub fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
+    #[cfg(windows)]
+    if let Some(ref candidate) = home {
+        if candidate.to_string_lossy().starts_with('/') {
+            if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+                return Some(PathBuf::from(profile));
+            }
+        }
+    }
+    home.or_else(|| std::env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// Default engine data directory (`~/.ohmygame`).
@@ -234,7 +243,18 @@ pub fn save_bounds_to(path: &Path, bounds: &WindowBounds) {
 /// Offset in logical pixels when cascading an additional desktop window from the active one.
 const CASCADE_STEP_LOGICAL: f64 = 28.0;
 
-/// Computes cascaded bounds for an additional window relative to `anchor`, keeping it inside an available monitor.
+/// True when `bounds` fits completely inside `area` (used for cascading new windows so edges and titlebar controls never clip off-screen).
+fn contained_in_area(bounds: &WindowBounds, area: WorkArea) -> bool {
+    let x = i64::from(bounds.x);
+    let y = i64::from(bounds.y);
+    let right = x + i64::from(bounds.width);
+    let bottom = y + i64::from(bounds.height);
+    let area_right = i64::from(area.x) + i64::from(area.width);
+    let area_bottom = i64::from(area.y) + i64::from(area.height);
+    x >= i64::from(area.x) && y >= i64::from(area.y) && right <= area_right && bottom <= area_bottom
+}
+
+/// Computes cascaded bounds for an additional window relative to `anchor`, keeping it completely inside an available monitor's work area.
 pub fn cascade_from(anchor: WindowBounds, scale: f64, areas: &[WorkArea]) -> WindowBounds {
     let step = (CASCADE_STEP_LOGICAL * scale.max(0.5)).round() as i32;
     let candidate = WindowBounds {
@@ -244,7 +264,7 @@ pub fn cascade_from(anchor: WindowBounds, scale: f64, areas: &[WorkArea]) -> Win
         height: anchor.height,
         maximized: false,
     };
-    if areas.is_empty() || fits_any_monitor(&candidate, areas) {
+    if areas.is_empty() || areas.iter().any(|area| contained_in_area(&candidate, *area)) {
         return candidate;
     }
     let anchor_area = areas
@@ -257,15 +277,22 @@ pub fn cascade_from(anchor: WindowBounds, scale: f64, areas: &[WorkArea]) -> Win
         .copied()
         .or_else(|| areas.first().copied());
     if let Some(area) = anchor_area {
-        let wrapped = WindowBounds {
-            x: area.x.saturating_add(step),
-            y: area.y.saturating_add(step),
-            width: anchor.width.min(area.width),
-            height: anchor.height.min(area.height),
-            maximized: false,
-        };
-        if fits_any_monitor(&wrapped, areas) {
-            return wrapped;
+        let step_u = step.max(0) as u32;
+        let max_w = area.width.saturating_sub(step_u);
+        let max_h = area.height.saturating_sub(step_u);
+        let min_w = (MIN_WIDTH_LOGICAL * area.scale.max(0.5)).round() as u32;
+        let min_h = (MIN_HEIGHT_LOGICAL * area.scale.max(0.5)).round() as u32;
+        if max_w >= min_w && max_h >= min_h {
+            let wrapped = WindowBounds {
+                x: area.x.saturating_add(step),
+                y: area.y.saturating_add(step),
+                width: anchor.width.min(max_w),
+                height: anchor.height.min(max_h),
+                maximized: false,
+            };
+            if contained_in_area(&wrapped, area) {
+                return wrapped;
+            }
         }
         return default_bounds(area);
     }
@@ -276,6 +303,19 @@ pub fn cascade_from(anchor: WindowBounds, scale: f64, areas: &[WorkArea]) -> Win
 pub fn resolve_cascaded_bounds(app: &AppHandle, anchor: Option<&tauri::Window>, smoke: bool) -> WindowBounds {
     let (_, all) = monitor_work_areas(app);
     if let Some(window) = anchor {
+        if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+            if let Ok(Some(monitor)) = window.current_monitor() {
+                let area = monitor.work_area();
+                return default_bounds(WorkArea {
+                    x: area.position.x,
+                    y: area.position.y,
+                    width: area.size.width,
+                    height: area.size.height,
+                    scale: monitor.scale_factor().max(0.5),
+                });
+            }
+            return resolve_initial_bounds(app, smoke);
+        }
         if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
             let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
             let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
@@ -558,12 +598,22 @@ mod tests {
         let first = WindowBounds { x: 100, y: 60, width: 1000, height: 700, maximized: false };
         let second = cascade_from(first, 1.0, &monitors);
         assert_eq!(second, WindowBounds { x: 128, y: 88, width: 1000, height: 700, maximized: false });
+        assert!(contained_in_area(&second, monitors[0]));
 
-        // Near the bottom edge, cascading wraps cleanly near the top-left of the work area.
+        // Near the bottom or right edge (including a full-area anchor), cascading wraps cleanly inside the work area
+        // without pushing right-edge window controls off-screen.
         let near_bottom = WindowBounds { x: 200, y: 860, width: 1000, height: 700, maximized: false };
         let wrapped = cascade_from(near_bottom, 1.0, &monitors);
-        assert!(fits_any_monitor(&wrapped, &monitors));
+        assert!(contained_in_area(&wrapped, monitors[0]));
         assert_eq!(wrapped.x, 28);
         assert_eq!(wrapped.y, 53);
+
+        let full_area = WindowBounds { x: 0, y: 25, width: 1440, height: 875, maximized: false };
+        let clamped = cascade_from(full_area, 1.0, &monitors);
+        assert!(contained_in_area(&clamped, monitors[0]));
+        assert_eq!(clamped.x, 28);
+        assert_eq!(clamped.y, 53);
+        assert_eq!(clamped.width, 1412);
+        assert_eq!(clamped.height, 847);
     }
 }

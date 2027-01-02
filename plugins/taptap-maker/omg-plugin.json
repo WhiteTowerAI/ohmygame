@@ -1,7 +1,7 @@
 {
   "name": "taptap-maker",
   "displayName": "TapTap Maker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minAppVersion": "0.0.0-beta.6.1",
   "description": {"en": "Build, preview, and package TapTap Maker games (UrhoX and Lua) with @taptap/maker-mcp", "zh-CN": "用官方 @taptap/maker-mcp 开发、预览并构建 TapTap Maker（UrhoX / Lua）游戏"},
   "about": {

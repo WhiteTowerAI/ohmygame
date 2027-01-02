@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData } from "../packages/protocol/src/index.ts";
+import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData, type CanvasChangedEvent, type EngineEvent, type JobFinishedEvent } from "../packages/protocol/src/index.ts";
 import { canvasModule, generateModule, pluginsModule, projectModule, providerKeys, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
 import { classifyFailure, sealedAntigravityImageSettings } from "../packages/engine/src/generate/antigravity-image.ts";
 import { sealedCodexImageConfig } from "../packages/engine/src/generate/codex-image.ts";
@@ -17,6 +17,7 @@ import { customImageEntry, customVideoEntry } from "../packages/engine/src/provi
 import { cleanModelConfig, mergeModelConfigs } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
+import { readBoard, writeBoard } from "../packages/engine/src/canvas/store.ts";
 import { fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
@@ -1024,6 +1025,17 @@ export default [{
           res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data" }).end();
           return;
         }
+        if (reqUrl.pathname === "/files/reset") {
+          res.writeHead(200, { "content-type": "image/png", "content-length": "1000" });
+          res.flushHeaders();
+          res.write(Buffer.from([1, 2, 3]), () => res.destroy());
+          return;
+        }
+        if (reqUrl.pathname === "/files/oversize") {
+          res.writeHead(200, { "content-type": "image/png", "content-length": String(100 * 1024 * 1024) });
+          res.end();
+          return;
+        }
         res.setHeader("content-type", "application/json");
         if (reqUrl.pathname === "/v1/chat/completions") {
           if (body.includes("wrapped-data-uri")) {
@@ -1042,6 +1054,14 @@ export default [{
         if (reqUrl.pathname === "/v1/images/generations") {
           if (body.includes("redirect-ssrf")) {
             res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/redirect` }] }));
+            return;
+          }
+          if (body.includes("stream-reset")) {
+            res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/reset` }] }));
+            return;
+          }
+          if (body.includes("stream-oversize")) {
+            res.end(JSON.stringify({ data: [{ url: `${badOrigin}/files/oversize` }] }));
             return;
           }
           res.end(JSON.stringify({ data: [{ url: "http://169.254.169.254/latest/meta-data" }] }));
@@ -1080,6 +1100,12 @@ export default [{
         });
         await expect(client().run("gen_video", { prompt: "poll-redirect-ssrf", model: "guard-relay/ssrf-vid" })).rejects.toMatchObject({
           body: { code: "failed", message: expect.stringContaining("invalid download URL") },
+        });
+        await expect(client().run("gen_image", { prompt: "stream-reset", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "unavailable", retryable: true, message: expect.stringContaining("Couldn't download from Guard Relay") },
+        });
+        await expect(client().run("gen_image", { prompt: "stream-oversize", model: "guard-relay/ssrf-img" })).rejects.toMatchObject({
+          body: { code: "failed", retryable: false, message: expect.stringContaining("too large") },
         });
       } finally {
         badServer.close();
@@ -1849,6 +1875,238 @@ describe("on the canvas", () => {
       code: "conflict",
       message: expect.stringContaining("changed from pics/sketch"),
     });
+  });
+
+  test("gen_image and canvas_gen emit board-scoped canvas.changed across run lifecycle without canvas_board watch", async () => {
+    await start();
+    // Subscribe to the live event stream without ever calling `canvas_board` (so `CanvasWatch` is never started).
+    const events: CanvasChangedEvent[] = [];
+    const finishedJobs = new Map<string, JobFinishedEvent>();
+    const streamController = new AbortController();
+    let streamOpened!: () => void;
+    const opened = new Promise<void>((resolve) => (streamOpened = resolve));
+    const listening = (async () => {
+      try {
+        for await (const event of client().events({
+          signal: streamController.signal,
+          onOpen: () => streamOpened(),
+        }) as AsyncIterable<EngineEvent>) {
+          if (event.type === "canvas.changed") events.push(event.data as CanvasChangedEvent);
+          else if (event.type === "job.finished") {
+            const finished = event.data as JobFinishedEvent;
+            finishedJobs.set(finished.id, finished);
+          }
+        }
+      } catch {
+        // Stream aborted on cleanup.
+      }
+    })();
+
+    const waitFor = async (predicate: () => boolean, label: string) => {
+      for (let attempt = 0; attempt < 400; attempt++) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`Timed out waiting for ${label}`);
+    };
+
+    try {
+      await opened;
+
+      let enteredGate!: () => void;
+      let releaseGate!: () => void;
+      let gateEntered = new Promise<void>((resolve) => (enteredGate = resolve));
+      let gateReleased = new Promise<void>((resolve) => (releaseGate = resolve));
+      const resetGate = () => {
+        gateEntered = new Promise<void>((resolve) => (enteredGate = resolve));
+        gateReleased = new Promise<void>((resolve) => (releaseGate = resolve));
+      };
+
+      let outCount = 0;
+      engine!.catalog.register(
+        defineEntry({
+          name: "pics_gated",
+          command: ["pics", "gated"],
+          summary: "Gated image provider for lifecycle event tests",
+          risk: "paid",
+          scope: "project",
+          provides: "image",
+          input: { type: "object", properties: { prompt: { type: "string", minLength: 1 } }, required: ["prompt"] } as never,
+          async run(input, ctx) {
+            const prompt = (input as { prompt: string }).prompt;
+            enteredGate();
+            if (prompt === "gate-cancel") {
+              await new Promise<void>((resolve) => {
+                if (ctx.signal.aborted) resolve();
+                else ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+              throw new EngineError("cancelled", "Cancelled");
+            }
+            await gateReleased;
+            if (prompt === "gate-fail") throw new EngineError("failed", "provider boom");
+            if (prompt === "gate-empty") return { text: "no file" };
+            const out = path.join(game, `.ohmygame/media/plugins/pics/gated-${++outCount}.png`);
+            mkdirSync(path.dirname(out), { recursive: true });
+            await writePicture(out, sprite());
+            return { text: "gated ok", files: [out] };
+          },
+        }),
+      );
+
+      // 1. `gen_image` emits `canvas.changed` on start (while provider is still running) and again on completion.
+      const genPromise = client().run("gen_image", { prompt: "gate-success", model: "pics/gated" });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "gen_image start canvas.changed");
+      const boardId = (json(".ohmygame/canvas/index.json") as { boards: { id: string }[] }).boards[0]!.id;
+      expect(events).toEqual([{ project: game, board: boardId }]);
+      releaseGate();
+      await genPromise;
+      await waitFor(() => events.length >= 2, "gen_image finish canvas.changed");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // Seed nodes directly on disk via `writeBoard` so `CanvasWatch` is never started by any `canvas_*` RPC.
+      const board = await readBoard(game, boardId);
+      await writeBoard(game, boardId, {
+        ...board,
+        nodes: [
+          ...board.nodes,
+          { id: "n-ok", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-success", model: { provider: "pics", id: "gated" } } },
+          { id: "n-fail", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-fail", model: { provider: "pics", id: "gated" } } },
+          { id: "n-empty", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-empty", model: { provider: "pics", id: "gated" } } },
+          { id: "n-cancel", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "gate-cancel", model: { provider: "pics", id: "gated" } } },
+          { id: "n-preflight", type: "image", x: 0, y: 0, width: 240, height: 240, data: { prompt: "", model: { provider: "pics", id: "gated" } } },
+        ],
+      });
+
+      // 2. `canvas_gen` success emits on start and completion.
+      events.length = 0;
+      resetGate();
+      const okPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-ok"] });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen ok start");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+      releaseGate();
+      await okPromise;
+      await waitFor(() => events.length >= 2, "canvas_gen ok finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // 3. `canvas_gen` provider failure emits on start and failure.
+      events.length = 0;
+      resetGate();
+      const failPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-fail"] });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen fail start");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+      releaseGate();
+      await expect(failPromise).rejects.toMatchObject({ body: { code: "failed" } });
+      await waitFor(() => events.length >= 2, "canvas_gen fail finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // 4. `canvas_gen` missing-file exit emits on start and failure.
+      events.length = 0;
+      resetGate();
+      const emptyPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-empty"] });
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen empty start");
+      releaseGate();
+      await expect(emptyPromise).rejects.toMatchObject({ body: { code: "failed" } });
+      await waitFor(() => events.length >= 2, "canvas_gen empty finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+
+      // 5. `canvas_gen` pre-flight failure emits once when node is idle.
+      events.length = 0;
+      await expect(client().run("canvas_gen", { board: boardId, nodes: ["n-preflight"] })).rejects.toMatchObject({ body: { code: "failed" } });
+      await waitFor(() => events.length >= 1, "canvas_gen preflight failure");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+
+      // 6. `canvas_gen` cancellation emits on start and cancel, and a concurrent pre-flight failure on the
+      //    already-running node does NOT emit a spurious `canvas.changed` or overwrite the active run.
+      events.length = 0;
+      resetGate();
+      const started = await client().call("canvas_gen", { board: boardId, nodes: ["n-cancel"] }, { wait: 0, yes: true });
+      if (!("job" in started)) throw new Error("expected running job");
+      await gateEntered;
+      await waitFor(() => events.length >= 1, "canvas_gen cancel start");
+      expect(events).toEqual([{ project: game, board: boardId }]);
+
+      // Make the running node fail pre-flight validation on a second concurrent submission without starting `CanvasWatch`.
+      const boardBeforePreflight = await readBoard(game, boardId);
+      await writeBoard(game, boardId, {
+        ...boardBeforePreflight,
+        nodes: boardBeforePreflight.nodes.map((node) =>
+          node.id === "n-cancel" ? { ...node, data: { ...node.data, prompt: "" } } : node,
+        ),
+      });
+      const conflictingPreflight = await client().call("canvas_gen", { board: boardId, nodes: ["n-cancel"], force: true }, { wait: 0, yes: true });
+      if ("job" in conflictingPreflight) {
+        await waitFor(() => finishedJobs.has(conflictingPreflight.job.id), "conflicting preflight job.finished");
+        expect(finishedJobs.get(conflictingPreflight.job.id)?.status).toBe("failed");
+      } else {
+        expect("error" in conflictingPreflight).toBe(true);
+      }
+      // Strict FIFO SSE ordering guarantees any spurious pre-flight `canvas.changed` would have arrived before `job.finished`.
+      expect(events).toEqual([{ project: game, board: boardId }]);
+
+      await client().cancel(started.job.id);
+      await waitFor(() => events.length >= 2 && finishedJobs.has(started.job.id), "canvas_gen cancel finish");
+      expect(events).toEqual([
+        { project: game, board: boardId },
+        { project: game, board: boardId },
+      ]);
+      const cancelJobs = readdirSync(path.join(game, ".ohmygame/jobs"))
+        .filter((name) => name.endsWith(".json"))
+        .map((name) => json(`.ohmygame/jobs/${name}`) as { context?: { nodeId?: string }; status?: string })
+        .filter((job) => job.context?.nodeId === "n-cancel");
+      expect(cancelJobs).toHaveLength(1);
+      expect(cancelJobs[0]!.status).toBe("cancelled");
+
+      // 7. Asset attachment failure inside `finishRun` emits `canvas.changed` once on start and once after recording
+      //    the attach-error fallback (never twice for the failed attach attempt + fallback).
+      const assetsFile = path.join(game, ".ohmygame/assets.json");
+      const savedAssets = readFileSync(assetsFile, "utf8");
+      try {
+        events.length = 0;
+        resetGate();
+        const attachFailPromise = client().run("canvas_gen", { board: boardId, nodes: ["n-ok"], force: true });
+        await gateEntered;
+        await waitFor(() => events.length >= 1, "canvas_gen attach-error start");
+        expect(events).toEqual([{ project: game, board: boardId }]);
+        // Corrupt assets.json after `startRun` so `finishRun`'s `registerAsset` fails while attaching the generated file.
+        writeFileSync(assetsFile, JSON.stringify({ version: 99, assets: {} }));
+        releaseGate();
+        await expect(attachFailPromise).rejects.toMatchObject({
+          body: { code: "failed", message: expect.stringContaining("could not attach it to canvas") },
+        });
+        await waitFor(() => events.length >= 2, "canvas_gen attach-error finish");
+        expect(events).toEqual([
+          { project: game, board: boardId },
+          { project: game, board: boardId },
+        ]);
+        const okJobs = readdirSync(path.join(game, ".ohmygame/jobs"))
+          .filter((name) => name.endsWith(".json"))
+          .map((name) => json(`.ohmygame/jobs/${name}`) as { context?: { nodeId?: string }; status?: string; error?: string; createdAt?: string })
+          .filter((job) => job.context?.nodeId === "n-ok")
+          .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+        expect(okJobs[0]).toMatchObject({ status: "failed", error: expect.stringContaining("could not attach it to canvas") });
+      } finally {
+        writeFileSync(assetsFile, savedAssets);
+      }
+    } finally {
+      streamController.abort();
+      await listening;
+    }
   });
 
   test("customImageEntry emits per-model allOf constraints and models prints per-model capabilities", async () => {

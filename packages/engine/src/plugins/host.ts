@@ -112,7 +112,7 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
         ...(spec.label ? { label: spec.label } : {}),
         url: spec.url,
         origin,
-        hasSecret: Boolean(pluginKeys?.[endpointSecretKey(id)]),
+        hasSecret: Boolean(pluginKeys?.[endpointSecretKey(id, origin)]),
       });
     }
     return out;
@@ -196,9 +196,9 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
       });
     const fillHeader = (text: string) =>
       fill(text).replace(ENDPOINT_PLACEHOLDER, (_, id: string) => {
-        const value = secrets[endpointSecretKey(id)];
+        const ep = endpointById.get(id);
+        const value = ep ? secrets[endpointSecretKey(id, ep.origin)] : undefined;
         if (!value) {
-          const ep = endpointById.get(id);
           throw new EngineError("auth_required", `Plugin ${name} endpoint "${id}" has no saved secret.`, {
             next: `omg plugin endpoint set ${name} ${id} --url ${ep?.url ?? "https://..."} --secret <value>`,
           });
@@ -236,7 +236,10 @@ export function pluginHost({ home, catalog, ask, readKeys, readEndpoints, allows
         let body = initialBody;
         const usedSecretValues = [
           ...[...used].map((key) => secrets[key]),
-          ...[...usedEndpoints].map((id) => secrets[endpointSecretKey(id)]),
+          ...[...usedEndpoints].map((id) => {
+            const ep = endpointById.get(id);
+            return ep ? secrets[endpointSecretKey(id, ep.origin)] : undefined;
+          }),
         ];
         const needles = [...new Set(usedSecretValues.flatMap((raw) => {
           if (!raw || raw.length < 4) return [];
@@ -625,6 +628,37 @@ export function withDefaults(schema: Record<string, unknown>, value: unknown): u
   for (const [key, property] of Object.entries(properties)) {
     const next = withDefaults(property, filled[key]);
     if (next !== undefined) filled[key] = next;
+  }
+  const allOf = schema.allOf;
+  if (Array.isArray(allOf)) {
+    const forbidden = new Set<string>();
+    const branchDefaults: Record<string, Record<string, unknown>> = {};
+    for (const part of allOf) {
+      if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+      const clause = part as {
+        if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }>; required?: string[] };
+        then?: { properties?: Record<string, Record<string, unknown> | false>; not?: { required?: string[] } };
+        else?: { properties?: Record<string, Record<string, unknown> | false>; not?: { required?: string[] } };
+      };
+      const when = clause.if?.properties;
+      if (!when || Object.keys(when).join() !== "model") continue;
+      const model = filled.model;
+      const matches =
+        model !== undefined &&
+        (when.model!.const !== undefined ? when.model!.const === model : Boolean(when.model!.enum?.includes(model)));
+      const branch = matches ? clause.then : clause.else;
+      if (!branch) continue;
+      for (const key of branch.not?.required ?? []) forbidden.add(key);
+      for (const [key, prop] of Object.entries(branch.properties ?? {})) {
+        if (prop === false) forbidden.add(key);
+        else if (prop && typeof prop === "object" && !Array.isArray(prop)) branchDefaults[key] = prop;
+      }
+    }
+    for (const [key, prop] of Object.entries(branchDefaults)) {
+      if (forbidden.has(key) || filled[key] !== undefined) continue;
+      const next = withDefaults(prop, filled[key]);
+      if (next !== undefined) filled[key] = next;
+    }
   }
   return filled;
 }

@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { claudePath, codexPath, defineEntry, EngineRunningError, EntryCatalog, flagName, previewModule, projectModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { cleanUserPath, userHome } from "../packages/engine/src/core/relative.ts";
 import { re2PatternProblem, schemaPatternProblem } from "../packages/engine/src/core/catalog.ts";
 import { isValidRepositoryName, REPOSITORY_NAME_PATTERN } from "../packages/engine/src/github/commit.ts";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
@@ -15,6 +16,7 @@ import { connectLocal } from "../packages/client/src/node.ts";
 import { compareVersion, type CallResponse, type Catalog, type Endpoint, type EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
+import { listenHttp } from "../packages/engine/src/core/listen.ts";
 import { EventLog } from "../packages/engine/src/core/events.ts";
 import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
@@ -462,6 +464,83 @@ describe("events", () => {
       await expect.poll(() => events.subscriberCount, { timeout: 2_000 }).toBe(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test("empty SSE replay flushes an immediate comment frame with x-accel-buffering: no without advancing cursor", async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5_000);
+    try {
+      await call("test_echo", { message: "seed" });
+      const headProbe = await fetch(`${engine.url}/v1/catalog`, { headers: { authorization: `Bearer ${engine.token}` } });
+      const latest = Number(headProbe.headers.get("x-omg-latest"));
+      expect(Number.isInteger(latest) && latest > 0).toBe(true);
+
+      const response = await fetch(`${engine.url}/v1/events?since=${latest}`, {
+        headers: { authorization: `Bearer ${engine.token}` },
+        signal: controller.signal,
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-accel-buffering")).toBe("no");
+      expect(Number(response.headers.get("x-omg-latest"))).toBe(latest);
+
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      const nextFrame = async (): Promise<string> => {
+        for (;;) {
+          const cut = buf.indexOf("\n\n");
+          if (cut !== -1) {
+            const frame = buf.slice(0, cut);
+            buf = buf.slice(cut + 2);
+            return frame;
+          }
+          const { done, value } = await reader.read();
+          if (done) throw new Error("SSE stream closed before next frame");
+          buf += decoder.decode(value, { stream: true });
+        }
+      };
+
+      const firstFrame = await nextFrame();
+      expect(firstFrame.startsWith(":")).toBe(true);
+      expect(firstFrame).not.toContain("id:");
+      expect(firstFrame).not.toContain("event:");
+      expect(firstFrame).not.toContain("data:");
+
+      // Emitting a live event must start cleanly at `latest + 1` (the comment frame did not move the cursor).
+      await call("config_set", { key: "telemetry.enabled", value: "off" });
+      const frames: string[] = [];
+      for (;;) {
+        const frame = await nextFrame();
+        if (frame.startsWith(":")) continue;
+        frames.push(frame);
+        if (frame.includes("event: config.changed")) break;
+      }
+      expect(frames[0]).toContain(`id: ${latest + 1}\n`);
+      expect(frames.some((frame) => frame.includes("event: config.changed"))).toBe(true);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+
+    // Disconnecting immediately after an empty-replay comment frame leaves zero leaked EventLog subscribers.
+    const isolatedEvents = new EventLog();
+    const isolatedServer = createEngineServer({ catalog: new EntryCatalog("test"), jobs: new Jobs(isolatedEvents), events: isolatedEvents, token: "empty-sse", home });
+    await new Promise<void>((resolve) => isolatedServer.listen(0, "127.0.0.1", resolve));
+    const isolatedPort = (isolatedServer.address() as AddressInfo).port;
+    const isolatedAbort = new AbortController();
+    try {
+      const res = await fetch(`http://127.0.0.1:${isolatedPort}/v1/events?since=0`, {
+        headers: { authorization: "Bearer empty-sse" },
+        signal: isolatedAbort.signal,
+      });
+      const firstChunk = new TextDecoder().decode((await res.body!.getReader().read()).value);
+      expect(firstChunk).toContain(": connected\n\n");
+      isolatedAbort.abort();
+      await expect.poll(() => isolatedEvents.subscriberCount, { timeout: 2_000 }).toBe(0);
+    } finally {
+      isolatedAbort.abort();
+      await new Promise<void>((resolve) => isolatedServer.close(() => resolve()));
     }
   });
 });
@@ -1111,6 +1190,27 @@ describe("program lookup", () => {
       mkdirSync(customPath);
       const custom = await execProgram(wrapper, [], { cwd: home, env: { ...process.env, PATH: customPath } });
       expect(custom.code).not.toBe(0);
+
+      // A degraded `-lc` fallback after an interactive `-ilc` failure must keep the good interactive PATH intact and retry quickly (not lock out for 5 min).
+      const degradedZsh = path.join(shellDir, "bash");
+      writeFileSync(
+        degradedZsh,
+        `#!/bin/sh\ncase "$1" in\n  -ilc) exit 1 ;;\n  -lc) PATH="/usr/bin:/bin"; export PATH; shift; /bin/sh -c "$1" ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      process.env.SHELL = degradedZsh;
+      await refreshUserPath({ force: true });
+      expect(onPath("omg-probe-tool")).toBe(tool);
+      const baseNow = performance.now();
+      const nowSpy = vi.spyOn(performance, "now").mockReturnValue(baseNow + 20_000);
+      try {
+        const retried = refreshUserPath();
+        expect(retried).toBeDefined();
+        await retried;
+      } finally {
+        nowSpy.mockRestore();
+      }
+      expect(onPath("omg-probe-tool")).toBe(tool);
     } finally {
       if (savedPath === undefined) delete process.env.PATH;
       else process.env.PATH = savedPath;
@@ -1160,6 +1260,19 @@ describe("reliability and boundary hardening", () => {
     events.subscribe((event) => received.push(event.id));
     expect(() => events.publish("engine.ready", { ok: true })).not.toThrow();
     expect(received).toEqual([1]);
+  });
+
+  test("listenHttp keeps a persistent error listener after binding so post-bind server errors never crash the process", async () => {
+    const seen: string[] = [];
+    const srv = createServer((_req, res) => res.end("ok"));
+    try {
+      const port = await listenHttp(srv, "127.0.0.1", 0, (cause) => seen.push(cause.message));
+      expect(port).toBeGreaterThan(0);
+      expect(() => srv.emit("error", new Error("transient socket drop"))).not.toThrow();
+      expect(seen).toEqual(["transient socket drop"]);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 
   test("Jobs.wait wakes up immediately when a slow job is cancelled", async () => {
@@ -1625,6 +1738,24 @@ describe("reliability and boundary hardening", () => {
       }
     }
   }, 15_000);
+
+  test("runProgram sanitizes ANSI escapes and credentials in live progress and flushes EOF once", async () => {
+    const progress: string[] = [];
+    const script = [
+      `process.stdout.write("Step \\x1b[31m1\\x1b[0m https://user:live_secret@proxy.local Bearer live_bearer_123456\\n");`,
+      `process.stdout.write("Done sk-ant-\\x00hidden_live_999");`,
+    ].join("\n");
+    const answer = await runProgram(process.execPath, { program: "node", args: ["-e", script], options: {} }, home, new AbortController().signal, (line) => {
+      progress.push(line);
+    });
+    expect(answer).toMatchObject({ exitCode: 0 });
+    expect(progress.every((line) => !line.includes("\u001b"))).toBe(true);
+    expect(progress.every((line) => !line.includes("live_secret") && !line.includes("live_bearer_123456") && !line.includes("hidden_live_999"))).toBe(true);
+    expect(progress).toEqual([
+      "Step 1 https://user:[redacted]@proxy.local Bearer [redacted]",
+      "Done [redacted]",
+    ]);
+  });
 });
 
 describe("MCP probe, OAuth, and WebSearch hardening", () => {
@@ -2660,6 +2791,133 @@ setTimeout(() => {
       expect(findPluginPrograms(spec, undefined, process.env, process.platform, { firstOnly: true })).toEqual([binA]);
     } finally {
       rmSync(shortDir, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("project_init and project_new validate paths, strip quotes, preserve case-variant metadata, and roll back cleanly", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-import-hardening-")));
+    const engineHome = path.join(dir, "home");
+    const running = await startEngine({ home: engineHome, modules: [projectModule()] });
+    const client = (cwd?: string) => new EngineClient({ url: running.url, token: running.token, ...(cwd ? { cwd } : {}) });
+    try {
+      // Quoted folder path works for project_init.
+      const game = path.join(dir, "my-game");
+      mkdirSync(game);
+      const initResult = await client(`"${game}"`).run("project_init", {});
+      expect((initResult.data as { root: string; created: boolean }).root).toBe(game);
+
+      // Regular file is rejected with invalid_input instead of ENOTDIR 500.
+      const plainFile = path.join(dir, "not-a-folder.txt");
+      writeFileSync(plainFile, "hi");
+      await expect(client(plainFile).run("project_init", {})).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+      // Filesystem root is rejected for both project_init and project_new.
+      const fsRoot = path.parse(dir).root;
+      await expect(client(fsRoot).run("project_init", {})).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      await expect(client(dir).run("project_new", { folder: fsRoot })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+      // Skill Studio internal sandbox cannot be initialized/opened or copied as a standalone project.
+      const sandbox = path.join(dir, "studio", "sandbox");
+      mkdirSync(sandbox, { recursive: true });
+      writeFileSync(path.join(sandbox, "ohmygame.json"), JSON.stringify({ sandbox: true }));
+      await expect(client(sandbox).run("project_init", {})).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      const sandboxCopy = path.join(dir, "sandbox-copy");
+      await expect(client(dir).run("project_new", { folder: sandboxCopy, from: sandbox })).rejects.toMatchObject({
+        body: { code: "invalid_input" },
+      });
+      expect(existsSync(sandboxCopy)).toBe(false);
+
+      // POSIX directories with trailing spaces are preserved verbatim by cleanUserPath instead of redirecting.
+      if (process.platform !== "win32") {
+        const trimmedDir = path.join(dir, "Game");
+        const trailingDir = path.join(dir, "Game ");
+        mkdirSync(trimmedDir);
+        mkdirSync(trailingDir);
+        expect(cleanUserPath(trailingDir)).toBe(trailingDir);
+        expect(cleanUserPath("Game ", dir)).toBe("Game ");
+      }
+
+      // Windows userHome prefers USERPROFILE over POSIX-style Git Bash HOME while keeping Windows HOME overrides.
+      const prevHome = process.env.HOME;
+      const prevProfile = process.env.USERPROFILE;
+      try {
+        process.env.HOME = "/c/Users/Alice";
+        process.env.USERPROFILE = "C:\\Users\\Alice";
+        expect(userHome("win32")).toBe("C:\\Users\\Alice");
+        process.env.HOME = "C:\\Temp\\TestHome";
+        expect(userHome("win32")).toBe("C:\\Temp\\TestHome");
+      } finally {
+        if (prevHome === undefined) delete process.env.HOME;
+        else process.env.HOME = prevHome;
+        if (prevProfile === undefined) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = prevProfile;
+      }
+
+      // project_new --from strips quotes, skips case-variant .ENV, preserves OhMyGame.json, registers non-missing project, and rolls back cleanly.
+      const src = path.join(dir, "src-game");
+      mkdirSync(src);
+      writeFileSync(path.join(src, "index.html"), "<title>OK</title>");
+      writeFileSync(path.join(src, ".ENV"), "SECRET=1");
+      writeFileSync(path.join(src, "OhMyGame.json"), JSON.stringify({ title: "Preserved" }));
+      const dst = path.join(dir, "dst-game");
+      await client(dir).run("project_new", { folder: `"${dst}"`, from: `"${src}"` });
+      expect(existsSync(path.join(dst, ".ENV"))).toBe(false);
+      expect(existsSync(path.join(dst, "ohmygame.json"))).toBe(true);
+      expect(JSON.parse(readFileSync(path.join(dst, "OhMyGame.json"), "utf8"))).toEqual({ title: "Preserved" });
+      const listed = (await client(dir).run("project_list", {})).data as { projects: { root: string; missing?: boolean }[] };
+      const imported = listed.projects.find((each) => each.root === dst);
+      expect(imported).toBeDefined();
+      expect(imported?.missing).toBeFalsy();
+
+      // Share-state deduplication honors cloud origin + publisherId and handles UTF-8 BOM via core/stored.
+      const published = path.join(dir, "published-game");
+      mkdirSync(path.join(published, ".ohmygame"), { recursive: true });
+      writeFileSync(path.join(published, "index.html"), "<title>Pub</title>");
+      writeFileSync(path.join(published, "ohmygame.json"), "{}\n");
+      const shareRecord = { version: 1, cloud: "https://ohmygame.ai", publisherId: "u1", gameId: "g-shared", title: "Pub", url: "https://ohmygame.ai/g/pub", sharedAt: "2027-01-01T00:00:00Z" };
+      writeFileSync(path.join(published, ".ohmygame", "share.json"), `\uFEFF${JSON.stringify(shareRecord)}`);
+      await client(published).run("project_init", {});
+
+      const sameCloudSrc = path.join(dir, "external-same-cloud");
+      mkdirSync(path.join(sameCloudSrc, ".ohmygame"), { recursive: true });
+      writeFileSync(path.join(sameCloudSrc, "index.html"), "<title>Same</title>");
+      writeFileSync(path.join(sameCloudSrc, ".ohmygame", "share.json"), `\uFEFF${JSON.stringify({ ...shareRecord, cloud: "https://www.ohmygame.ai/" })}`);
+      const sameCloudDst = path.join(dir, "imported-same-cloud");
+      await client(dir).run("project_new", { folder: sameCloudDst, from: sameCloudSrc });
+      expect(existsSync(path.join(sameCloudDst, ".ohmygame", "share.json"))).toBe(false);
+
+      const otherCloudSrc = path.join(dir, "external-other-cloud");
+      mkdirSync(path.join(otherCloudSrc, ".ohmygame"), { recursive: true });
+      writeFileSync(path.join(otherCloudSrc, "index.html"), "<title>Other</title>");
+      writeFileSync(path.join(otherCloudSrc, ".ohmygame", "share.json"), JSON.stringify({ ...shareRecord, cloud: "https://staging.example.com" }));
+      const otherCloudDst = path.join(dir, "imported-other-cloud");
+      await client(dir).run("project_new", { folder: otherCloudDst, from: otherCloudSrc });
+      expect(existsSync(path.join(otherCloudDst, ".ohmygame", "share.json"))).toBe(true);
+
+      // Concurrent imports to the same destination serialize so the losing call never deletes the winner's files.
+      const raceDst = path.join(dir, "race-dst");
+      const raceResults = await Promise.allSettled([
+        client(dir).run("project_new", { folder: raceDst, from: src }),
+        client(dir).run("project_new", { folder: raceDst, from: src }),
+      ]);
+      expect(raceResults.filter((r) => r.status === "fulfilled").length).toBe(1);
+      expect(raceResults.filter((r) => r.status === "rejected").length).toBe(1);
+      expect(existsSync(path.join(raceDst, "index.html"))).toBe(true);
+
+      // Failed import removes a newly created destination folder rather than leaving an empty orphan.
+      const brokenDst = path.join(dir, "broken-dst");
+      await expect(client(dir).run("project_new", { folder: brokenDst, from: path.join(dir, "missing.zip") })).rejects.toThrow();
+      expect(existsSync(brokenDst)).toBe(false);
+
+      // Symlink pointing inside source is still caught by canonical containment check.
+      const alias = path.join(dir, "src-link");
+      symlinkSync(src, alias, "junction");
+      await expect(client(dir).run("project_new", { folder: path.join(alias, "nested"), from: src })).rejects.toMatchObject({
+        body: { code: "invalid_input" },
+      });
+    } finally {
+      await running.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 20 });
     }
   });
 });

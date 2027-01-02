@@ -19,7 +19,8 @@ import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
 import { hashFolder, unpack } from "../packages/engine/src/plugins/archive.ts";
 import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
 import { readResponseBytes } from "../packages/engine/src/core/network.ts";
-import { pluginHost, retryFetch } from "../packages/engine/src/plugins/host.ts";
+import { pluginHost, retryFetch, withDefaults } from "../packages/engine/src/plugins/host.ts";
+import { applyDynamicModels } from "../packages/engine/src/plugins/dynamic-models.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
 import { checkEntry, readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { environment, findPrograms } from "../packages/engine/src/plugins/programs.ts";
@@ -32,6 +33,7 @@ import { stageBundledPlugins } from "../scripts/package.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { pluginTemplates } from "../packages/engine/src/project/templates.ts";
 import { sessionSkills } from "../packages/engine/src/skills/library.ts";
+import { checkSkillFolder } from "../packages/engine/src/skills/scaffold.ts";
 import { McpServers } from "../packages/engine/src/plugins/mcp.ts";
 import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
 import { PROVIDERS, SEEDED_PROVIDER_PLUGINS } from "../packages/engine/src/providers/specs.ts";
@@ -2450,7 +2452,7 @@ describe("the ElevenLabs plugin", () => {
   test("installs from the repository's folder and asks for its key before calling ElevenLabs", async () => {
     await start();
     const added = await client().run("plugin_add", { source: path.resolve("plugins/elevenlabs") }, { yes: true });
-    expect(added.text).toContain("Installed elevenlabs 0.1.2: 5 entries");
+    expect(added.text).toContain("Installed elevenlabs 0.1.3: 5 entries");
     expect(await commands()).toEqual(expect.arrayContaining(["elevenlabs speak", "elevenlabs sound", "elevenlabs music", "elevenlabs transcribe", "elevenlabs voices"]));
     await expect(client().run("elevenlabs_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config elevenlabs apiKey <value>" } });
     await expect(client().run("elevenlabs_speak", { text: "hi" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
@@ -2685,7 +2687,7 @@ describe("the Unity plugin", () => {
     delete process.env.FAKE_UNITY_PLAIN_XML;
   });
   const install = async () => {
-    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule(), skillsModule()] });
     await client().run("plugin_add", { source: path.join(home, "unity-plugin") }, { yes: true });
   };
 
@@ -2759,6 +2761,22 @@ describe("the Unity plugin", () => {
 
     process.env.FAKE_UNITY_NO_WEBGL = "1";
     await expect(client(project).run("unity_export", {})).rejects.toMatchObject({ body: { message: "Unity 6000.0.23f1 has no WebGL Build Support. Add it in Unity Hub: Installs › 6000.0.23f1 › Add modules › WebGL Build Support." } });
+  });
+
+  test("bundles the unity-game Skill cleanly and activates it when starred", async () => {
+    const checked = checkSkillFolder(path.resolve("plugins/unity/skills"));
+    expect(checked).toMatchObject({ ok: true, errors: [], warnings: [] });
+    expect(checked.skills).toEqual([expect.objectContaining({ name: "unity-game", categories: ["engines", "testing"] })]);
+
+    await install();
+    const unitySkill = async (dir: string) =>
+      ((await client(dir).run("skill_list", {})).data as { skills: { name: string; scope: string; plugin?: string; on: boolean; off?: string }[] }).skills.find(
+        (each) => each.name === "unity-game",
+      );
+    expect(await unitySkill(project)).toMatchObject({ name: "unity-game", scope: "plugin", plugin: "unity", on: false, off: "unstarred" });
+    await client(project).run("plugin_star", { name: "unity" });
+    expect(await unitySkill(project)).toMatchObject({ name: "unity-game", scope: "plugin", plugin: "unity", on: true });
+    expect(await unitySkill(game)).toMatchObject({ name: "unity-game", scope: "plugin", plugin: "unity", on: false, off: "unstarred" });
   });
 });
 
@@ -4206,26 +4224,26 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       const installed = await client().run("plugin_add", { source }, { yes: true });
       expect(installed.text).toContain(`Installed ${name} ${version}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`);
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.3: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.4: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
-    for (const [name, version, count] of [["meshy", "0.2.0", 6], ["tripo", "0.2.0", 5], ["hyper3d", "0.2.0", 3]] as const) {
+    for (const [name, version, count] of [["meshy", "0.2.1", 6], ["tripo", "0.2.1", 5], ["hyper3d", "0.2.1", 3]] as const) {
       expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} ${version}: ${count} entries`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.3: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.4: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.4: 6 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.5: 6 entries");
     await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
     await expect(client().run("volcengine_seed_audio", { prompt: "rain" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine apiKey <value>" } });
     await expect(client().run("volcengine_seed_audio", { prompt: "rain", model: "dola-seed-audio-1-5-261128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.3: 3 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.4: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.0: 2 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.1: 2 entries");
     await expect(client().run("fish_audio_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fish-audio apiKey <value>" } });
     expect(await commands()).toEqual(expect.arrayContaining([
       "meshy 3d", "meshy retexture", "meshy remesh", "meshy animate", "meshy animations", "meshy balance",
@@ -4849,7 +4867,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(retextured.fetchOpts[0]!.retries).toBeUndefined();
     expect(retextured.fetchOpts[1]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/status", method: "POST", timeoutMs: 60_000, retries: 3 });
     expect(retextured.fetchOpts[2]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/download", method: "POST", timeoutMs: 60_000, retries: 3 });
-    expect(retextured.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u-tex/textured.glb", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(retextured.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u-tex/textured.glb", method: "GET", timeoutMs: 300_000, retries: 3 });
     expect(retextured.saved[0]).toMatch(/^rodin-retexture-\d+\.glb$/);
     expect((await sent("hyper3d", "retexture", { file: "hero.obj", image: "ref.png" }, () => json({}), files)).failed).toContain(".glb");
 
@@ -4882,6 +4900,9 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(submitIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
     expect(downloadAuth).toBeNull();
     expect(made.requests[0]).toEqual({ url: `${voxaApi}/text-to-3d`, method: "POST", body: { prompt: "brass lantern", mode: "mesh" } });
+    expect(made.fetchOpts[0]).toEqual({ url: `${voxaApi}/text-to-3d`, method: "POST", timeoutMs: 60_000 });
+    expect(made.fetchOpts[1]).toEqual({ url: `${voxaApi}/tasks/vx-1?wait=20`, method: "GET", timeoutMs: 60_000 });
+    expect(made.fetchOpts[2]).toEqual({ url: cdnGlb, method: "GET", timeoutMs: 300_000, retries: 3 });
     expect(made.saved[0]).toMatch(/^voxa3d-mesh-\d+\.glb$/);
     expect(made.result).toEqual({ text: "Made it with Voxa3D (mesh):", data: { mode: "mesh", task: "vx-1", modelId: "mdl-1" } });
 
@@ -5164,6 +5185,8 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(video.requests[1]).toEqual({ url: "https://openrouter.ai/api/v1/videos", method: "POST", body: { model: "google/veo-3.1", prompt: "the knight runs", duration: 4, resolution: "720p", aspect_ratio: "16:9", input_references: [expect.objectContaining({ type: "image_url" }), expect.objectContaining({ type: "image_url" })] } });
     // A failed status check is tried again; the video comes from OpenRouter, not the other address it gave.
     expect(video.requests.map((request) => request.url).slice(2)).toEqual(["https://openrouter.ai/api/v1/videos/job-1", "https://openrouter.ai/api/v1/videos/job-1", "https://openrouter.ai/api/v1/videos/job-1/content"]);
+    expect(video.fetchOpts[2]).toMatchObject({ url: "https://openrouter.ai/api/v1/videos/job-1", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(video.fetchOpts[3]).toMatchObject({ url: "https://openrouter.ai/api/v1/videos/job-1/content", method: "GET", timeoutMs: 300_000, retries: 3 });
     expect(video.saved[0]).toMatch(/^veo-3\.1-\d+\.mp4$/);
 
     const frames = await sent("openrouter", "video", { prompt: "waves", images: ["a.png"] }, (url) => (url.endsWith("/models") ? json(catalog) : json({})));
@@ -5306,7 +5329,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(volc.failed).toBeUndefined();
     expect(volc.fetchOpts[0]).toEqual({ url: "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks", method: "POST", timeoutMs: 60_000 });
     expect(volc.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(volc.fetchOpts[2]).toMatchObject({ url: "https://cdn.example/v.mp4", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(volc.fetchOpts[2]).toMatchObject({ url: "https://cdn.example/v.mp4", method: "GET", timeoutMs: 300_000, retries: 3 });
 
     // MiniMax: recovers from transient 502 during poll; POST creation has timeoutMs only.
     let mmPolls = 0;
@@ -5318,7 +5341,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(mm.failed).toBeUndefined();
     expect(mm.fetchOpts[0]).toEqual({ url: "https://api.minimax.io/v2/video_generation", method: "POST", timeoutMs: 60_000 });
     expect(mm.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(mm.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(mm.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 300_000, retries: 3 });
 
     // fal: recovers from transient 502 during status poll and response fetch; POST creation has timeoutMs only.
     const falQueue = "https://queue.fal.run/fal-ai/flux/requests/r-502";
@@ -5333,7 +5356,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(falRun.fetchOpts[0]).toEqual({ url: "https://queue.fal.run/fal-ai/flux/schnell", method: "POST", timeoutMs: 60_000 });
     expect(falRun.fetchOpts[1]).toMatchObject({ url: `${falQueue}/status`, method: "GET", timeoutMs: 60_000, retries: 3 });
     expect(falRun.fetchOpts[2]).toMatchObject({ url: falQueue, method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(falRun.fetchOpts[3]).toMatchObject({ url: "https://v3.fal.media/files/ship.png", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(falRun.fetchOpts[3]).toMatchObject({ url: "https://v3.fal.media/files/ship.png", method: "GET", timeoutMs: 300_000, retries: 3 });
 
     // Meshy, Tripo, Hyper3D: recover from transient 502 during poll; POST creation has timeoutMs only.
     let meshyPolls = 0;
@@ -5346,7 +5369,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(meshyRun.fetchOpts[0]).toMatchObject({ method: "POST", timeoutMs: 60_000 });
     expect(meshyRun.fetchOpts[0]!.retries).toBeUndefined();
     expect(meshyRun.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(meshyRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(meshyRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 300_000, retries: 3 });
 
     let tripoPolls = 0;
     const tripoRun = await sent("tripo", "model", { prompt: "a crate" }, (url, init) => {
@@ -5358,7 +5381,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(tripoRun.fetchOpts[0]).toMatchObject({ method: "POST", timeoutMs: 60_000 });
     expect(tripoRun.fetchOpts[0]!.retries).toBeUndefined();
     expect(tripoRun.fetchOpts[1]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
-    expect(tripoRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(tripoRun.fetchOpts[2]).toMatchObject({ method: "GET", timeoutMs: 300_000, retries: 3 });
 
     let hyperPolls = 0;
     const hyperRun = await sent("hyper3d", "model", { prompt: "a crate" }, (url) => {
@@ -5372,7 +5395,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(hyperRun.fetchOpts[0]!.retries).toBeUndefined();
     expect(hyperRun.fetchOpts[1]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/status", method: "POST", timeoutMs: 60_000, retries: 3 });
     expect(hyperRun.fetchOpts[2]).toMatchObject({ url: "https://api.hyper3d.com/api/v2/download", method: "POST", timeoutMs: 60_000, retries: 3 });
-    expect(hyperRun.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u/model.glb", method: "GET", timeoutMs: 60_000, retries: 3 });
+    expect(hyperRun.fetchOpts[3]).toMatchObject({ url: "https://file.hyper3d.com/u/model.glb", method: "GET", timeoutMs: 300_000, retries: 3 });
   });
 
   /** Reads all per-key receipt JSON files under `<dir>/pending-tasks/`. */
@@ -8854,13 +8877,28 @@ export default [
       // Plugin cannot mutate its own endpoints via host.call!
       await expect(client().run("byo_gpu_try_mutate_ep", {})).rejects.toThrow();
 
-      // 5. Changing endpoint origin without passing a new secret automatically clears the old secret.
+      // 5. Changing endpoint origin without passing a new secret automatically clears the old secret,
+      // and even if an endpoint URL is rewritten on disk while an older origin's secret lingers, origin binding blocks injection.
       const moved = (await client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "local-gpu", url: otherOrigin })).data as {
         endpoint: { hasSecret: boolean };
         clearedSecret: boolean;
       };
       expect(moved.clearedSecret).toBe(true);
       expect(moved.endpoint.hasSecret).toBe(false);
+      await expect(client().run("byo_gpu_call_ep", { url: `${otherOrigin}/target`, id: "local-gpu" })).rejects.toMatchObject({
+        body: { code: "auth_required" },
+      });
+
+      // Simulate a crash mid-origin-change: save a secret for epOrigin, then swap endpoints.json directly to otherOrigin.
+      await client().run("plugin_endpoint_set", { plugin: "byo-gpu", id: "local-gpu", url: epOrigin, secret: "origin-bound-secret" });
+      writeFileSync(
+        path.join(home, "plugin-endpoints.json"),
+        `${JSON.stringify({ version: 1, plugins: { "byo-gpu": { "local-gpu": { url: otherOrigin } } } })}\n`,
+      );
+      const staleListed = (await client().run("plugin_endpoint_list", { plugin: "byo-gpu" })).data as {
+        endpoints: { id: string; url: string; hasSecret: boolean }[];
+      };
+      expect(staleListed.endpoints.find((ep) => ep.id === "local-gpu")).toMatchObject({ url: otherOrigin, hasSecret: false });
       await expect(client().run("byo_gpu_call_ep", { url: `${otherOrigin}/target`, id: "local-gpu" })).rejects.toMatchObject({
         body: { code: "auth_required" },
       });
@@ -8892,5 +8930,67 @@ export default [
       epServer.close();
       otherServer.close();
     }
+  });
+
+  test("plugin_add and plugin_dev validate local folder paths, strip quotes, and reject files before staging", async () => {
+    await start();
+    const plainFile = path.join(home, "not-a-plugin.txt");
+    writeFileSync(plainFile, "hello");
+    await expect(client().run("plugin_add", { source: plainFile })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("plugin_dev", { folder: plainFile })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+    const emptyDir = path.join(home, "no-manifest");
+    mkdirSync(emptyDir, { recursive: true });
+    await expect(client().run("plugin_add", { source: emptyDir })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("plugin_add", { source: "~/definitely-nonexistent-plugin-xyz" })).rejects.toMatchObject({ body: { code: "not_found" } });
+
+    const validDir = path.join(home, "quoted-plugin");
+    writePlugin(validDir, { name: "quoted-plugin", version: "0.1.0", description: "Quoted path test" });
+    await client().run("plugin_add", { source: `"${validDir}"` }, { yes: true });
+    const listed = (await client().run("plugin_list", {})).data as { plugins: { name: string }[] };
+    expect(listed.plugins.some((plugin) => plugin.name === "quoted-plugin")).toBe(true);
+  });
+
+  test("applyDynamicModels lifts base defaults from overridden and disabled properties and withDefaults honors active model branches", () => {
+    const baseSpec = {
+      name: "gen",
+      command: ["gen"],
+      summary: "Generate image",
+      risk: "paid" as const,
+      scope: "project" as const,
+      provides: "image" as const,
+      modelSource: "models",
+      input: {
+        type: "object",
+        properties: {
+          prompt: { type: "string" },
+          model: { type: "string" },
+          aspectRatio: { type: "string", enum: ["1:1", "16:9"], default: "1:1" },
+          resolution: { type: "string", enum: ["720p", "1080p"], default: "720p" },
+        },
+        required: ["prompt"],
+      },
+    };
+    const compiled = applyDynamicModels(baseSpec, {
+      refreshedAt: "2027-01-01T00:00:00Z",
+      models: [
+        { id: "standard" },
+        { id: "portrait", properties: { aspectRatio: { enum: ["9:16", "3:4"], default: "9:16" } } },
+        { id: "portrait-open", properties: { aspectRatio: { enum: ["9:16", "3:4"] } } },
+        { id: "fixed", properties: { resolution: false } },
+      ],
+    });
+    expect("spec" in compiled).toBe(true);
+    if (!("spec" in compiled)) return;
+    const inputSchema = compiled.spec.input;
+    const topProps = inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(topProps.aspectRatio).not.toHaveProperty("default");
+    expect(topProps.resolution).not.toHaveProperty("default");
+
+    // Default/non-overriding model retains its base defaults; portrait gets its override; portrait-open drops invalid base default; fixed omits forbidden resolution.
+    expect(withDefaults(inputSchema, { prompt: "cat" })).toEqual({ prompt: "cat", model: "standard", aspectRatio: "1:1", resolution: "720p" });
+    expect(withDefaults(inputSchema, { prompt: "cat", model: "portrait" })).toEqual({ prompt: "cat", model: "portrait", aspectRatio: "9:16", resolution: "720p" });
+    expect(withDefaults(inputSchema, { prompt: "cat", model: "portrait-open" })).toEqual({ prompt: "cat", model: "portrait-open", resolution: "720p" });
+    expect(withDefaults(inputSchema, { prompt: "cat", model: "fixed" })).toEqual({ prompt: "cat", model: "fixed", aspectRatio: "1:1" });
   });
 });

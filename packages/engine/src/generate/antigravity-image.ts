@@ -6,14 +6,13 @@ import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
 import { Type } from "typebox";
 import { type AgentInstall, couldNotRun, findProgram, homeDir, isFound } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { mapConcurrent } from "../core/files.ts";
 import { envValue, execProgram, killProcessTree, type Message, readRecords, recordLine, spawnProgram } from "../core/process.ts";
-import { redactSecrets } from "../core/redact.ts";
+import { createTerminalLineStream, redactSecrets, sanitizeTerminalText, sliceHead, sliceTail } from "../core/redact.ts";
 import { isInsidePath } from "../core/relative.ts";
 import { decodePicture, pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot } from "../project/module.ts";
@@ -283,14 +282,14 @@ async function readGeneratedPicture(
 
 /** Strips ANSI escapes, redacts secrets/proxy credentials, drops filler progress lines, and bounds length. */
 function sanitizeDetail(text: string, maxChars = 280): string {
-  const clean = redactSecrets(stripVTControlCharacters(text)).replace(/\r/g, "");
+  const clean = redactSecrets(sanitizeTerminalText(text));
   const lines = clean
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
   const substantive = lines.filter((line) => !PROGRESS_CHATTER.test(line));
   const chosen = (substantive.length ? substantive : lines).join(" ").replace(/\s+/g, " ").trim();
-  return chosen.length > maxChars ? `${chosen.slice(0, maxChars - 1)}…` : chosen;
+  return chosen.length > maxChars ? `${sliceHead(chosen, maxChars - 1)}…` : chosen;
 }
 
 export interface FailureInfo {
@@ -408,7 +407,15 @@ async function runAttempt(
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
-  let stderr = "";
+  const stderrLines: string[] = [];
+  const stderrStream = createTerminalLineStream({
+    maxLineChars: 4_000,
+    onLine: (line) => {
+      if (!line.trim()) return;
+      stderrLines.push(line);
+      if (stderrLines.length > 64) stderrLines.shift();
+    },
+  });
   let stdoutText = "";
   let toolError = "";
   let conversationId: string | undefined;
@@ -443,7 +450,7 @@ async function runAttempt(
       fail(new EngineError("failed", couldNotRun("Antigravity CLI", program, cause, ANTIGRAVITY_INSTALL, "OMG_ANTIGRAVITY")));
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString("utf8")).slice(-4_000);
+      stderrStream.push(chunk);
     });
     readRecords(
       child.stdout!,
@@ -493,7 +500,7 @@ async function runAttempt(
             }
           }
           if (step?.step_type === "tool" && typeof step?.tool_info?.error?.message === "string" && step.tool_info.error.message) {
-            toolError = step.tool_info.error.message.slice(0, 1_000);
+            toolError = sliceHead(step.tool_info.error.message, 1_000);
           }
         }
         if (record.event === "result" && record.result && typeof record.result === "object") {
@@ -506,7 +513,10 @@ async function runAttempt(
       },
       {
         onText: (line) => {
-          stdoutText = `${stdoutText}\n${line}`.slice(-4_000);
+          stdoutText = sliceTail(`${stdoutText}\n${line}`, 4_000);
+        },
+        onError: (cause) => {
+          fail(cause instanceof EngineError ? cause : new EngineError("failed", cause instanceof Error ? cause.message : String(cause)));
         },
       },
     );
@@ -521,6 +531,9 @@ async function runAttempt(
     if (!exited) await killProcessTree(child, { graceMs: 1_500 });
     throw cause;
   });
+
+  stderrStream.flush();
+  const stderr = sliceTail(stderrLines.join("\n"), 4_000);
 
   return {
     code: ran.code,

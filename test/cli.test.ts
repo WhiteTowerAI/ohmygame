@@ -826,7 +826,25 @@ describe("with the engine", () => {
     expect(await (await fetch(builtDoc.url)).text()).toBe("<h1>offline-build</h1>");
     expect(JSON.parse(run({ home, cwd: builtDist }, ["preview", "--file", "release/offline.html", "--stop", "--json"]).stdout).result.data).toMatchObject({ kind: "document", stopped: true, file: "release/offline.html" });
     expect((await fetch(builtMain.url)).status).toBe(200);
+    // kind=web is the default template-backed start, so it may pair with --template (CLI / MCP), while remaining mutually exclusive with --from and --example.
+    const webThree = omg("new", "web-three", "--kind", "web", "--template", "three", "--json");
+    expect(webThree.code).toBe(0);
+    expect(JSON.parse(webThree.stdout).result).toMatchObject({
+      text: expect.stringContaining("from the Three.js template"),
+      data: { template: "three" },
+    });
+    expect(existsSync(path.join(home, "web-three/vendor/three.module.js"))).toBe(true);
+    expect(omg("new", "web-missing", "--kind", "web", "--template", "unity")).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three."),
+    });
+    expect(existsSync(path.join(home, "web-missing"))).toBe(false);
+    expect(omg("new", "web-from", "--kind", "web", "--from", "not.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "web-example", "--kind", "web", "--example", "demo")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "web-template-from", "--kind", "web", "--template", "three", "--from", "not.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "web-template-example", "--kind", "web", "--template", "three", "--example", "demo")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
     expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
+    expect(omg("new", "assets-template", "--kind", "assets", "--template", "canvas")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 
   test("omg export packs a project; omg new --from starts one from that zip, a zipped folder, a folder or a page's upload", async () => {
@@ -1146,10 +1164,10 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "opencode", "--yes").code).not.toBe(0);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "openrouter"));
-    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.3, which comes with OhMyGame: ") });
-    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.3") });
+    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.4, which comes with OhMyGame: ") });
+    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.4") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.3 is the newest that comes with this OhMyGame." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.4 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
     // Installed, what it makes comes from the entries it loaded, and orthogonal `seeded`/`materialized` stay accurate.
     expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", seeded: true, materialized: true, official: true, enabled: true, compatible: true, code: true, categories: ["gateway"], provides: ["image", "video"] })]);
@@ -1314,7 +1332,7 @@ describe("with the engine", () => {
     mkdirSync(crate);
     const here = (...args: string[]) => run({ home, cwd: crate }, args);
     expect(here("init").code).toBe(0);
-    for (const [name, version] of [["meshy", "0.2.0"], ["tripo", "0.2.0"], ["hyper3d", "0.2.0"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
+    for (const [name, version] of [["meshy", "0.2.1"], ["tripo", "0.2.1"], ["hyper3d", "0.2.1"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
     expect(JSON.parse(omg("schema", "meshy", "animate").stdout)).toMatchObject({ tool: { media: ["3d"], title: { en: "Animate (Meshy)" } } });
     expect(JSON.parse(omg("schema", "tripo", "remesh").stdout)).toMatchObject({ tool: { media: ["3d"], title: { en: "Remesh (Tripo)" } } });
     expect(JSON.parse(omg("schema", "hyper3d", "balance").stdout)).toMatchObject({ name: "hyper3d_balance", risk: "read" });
@@ -1391,7 +1409,7 @@ describe("with the engine", () => {
     mkdirSync(path.join(game, "Assets"));
     writeFileSync(path.join(game, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.9.99f1\nm_EditorVersionWithRevision: 6000.9.99f1 (abc123def456)\n");
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    expect(omg("plugin", "add", path.join(root, "plugins/unity"), "--yes").stdout).toContain("Installed unity 0.1.2: 5 entries");
+    expect(omg("plugin", "add", path.join(root, "plugins/unity"), "--yes").stdout).toContain("Installed unity 0.1.3: 5 entries");
     const inGame = (...args: string[]) => run({ home, cwd: game }, args);
     expect(inGame("unity", "status").stdout).toContain("The project needs Unity 6000.9.99f1, which isn't here. Install it with Unity Hub: unityhub://6000.9.99f1/abc123def456");
     const check = inGame("unity", "check");
@@ -1411,7 +1429,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.2.0: 13 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 0.2.1: 13 entries");
       const { templates } = JSON.parse(maker("templates", "--json").stdout).result.data;
       expect(templates).toContainEqual(expect.objectContaining({ name: "taptap-maker/game", plugin: "taptap-maker", title: { en: "TapTap Maker Game", "zh-CN": "TapTap Maker 游戏" } }));
       // Leave Maker's game files and AGENTS.md to its own checkout.
@@ -2222,13 +2240,17 @@ describe("with the engine", () => {
     expect(scopedUsage.rows).toHaveLength(1);
     expect(run({ home }, ["chat", "usage", "--project", path.join(path.dirname(game), "not-a-project")])).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't on the projects list") });
     expect(run({ home }, ["chat", "usage", "--time-zone", "Mars/Olympus"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Mars/Olympus isn't a time zone.") });
-    // While the agent works, a message waits in the queue; send-now and `chat send --now` stop the turn for it.
+    // While the agent works, a message waits in the queue; `--delivery steer` and `send-now --delivery steer` stay queued
+    // without stopping a non-steering agent, while `--delivery interrupt`, `send-now`, and `chat send --now` stop the turn for it.
     const slow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) pause(50);
-    const waiting = runAsync({ home, cwd: game }, ["chat", "send", "after that"]);
+    const waiting = runAsync({ home, cwd: game }, ["chat", "send", "after that", "--delivery", "steer"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("Queued [q1]: after that"); tries++) pause(50);
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain("(working)");
+    expect(run({ home, cwd: game }, ["chat", "send-now", "q1", "--delivery", "steer"])).toMatchObject({ code: 0, stdout: "q1 stayed in the queue: the turn could not take a mid-turn steer." });
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain("(working)");
     expect(run({ home, cwd: game }, ["chat", "unqueue", "q7"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no queued message q7") });
-    expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
+    expect(run({ home, cwd: game }, ["chat", "send-now", "q1", "--delivery", "interrupt"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
     expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped before finishing.]" });
     const slowNow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
@@ -3939,6 +3961,32 @@ describe("omg mcp", () => {
       run({ home: starHome }, ["stop"]);
       await github.close();
       rmSync(starHome, { recursive: true, force: true });
+    }
+  });
+
+  test("omg init refuses internal Skill Studio sandboxes and omg new --from strips quotes and cleans up failed destinations", () => {
+    const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-import-")));
+    try {
+      const sandbox = path.join(work, "studio", "sandbox");
+      mkdirSync(sandbox, { recursive: true });
+      writeFileSync(path.join(sandbox, "ohmygame.json"), JSON.stringify({ sandbox: true }));
+      const sandboxInit = run({ home, cwd: sandbox }, ["init", "--json"]);
+      expect(sandboxInit.code).toBe(2);
+
+      const src = path.join(work, "source-game");
+      mkdirSync(src);
+      writeFileSync(path.join(src, "index.html"), "<title>CLI Import</title>");
+      const dst = path.join(work, "imported-game");
+      const imported = run({ home, cwd: work }, ["new", `"${dst}"`, "--from", `"${src}"`, "--json"]);
+      expect(imported.code, imported.stderr).toBe(0);
+      expect(existsSync(path.join(dst, "index.html"))).toBe(true);
+
+      const failedDst = path.join(work, "failed-game");
+      const failed = run({ home, cwd: work }, ["new", failedDst, "--from", path.join(work, "does-not-exist.zip")]);
+      expect(failed.code).not.toBe(0);
+      expect(existsSync(failedDst)).toBe(false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
     }
   });
 });

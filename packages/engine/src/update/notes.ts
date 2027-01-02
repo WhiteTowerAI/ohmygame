@@ -4,11 +4,11 @@
 // newer update is known, fills missing entries from the local staged package or the update source.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import { compareVersion, type ReleaseNotesResult } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { sanitizeTerminalText } from "../core/redact.ts";
 import {
   buildReleaseNotesBundle,
   isReleaseVersion,
@@ -116,11 +116,6 @@ export function mergeReleaseNotesBundles(
     releases,
     ...(coverageAfter ? { coverageAfter } : {}),
   };
-}
-
-/** Strips ANSI/VT escape sequences and residual C0/C1 terminal control characters (keeping `\n` and `\t`) for CLI output. */
-export function sanitizeTerminalText(text: string): string {
-  return stripVTControlCharacters(text.replace(/\r\n?/g, "\n")).replace(/(?![\t\n])\p{Cc}/gu, "");
 }
 
 function formatText(result: ReleaseNotesResult, details: boolean): string {

@@ -8,9 +8,8 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
-import { redactSecrets } from "../core/redact.ts";
+import { createTerminalLineStream, redactSecrets, sanitizeTerminalText, sliceHead, sliceTail, type TerminalLineStream } from "../core/redact.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatHelperProgress, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { imageMime } from "../image/picture.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
@@ -505,14 +504,14 @@ const STDOUT_EOF_GRACE_MS = 100;
 
 /** Last few non-empty lines of process output, ANSI-stripped and secret-redacted, for error diagnostics. */
 export function diagnosticTail(text: string, maxLines = 3, maxChars = 400): string {
-  const clean = redactSecrets(stripVTControlCharacters(text)).replace(/\r/g, "");
+  const clean = redactSecrets(sanitizeTerminalText(text));
   const joined = clean
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean)
     .slice(-maxLines)
     .join(" ");
-  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined;
+  return joined.length > maxChars ? `${sliceHead(joined, maxChars - 1)}…` : joined;
 }
 
 /**
@@ -527,7 +526,8 @@ export class AgentProcess {
   readonly #pending = new Map<string | number, { resolve(result: Message): void; reject(error: Error): void }>();
   readonly #stdoutTail: () => string;
   #closing = false;
-  #stderr = "";
+  readonly #stderrLines: string[] = [];
+  readonly #stderr: TerminalLineStream;
   #stdoutText = "";
   #exitReason: string | undefined;
   #stdoutEnded = false;
@@ -536,13 +536,30 @@ export class AgentProcess {
   constructor(child: ChildProcess, options: { title: string; notRun(cause: Error): string; record(record: Message): void; exited(why?: string): void }) {
     this.child = child;
     this.#title = options.title;
+    this.#stderr = createTerminalLineStream({
+      maxLineChars: 2_000,
+      onLine: (line) => {
+        if (!line.trim()) return;
+        this.#stderrLines.push(line);
+        if (this.#stderrLines.length > 32) this.#stderrLines.shift();
+      },
+    });
     child.stdin!.on("error", () => {});
+    child.stderr!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => {
-      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
+      this.#stderr.push(chunk);
+    });
+    child.stderr!.on("end", () => {
+      this.#stderr.flush();
     });
     const reader = readRecords(child.stdout!, options.record, {
       onText: (line) => {
-        this.#stdoutText = `${this.#stdoutText}\n${line}`.slice(-2_000);
+        this.#stdoutText = sliceTail(`${this.#stdoutText}\n${line}`, 2_000);
+      },
+      onError: (cause) => {
+        const msg = cause instanceof Error ? cause.message : String(cause);
+        this.#stderr.push(Buffer.from(`${this.#title} protocol error: ${msg}\n`));
+        console.error(`[${new Date().toISOString()}] ${this.#title} protocol record error: ${msg}`);
       },
       onEnd: () => {
         this.#stdoutEnded = true;
@@ -673,7 +690,8 @@ export class AgentProcess {
   }
 
   #diagnosticTail(): string {
-    return diagnosticTail(this.#stderr) || diagnosticTail(`${this.#stdoutText}\n${this.#stdoutTail()}`);
+    const stderrText = [...this.#stderrLines, this.#stderr.peekPending()].filter(Boolean).join("\n");
+    return diagnosticTail(stderrText) || diagnosticTail(`${this.#stdoutText}\n${this.#stdoutTail()}`);
   }
 
   #closedOutputReason(): string {
