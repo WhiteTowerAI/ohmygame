@@ -21,16 +21,16 @@ import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-s
 import { editorCaches, isPreviewSourceFile } from "../project/contents.ts";
 import { DEFAULT_EXAMPLES_URL, exampleCatalog, exampleFolder } from "../project/examples.ts";
 import { projectRoot } from "../project/module.ts";
-import { chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJECT_FILE } from "../project/paths.ts";
+import { chosenPlugin, chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJECT_FILE } from "../project/paths.ts";
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { activeBuild, clearBuildState, ensurePlayable, isBuildWrite, relativeBuildFolder } from "../project/web.ts";
 import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
 
-/** Resolves the folder served for `preview` and `playtest`: plugin build, else a Skill Studio's `sandbox/` when playable, else the project root. */
+/** Resolves the folder served for `preview` and `playtest`: plugin build, else a Skill or Plugin Studio's `sandbox/` when playable, else the project root. */
 async function servedFolderOf(root: string, build: { folder: string } | undefined): Promise<string | undefined> {
   if (build) return build.folder;
-  if (!(await chosenSkill(root))) return undefined;
+  if (!(await chosenSkill(root)) && !(await chosenPlugin(root))) return undefined;
   const sandbox = path.join(root, "sandbox");
   return existsSync(path.join(sandbox, "index.html")) ? sandbox : undefined;
 }

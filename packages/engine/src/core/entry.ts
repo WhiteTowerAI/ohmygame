@@ -16,6 +16,8 @@ export interface CallContext {
   home: string;
   /** The chat whose agent made this call, when one did. */
   chat?: string;
+  /** External MCP client name (`X-OMG-MCP-Client`), when called through `omg mcp` outside a chat. */
+  mcpClient?: string;
   /** The job this call runs as; absent in previews. */
   jobId?: string;
   /** True when the call came through the local network listener (a paired phone or tablet). */

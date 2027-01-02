@@ -2942,6 +2942,30 @@ describe("with the engine", () => {
       expect(
         JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects.find((project: { pluginInfo?: { name?: string } }) => project.pluginInfo?.name === "spark-studio"),
       ).toMatchObject({ pluginInfo: { name: "spark-studio", linkScope: "none" } });
+      // Link Studio-only first: runnable inside Studio, invisible outside Studio, never in catalog.json or external MCP, visible in in-chat MCP!
+      expect(run({ home: pluginHome, cwd: pluginStudio.root }, ["plugin", "dev", "plugin", "--studio", "--yes"]).code).toBe(0);
+      expect(run({ home: pluginHome, cwd: pluginStudio.root }, ["spark-studio", "ping"])).toMatchObject({ code: 0, stdout: "pong" });
+      expect(there("spark-studio", "ping").code).not.toBe(0);
+      const diskCatalog = JSON.parse(readFileSync(path.join(pluginHome, "catalog.json"), "utf8")) as { entries: { name: string }[] };
+      expect(diskCatalog.entries.some((e) => e.name === "spark_studio_ping")).toBe(false);
+      // External `omg mcp --all` MUST NOT expose Studio-only plugin tools; in-chat `OMG_CHAT` MCP inside Studio DOES!
+      const mcpList = (cwd: string, envExtra: Record<string, string>, allFlag = false): string[] => {
+        const input = [
+          JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: "test-mcp" } } }),
+          JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+        ].join("\n") + "\n";
+        const res = run({ home: pluginHome, cwd, env: envExtra, input }, allFlag ? ["mcp", "--all"] : ["mcp"]);
+        const lines = res.stdout.trim().split("\n").map((line) => JSON.parse(line) as { id?: number; result?: { tools?: { name: string }[] } });
+        return lines.find((msg) => msg.id === 2)?.result?.tools?.map((tool) => tool.name) ?? [];
+      };
+      expect(mcpList(pluginStudio.root, {}, true)).not.toContain("spark_studio_ping");
+      expect(mcpList(pluginStudio.root, { OMG_CHAT: "chatstudio1" }, false)).toContain("spark_studio_ping");
+      expect(mcpList(pluginHome, { OMG_CHAT: "chatother1" }, false)).not.toContain("spark_studio_ping");
+      // `plugin lab` & `plugin logs` work end-to-end through the Rust CLI.
+      expect(JSON.parse(run({ home: pluginHome, cwd: pluginStudio.root }, ["plugin", "lab", "--json"]).stdout).result.data.target).toMatchObject({ mode: "fixture", hasGame: true });
+      expect(run({ home: pluginHome, cwd: pluginStudio.root }, ["plugin", "lab", "--action", "reset", "--fixture", "empty", "--yes"]).code).toBe(0);
+      expect(run({ home: pluginHome, cwd: pluginStudio.root }, ["plugin", "logs", "spark-studio"]).code).toBe(0);
+      // Promoting to global makes it available everywhere.
       expect(run({ home: pluginHome, cwd: pluginStudio.root }, ["plugin", "dev", "plugin", "--yes"]).code).toBe(0);
       expect(
         JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects.find((project: { pluginInfo?: { name?: string } }) => project.pluginInfo?.name === "spark-studio"),

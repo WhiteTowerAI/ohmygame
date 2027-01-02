@@ -121,9 +121,14 @@ fn handle(state: &State, message: &Value) {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let (value, succeeded) = call(state, name, params.get("arguments").cloned().unwrap_or(json!({})));
-            let plugin_mutation = succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable");
+            let plugin_mutation = succeeded
+                && matches!(
+                    name,
+                    "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable"
+                );
+            let studio_refresh = state.in_chat && succeeded && matches!(name, "plugin_check" | "project_plugin");
             let external_change = catalog_file_changed(state);
-            let inspected = if plugin_mutation || (succeeded && name == "job_wait") || external_change {
+            let inspected = if plugin_mutation || studio_refresh || (succeeded && name == "job_wait") || external_change {
                 match catalog(state, true) {
                     Ok(fresh) => Some(fresh),
                     Err(_) if plugin_mutation => {
@@ -190,7 +195,8 @@ fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
         }
     }
     // Fetch outside the mutex so slow engine startup/settle never blocks concurrent MCP requests or `ping`.
-    let fresh = crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?;
+    // Only in-chat MCP sessions (`OMG_CHAT` set) request project/Studio-scoped entries; external `omg mcp` stays strictly global.
+    let fresh = crate::catalog_for(true, &state.home, state.in_chat, |_| false).map_err(|error| error.message)?;
     *state.catalog_mtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = catalog_mtime(&state.home);
     *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh.clone());
     Ok(fresh)
@@ -319,7 +325,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
                 _ => unreachable!(),
             };
             let succeeded = matches!(&reply, Reply::Answer(_, body) if body.get("result").is_some());
-            return (answer(reply, "read", state), succeeded);
+            return (answer(reply, true, state), succeeded);
         }
         // Several jobs share one wait deadline, matching `omg job wait <id> <id>...`.
         let deadline = Instant::now() + state.wait;
@@ -343,13 +349,13 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
                 Reply::NotSent(_) | Reply::Lost(_) => {
                     any_unconfirmed = true;
                     retry_ids.push(id.clone());
-                    let item = answer(reply, "read", state);
+                    let item = answer(reply, true, state);
                     let text = item["content"][0]["text"].as_str().unwrap_or("").to_owned();
                     sections.push(format!("{id}: error: {text}"));
                     structured.push(json!({ "id": id, "status": "unknown", "error": text }));
                 }
                 reply => {
-                    let item = answer(reply, "read", state);
+                    let item = answer(reply, true, state);
                     let is_error = item["isError"].as_bool().unwrap_or(false);
                     let text = item["content"][0]["text"].as_str().unwrap_or("").to_owned();
                     if is_error {
@@ -396,12 +402,13 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         Ok(client) => client,
         Err(message) => return (failure(&message, None), false),
     };
+    let idempotent = entry.risk == "read" && crate::is_idempotent_read(&entry.name, &arguments);
     let mut reply = client.call(&entry.name, &arguments, yes, state.wait, None);
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
         Reply::TooLarge(_) => false,
-        Reply::Lost(_) => entry.risk == "read",
+        Reply::Lost(_) => idempotent,
         Reply::Answer(..) => false,
     };
     if retry {
@@ -412,10 +419,10 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         reply = client.call(&entry.name, &arguments, yes, state.wait, None);
     }
     let succeeded = matches!(&reply, Reply::Answer(_, body) if body.get("result").is_some());
-    (answer(reply, &entry.risk, state), succeeded)
+    (answer(reply, idempotent, state), succeeded)
 }
 
-fn answer(reply: Reply, risk: &str, state: &State) -> Value {
+fn answer(reply: Reply, idempotent: bool, state: &State) -> Value {
     match reply {
         Reply::Answer(_, body) => {
             if let Some(result) = body.get("result") {
@@ -474,12 +481,12 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
             }
         }
         Reply::NotSent(message) => failure(&format!("Could not reach the engine: {message}"), None),
-        Reply::TooLarge(message) if risk == "read" => failure(&format!("The engine's answer was too large ({message})."), None),
+        Reply::TooLarge(message) if idempotent => failure(&format!("The engine's answer was too large ({message})."), None),
         Reply::TooLarge(message) => failure(
             &format!("The engine's answer was too large ({message}). It may have run; check with the jobs tool before calling it again."),
             None,
         ),
-        Reply::Lost(message) if risk == "read" => failure(&format!("Lost the engine's answer: {message}"), None),
+        Reply::Lost(message) if idempotent => failure(&format!("Lost the engine's answer: {message}"), None),
         Reply::Lost(message) => failure(
             &format!("Lost the engine's answer ({message}). It may have run; check with the jobs tool before calling it again."),
             None,
@@ -542,13 +549,23 @@ mod tests {
         };
         let reply = || Reply::Answer(428, json!({ "ok": false, "confirm": { "text": "Shares game.", "data": { "files": [{ "path": "index.html", "bytes": 12 }] } } }));
 
-        let outside = answer(reply(), "public", &state(false));
+        let outside = answer(reply(), false, &state(false));
         assert!(outside["content"][0]["text"].as_str().unwrap().contains("Show this to the person; call again with yes: true to do it."));
         assert_eq!(outside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
 
-        let inside = answer(reply(), "public", &state(true));
+        let inside = answer(reply(), false, &state(true));
         assert!(inside["content"][0]["text"].as_str().unwrap().contains("Call again with yes: true when ready to execute"));
         assert_eq!(inside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
+
+        // Non-idempotent read entries (e.g. `plugin_shot --step`, `plugin_logs --clear`) report unknown outcome on Lost.
+        assert!(!crate::is_idempotent_read("plugin_shot", &json!({ "step": ["click 1 1"] })));
+        assert!(crate::is_idempotent_read("plugin_shot", &json!({ "plugin": "demo" })));
+        assert!(!crate::is_idempotent_read("plugin_logs", &json!({ "name": "demo", "clear": true })));
+        assert!(!crate::is_idempotent_read("plugin_logs", &json!({ "name": "demo", "message": "boom" })));
+        let lost_non_idempotent = answer(Reply::Lost("eof".into()), false, &state(true));
+        assert!(lost_non_idempotent["content"][0]["text"].as_str().unwrap().contains("It may have run"));
+        let lost_idempotent = answer(Reply::Lost("eof".into()), true, &state(true));
+        assert!(!lost_idempotent["content"][0]["text"].as_str().unwrap().contains("It may have run"));
     }
 
     #[test]
@@ -576,16 +593,16 @@ mod tests {
                 }
             }),
         );
-        let out = answer(reply, "write", &state);
+        let out = answer(reply, false, &state);
         let text = out["content"][0]["text"].as_str().unwrap();
         assert_eq!(text.matches("/step must not have more than 100 items").count(), 1, "got: {text}");
         assert!(text.contains("Next: check the tool's input schema"));
 
-        let oversized = answer(Reply::TooLarge("engine response exceeded 64 MiB".to_owned()), "read", &state);
+        let oversized = answer(Reply::TooLarge("engine response exceeded 64 MiB".to_owned()), true, &state);
         assert_eq!(oversized["isError"], true);
         assert!(oversized["content"][0]["text"].as_str().unwrap().contains("too large"));
 
-        let oversized_paid = answer(Reply::TooLarge("response exceeded 64 MiB limit".into()), "paid", &state);
+        let oversized_paid = answer(Reply::TooLarge("response exceeded 64 MiB limit".into()), false, &state);
         assert_eq!(oversized_paid["isError"], true);
         assert!(oversized_paid["content"][0]["text"].as_str().unwrap().contains("check with the jobs tool before calling it again"));
     }

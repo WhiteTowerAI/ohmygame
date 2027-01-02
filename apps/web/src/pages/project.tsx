@@ -72,7 +72,7 @@ import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import type { ChatDropItem } from "./chat-drop.ts";
-import { addPanel, type AreaId, areaOf, defaultLayout, isOwnPagePanel, isPluginPanel, type Layout, ownPageId, pageOfPanel, type PanelId, showPanel, visiblePanels } from "./panel-layout.ts";
+import { addPanel, type AreaId, areaOf, defaultLayout, isOwnPagePanel, isPluginPanel, type Layout, ownPageId, pageOfPanel, type PanelId, reconcileOwnPages, showPanel, visiblePanels } from "./panel-layout.ts";
 import { BUILT_INS, builtInPanel, Dock, hasOwnLayout, loadLayout, ownPagePanel, type PanelDef, pluginPanel, saveLayout } from "./panels.tsx";
 import { findPluginPage, pluginPagePath, pluginSection, pluginSettingsPath, usePluginPages } from "../plugin-pages.tsx";
 import { isKind, openNewGame, startProject } from "./new-game.tsx";
@@ -594,23 +594,21 @@ function Workspace({
       return;
     }
     const prev = seenOwnPages.current?.root === project.root ? seenOwnPages.current.ids : undefined;
-    const nextIds = new Set(ownPages.map((each) => each.id));
-    seenOwnPages.current = { root: project.root, ids: nextIds };
+    const nextPageIds = ownPages.map((each) => each.id);
+    seenOwnPages.current = { root: project.root, ids: new Set(nextPageIds) };
     if (!prev) {
-      if (!firstOpen || arranged.current) return;
-      const nextLayout = defaultLayout("plugin", ownPageIds);
-      const finalLayout = openChatOnLoad ? showPanel(nextLayout, "chat") : nextLayout;
-      setLayout(finalLayout);
-      saveLayout(project.root, finalLayout);
-      if (!openChatOnLoad) setPhoneActive(ownPageIds[0] ?? "plugin");
-      return;
+      if (firstOpen && !arranged.current) {
+        const nextLayout = defaultLayout("plugin", ownPageIds);
+        const finalLayout = openChatOnLoad ? showPanel(nextLayout, "chat") : nextLayout;
+        setLayout(finalLayout);
+        saveLayout(project.root, finalLayout);
+        if (!openChatOnLoad) setPhoneActive(ownPageIds[0] ?? "plugin");
+        return;
+      }
     }
-    const added = ownPages.filter((each) => !prev.has(each.id)).map((each) => `page:${each.id}` as const);
-    if (!added.length) return;
     setLayout((current) => {
-      const hadPage = Object.values(current).some((area) => area.panels.some(isOwnPagePanel));
-      let updated = current;
-      for (const id of added) updated = !hadPage && id === added[0] ? showPanel(updated, id) : addPanel(updated, id);
+      const updated = reconcileOwnPages(current, prev, nextPageIds);
+      if (updated === current) return current;
       saveLayout(project.root, updated);
       return updated;
     });
@@ -1594,6 +1592,11 @@ function Workspace({
     syncWindowMeta(`${headerTitle} — OhMyGame`, projectPath(project));
   }, [headerTitle, project]);
   const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
+  const ownPluginTarget = ownPluginState.target;
+  const ownPluginSandboxClient = useMemo(
+    () => (ownPluginTarget?.root ? projectClient(ownPluginTarget.root) : client),
+    [ownPluginTarget?.root, client],
+  );
   const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
   const ownPageDefs: PanelDef[] = pluginProject
     ? !validOwnPlugin
@@ -1602,7 +1605,17 @@ function Workspace({
             { plugin: ownPluginSlug ?? project.name, id, title: id, icon: project.pluginInfo?.icon },
             () =>
               ownPlugin?.problem !== undefined ? (
-                <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
+                <Empty
+                  fill
+                  tone="error"
+                  title={t("pluginBuilder.broken", { folder: ownPlugin.relative })}
+                  description={ownPlugin.problem}
+                  action={
+                    <Button variant="primary" onClick={() => prefillChat(t("pluginBuilder.fixPrompt", { folder: ownPlugin.relative, details: ownPlugin.problem }))}>
+                      {t("pluginBuilder.fixWithAi")}
+                    </Button>
+                  }
+                />
               ) : (
                 <Loading />
               ),
@@ -1612,6 +1625,7 @@ function Workspace({
           const pageTitle = each.title ? wordsIn(each.title) : ownPluginTitle;
           const widthPreset = previewWidths[each.id] ?? "fit";
           const isProjectPage = each.place === "project";
+          const stagePlaceClass = widthPreset === "fit" && (each.place === "home" || each.place === "settings") ? ` is-place-${each.place}` : "";
           const toolbar = (
             <div className="preview-controls">
               <span className="plugin-preview-place">{t(`plugins.place.${each.place}`)}</span>
@@ -1651,14 +1665,14 @@ function Workspace({
             { plugin: validOwnPlugin.name, id: each.id, title: pageTitle, icon: validOwnPlugin.icon },
             () =>
               validOwnPlugin.linked ? (
-                <div className={`plugin-preview-stage is-${widthPreset}`}>
+                <div className={`plugin-preview-stage is-${widthPreset}${stagePlaceClass}`}>
                   <div className="plugin-preview-frame">
                     <PluginPanel
-                      client={isProjectPage ? client : engine}
-                      {...(isProjectPage ? { root: project.root, onAttach: attachToChat } : {})}
+                      client={isProjectPage ? ownPluginSandboxClient : client}
+                      {...(isProjectPage ? { root: ownPluginTarget?.root ?? project.root, onAttach: attachToChat } : {})}
                       plugin={validOwnPlugin.name}
                       page={each.id}
-                      reloadKey={previewReloads[each.id] ?? 0}
+                      reloadKey={(previewReloads[each.id] ?? 0) + (isProjectPage ? (ownPluginTarget?.revision ?? 0) * 10_000 : 0)}
                       deferProject={project.root}
                       onOpenPage={(targetPage) => {
                         if (targetPage === undefined) {
@@ -1975,8 +1989,10 @@ function Workspace({
       {fileDialog}
       {previewLogsOpen && validOwnPlugin ? (
         <PluginLogsDialog
+          client={client}
           plugin={validOwnPlugin.name}
           title={ownPluginTitle}
+          targetRoot={ownPluginTarget?.root}
           onClose={() => setPreviewLogsOpen(false)}
           onFixWithAi={prefillChat}
           onChanged={() => void ownPluginState.reload()}

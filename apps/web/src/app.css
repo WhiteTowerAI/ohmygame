@@ -2775,6 +2775,45 @@ input.canvas-node-rename.canvas-group-name {
   border-left: 1px solid var(--color-hairline);
 }
 
+.plugin-preview-stage.is-place-home {
+  align-items: center;
+  padding: var(--space-4);
+}
+
+.plugin-preview-stage.is-place-home .plugin-preview-frame {
+  max-width: 480px;
+  height: 220px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-surface);
+}
+
+.plugin-preview-stage.is-place-settings {
+  align-items: flex-start;
+  padding: var(--space-4);
+  overflow: auto;
+}
+
+.plugin-preview-stage.is-place-settings .plugin-preview-frame {
+  max-width: 720px;
+  height: 420px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-surface);
+}
+
+.plugin-lab-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.plugin-log-entry.is-historical {
+  opacity: 0.6;
+}
+
 .plugin-preview-place {
   padding: 0 var(--space-2);
   color: var(--color-text-tertiary);

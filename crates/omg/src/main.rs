@@ -145,7 +145,7 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
         "schema" => schema(out, globals, &home, &rest[1..]),
         "call" => {
             let name = rest.get(1).ok_or_else(|| CliError::usage("Usage: omg call <entry> [flags]"))?;
-            let catalog = catalog_for(!globals.no_start, &home, |catalog| catalog.entries.iter().any(|entry| &entry.name == name))?;
+            let catalog = catalog_for(!globals.no_start, &home, true, |catalog| catalog.entries.iter().any(|entry| &entry.name == name))?;
             let entry = catalog.entries.iter().find(|entry| &entry.name == name).ok_or_else(|| CliError::usage(format!("No entry {name}")).next("omg help"))?;
             run_entry(out, globals, &home, entry, &rest[2..])
         }
@@ -155,21 +155,21 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
 }
 
 /// Fetches the live catalog JSON from the engine. The engine is the sole authoritative writer of `catalog.json`.
-fn fetch_catalog(start: bool, home: &Path) -> Result<Value, CliError> {
+fn fetch_catalog(start: bool, home: &Path, project_scope: bool) -> Result<Value, CliError> {
     let endpoint = engine::connect(home, start)?;
     // The first run may still be loading commands, e.g. plugins'.
     let settle = Duration::from_secs(90);
-    Client::new(endpoint, settle).catalog(settle)
+    Client::new(endpoint, settle).catalog_scoped(settle, project_scope)
 }
 
 /// The catalog, refreshed from the engine when the cached one lacks what we need.
-fn catalog_for(start: bool, home: &Path, has: impl Fn(&Catalog) -> bool) -> Result<Catalog, CliError> {
+fn catalog_for(start: bool, home: &Path, project_scope: bool, has: impl Fn(&Catalog) -> bool) -> Result<Catalog, CliError> {
     if let Some(cached) = load_cached(home) {
         if has(&cached) {
             return Ok(cached);
         }
     }
-    let value = fetch_catalog(start, home)?;
+    let value = fetch_catalog(start, home, project_scope)?;
     serde_json::from_value(value).map_err(|cause| CliError::new(Exit::Unavailable, format!("Unreadable catalog: {cause}")))
 }
 
@@ -206,7 +206,7 @@ fn resolve<'a>(catalog: &'a Catalog, words: &[String]) -> Match<'a> {
 fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Result<Exit, CliError> {
     // Allow exact group help (e.g. `omg plugin --help`) to use a valid cached catalog without an HTTP settle,
     // while unknown subcommands under a known prefix still refresh from the live engine.
-    let catalog = match catalog_for(!globals.no_start, home, |catalog| match resolve(catalog, words) {
+    let catalog = match catalog_for(!globals.no_start, home, true, |catalog| match resolve(catalog, words) {
         Match::Entry(..) => true,
         Match::Group(_, depth) => words.len() == depth,
         Match::None => false,
@@ -256,6 +256,19 @@ fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -
     }
 }
 
+/// Returns false for read-risk entries whose arguments trigger side effects (interactive `plugin_shot --step` or `plugin_logs` write/clear).
+pub(crate) fn is_idempotent_read(entry_name: &str, input: &Value) -> bool {
+    if entry_name == "plugin_shot" && input.get("step").and_then(Value::as_array).is_some_and(|steps| !steps.is_empty()) {
+        return false;
+    }
+    if entry_name == "plugin_logs"
+        && (input.get("clear").and_then(Value::as_bool).unwrap_or(false) || input.get("message").and_then(Value::as_str).is_some())
+    {
+        return false;
+    }
+    true
+}
+
 fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: &[String]) -> Result<Exit, CliError> {
     if globals.help {
         out.data(&help::entry(entry));
@@ -268,6 +281,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     if cfg!(windows) && entry.name == "project_rename" {
         let _ = std::env::set_current_dir(home);
     }
+    let idempotent = entry.risk == "read" && is_idempotent_read(&entry.name, &input);
     let mut note = |message: &str| out.note(message);
     let mut reply = client.call(&entry.name, &input, globals.yes, globals.wait, (!out.json).then_some(&mut note as &mut dyn FnMut(&str)));
     // One retry where it is safe: the engine restarted, or the call never left.
@@ -275,7 +289,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
         Reply::TooLarge(_) => false,
-        Reply::Lost(_) => entry.risk == "read",
+        Reply::Lost(_) => idempotent,
         Reply::Answer(..) => false,
     };
     if retry {
@@ -287,7 +301,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         _ => false,
     };
     // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
-    let exit = answer(out, reply, &entry.risk)?;
+    let exit = answer(out, reply, idempotent)?;
     // `omg stop` returns once the engine is gone, so what comes next (deleting its home, replacing the install) finds
     // nothing of it still open. `--if-update-ready` leaves the engine running (`stopped: false`) when not eligible.
     if entry.name == "engine_stop" && exit == Exit::Ok && stopped_engine {
@@ -296,7 +310,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     Ok(if exit == Exit::Running && globals.wait.is_zero() { Exit::Ok } else { exit })
 }
 
-fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
+fn answer(out: &Output, reply: Reply, idempotent: bool) -> Result<Exit, CliError> {
     match reply {
         Reply::Answer(_, body) => Ok(if body["ok"] == true && body.get("result").is_some() {
             out.result(&body);
@@ -309,13 +323,13 @@ fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
             out.engine_error(&body, &args::flag_for_path)
         }),
         Reply::NotSent(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
-        Reply::TooLarge(message) if risk == "read" => Err(CliError::new(Exit::Failed, format!("The engine's answer was too large ({message})."))),
+        Reply::TooLarge(message) if idempotent => Err(CliError::new(Exit::Failed, format!("The engine's answer was too large ({message})."))),
         Reply::TooLarge(message) => Err(CliError::new(
             Exit::UnknownOutcome,
             format!("The engine's answer was too large ({message}). It may or may not have done it; this was not retried."),
         )
         .next("check with `omg jobs` before running it again")),
-        Reply::Lost(message) if risk == "read" => Err(CliError::new(Exit::Unavailable, format!("Lost the engine's answer: {message}"))),
+        Reply::Lost(message) if idempotent => Err(CliError::new(Exit::Unavailable, format!("Lost the engine's answer: {message}"))),
         Reply::Lost(message) => Err(CliError::new(
             Exit::UnknownOutcome,
             format!("Lost the engine's answer ({message}). It may or may not have done it; this was not retried."),
@@ -342,7 +356,7 @@ fn job(out: &Output, globals: &Globals, home: &Path, rest: &[String]) -> Result<
             "get" => client.job(id, Duration::ZERO, None),
             _ => client.cancel(id),
         };
-        exits.push(answer(out, reply, "read")?);
+        exits.push(answer(out, reply, true)?);
     }
     // A failure says the most, then a job still running.
     Ok(exits.iter().copied().find(|exit| !matches!(exit, Exit::Ok | Exit::Running)).or_else(|| exits.iter().copied().find(|exit| *exit == Exit::Running)).unwrap_or(Exit::Ok))
@@ -380,7 +394,7 @@ fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Res
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .filter(|value| value["protocolVersion"].as_u64() == Some(PROTOCOL_VERSION) && value["engineVersion"].as_str() == Some(VERSION));
-    let entry = resolve_schema(cached, || fetch_catalog(!globals.no_start, home), words)?;
+    let entry = resolve_schema(cached, || fetch_catalog(!globals.no_start, home, true), words)?;
     out.data(&serde_json::to_string_pretty(&entry).unwrap_or_default());
     Ok(Exit::Ok)
 }

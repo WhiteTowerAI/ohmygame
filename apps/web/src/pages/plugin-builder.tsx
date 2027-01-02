@@ -2,15 +2,17 @@
 // writes in plugin/, with Check (`omg plugin check`), Use (`omg plugin dev`: linked, it loads again on every save)
 // and Publish (`omg plugin publish`, from the person's GitHub). Once in use its commands can be tried with a form made
 // from their input schema, and its pages show as they will in the app. What it asks for is listed beside them.
-import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_IDS, pluginCategoryName, toggleCategoryChip, type EntryDescriptor } from "@omg/protocol";
+import { MAX_PLUGIN_CATEGORIES, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_IDS, pluginCategoryName, toggleCategoryChip, type EntryDescriptor, type PluginLabTarget } from "@omg/protocol";
 import { Fragment, useEffect, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { pluginTitle, type projectClient, useCanManageHost } from "../engine.ts";
+import { isGameProject, pluginTitle, type projectClient, projectDisplayName, useCanManageHost } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
-import { CircleCheck, ExternalLink, MoreHorizontal, Play, Spinner, Terminal, Upload, X } from "../icons.ts";
+import { ChevronDown, CircleCheck, ExternalLink, MoreHorizontal, Play, RefreshCw, Sparkles, Spinner, Terminal, Upload, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
+import { useProjects } from "../shell.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Textarea, useConfirm, type MenuEntry } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
+import { PluginEndpointsSection } from "./plugin-endpoints.tsx";
 import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, usedCommands, usesAi } from "./plugin-shared.tsx";
 import { StarPromptInline } from "./star-cap.tsx";
 import { type ProjectPluginState, type ValidProjectPlugin } from "./studio-hooks.ts";
@@ -62,14 +64,16 @@ export function PluginBuilder({
   onOpenPage?: (pageId: string) => void;
   onPrompt?: (prompt: string) => void;
 }) {
-  const { plugin, commands, linking, failed: loadFailed, reload: load, link } = state;
+  const { plugin, target, commands, linking, failed: loadFailed, reload: load, link } = state;
   const local = useCanManageHost();
-  const [busy, setBusy] = useState<"check" | "stop">();
+  const [busy, setBusy] = useState<"check" | "stop" | "lab">();
   const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
   const [actionFailed, setFailed] = useState<string>();
   const [publishing, setPublishing] = useState(false);
   const [trying, setTrying] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [copyProjectOpen, setCopyProjectOpen] = useState(false);
+  const projects = useProjects();
   const failed = actionFailed ?? loadFailed;
   const working = Boolean(busy) || linking;
 
@@ -93,7 +97,22 @@ export function PluginBuilder({
         }
       />
     );
-  if (plugin.problem !== undefined) return <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
+  if (plugin.problem !== undefined)
+    return (
+      <Empty
+        fill
+        tone="error"
+        title={t("pluginBuilder.broken", { folder: plugin.relative })}
+        description={plugin.problem}
+        action={
+          onPrompt ? (
+            <Button variant="primary" icon={<Sparkles size="sm" />} onClick={() => onPrompt(t("pluginBuilder.fixPrompt", { folder: plugin.relative, details: plugin.problem }))}>
+              {t("pluginBuilder.fixWithAi")}
+            </Button>
+          ) : undefined
+        }
+      />
+    );
 
   const title = pluginTitle(plugin);
   const pages = plugin.pages;
@@ -136,10 +155,52 @@ export function PluginBuilder({
   };
   const errorCount = plugin.errorCount ?? 0;
   const keys = Object.keys(plugin.keys ?? plugin.keyNotes);
+  const hasEndpoints = Boolean(plugin.endpointsSpec);
   const hasOptions = usesAi(plugin.uses) || Boolean(plugin.ai) || plugin.programs.length > 0;
   const refreshState = async () => {
     await load();
   };
+  const runLab = async (input: { action: "reset"; fixture: "sample" | "empty" } | { action: "copy"; project: string }) => {
+    setBusy("lab");
+    setFailed(undefined);
+    try {
+      await client.run("plugin_lab", input, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const targetLabel = (lab: PluginLabTarget | undefined) => {
+    if (!lab || lab.mode === "fixture") return t("pluginBuilder.labSample");
+    if (lab.mode === "empty") return t("pluginBuilder.labEmpty");
+    const folderName = lab.source?.split(/[\\/]/).filter(Boolean).pop() ?? "project";
+    return t("pluginBuilder.labCopyOf", { name: folderName });
+  };
+  const gameProjects = (projects ?? []).filter((project) => !project.missing && isGameProject(project));
+  const labItems: MenuEntry[] = [
+    {
+      label: t("pluginBuilder.labSample"),
+      checked: !target || target.mode === "fixture",
+      radio: true,
+      onSelect: () => void runLab({ action: "reset", fixture: "sample" }),
+    },
+    {
+      label: t("pluginBuilder.labEmpty"),
+      checked: target?.mode === "empty",
+      radio: true,
+      onSelect: () => void runLab({ action: "reset", fixture: "empty" }),
+    },
+    ...(gameProjects.length
+      ? [
+          {
+            label: t("pluginBuilder.labCopyFrom"),
+            onSelect: () => setCopyProjectOpen(true),
+          },
+        ]
+      : []),
+  ];
 
   const pluginScope: "studio" | "global" | "off" = globallyEnabled ? "global" : studioOnly ? "studio" : "off";
   const moreItems: MenuEntry[] = [
@@ -242,7 +303,7 @@ export function PluginBuilder({
 
         <div className="plugin-layout">
           <div className="plugin-main">
-            {plugin.linked ? <PluginProcessesSection plugin={plugin.name} local={local} /> : null}
+            {plugin.linked ? <PluginProcessesSection client={client} plugin={plugin.name} local={local} /> : null}
 
             {plugin.linked && (commands.length || !pages.length) ? (
               <section className="plugins-section" aria-label={t("pluginBuilder.commands")}>
@@ -288,18 +349,21 @@ export function PluginBuilder({
               </section>
             ) : null}
 
-            {plugin.linked && (keys.length > 0 || hasOptions) ? (
+            {plugin.linked && (keys.length > 0 || hasEndpoints || hasOptions) ? (
               <div className="plugin-settings">
                 {keys.length ? (
                   <section className="plugins-section" aria-label={t("plugins.keys")}>
                     <h2>{t("plugins.keys")}</h2>
                     {keys.map((key) => (
-                      <KeyField key={key} plugin={plugin.name} name={key} title={plugin.keyTitles?.[key] ? wordsIn(plugin.keyTitles[key]) : undefined} note={keyNote(plugin, key)} set={Boolean(plugin.keys?.[key])} local={local} onChanged={refreshState} />
+                      <KeyField key={key} client={client} plugin={plugin.name} name={key} title={plugin.keyTitles?.[key] ? wordsIn(plugin.keyTitles[key]) : undefined} note={keyNote(plugin, key)} set={Boolean(plugin.keys?.[key])} local={local} onChanged={refreshState} />
                     ))}
                     <p className="plugins-note">{t("plugins.keyKept")}</p>
                   </section>
                 ) : null}
-                {hasOptions ? <PluginOptions plugin={plugin} local={local} onChanged={refreshState} /> : null}
+                {hasEndpoints && plugin.endpointsSpec ? (
+                  <PluginEndpointsSection client={client} plugin={plugin.name} spec={plugin.endpointsSpec} endpoints={plugin.endpoints ?? []} local={local} onChanged={refreshState} />
+                ) : null}
+                {hasOptions ? <PluginOptions client={client} plugin={plugin} local={local} onChanged={refreshState} /> : null}
               </div>
             ) : null}
           </div>
@@ -326,6 +390,34 @@ export function PluginBuilder({
                 {t(pluginScope === "global" ? "pluginBuilder.scopeGlobalHint" : pluginScope === "studio" ? "pluginBuilder.scopeStudioHint" : "pluginBuilder.scopeOffHint")}
               </span>
             </div>
+            {local ? (
+              <div className="skill-mode-field">
+                <span className="skill-mode-label">{t("pluginBuilder.labLabel")}</span>
+                <div className="plugin-lab-row">
+                  <DropdownMenu
+                    placement="bottom-start"
+                    items={labItems}
+                    trigger={(props) => (
+                      <Button {...props} size="sm" variant="secondary" disabled={working}>
+                        {targetLabel(target)}
+                        <ChevronDown size="xs" />
+                      </Button>
+                    )}
+                  />
+                  <IconButton
+                    size="sm"
+                    label={t("pluginBuilder.labReset")}
+                    disabled={working}
+                    onClick={() => void runLab({ action: "reset", fixture: target?.mode === "empty" ? "empty" : "sample" })}
+                  >
+                    {busy === "lab" ? <Spinner size="xs" /> : <RefreshCw size="sm" />}
+                  </IconButton>
+                </div>
+                <span className="skill-mode-hint">
+                  {t("pluginBuilder.labHint", { files: target?.files ?? 0 })}
+                </span>
+              </div>
+            ) : null}
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
             {!plugin.linked && Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
@@ -361,12 +453,44 @@ export function PluginBuilder({
       ) : null}
       {logsOpen ? (
         <PluginLogsDialog
+          client={client}
           plugin={plugin.name}
           title={title}
+          targetRoot={target?.root}
           onClose={() => setLogsOpen(false)}
           onFixWithAi={onPrompt}
           onChanged={() => void load()}
         />
+      ) : null}
+      {copyProjectOpen ? (
+        <Dialog
+          open
+          size="sm"
+          title={t("pluginBuilder.labCopyFrom")}
+          description={t("pluginBuilder.labCopyHint")}
+          onClose={() => setCopyProjectOpen(false)}
+          footer={
+            <Button variant="ghost" onClick={() => setCopyProjectOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+          }
+        >
+          <div className="plugin-try-projects">
+            {gameProjects.map((project) => (
+              <button
+                key={project.root}
+                type="button"
+                className="plugin-try-project"
+                onClick={() => {
+                  setCopyProjectOpen(false);
+                  void runLab({ action: "copy", project: project.root });
+                }}
+              >
+                <span>{projectDisplayName(project)}</span>
+              </button>
+            ))}
+          </div>
+        </Dialog>
       ) : null}
     </div>
   );
@@ -375,13 +499,21 @@ export function PluginBuilder({
 /** A command, and a form made from its input schema to run it with; what it answers shows under it. */
 function TryCommand({ client, entry }: { client: Client; entry: EntryDescriptor }) {
   const schema = entry.input as Schema;
+  const schemaKey = `${entry.name}\0${JSON.stringify(entry.input)}`;
   const fields = Object.entries(schema.properties ?? {});
+  const defaults = () =>
+    Object.fromEntries(fields.map(([key, field]) => [key, field.default ?? (kindOf(field) === "json" ? "" : kindOf(field) === "boolean" ? false : "")]));
   const [open, setOpen] = useState(false);
-  const [values, setValues] = useState<Record<string, unknown>>(() => Object.fromEntries(fields.map(([key, field]) => [key, field.default ?? (kindOf(field) === "json" ? "" : kindOf(field) === "boolean" ? false : "")])));
+  const [values, setValues] = useState<Record<string, unknown>>(defaults);
   const [running, setRunning] = useState(false);
   const [answer, setAnswer] = useState<{ ok: boolean; text: string }>();
   const [confirm, confirmDialog] = useConfirm();
   const command = entry.command.join(" ");
+
+  useEffect(() => {
+    setValues(defaults());
+    setAnswer(undefined);
+  }, [schemaKey]);
 
   const run = async () => {
     const input: Record<string, unknown> = {};

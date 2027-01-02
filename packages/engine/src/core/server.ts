@@ -12,6 +12,7 @@ import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.
 import { isUnchangedPreview, LOCAL_ONLY_MESSAGE } from "./entry.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
+import type { ScopeResolver } from "./module.ts";
 import type { UiChoices } from "./ui.ts";
 import { jobOwner, type JobOwner, type Jobs, type ProjectResolver } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
@@ -79,6 +80,8 @@ export interface ServerOptions {
   onChatFiles?: (chat: string, cwd: string | undefined, files: string[]) => void;
   /** Holds calls from plugin pages to their plugin's rules. */
   pageCalls?: PageCalls;
+  /** Resolves an owner-scoped catalog key (such as a Plugin Studio root) for a caller's working directory. */
+  resolveScope?: ScopeResolver;
   /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
   account?: Account;
   /** OhMyGame's model relay for agents, at /gateway/v1/; this computer's listener only. */
@@ -224,7 +227,10 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "GET catalog" && parts.length === 2) {
       const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_SETTLE_MS);
       if (settle > 0) await options.settled?.(settle);
-      const { json, bytes } = options.catalog.serialized();
+      const projectScope = url.searchParams.get("scope") === "project";
+      const cwd = projectScope ? parseCwdHeader(request) : undefined;
+      const scopeKey = cwd && options.resolveScope ? await options.resolveScope(cwd, { wake: true }) : undefined;
+      const { json, bytes } = scopeKey ? options.catalog.serializedForScope(scopeKey) : options.catalog.serialized();
       response.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-length": bytes });
       response.end(json);
       return;
@@ -285,11 +291,15 @@ export function createEngineServer(options: ServerOptions): Server {
   }
 
   async function call(request: IncomingMessage, response: ServerResponse, name: string, url: URL): Promise<void> {
-    let entry = options.catalog.get(name);
-    // Entries still loading (the old app's, plugins') are worth a wait before saying there is no such entry.
-    if (!entry && options.settled) {
-      await options.settled(LOADING_WAIT_MS);
-      entry = options.catalog.get(name);
+    const cwd = parseCwdHeader(request);
+    const chat = parseChatHeader(request);
+    let scopeKey = cwd && options.resolveScope ? await options.resolveScope(cwd, { wake: false }) : undefined;
+    let entry = options.catalog.getForScope(name, scopeKey);
+    // Entries still loading (the old app's, plugins') or dormant Studio plugins are worth a wait/wake before saying not found.
+    if (!entry) {
+      if (options.settled) await options.settled(LOADING_WAIT_MS);
+      if (cwd && options.resolveScope) scopeKey = await options.resolveScope(cwd, { wake: true });
+      entry = options.catalog.getForScope(name, scopeKey);
     }
     if (!entry) return fail(response, new EngineError("not_found", `No entry ${name}`, { next: "omg help" }));
     if (options.lan && entry.localOnly) return fail(response, new EngineError("invalid_input", LOCAL_ONLY_MESSAGE));
@@ -306,28 +316,28 @@ export function createEngineServer(options: ServerOptions): Server {
     let page: Awaited<ReturnType<PageCalls>> | undefined;
     if (typeof pageHeader === "string" && pageHeader) {
       if (!options.pageCalls) throw new EngineError("invalid_input", "This engine has no plugin pages");
-      page = await options.pageCalls(pageHeader, entry, input);
+      page = await options.pageCalls(pageHeader, entry, input, cwd);
       input = page.input;
     }
     input = Default(entry.schema, input);
     options.catalog.validate(entry, input);
-    const cwd = parseCwdHeader(request);
-    const chat = parseChatHeader(request);
     if (chat && (entry.descriptor.risk === "secret" || (entry.descriptor.agents === false && entry.descriptor.risk !== "read")))
       return fail(response, new EngineError("unauthorized", `Only the person can run omg ${entry.descriptor.command.join(" ")}, not an agent in a chat.`));
     const noBrowser = request.headers[NO_BROWSER_HEADER] === "1";
-    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), ...(options.lan ? { lan: true } : {}), ...(noBrowser ? { noBrowser: true } : {}), home: options.home };
     // A chat's own agents use `omg mcp` too; only those outside a chat are counted, or refused when it is off.
     const mcpHeader = request.headers[MCP_CLIENT_HEADER];
+    let mcpClient: string | undefined;
     if (!chat && typeof mcpHeader === "string" && mcpHeader) {
-      let client: string;
+      let decoded: string;
       try {
-        client = decodeURIComponent(mcpHeader);
+        decoded = decodeURIComponent(mcpHeader);
       } catch {
-        client = mcpHeader;
+        decoded = mcpHeader;
       }
-      options.onMcpClient?.([...client].filter((character) => character >= " ").join("").slice(0, 80) || "MCP client");
+      mcpClient = [...decoded].filter((character) => character >= " ").join("").slice(0, 80) || "MCP client";
+      options.onMcpClient?.(mcpClient);
     }
+    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), ...(mcpClient ? { mcpClient } : {}), ...(options.lan ? { lan: true } : {}), ...(noBrowser ? { noBrowser: true } : {}), home: options.home };
     const inChat = chat && options.askInChat && asksInChat(entry) ? { chat, ask: options.askInChat } : undefined;
     if (page?.confirm && yes) await page.confirmed?.();
     const asked = page?.confirm && !yes ? page.confirm : undefined;

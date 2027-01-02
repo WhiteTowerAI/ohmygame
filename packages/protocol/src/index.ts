@@ -175,6 +175,7 @@ export const EVENT_TYPES = [
   "skills.changed",
   "plugin.changed",
   "plugin.event",
+  "plugin.logs",
   "providers.changed",
   "provider.auth",
   "account.changed",
@@ -1463,12 +1464,74 @@ export const PLUGIN_UI_ICONS = [
 
 export type PluginUiIconName = (typeof PLUGIN_UI_ICONS)[number];
 
-/** `plugin.changed`: a plugin linked with `omg plugin dev` loaded again after its files changed; its pages show it anew. */
+/** Default viewport sizes for each plugin page `place` (matched by Home cards, Settings, Project dock, Sidebar, and `omg plugin shot`). */
+export const PLUGIN_PAGE_VIEWPORTS = {
+  home: { width: 480, height: 220 },
+  settings: { width: 720, height: 420 },
+  project: { width: 480, height: 720 },
+  sidebar: { width: 1040, height: 720 },
+} as const;
+
+/** Minimum allowed CSS viewport height for `omg plugin shot`. */
+export const PLUGIN_PAGE_HEIGHT_MIN = 200;
+
+/** One runtime diagnostic recorded for a plugin (`plugin_logs`, `plugin.logs`). */
+export interface PluginDiagnostic {
+  at: string;
+  level: "info" | "error";
+  text: string;
+  revision?: number;
+  page?: string;
+  instance?: string;
+  entry?: string;
+  source?: "process" | "page" | "call" | "file" | "store" | "load";
+  occurrences?: number;
+}
+
+/** `plugin.logs`: a diagnostic entry was recorded for a plugin or its log buffer was cleared. */
+export interface PluginLogsEvent {
+  plugin: string;
+  revision: number;
+  errorCount: number;
+  historicalErrorCount: number;
+  cleared?: true;
+  entry?: PluginDiagnostic;
+}
+
+/** Active test project target (`<studio>/sandbox/`) backing a Plugin Studio's previews, commands, and `plugin_shot`. */
+export interface PluginLabTarget {
+  root: string;
+  mode: "fixture" | "empty" | "copy";
+  revision: number;
+  source?: string;
+  files: number;
+  hasGame: boolean;
+}
+
+/** `plugin.changed`: a plugin was installed, removed, enabled/disabled, or reloaded (`omg plugin dev`). */
 export interface PluginChangedEvent {
-  name: string;
-  version: string;
+  name?: string;
+  version?: string;
   /** What didn't load, as `omg plugin list` says. */
-  problems: string[];
+  problems?: string[];
+  /** Monotonic per-plugin runtime revision incremented on each reload. */
+  revision?: number;
+  scope?: "studio" | "global";
+  /** Canonical Plugin Studio root when `scope === "studio"`. */
+  studio?: string;
+  /** Granular facets that changed on reload so chats and UI only refresh what actually moved. */
+  changed?: {
+    pages?: boolean;
+    entries?: boolean;
+    skills?: boolean;
+    agents?: boolean;
+    metadata?: boolean;
+  };
+  installed?: boolean;
+  removed?: boolean;
+  enabled?: boolean;
+  startup?: boolean;
+  agents?: string[];
 }
 
 /** `preview.changed`: runnable game files of a previewed project changed (excluding non-game docs, metadata, and engine/build folders), a moment after the last. */

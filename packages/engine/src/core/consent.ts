@@ -9,7 +9,7 @@ import { EngineError } from "./errors.ts";
  * page's chats are its own) and what the person is asked first, if anything; `confirmed` runs once they said yes.
  * Throws for a call the page may not make.
  */
-export type PageCalls = (page: string, entry: Entry, input: unknown) => Promise<{ input: unknown; confirm?: ConfirmBody; confirmed?: () => Promise<void> }>;
+export type PageCalls = (page: string, entry: Entry, input: unknown, cwd?: string) => Promise<{ input: unknown; confirm?: ConfirmBody; confirmed?: () => Promise<void> }>;
 
 /** Asks the person in the chat a call came from; true when they said yes. */
 export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;

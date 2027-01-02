@@ -35,6 +35,8 @@ interface PanelState {
   /** Which frame: the same page open in two windows says what each shows. */
   instance: string;
   project?: string;
+  /** True when owned by a Studio-only dev plugin (kept out of global `openProjectPlugins` and external `panels`). */
+  studioOnly?: true;
   summary?: string;
   state?: unknown;
 }
@@ -44,23 +46,25 @@ const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value ??
 /** Live panel states per engine home, so parallel test engines stay isolated while Skills and chats can inspect open project panels. */
 const statesByHome = new Map<string, Map<string, PanelState>>();
 
-/** Unique plugin names that currently have at least one open panel in `project` under `home`. */
+/** Unique plugin names that currently have at least one open global panel in `project` under `home`. */
 export function openProjectPlugins(home: string, project: string): string[] {
   const states = statesByHome.get(path.resolve(home));
   if (!states) return [];
   const names = new Set<string>();
-  for (const state of states.values()) if (state.project === project) names.add(state.plugin);
+  for (const state of states.values()) if (!state.studioOnly && state.project === project) names.add(state.plugin);
   return [...names].sort();
 }
 
 export function pluginPages(options: {
   home: string;
   /** The loaded plugin's manifest and folder, or undefined. */
-  plugin(name: string): { manifest: Manifest; folder: string } | undefined;
+  plugin(name: string): { manifest: Manifest; folder: string; studioOnly?: boolean } | undefined;
+  /** Resolves & enforces ownership (and lazily wakes Studio-only plugins) for caller-scoped entry calls (`plugin_store`, `panel_state`, `panels`). */
+  resolvePlugin?(name: string, cwd: string | undefined): Promise<{ manifest: Manifest; folder: string; studioOnly?: boolean } | undefined>;
   dataOf(name: string): string;
   files: ModuleContext["files"];
   publish: ModuleContext["publish"];
-}): { base(plugin: string, file: string): string; clearPlugin(plugin: string): void; clearProject(project: string): void; stop(): void; entries: Entry[] } {
+}): { base(plugin: string, file: string): string; rotateToken(plugin: string): void; clearPlugin(plugin: string): void; clearProject(project: string): void; stop(): void; entries: Entry[] } {
   /** Per-plugin random capability tokens, revoked immediately when a plugin unloads or reloads. */
   const tokens = new Map<string, string>();
   const tokenOf = (plugin: string): string => {
@@ -114,8 +118,8 @@ export function pluginPages(options: {
     });
   });
 
-  const installed = (name: string) => {
-    const found = options.plugin(name);
+  const installed = async (name: string, cwd?: string) => {
+    const found = options.resolvePlugin ? await options.resolvePlugin(name, cwd) : options.plugin(name);
     if (!found) throw new EngineError("not_found", `No plugin ${name}`, { next: "omg plugin list" });
     return found;
   };
@@ -157,6 +161,9 @@ export function pluginPages(options: {
       const folder = path.posix.dirname(path.posix.normalize(file.split(path.sep).join("/")));
       return `/${FILES_ROUTE}/${tokenOf(plugin)}/${encodeURIComponent(plugin)}/${folder === "." ? "" : `${folder.split("/").map(encodeURIComponent).join("/")}/`}`;
     },
+    rotateToken: (plugin) => {
+      tokens.delete(plugin);
+    },
     clearPlugin: (plugin) => {
       tokens.delete(plugin);
       clearWhere((state) => state.plugin === plugin);
@@ -184,8 +191,8 @@ export function pluginPages(options: {
           value: Type.Optional(Type.Unknown({ description: "Keep this (any JSON) under the key" })),
           remove: Type.Optional(Type.Boolean({ description: "Take the key out" })),
         }),
-        run: async (input) => {
-          installed(input.plugin);
+        run: async (input, context) => {
+          await installed(input.plugin, context.cwd);
           if (input.key === undefined) {
             const values = (await readStore(input.plugin)).value;
             return { text: Object.keys(values).length ? Object.keys(values).join("\n") : `${input.plugin} keeps nothing yet.`, data: { values } };
@@ -225,7 +232,7 @@ export function pluginPages(options: {
           closed: Type.Optional(Type.Boolean()),
         }),
         run: async (input, context) => {
-          const found = installed(input.plugin);
+          const found = await installed(input.plugin, context.cwd);
           if (!found.manifest.pages?.some((page) => page.id === input.page)) throw new EngineError("not_found", `${input.plugin} has no page ${input.page}`);
           const key = keyOf(input);
           if (input.closed) {
@@ -250,7 +257,15 @@ export function pluginPages(options: {
           const before = project ? openProjectPlugins(options.home, project) : [];
           // Refresh insertion order so LRU eviction drops the stalest abandoned tab first.
           states.delete(key);
-          states.set(key, { plugin: input.plugin, page: input.page, instance: input.instance, ...(project ? { project } : {}), ...(input.summary ? { summary: input.summary } : {}), ...(input.state === undefined ? {} : { state: input.state }) });
+          states.set(key, {
+            plugin: input.plugin,
+            page: input.page,
+            instance: input.instance,
+            ...(project ? { project } : {}),
+            ...(found.studioOnly ? { studioOnly: true as const } : {}),
+            ...(input.summary ? { summary: input.summary } : {}),
+            ...(input.state === undefined ? {} : { state: input.state }),
+          });
           const evictedProjects = new Map<string, string[]>();
           while (states.size > MAX_PANEL_STATES) {
             const oldest = states.keys().next().value;
@@ -277,9 +292,17 @@ export function pluginPages(options: {
         input: Type.Object({}),
         run: async (_input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const open = [...states.values()].filter((state) => options.plugin(state.plugin) && (!state.project || state.project === project));
+          const open: PanelState[] = [];
+          const resolved = new Map<string, { manifest: Manifest; folder: string; studioOnly?: boolean }>();
+          for (const state of states.values()) {
+            const info = resolved.get(state.plugin) ?? (options.resolvePlugin ? await options.resolvePlugin(state.plugin, context.cwd) : options.plugin(state.plugin));
+            if (!info) continue;
+            resolved.set(state.plugin, info);
+            // Studio-only panels are visible inside their owning Studio (including its sandbox); regular panels follow project scope.
+            if (state.studioOnly || !state.project || state.project === project) open.push(state);
+          }
           const titleOf = (state: Pick<PanelState, "plugin" | "page">) => {
-            const manifest = options.plugin(state.plugin)!.manifest;
+            const manifest = resolved.get(state.plugin)!.manifest;
             const page = manifest.pages?.find((each) => each.id === state.page);
             const plugin = manifest.displayName ? wordsIn(manifest.displayName) : state.plugin;
             const title = page?.title ? wordsIn(page.title) : undefined;

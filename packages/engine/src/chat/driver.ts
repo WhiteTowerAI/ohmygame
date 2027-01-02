@@ -160,6 +160,10 @@ export interface StartOptions {
   instructions?: string;
   /** Installed plugins with agent-usable commands, added to OhMyGame's instructions (`withInstructions`). */
   plugins?: string;
+  /** Studio authoring context (e.g. Plugin Studio), injected right before the person's own instructions. */
+  studio?: string;
+  /** ACP only: refresh instructions once on a resumed session (e.g. after updating the workspace authoring Skill). */
+  refreshInstructions?: boolean;
 }
 
 /** A wait folded into generation details must not hide other commands in the same shell. */
@@ -185,9 +189,9 @@ export function mcpStep(server: string, name: string, args?: Message): ChatStep 
   return step;
 }
 
-/** OhMyGame's instructions (with installed plugins, if any) and the person's own after them, as the agent gets them. */
-export function withInstructions(base: string, start: Pick<StartOptions, "instructions" | "plugins">): string {
-  const engine = start.plugins?.trim() ? `${base}\n\n${start.plugins.trim()}` : base;
+/** OhMyGame's instructions (with installed plugins and Studio authoring context, if any) and the person's own after them, as the agent gets them. */
+export function withInstructions(base: string, start: Pick<StartOptions, "instructions" | "plugins" | "studio">): string {
+  const engine = [base, start.plugins?.trim(), start.studio?.trim()].filter(Boolean).join("\n\n");
   return start.instructions?.trim() ? `${engine}\n\nThe person's own instructions for you:\n${start.instructions.trim()}` : engine;
 }
 

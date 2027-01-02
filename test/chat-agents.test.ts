@@ -5294,6 +5294,251 @@ rl.on("line", (line) => {
     }
   });
 
+  test("Studio-scoped and page-only plugin.changed reloads do not restart live chat agents", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-hotreload-chat-")));
+    const home = path.join(temp, "home");
+    const studio = path.join(temp, "studio");
+    const game = path.join(temp, "game");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(studio, { recursive: true });
+    mkdirSync(game, { recursive: true });
+    writeFileSync(path.join(studio, "ohmygame.json"), JSON.stringify({ plugin: "plugin" }));
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+
+    let starts = 0;
+    let closes = 0;
+    let seq = 0;
+    const countingDriver: AgentDriver = {
+      title: "Counter",
+      installed: () => true,
+      models: async () => [{ id: "m1", title: "M1" }],
+      start: (_opts, sink) => {
+        starts++;
+        return {
+          send: () => {
+            const id = `reply-${++seq}`;
+            queueMicrotask(() => {
+              sink.text(id, "ok");
+              sink.ended({});
+            });
+          },
+          stop: () => {},
+          close: async () => {
+            closes++;
+            sink.exited();
+          },
+        };
+      },
+    };
+    let emit!: (type: "plugin.changed" | "project.plugins", data: unknown) => void;
+    let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
+    try {
+      engine = await startEngine({
+        home,
+        modules: [
+          projectModule(),
+          ({ publish }) => {
+            emit = (type, data) => publish(type, data);
+            return { stop: async () => {} };
+          },
+          chatModule({ drivers: { counter: countingDriver } }),
+        ],
+      });
+      const studioClient = new EngineClient({ url: engine.url, token: engine.token, cwd: studio });
+      const gameClient = new EngineClient({ url: engine.url, token: engine.token, cwd: game });
+      await studioClient.run("chat_start", { agent: "counter" });
+      await studioClient.run("chat_send", { text: "hello studio" });
+      await gameClient.run("chat_start", { agent: "counter" });
+      await gameClient.run("chat_send", { text: "hello game" });
+      expect(starts).toBe(2);
+      expect(closes).toBe(0);
+
+      // Studio-scoped page and entry reloads must NOT close or restart either Studio or external game chats.
+      emit("plugin.changed", {
+        name: "my-studio-plugin",
+        scope: "studio",
+        studio,
+        revision: 2,
+        changed: { pages: true, entries: true, skills: false, agents: false, metadata: false },
+      });
+      // Global page-only reload must NOT restart any chat either.
+      emit("plugin.changed", {
+        name: "some-global-plugin",
+        scope: "global",
+        revision: 3,
+        changed: { pages: true, entries: false, skills: false, agents: false, metadata: true },
+      });
+      // Unchanged project.plugins re-emission must NOT restart chats.
+      emit("project.plugins", { project: game, plugins: [] });
+      emit("project.plugins", { project: game, plugins: [] });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(closes).toBe(0);
+
+      // Both chats continue reusing the same live agent session without respawn.
+      await studioClient.run("chat_send", { text: "second studio" });
+      await gameClient.run("chat_send", { text: "second game" });
+      expect(starts).toBe(2);
+    } finally {
+      await engine?.close();
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Plugin Studio chats deliver unified authoring instructions per driver (CLI vs MCP), and ACP without additionalDirectories uses project-relative Skill paths and refreshes on resume", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-studio-instr-")));
+    const home = path.join(temp, "home");
+    const studio = path.join(temp, "studio");
+    const game = path.join(temp, "game");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(path.join(studio, "plugin"), { recursive: true });
+    mkdirSync(path.join(studio, ".agents", "skills", "ohmygame-plugin"), { recursive: true });
+    mkdirSync(game, { recursive: true });
+    writeFileSync(path.join(studio, "ohmygame.json"), JSON.stringify({ plugin: "plugin" }));
+    writeFileSync(path.join(studio, ".agents", "skills", "ohmygame-plugin", "SKILL.md"), "---\nname: ohmygame-plugin\ndescription: Old\n---\nold\n");
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+
+    let seenCliStudio: string | undefined;
+    let seenMcpStudio: string | undefined;
+    const seenMcpRefreshes: (boolean | undefined)[] = [];
+    const captureDriver = (usesMcp: boolean): AgentDriver => ({
+      title: usesMcp ? "MCP Agent" : "CLI Agent",
+      instructions: "Base instructions.",
+      usesMcp,
+      models: async () => [],
+      start(opts, sink) {
+        if (usesMcp) {
+          seenMcpStudio = opts.studio;
+          seenMcpRefreshes.push(opts.refreshInstructions);
+        } else {
+          seenCliStudio = opts.studio;
+        }
+        return {
+          send: () => {
+            if (!opts.resume) sink.session(`sess-${usesMcp ? "mcp" : "cli"}-${seenMcpRefreshes.length}`);
+            sink.text("t1", "ok");
+            sink.ended({});
+          },
+          stop() {},
+          close: async () => {},
+        };
+      },
+    });
+
+    let engine: RunningEngine | undefined;
+    try {
+      engine = await startEngine({
+        home,
+        modules: [projectModule(), chatModule({ drivers: { cli: captureDriver(false), mcp: captureDriver(true) } })],
+      });
+      const studioClient = new EngineClient({ url: engine.url, token: engine.token, cwd: studio });
+      const gameClient = new EngineClient({ url: engine.url, token: engine.token, cwd: game });
+
+      // CLI driver in Studio receives CLI `--studio` commands and syncs the authoring Skill before staging.
+      const cliChat = ((await studioClient.run("chat_start", { agent: "cli" })).data as { id: string }).id;
+      const cliInstr = (await studioClient.run("chat_instructions", { chat: cliChat })).data as { instructions?: string };
+      expect(cliInstr.instructions).toContain("omg plugin dev plugin --studio --yes");
+      expect(cliInstr.instructions).toContain("omg plugin shot <name> --strict");
+      await studioClient.run("chat_send", { chat: cliChat, text: "hi" });
+      expect(seenCliStudio).toContain("omg plugin check plugin");
+      expect(readFileSync(path.join(studio, ".agents", "skills", "ohmygame-plugin", "SKILL.md"), "utf8")).toContain("10-Step Authoring");
+
+      // MCP driver in Studio receives MCP tool names (`studio: true`).
+      const mcpChat = ((await studioClient.run("chat_start", { agent: "mcp" })).data as { id: string }).id;
+      const mcpInstr = (await studioClient.run("chat_instructions", { chat: mcpChat })).data as { instructions?: string };
+      expect(mcpInstr.instructions).toContain("`plugin_dev` with `studio: true`");
+      expect(mcpInstr.instructions).toContain("`plugin_shot`");
+      await studioClient.run("chat_send", { chat: mcpChat, text: "hi" });
+      expect(seenMcpStudio).toContain("`plugin_check`");
+      expect(seenMcpRefreshes).toEqual([undefined]); // Fresh session already sends full instructions
+
+      // Pre-upgrade resumed chat (has session, no `studioDigest`) STILL sets `refreshInstructions: true` even though
+      // workspace Skill files were already synced earlier — and a second chat does the same without starvation.
+      const legacy1 = path.join(studio, ".ohmygame", "chats", "legacy1.jsonl");
+      const legacy2 = path.join(studio, ".ohmygame", "chats", "legacy2.jsonl");
+      writeFileSync(legacy1, `${JSON.stringify({ meta: { version: 1, id: "legacy1", agent: "mcp", title: "Legacy 1", createdAt: "2026-01-01T00:00:00.000Z", session: "old-s1" } })}\n`);
+      writeFileSync(legacy2, `${JSON.stringify({ meta: { version: 1, id: "legacy2", agent: "mcp", title: "Legacy 2", createdAt: "2026-01-01T00:00:00.000Z", session: "old-s2" } })}\n`);
+      await studioClient.run("chat_send", { chat: "legacy1", text: "resume 1" });
+      await studioClient.run("chat_send", { chat: "legacy2", text: "resume 2" });
+      expect(seenMcpRefreshes).toEqual([undefined, true, true]);
+      // Ordinary game project does NOT receive Plugin Studio authoring instructions.
+      const gameChat = ((await gameClient.run("chat_start", { agent: "cli" })).data as { id: string }).id;
+      const gameInstr = (await gameClient.run("chat_instructions", { chat: gameChat })).data as { instructions?: string };
+      expect(gameInstr.instructions ?? "").not.toContain("Plugin Studio workspace");
+
+      // After engine restart with unchanged Skill/instructions, `legacy1` already recorded `studioDigest` and does NOT re-refresh.
+      await engine.close();
+      engine = await startEngine({
+        home,
+        modules: [projectModule(), chatModule({ drivers: { cli: captureDriver(false), mcp: captureDriver(true) } })],
+      });
+      const restartedStudioClient = new EngineClient({ url: engine.url, token: engine.token, cwd: studio });
+      await restartedStudioClient.run("chat_send", { chat: "legacy1", text: "resume again" });
+      expect(seenMcpRefreshes).toEqual([undefined, true, true, undefined]);
+
+      // ACP without `additionalDirectories` lists workspace-local Skill by project-relative path and re-injects once on resume when `refreshInstructions: true`.
+      const acpScript = path.join(temp, "fake-acp-skills.mjs");
+      writeFileSync(
+        acpScript,
+        `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+  if (msg.method === "session/resume") return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "session/prompt") {
+    const joined = (msg.params.prompt || []).map((b) => b.text || "").join("\\n---\\n");
+    out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: joined } } } });
+    return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      );
+      const seenAcp: string[] = [];
+      let endResolve!: () => void;
+      const session = acpDriver({ id: "acp-studio", title: "ACP Studio", driver: "acp", command: process.execPath, args: [acpScript] }, { program: process.execPath }).start(
+        {
+          cwd: studio,
+          resume: "old-session",
+          env: {},
+          studio: "STUDIO_CTX",
+          refreshInstructions: true,
+          skills: { folders: [path.join(studio, ".agents", "skills", "ohmygame-plugin")], staging: path.join(temp, "staging") },
+        },
+        {
+          session() {},
+          text(_id, delta) {
+            seenAcp.push(delta);
+          },
+          tool() {},
+          confirm: async () => "no",
+          questions: async () => undefined,
+          ended() {
+            endResolve();
+          },
+          exited() {},
+        },
+      );
+      const turn1 = new Promise<void>((r) => (endResolve = r));
+      session.send({ text: "first", rawText: "first", images: [] });
+      await turn1;
+      const firstReply = seenAcp.join("");
+      expect(firstReply).toContain("STUDIO_CTX");
+      expect(firstReply).toContain(".agents/skills/ohmygame-plugin/SKILL.md");
+      seenAcp.length = 0;
+      const turn2 = new Promise<void>((r) => (endResolve = r));
+      session.send({ text: "second", rawText: "second", images: [] });
+      await turn2;
+      expect(seenAcp.join("")).not.toContain("STUDIO_CTX");
+      await session.close();
+    } finally {
+      await engine?.close();
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
   test("Antigravity ACP driver probes sign-in status via `agy login --status`", async () => {
     const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agy-auth-")));
     const fakeAgy = path.join(temp, process.platform === "win32" ? "agy.cmd" : "agy");

@@ -139,8 +139,10 @@ impl Client {
     }
 
     /// The catalog; with `settle`, after the engine finishes loading entries (at most that long).
-    pub fn catalog(&self, settle: Duration) -> Result<Value, CliError> {
-        match self.send(self.request("GET", &format!("/v1/catalog?settle={}", settle.as_millis())), None, None) {
+    /// When `project_scope` is true, includes owner-scoped Studio entries for the caller's `cwd`.
+    pub fn catalog_scoped(&self, settle: Duration, project_scope: bool) -> Result<Value, CliError> {
+        let scope = if project_scope { "&scope=project" } else { "" };
+        match self.send(self.request("GET", &format!("/v1/catalog?settle={}{}", settle.as_millis(), scope)), None, None) {
             Reply::Answer(200, value) => Ok(value),
             Reply::Answer(_, value) => Err(CliError::new(Exit::Unavailable, value["error"]["message"].as_str().unwrap_or("Could not read the catalog").to_owned())),
             Reply::NotSent(message) | Reply::TooLarge(message) | Reply::Lost(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),

@@ -51,6 +51,8 @@ export interface ChatMeta {
   parent?: { project: string; chat: string; agent?: string; projectName?: string; depth: number } | null;
   /** When the person archived it; null once brought back. */
   archived?: string | null;
+  /** Digest of Plugin Studio authoring instructions + Skill files last delivered to this chat's session. */
+  studioDigest?: string | null;
   /**
    * The other agents this chat had, by name, each as it was when the chat moved on from it: its session, the last
    * item it saw, and its model and effort. Gone when it is the chat's agent again; null once the chat went back.

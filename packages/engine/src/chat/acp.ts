@@ -242,6 +242,8 @@ class AcpSession {
   #toolSnapshots = new Map<string, string>();
   /** Whether `#open` fell back from a requested `resume` to a brand-new session. */
   #resumeLost = false;
+  /** Whether `start.refreshInstructions` has already been injected on a resumed session. */
+  #refreshed = false;
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
   /** Skills copied into `start.skills.staging` once before opening the session. */
@@ -280,7 +282,8 @@ class AcpSession {
 
   async #openSession(listing: boolean, resume?: string): Promise<void> {
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
-    const skillsDir = sessions.additionalDirectories && this.#stageSkillsOnce().length ? this.#start.skills!.staging : undefined;
+    const staged = this.#stageSkillsOnce();
+    const skillsDir = sessions.additionalDirectories && staged.length ? this.#start.skills!.staging : undefined;
     const params = { cwd: this.#start.cwd, mcpServers: listing ? [] : this.#mcpServers(), ...(skillsDir ? { additionalDirectories: [skillsDir] } : {}) };
     let opened: Message | undefined;
     if (resume && sessions.resume) {
@@ -368,14 +371,29 @@ class AcpSession {
     return this.#stagedSkills;
   }
 
-  /** What the agent is told once, with the first message of a new session. */
+  /** What the agent is told once, with the first message of a new session (or after workspace Skill updates on resume). */
   #instructions(): string {
     const skills = this.#start.skills;
     const staged = this.#stageSkillsOnce();
+    const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
+    const allowOutside = Boolean(sessions.additionalDirectories);
+    const sourceByName = new Map<string, string>();
+    for (const folder of skills?.folders ?? []) {
+      const base = path.basename(folder);
+      if (!sourceByName.has(base)) sourceByName.set(base, folder);
+    }
     const listedSkills = staged.flatMap((name) => {
-      const folder = path.join(skills!.staging, name);
-      const skill = readSkill(folder);
-      return skill ? [`- ${skill.name}: ${skill.description} (${path.join(folder, "SKILL.md")})`] : [];
+      const stagedFolder = path.join(skills!.staging, name);
+      const skill = readSkill(stagedFolder);
+      if (!skill) return [];
+      const sourceFolder = sourceByName.get(name);
+      // When the ACP agent does not support additionalDirectories, prefer the project-relative SKILL.md path for
+      // workspace-local skills (such as `.agents/skills/ohmygame-plugin/SKILL.md`) so sandboxed reads always succeed.
+      const skillFile =
+        !allowOutside && sourceFolder && isWithinPath(this.#start.cwd, sourceFolder)
+          ? relativePath(this.#start.cwd, path.join(sourceFolder, "SKILL.md"))
+          : path.join(stagedFolder, "SKILL.md");
+      return [`- ${skill.name}: ${skill.description} (${skillFile})`];
     });
     const base = withInstructions(INSTRUCTIONS, this.#start);
     return `<instructions from OhMyGame>\n${base}${listedSkills.length ? `\n\nSkills: read one's SKILL.md when the task needs it.\n${listedSkills.join("\n")}` : ""}\n</instructions from OhMyGame>`;
@@ -631,6 +649,7 @@ class AcpSession {
         if (!pureControl) {
           if (this.#fresh && this.#session) this.#sink.session(this.#session);
           this.#fresh = false;
+          this.#refreshed = true;
         }
         if (!control) this.#resumeLost = false;
         if (!control && !this.#stopped && answer.stopReason !== "cancelled") {
@@ -746,7 +765,9 @@ class AcpSession {
     blocks.push({ type: "text", text: body + attachedNote(message, this.#start.cwd) + handoff });
     // Put first-turn instructions after the user prompt block so ACP servers that parse leading `/<command>`
     // prefixes (e.g. `agy` `/goal`) recognize slash commands on turn 1; skip on pure control commands (`/usage`, `/compact`, `/context`).
-    if (this.#fresh && !pureControl) blocks.push({ type: "text", text: `\n\n${this.#instructions()}` });
+    if ((this.#fresh || (this.#start.refreshInstructions && !this.#refreshed)) && !pureControl) {
+      blocks.push({ type: "text", text: `\n\n${this.#instructions()}` });
+    }
     const images = this.#capabilities.promptCapabilities?.image === true;
     if (images) {
       for (const file of message.images) {

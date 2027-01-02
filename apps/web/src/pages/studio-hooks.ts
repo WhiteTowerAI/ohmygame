@@ -1,11 +1,12 @@
 // Lightweight Studio state hooks kept separate from PluginBuilder / SkillBuilder UI components so game project
 // bundles can lazy-load Plugin Studio, Skill Studio, and Skill Lab without pulling their JSX or publish dialogs.
-import type { EntryDescriptor, ProjectChangedEvent } from "@omg/protocol";
+import type { EntryDescriptor, PluginLabTarget, PluginLogsEvent, ProjectChangedEvent } from "@omg/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onNewEvents, onResync, type projectClient } from "../engine.ts";
 import type { Words } from "../i18n.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
 import { refreshProjects } from "../shell.tsx";
+import type { PluginEndpointRow, PluginEndpointsSpec } from "./plugin-endpoints.tsx";
 import type { Used } from "./plugin-shared.tsx";
 import { shouldReloadPluginBuilder, shouldReloadPluginStudio, shouldReloadSkillStudio } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
@@ -29,6 +30,8 @@ export interface ValidProjectPlugin {
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
   keyHosts: Record<string, string[]>;
+  endpointsSpec?: PluginEndpointsSpec;
+  endpoints?: PluginEndpointRow[];
   uses: Used[];
   programs: string[];
   pages: { id: string; place: PagePlace; title?: Words }[];
@@ -36,9 +39,12 @@ export interface ValidProjectPlugin {
   scope?: "studio" | "global";
   ai?: true;
   installedFrom?: string;
+  revision?: number;
   entries: string[];
+  descriptors?: EntryDescriptor[];
   problems: string[];
   errorCount?: number;
+  historicalErrorCount?: number;
 }
 
 /** What `project_plugin` says about the project's plugin. */
@@ -46,6 +52,7 @@ export type ProjectPlugin = { folder: string; relative: string; problem: string 
 
 export interface ProjectPluginState {
   plugin: ProjectPlugin | null | undefined;
+  target?: PluginLabTarget;
   commands: EntryDescriptor[];
   lastKnownName?: string;
   linking: boolean;
@@ -54,9 +61,10 @@ export interface ProjectPluginState {
   link: (scope?: "studio" | "global") => Promise<void>;
 }
 
-/** Live `project_plugin` + own catalog commands state shared across the project workspace Dock and PluginBuilder. */
+/** Live `project_plugin` + own catalog commands + sandbox target state shared across the project workspace Dock and PluginBuilder. */
 export function useProjectPlugin(client: Client, root: string, initialName?: string): ProjectPluginState {
   const [plugin, setPlugin] = useState<ProjectPlugin | null>();
+  const [target, setTarget] = useState<PluginLabTarget>();
   const [commands, setCommands] = useState<EntryDescriptor[]>([]);
   const [lastKnownName, setLastKnownName] = useState<string | undefined>(initialName);
   const [linking, setLinking] = useState(false);
@@ -71,14 +79,13 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
   const reload = useCallback(async () => {
     const seq = ++loadSeq.current;
     try {
-      const found = ((await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null }).plugin;
+      const payload = (await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null; target?: PluginLabTarget };
+      const found = payload.plugin;
       if (seq !== loadSeq.current) return undefined;
-      const nextCommands =
-        found && found.problem === undefined && found.linked
-          ? (await client.catalog()).entries.filter((entry) => found.entries.includes(entry.name))
-          : [];
+      const nextCommands = found && found.problem === undefined && found.linked ? (found.descriptors ?? []) : [];
       if (seq !== loadSeq.current) return undefined;
       setPlugin(found);
+      setTarget(payload.target);
       setCommands(nextCommands);
       setFailed(undefined);
       if (found && found.problem === undefined) {
@@ -101,6 +108,7 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
   useEffect(() => {
     lastSignature.current = undefined;
     setPlugin(undefined);
+    setTarget(undefined);
     setCommands([]);
     setLastKnownName(initialName);
     setFailed(undefined);
@@ -121,6 +129,17 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
         if (shouldReloadPluginBuilder(data, currentName, lastKnownNameRef.current, !current || current.problem !== undefined)) {
           scheduleReload();
         }
+      } else if (event.type === "plugin.logs") {
+        const current = pluginRef.current;
+        const data = event.data as PluginLogsEvent;
+        const currentName = current && current.problem === undefined ? current.name : lastKnownNameRef.current;
+        if (currentName && data.plugin === currentName) {
+          setPlugin((prev) =>
+            prev && prev.problem === undefined && prev.name === data.plugin
+              ? { ...prev, revision: data.revision, errorCount: data.errorCount, historicalErrorCount: data.historicalErrorCount }
+              : prev,
+          );
+        }
       } else if (event.type === "project.changed") {
         const data = event.data as ProjectChangedEvent;
         const current = pluginRef.current;
@@ -138,16 +157,6 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
       stopResync();
     };
   }, [noPlugin, scheduleReload, root]);
-
-  useEffect(() => {
-    if (!plugin || plugin.problem !== undefined) return;
-    const onLog = (event: Event) => {
-      const detail = (event as CustomEvent<{ plugin?: string }>).detail;
-      if (!detail?.plugin || detail.plugin === plugin.name) scheduleReload();
-    };
-    addEventListener("omg-plugin-logs", onLog);
-    return () => removeEventListener("omg-plugin-logs", onLog);
-  }, [plugin, scheduleReload]);
 
   const link = useCallback(
     async (scope: "studio" | "global" = "studio") => {
@@ -168,7 +177,7 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
     [client, linking, plugin, reload],
   );
 
-  return { plugin, commands, lastKnownName, linking, failed, reload, link };
+  return { plugin, target, commands, lastKnownName, linking, failed, reload, link };
 }
 
 export interface SkillLabCase {

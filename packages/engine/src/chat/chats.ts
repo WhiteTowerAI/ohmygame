@@ -15,9 +15,9 @@ import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
-import { expandTilde, isWithinPath, samePath, shownPath } from "../core/relative.ts";
+import { expandTilde, isWithinPath, relativePath, samePath, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
-import { chosenSkillSync, chosenTitle, PROJECT_FILE, projectFileText } from "../project/paths.ts";
+import { chosenPluginSync, chosenSkillSync, chosenTitle, PROJECT_FILE, projectFileText } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
@@ -31,6 +31,7 @@ import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { wordsIn } from "../plugins/manifest.ts";
+import { pluginAuthoringInstructions, pluginStudioDigest, syncPluginSkill } from "../plugins/plugin-skill.ts";
 
 /** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
 export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped before finishing.]";
@@ -330,6 +331,8 @@ export class Chat {
   designTold?: string;
   /** The open canvas board as the agent was last told of it (board id, revision hash, and selected node ids). */
   canvasTold?: CanvasStamp;
+  /** Digest of Plugin Studio authoring instructions + Skill files loaded into the current agent session. */
+  pendingStudioDigest?: string;
   /** Live ephemeral progress for delegated worker items (persists across parent turn completion until each child settles). */
   readonly delegateHelpers = createHelperProgressBucket();
   /** Monotonic next numeric item id so torn-JSONL gaps never collide with existing ids. */
@@ -398,6 +401,7 @@ export class Chats {
   /** Projects currently undergoing `release()`, blocking new message admissions until release settles. */
   readonly #releasing = new Set<string>();
   #lastPlugins: string | undefined;
+  readonly #lastActiveProjectPlugins = new Map<string, string>();
 
   constructor(options: ChatOptions, context: ChatContext) {
     this.#builtIn = options.drivers;
@@ -412,17 +416,69 @@ export class Chats {
     // Installed plugin changes reach agents as they start: restart only when the summary actually changed.
     this.#lastPlugins = this.#pluginInstructions();
     context.subscribe?.((event) => {
-      if (event.type === "project.plugins" || event.type === "skills.changed") {
+      if (event.type === "skills.changed") {
         const { project } = event.data as { project?: string };
         this.#clearCommands(project);
         this.#restartAgents(project ? (_agent, chatProject) => chatProject === project : undefined);
         return;
       }
+      if (event.type === "project.plugins") {
+        const { project } = event.data as { project?: string };
+        if (project) {
+          const nextActive = [...activeProjectPlugins(this.#context.home, project)].sort().join("\0");
+          const hadPrev = this.#lastActiveProjectPlugins.has(project);
+          const prevActive = this.#lastActiveProjectPlugins.get(project);
+          this.#lastActiveProjectPlugins.set(project, nextActive);
+          if (hadPrev && prevActive === nextActive) return;
+        }
+        this.#clearCommands(project);
+        this.#restartAgents(project ? (_agent, chatProject) => chatProject === project : undefined);
+        return;
+      }
       if (event.type === "plugin.changed") {
-        invalidatePluginAgents(this.#context.home);
-        this.#evictPluginAgents();
-        if ((event.data as { startup?: boolean }).startup) return;
-        this.#lastPlugins = this.#pluginInstructions();
+        const data = event.data as {
+          name?: string;
+          scope?: "studio" | "global";
+          studio?: string;
+          changed?: { pages?: boolean; entries?: boolean; skills?: boolean; agents?: boolean; metadata?: boolean };
+          installed?: boolean;
+          removed?: boolean;
+          enabled?: boolean;
+          startup?: boolean;
+          agents?: string[];
+        };
+        const lifecycle = Boolean(data.installed || data.removed || data.enabled !== undefined);
+        const agentsChanged = Boolean(data.agents?.length || data.changed?.agents || (!data.changed && data.scope !== "studio") || lifecycle || data.startup);
+        if (agentsChanged) {
+          invalidatePluginAgents(this.#context.home);
+          this.#evictPluginAgents();
+        }
+        if (data.startup) return;
+        // Studio-only dev reloads never affect external projects, and routine UI/entry edits inside the owning Studio
+        // must not tear down the agent actively developing the plugin.
+        if (data.scope === "studio") {
+          const nextGlobal = this.#pluginInstructions();
+          if (nextGlobal !== this.#lastPlugins) {
+            this.#lastPlugins = nextGlobal;
+            this.#clearCommands();
+            this.#restartAgents((_agent, chatProject) => chatProject !== data.studio);
+          }
+          if (data.studio && (data.changed?.skills || data.changed?.agents)) {
+            this.#clearCommands(data.studio);
+            if (data.changed?.agents) {
+              this.#restartAgents((agent, chatProject) => chatProject === data.studio && !(agent in this.#builtIn));
+            }
+          }
+          return;
+        }
+        // Global page-only / metadata-only dev reloads do not change commands, skills, or agents.
+        if (!lifecycle && data.changed && !data.changed.entries && !data.changed.skills && !data.changed.agents) {
+          return;
+        }
+        const next = this.#pluginInstructions();
+        const instructionsChanged = next !== this.#lastPlugins;
+        this.#lastPlugins = next;
+        if (!lifecycle && !data.changed?.skills && !data.changed?.agents && !instructionsChanged) return;
         this.#clearCommands();
         this.#restartAgents();
         return;
@@ -866,7 +922,9 @@ export class Chats {
     const own = this.#ownInstructions();
     const driver = this.#drivers[chat.meta.agent];
     const plugins = this.#pluginInstructions(chat.project, driver?.usesMcp);
-    const base = [driver?.instructions, plugins].filter(Boolean).join("\n\n") || undefined;
+    const pluginFolder = !chat.meta.panel ? chosenPluginSync(chat.project) : undefined;
+    const studio = pluginFolder ? pluginAuthoringInstructions({ relativeFolder: relativePath(chat.project, pluginFolder) || "plugin", usesMcp: Boolean(driver?.usesMcp) }) : undefined;
+    const base = [driver?.instructions, plugins, studio].filter(Boolean).join("\n\n") || undefined;
     return {
       agent: driver?.title ?? chat.meta.agent,
       ...(base ? { instructions: base } : {}),
@@ -1907,6 +1965,14 @@ export class Chats {
         if (turn) turn.sent = true;
         agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
+        if (!control && chat.pendingStudioDigest && chat.meta.studioDigest !== chat.pendingStudioDigest) {
+          chat.meta.studioDigest = chat.pendingStudioDigest;
+          try {
+            appendMeta(chat.project, chat.meta.id, { studioDigest: chat.pendingStudioDigest });
+          } catch (cause) {
+            this.#context.log(`chat ${chat.meta.id}: studioDigest not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+        }
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
       }
@@ -2839,6 +2905,7 @@ export class Chats {
       forgetProjectHashes(project);
       forgetProjectChats(project);
       this.#dirtyObjects.delete(project);
+      this.#lastActiveProjectPlugins.delete(project);
       return undefined;
     } finally {
       this.#releasing.delete(project);
@@ -3138,7 +3205,17 @@ export class Chats {
       },
     };
     try {
+      this.#lastActiveProjectPlugins.set(chat.project, [...activeProjectPlugins(this.#context.home, chat.project)].sort().join("\0"));
       const plugins = this.#pluginInstructions(chat.project, driver.usesMcp);
+      const pluginFolder = !chat.meta.panel ? chosenPluginSync(chat.project) : undefined;
+      if (pluginFolder) syncPluginSkill(chat.project);
+      const studioOptions = pluginFolder
+        ? { relativeFolder: relativePath(chat.project, pluginFolder) || "plugin", usesMcp: Boolean(driver.usesMcp) }
+        : undefined;
+      const studio = studioOptions ? pluginAuthoringInstructions(studioOptions) : undefined;
+      const studioDigest = studioOptions ? pluginStudioDigest(chat.project, studioOptions) : undefined;
+      const resuming = Boolean(!chat.meta.fork && chat.meta.session);
+      const refreshInstructions = Boolean(resuming && studioDigest && chat.meta.studioDigest !== studioDigest);
       session = driver.start(
         {
           cwd: runCwd,
@@ -3153,9 +3230,12 @@ export class Chats {
           mcp: mcpServers(this.#context.home).forAgents(),
           ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
           ...(plugins ? { plugins } : {}),
+          ...(studio ? { studio } : {}),
+          ...(refreshInstructions ? { refreshInstructions: true } : {}),
         },
         sink,
       );
+      chat.pendingStudioDigest = studioDigest;
     } catch (cause) {
       chat.agent = undefined;
       throw cause;
